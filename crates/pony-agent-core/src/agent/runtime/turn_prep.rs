@@ -779,7 +779,7 @@ impl AgentRuntime {
                 &input.history,
             )
         };
-        let config = crate::agent::compression::CompressionConfig::default();
+        let config = crate::agent::compression::CompressionConfig::from_env();
         let pressure = crate::agent::compression::ContextPressure::from_layers(
             &snapshot.history,
             &snapshot.provider_native_transcript,

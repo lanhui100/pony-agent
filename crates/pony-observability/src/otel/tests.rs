@@ -119,6 +119,8 @@ fn concurrent_turns_do_not_share_parent_span() {
             let slot = register_active_turn(
                 &format!("turn-{index}"),
                 &format!("sess-{index}"),
+                index as u64,
+                true,
                 expected.clone(),
                 true,
             );
@@ -1124,7 +1126,7 @@ fn turn_error_aggregation_first_wins_and_take_clears() {
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     assert_eq!(take_active_turn_error(), None, "无活动 turn 时不得产生聚合");
 
-    let slot = register_active_turn("turn-err", "sess-err", span_context(0x2000), true);
+    let slot = register_active_turn("turn-err", "sess-err", 0, true, span_context(0x2000), true);
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     mark_active_turn_error(TURN_ERROR_PREFIX_QUOTA_BLOCKED);
     assert_eq!(
@@ -1456,22 +1458,89 @@ https://api.example.com\",\"stdout\":\"{}\"}}",
         "P0-1：属性长度必须有硬上界，实际 {}",
         input.len()
     );
-    assert!(input.ends_with(TOOL_PAYLOAD_TRUNCATION_MARKER), "P0-1：必须带截断标记");
+    assert!(input.contains(TOOL_PAYLOAD_TRUNCATION_MARKER), "P0-1：必须带截断标记");
     assert!(!input.contains("sk-test-TOPSECRET-0123456789"), "P0-1：裸 token 必须脱敏");
     assert!(!input.contains("/home/"), "P0-1：家目录路径必须脱敏");
     assert_eq!(output, "{\"ok\":true,\"exitCode\":0}", "P0-1：短预览原样（脱敏后）");
 }
 
-/// P0-1：UTF-8 安全 —— 多字节字符不得被切成半个码点。
+/// P0-1：UTF-8 安全 —— 首尾截断多字节字符均不得被切成半个码点。
 #[test]
 fn truncation_respects_char_boundaries() {
     let text = "中".repeat(2000); // 6000 字节
     let truncated = truncate_tool_payload_preview(&text);
     assert!(truncated.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
-    assert!(truncated.ends_with(TOOL_PAYLOAD_TRUNCATION_MARKER));
-    let body = truncated.trim_end_matches(TOOL_PAYLOAD_TRUNCATION_MARKER);
-    assert!(body.chars().all(|ch| ch == '中'), "P0-1：截断后不得出现替换字符/半个码点");
-    assert_eq!(body.len() % 3, 0, "P0-1：UTF-8 边界必须对齐");
+    let marker = format!("\n{TOOL_PAYLOAD_TRUNCATION_MARKER}\n");
+    let (head, tail) = truncated
+        .split_once(&marker)
+        .expect("P0-1：首尾截断必须包含中置截断标记");
+    assert!(!head.is_empty() && !tail.is_empty());
+    assert!(head.chars().all(|ch| ch == '中'), "P0-1：头部不得出现半个码点");
+    assert!(tail.chars().all(|ch| ch == '中'), "P0-1：尾部不得出现半个码点");
+    assert_eq!(head.len() % 3, 0, "P0-1：头部 UTF-8 边界必须对齐");
+    assert_eq!(tail.len() % 3, 0, "P0-1：尾部 UTF-8 边界必须对齐");
+}
+
+/// P0-1：超长工具输出首尾保留 —— 头部命令上下文与尾部退出码/健康检查结果均不丢失。
+#[test]
+fn tool_payload_truncation_preserves_head_and_tail_exit_status() {
+    let tail_json = r#"{"ok":true,"exitCode":0,"status":"healthy"}"#;
+    let huge_output = format!(
+        "==> starting preprod healthcheck\n{}\n{tail_json}",
+        "log line payload\n".repeat(400)
+    );
+    let truncated = truncate_tool_payload_preview(&huge_output);
+    assert!(truncated.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
+    assert!(truncated.starts_with("==> starting preprod healthcheck"));
+    assert!(truncated.contains(TOOL_PAYLOAD_TRUNCATION_MARKER));
+    assert!(truncated.ends_with(tail_json));
+}
+
+/// P0-1 回归：当敏感 JSON 键值对（如 `"api_key": "..."`）恰好落在首尾截断切点（~1016 字节）时，
+/// 不得因二次正则脱敏跨 `\n…[truncated]\n` 匹配而吞掉截断标记与尾部状态。
+#[test]
+fn tool_payload_redacted_kv_at_cut_boundary_preserves_marker_and_tail() {
+    let prefix = format!("{{\"pad\":\"{}\",", "a".repeat(995));
+    let secret_kv = r#""api_key":"sk-test-TOPSECRET-0123456789","mid":""#;
+    let tail = r#"","status":"healthy","exitCode":0}"#;
+    let payload = format!("{prefix}{secret_kv}{}{tail}", "b".repeat(4000));
+
+    let attrs = tool_span_attributes(&ToolSpanInput {
+        tool_name: "workspace_run_command".to_string(),
+        status: "success".to_string(),
+        duration_ms: Some(15),
+        error: None,
+        args_preview: None,
+        result_preview: Some(payload),
+    });
+
+    let output = attrs
+        .iter()
+        .find(|(key, _)| key == ATTR_LANGFUSE_OBSERVATION_OUTPUT)
+        .and_then(|(_, value)| match value {
+            AttrValue::Str(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("result_preview 必须写出");
+
+    assert!(
+        output.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES,
+        "截断后长度不得超过 2KB，实际={}",
+        output.len()
+    );
+    assert!(
+        output.contains(TOOL_PAYLOAD_TRUNCATION_MARKER),
+        "截断标记不得被二次正则脱敏吞掉，实际={output:?}"
+    );
+    assert!(
+        !output.contains("sk-test-TOPSECRET-0123456789"),
+        "裸凭据必须脱敏"
+    );
+    assert!(
+        output.ends_with(tail),
+        "尾部健康状态与退出码必须完整保留，实际尾部={:?}",
+        &output[output.len().saturating_sub(64)..]
+    );
 }
 
 /// P0-1：LLM / Turn span 预览脱敏与 4KB 安全截断
@@ -1683,4 +1752,95 @@ fn force_export_replay_returns_fresh_trace_ids_and_emits_child_spans() {
     assert!(wire.contains(ATTR_LANGFUSE_RELEASE), "必须写入 langfuse.release");
     assert!(wire.contains(ATTR_GEN_AI_COST_USD), "必须写入 gen_ai.cost.usd");
     assert!(wire.contains("gpt-4.1-mini"), "llm.chat 必须携带模型名");
+}
+
+#[test]
+fn child_spans_propagate_trace_name_and_surface_tags_from_active_turn() {
+    let _guard = test_lock();
+    shutdown();
+    set_reporting_enabled(false);
+    set_client_surface("tui");
+
+    let scope = begin_turn_trace("sess-meta-prop", "turn-abcdef123456", 7);
+    let mut attributes: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut attributes);
+
+    let session_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_SESSION_ID)
+        .expect("must include langfuse.session.id");
+    assert_eq!(
+        session_attr.value,
+        opentelemetry::Value::String("sess-meta-prop".into())
+    );
+
+    let trace_name_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_NAME)
+        .expect("must include langfuse.trace.name");
+    assert_eq!(
+        trace_name_attr.value,
+        opentelemetry::Value::String("pony-agent#turn-7@123456".into())
+    );
+
+    let tags_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_TAGS)
+        .expect("must include langfuse.trace.tags when surface is set");
+    assert_eq!(
+        tags_attr.value,
+        opentelemetry::Value::Array(opentelemetry::Array::String(vec!["surface:tui".into()]))
+    );
+
+    // 嵌套子 turn（带合法 parent traceparent，共享宿主 trace_id）不得下沉自身 trace.name 覆盖宿主
+    let parent_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let child_scope =
+        begin_turn_trace_with_parent("sess-child", "turn-child999999", 9, Some(parent_tp));
+    let mut child_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut child_attrs);
+    assert!(
+        child_attrs
+            .iter()
+            .any(|pair| pair.key.as_str() == ATTR_LANGFUSE_SESSION_ID),
+        "child turn still propagates langfuse.session.id"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .all(|pair| pair.key.as_str() != ATTR_LANGFUSE_TRACE_NAME),
+        "child turn sharing parent trace_id must NOT emit langfuse.trace.name"
+    );
+    drop(child_scope);
+
+    // 子 turn 退出后，外层根 turn 的 trace_name 完整恢复
+    let mut restored_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut restored_attrs);
+    let restored_name = restored_attrs
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_NAME)
+        .expect("restored outer root turn must emit langfuse.trace.name");
+    assert_eq!(
+        restored_name.value,
+        opentelemetry::Value::String("pony-agent#turn-7@123456".into())
+    );
+
+    // surface 清空后不输出 langfuse.trace.tags
+    set_client_surface("");
+    let mut no_surface_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut no_surface_attrs);
+    assert!(
+        no_surface_attrs
+            .iter()
+            .all(|pair| pair.key.as_str() != ATTR_LANGFUSE_TRACE_TAGS),
+        "empty client surface must omit langfuse.trace.tags"
+    );
+
+    drop(scope);
+
+    // 无活跃 turn 时即使设置了 surface 也不输出任何键
+    set_client_surface("tui");
+    let mut empty_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut empty_attrs);
+    assert!(empty_attrs.is_empty(), "no active turn must emit zero attributes");
+    set_client_surface("");
 }

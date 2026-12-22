@@ -131,9 +131,15 @@ pub fn rebase_timing_to_pure_call(
         };
     };
     let rebased_duration = duration_ms.map(|outer| window.rebase_duration_ms(outer));
-    let retry_wait_ms = match (duration_ms, rebased_duration) {
-        (Some(outer), Some(pure)) if pure < outer => Some(outer - pure),
-        _ => None,
+    // 契约：仅当真实发生重试（attempts > 1）时才上报 retry_wait_ms；
+    // 单次成功调用中 outer 与 pure 的 1~3ms 调度/取整误差不得误报为重试等待。
+    let retry_wait_ms = if window.attempts > 1 {
+        match (duration_ms, rebased_duration) {
+            (Some(outer), Some(pure)) if pure < outer => Some(outer - pure),
+            _ => None,
+        }
+    } else {
+        None
     };
     RebasedTiming {
         duration_ms: rebased_duration,
@@ -178,4 +184,32 @@ pub fn note_provider_attempt_backoff_slept(slept_ms: u64) {
             state.slept_ms = state.slept_ms.saturating_add(slept_ms);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_attempt_scheduling_jitter_does_not_emit_retry_wait_ms() {
+        let start = begin_provider_attempt_window();
+        note_provider_attempt_succeeded(start, 3_911);
+        // 外层耗时 3913ms 与内层纯耗时 3911ms 仅差 2ms 调度抖动，且 attempts == 1 ⇒ 无重试
+        let rebased = rebase_timing_to_pure_call(Some(3_913), Some(2_758));
+        assert_eq!(rebased.duration_ms, Some(3_911));
+        assert_eq!(rebased.retry_wait_ms, None);
+        let _ = take_provider_attempt_window();
+    }
+
+    #[test]
+    fn multi_attempt_retry_emits_retry_wait_ms() {
+        let start = begin_provider_attempt_window();
+        note_provider_attempt_failed(1_200);
+        note_provider_attempt_backoff_slept(300);
+        note_provider_attempt_succeeded(start, 2_000);
+        let rebased = rebase_timing_to_pure_call(Some(3_500), Some(2_100));
+        assert_eq!(rebased.duration_ms, Some(2_000));
+        assert_eq!(rebased.retry_wait_ms, Some(1_500));
+        let _ = take_provider_attempt_window();
+    }
 }

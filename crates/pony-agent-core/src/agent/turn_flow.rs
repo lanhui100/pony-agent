@@ -3024,9 +3024,11 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
     request_mode: LlmRequestMode,
 ) -> Result<crate::agent::provider::ProviderResponse, String> {
     let hint = crate::agent::turn_flow_otel::format_single_followup_hint(tool_call, tool_result);
-    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_followup(
         provider,
         request,
+        accumulated_messages,
+        1,
         request_mode,
         crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
         hint,
@@ -3073,9 +3075,11 @@ pub fn provider_followup_with_calls(
     request_mode: LlmRequestMode,
 ) -> Result<crate::agent::provider::ProviderResponse, String> {
     let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
-    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_followup(
         provider,
         request,
+        accumulated_messages,
+        results.len(),
         request_mode,
         crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
         hint,
@@ -3138,9 +3142,11 @@ where
     F: FnMut(ProviderStreamChunk),
 {
     let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
-    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_followup(
         provider,
         request,
+        accumulated_messages,
+        results.len(),
         request_mode,
         batch_followup_transport_for(provider),
         hint,
@@ -3214,9 +3220,11 @@ where
     }
 
     let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
-    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_followup(
         provider,
         request,
+        accumulated_messages,
+        results.len(),
         request_mode,
         batch_followup_transport_for(provider),
         hint,
@@ -3302,9 +3310,11 @@ where
     F: FnMut(ProviderStreamChunk),
 {
     let hint = crate::agent::turn_flow_otel::format_single_followup_hint(tool_call, tool_result);
-    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_followup(
         provider,
         request,
+        accumulated_messages,
+        1,
         request_mode,
         crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM,
         hint,

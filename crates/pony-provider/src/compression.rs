@@ -21,6 +21,18 @@ use crate::provider::ProviderManager;
 use pony_protocol::session_types::TurnHistoryMessage;
 use serde_json::{json, Value};
 
+/// 运行时压缩触发绝对上限环境变量（用于防止 1M+ 超大窗口下 80% 比例阈值高达 800K 导致 TTFT 飙升）。
+/// 设为 `0` / `off` / `none` 可显式关闭绝对上限，退回纯 DSH 比例公式。
+pub const COMPACTION_MAX_THRESHOLD_ENV: &str = "PONY_COMPACTION_MAX_THRESHOLD_TOKENS";
+
+/// 运行时默认压缩触发绝对上限（token）。
+/// 对 ≤256K 窗口无影响（其 DSH 阈值 ≤125K），仅在 1M 等超大窗口下将自动压缩水位收敛至 200K，
+/// 避免上下文膨胀至 400K+ 引发高额 TTFT 与单轮千万级 input token 消耗。
+pub const DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS: usize = 200_000;
+
+/// 允许通过环境变量配置的最小绝对上限（token），避免误配过小导致频繁无效压缩。
+pub const MIN_RUNTIME_MAX_THRESHOLD_TOKENS: usize = 8_192;
+
 /// 压缩配置
 #[derive(Clone, Debug)]
 pub struct CompressionConfig {
@@ -35,6 +47,11 @@ pub struct CompressionConfig {
     pub retain_ratio: f64,
     /// 摘要消息在历史中占位的 role
     pub summary_role: String,
+    /// 可选的压缩触发绝对上限（token）。
+    /// `None` 或 `Some(0)` 表示遵循纯 DSH 窗口比例公式；`Some(cap)`（`cap > 0`）将触发阈值钳制在 `cap` 以内，
+    /// 并同步按 `cap * (retain_ratio / trigger_threshold)` 收敛 `retain_tokens` 上界，
+    /// 保证 ≤256K 窗口零副作用、全窗口单调不减且严格满足 `retain < threshold`。
+    pub max_threshold_tokens: Option<usize>,
 }
 
 impl Default for CompressionConfig {
@@ -47,24 +64,85 @@ impl Default for CompressionConfig {
             reserved_completion_tokens: 4_096,
             retain_ratio: 0.16,
             summary_role: "user".to_string(),
+            max_threshold_tokens: None,
         }
     }
 }
 
 impl CompressionConfig {
-    /// 计算触发压缩的有效 token 水位阈值（对齐 DSH thresholdTokens 逻辑）
+    /// 构建运行时压缩配置：读取 `PONY_COMPACTION_MAX_THRESHOLD_TOKENS` 环境变量，
+    /// 未设置时默认启用 `DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS`（200,000）绝对上限。
+    pub fn from_env() -> Self {
+        Self::from_env_with(|key| std::env::var(key).ok())
+    }
+
+    /// 可测试的运行时配置构造器（注入 env lookup 闭包，避免并行单测竞争环境变量）。
+    pub fn from_env_with<F>(lookup: F) -> Self
+    where
+        F: FnOnce(&str) -> Option<String>,
+    {
+        let max_threshold_tokens = match lookup(COMPACTION_MAX_THRESHOLD_ENV) {
+            None => Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS),
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS)
+                } else if trimmed.eq_ignore_ascii_case("off")
+                    || trimmed.eq_ignore_ascii_case("none")
+                {
+                    None
+                } else {
+                    match trimmed.parse::<usize>() {
+                        Ok(0) => None,
+                        Ok(val) if val >= MIN_RUNTIME_MAX_THRESHOLD_TOKENS => Some(val),
+                        _ => Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS),
+                    }
+                }
+            }
+        };
+        Self {
+            max_threshold_tokens,
+            ..Self::default()
+        }
+    }
+
+    /// 计算触发压缩的有效 token 水位阈值（对齐 DSH thresholdTokens 逻辑，并应用可选绝对上限）
     pub fn calculate_threshold_tokens(&self, context_window: usize) -> usize {
         calculate_threshold_tokens(context_window, self.reserved_completion_tokens, self)
     }
 
     /// 保留窗口的 token 预算（对齐 DSH `retainTokens = (cw - reserved) * retain_ratio`）。
+    /// 当 `max_threshold_tokens` 生效且压低了超大窗口阈值时，同步按 `retain_ratio / trigger_threshold`
+    /// 收敛保留预算并严格保证 `retain < threshold`，避免保留尾占据整个压缩阈值。
     pub fn retain_tokens(&self, context_window: usize, reserved_completion_tokens: usize) -> usize {
         let usable = context_window.saturating_sub(reserved_completion_tokens);
-        (usable as f64 * self.retain_ratio) as usize
+        let base_retain = (usable as f64 * self.retain_ratio) as usize;
+        if let Some(cap) = self.max_threshold_tokens {
+            if cap > 0 {
+                let threshold =
+                    calculate_threshold_tokens(context_window, reserved_completion_tokens, self);
+                if threshold == 0 {
+                    return 0;
+                }
+                let ratio_scale = self.retain_ratio / self.trigger_threshold.max(0.01);
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_precision_loss,
+                    clippy::cast_sign_loss,
+                    reason = "proportional retain cap mirrors base_retain f64 scaling; cap > 0 and ratio_scale >= 0"
+                )]
+                let proportional_cap = (cap as f64 * ratio_scale) as usize;
+                return base_retain
+                    .min(proportional_cap)
+                    .min(threshold.saturating_sub(1));
+            }
+        }
+        base_retain
     }
 }
 
-/// 计算触发压缩的有效 token 水位阈值（对齐 DSH thresholdTokens 逻辑）
+/// 计算触发压缩的有效 token 水位阈值（对齐 DSH thresholdTokens 逻辑，并应用可选绝对上限）
 pub fn calculate_threshold_tokens(
     context_window: usize,
     reserved_completion_tokens: usize,
@@ -78,7 +156,11 @@ pub fn calculate_threshold_tokens(
     let effective_headroom = config.headroom_tokens.min(message_budget / 2);
     let pressure_budget = message_budget.saturating_sub(effective_headroom);
     let ratio_threshold = (context_window as f64 * config.trigger_threshold) as usize;
-    std::cmp::min(ratio_threshold, pressure_budget)
+    let base_threshold = std::cmp::min(ratio_threshold, pressure_budget);
+    match config.max_threshold_tokens {
+        Some(cap) if cap > 0 => std::cmp::min(base_threshold, cap),
+        _ => base_threshold,
+    }
 }
 
 /// provider 未声明 context window 时的**保守输入预算**（token）。
@@ -1215,5 +1297,85 @@ Some trailing text"#;
         assert_eq!(max_layered.plausible_measured_upper(), usize::MAX);
         assert!(!max_layered.is_measured_spike());
         assert_eq!(max_layered.effective_tokens(), usize::MAX);
+    }
+
+    #[test]
+    fn test_max_threshold_tokens_caps_large_windows_and_preserves_invariants() {
+        let capped = CompressionConfig {
+            max_threshold_tokens: Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS),
+            ..CompressionConfig::default()
+        };
+        // 1M 窗口被钳制在 200,000，retain 同步收敛至 200,000 * (0.16 / 0.8) = 40,000
+        assert_eq!(calculate_threshold_tokens(1_000_000, 65_536, &capped), 200_000);
+        assert_eq!(capped.retain_tokens(1_000_000, 65_536), 40_000);
+
+        // 256K / 128K / 32K 窗口的 DSH 阈值均低于 200,000，threshold 与 retain 均不受 cap 改变
+        let uncapped = CompressionConfig::default();
+        for (w, o) in [(256_000usize, 65_536usize), (128_000, 16_384), (32_768, 4_096)] {
+            assert_eq!(
+                calculate_threshold_tokens(w, o, &capped),
+                calculate_threshold_tokens(w, o, &uncapped)
+            );
+            assert_eq!(
+                capped.retain_tokens(w, o),
+                uncapped.retain_tokens(w, o),
+                "retain_tokens must be unchanged for W={w}, O={o}"
+            );
+            assert!(capped.retain_tokens(w, o) < calculate_threshold_tokens(w, o, &capped));
+        }
+        // 全窗口单调不减且无交叉点陡崖（包含 331,072 -> 331,076 敏感区间）
+        let mut prev_retain = 0usize;
+        for w in [32_768usize, 128_000, 256_000, 331_072, 331_076, 512_000, 1_000_000, 2_000_000] {
+            let o = if w >= 256_000 { 65_536 } else { 4_096 };
+            let r = capped.retain_tokens(w, o);
+            let t = calculate_threshold_tokens(w, o, &capped);
+            assert!(r >= prev_retain, "non-monotonic retain at W={w}: {prev_retain} -> {r}");
+            assert!(r < t, "retain={r} >= threshold={t} at W={w}");
+            prev_retain = r;
+        }
+
+        // 极小 cap 下仍满足 retain < threshold 且单调不减
+        let small_cap = CompressionConfig {
+            max_threshold_tokens: Some(16_000),
+            ..CompressionConfig::default()
+        };
+        for (w, o) in [(32_768usize, 4_096usize), (128_000, 16_384), (1_000_000, 65_536)] {
+            let t = calculate_threshold_tokens(w, o, &small_cap);
+            let r = small_cap.retain_tokens(w, o);
+            assert!(r < t, "retain={r} must be < threshold={t} for W={w}");
+        }
+    }
+
+    #[test]
+    fn test_from_env_with_parses_max_threshold_variants() {
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| None).max_threshold_tokens,
+            Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS)
+        );
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("0".to_string())).max_threshold_tokens,
+            None
+        );
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("off".to_string())).max_threshold_tokens,
+            None
+        );
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("NONE".to_string())).max_threshold_tokens,
+            None
+        );
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("150000".to_string())).max_threshold_tokens,
+            Some(150_000)
+        );
+        // 过小或非法值回退默认值
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("100".to_string())).max_threshold_tokens,
+            Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS)
+        );
+        assert_eq!(
+            CompressionConfig::from_env_with(|_| Some("abc".to_string())).max_threshold_tokens,
+            Some(DEFAULT_RUNTIME_MAX_THRESHOLD_TOKENS)
+        );
     }
 }

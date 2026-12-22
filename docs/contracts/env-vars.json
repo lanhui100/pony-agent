@@ -10,6 +10,14 @@
         "crates/pony-observability/src/otel/mod.rs"
       ]
     },
+    "PONY_AGENT_CONVERGENCE_REMINDER_START_HOP": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/convergence_reminder.rs"
+      ]
+    },
     "PONY_AGENT_DATA_DIR": {
       "domain": "agent-core",
       "in_env_example": false,
@@ -435,6 +443,14 @@
       "sample_files": [
         "crates/pony-cli/src/lib.rs",
         "crates/pony-cli/tests/cli_suite/pony_e2e_regression_test.rs"
+      ]
+    },
+    "PONY_COMPACTION_MAX_THRESHOLD_TOKENS": {
+      "domain": "provider",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-provider/src/compression.rs"
       ]
     },
     "PONY_CONTRACTS_DIR": {
