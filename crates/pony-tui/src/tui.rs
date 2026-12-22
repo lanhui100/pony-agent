@@ -782,6 +782,7 @@ pub use self::ask_panel::*;
 
 
 mod cli_commands;
+mod update_progress;
 pub use self::cli_commands::*;
 
 #[cfg(test)]
