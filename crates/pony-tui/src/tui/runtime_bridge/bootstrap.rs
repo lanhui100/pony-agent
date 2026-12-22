@@ -256,10 +256,10 @@ pub(crate) fn rotate_runtime_log_if_oversized(path: &std::path::Path) {
 
 #[cfg(unix)]
 fn redirect_stderr_to_log_file(path: &std::path::Path) -> bool {
+    use std::os::unix::io::AsRawFd;
     let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
         return false;
     };
-    use std::os::unix::io::AsRawFd;
     let fd = file.as_raw_fd();
     // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
     unsafe { libc::dup2(fd, libc::STDERR_FILENO) >= 0 }
@@ -282,10 +282,10 @@ static WINDOWS_STDERR_LOG_FILE: std::sync::Mutex<Option<std::fs::File>> =
 
 #[cfg(windows)]
 fn redirect_stderr_to_log_file(path: &std::path::Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
     let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
         return false;
     };
-    use std::os::windows::io::AsRawHandle;
     let handle = file.as_raw_handle();
     // SAFETY: `handle` 为刚打开的有效文件句柄；成功后转存至静态 Mutex 保持存活，避免 Drop 关闭句柄。
     let ok = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) } != 0;
