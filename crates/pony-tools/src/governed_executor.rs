@@ -1128,14 +1128,21 @@ fn build_governed_executor_inner(
         .unwrap_or_else(|| Arc::new(crate::path_permission::AuthorizeStore::new()));
 
     // W30b：加载并注册基于规则与真实共享 Plan 状态以及路径授权状态的策略评估器
-    let mut evaluator = match crate::app_settings::AppSettingsStore::new().try_load_view() {
-        Ok(settings) => GovernedPolicyEvaluator::new(settings.tool_rules),
-        Err(error) => {
-            eprintln!("[pony-agent] app settings load rejected (fail-closed): {error}");
-            GovernedPolicyEvaluator::new(Vec::new()).with_settings_load_error(error)
-        }
-    }
-    .with_authorize_store(Arc::clone(&shared_authorizations));
+    let (mut evaluator, sandbox_allow_network) =
+        match crate::app_settings::AppSettingsStore::new().try_load_view() {
+            Ok(settings) => (
+                GovernedPolicyEvaluator::new(settings.tool_rules),
+                crate::app_settings::resolve_sandbox_allow_network(settings.sandbox_allow_network),
+            ),
+            Err(error) => {
+                eprintln!("[pony-agent] app settings load rejected (fail-closed): {error}");
+                (
+                    GovernedPolicyEvaluator::new(Vec::new()).with_settings_load_error(error),
+                    false,
+                )
+            }
+        };
+    evaluator = evaluator.with_authorize_store(Arc::clone(&shared_authorizations));
     if let Some(policies) = session_policies {
         evaluator = evaluator.with_session_policies(policies);
     }
@@ -1159,6 +1166,7 @@ fn build_governed_executor_inner(
             }
         }
     }
+    dispatcher.set_sandbox_allow_network(sandbox_allow_network);
     dispatcher.set_budget_config(DispatchBudgetConfig {
         unbounded_output_and_deadline: true,
         ..Default::default()
@@ -1168,10 +1176,12 @@ fn build_governed_executor_inner(
         ToolRouter::with_workspace_root(workspace.clone())
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(native_probe)
+            .with_sandbox_allow_network(sandbox_allow_network)
     } else {
         ToolRouter::with_workspace_root(workspace.clone())
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(HostApprovedUnsandboxedBackend::new())
+            .with_sandbox_allow_network(sandbox_allow_network)
     };
     if let Some(bridge) = hooks.orchestration_bridge {
         router = router.with_orchestration_bridge(bridge);
