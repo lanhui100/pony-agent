@@ -254,6 +254,56 @@ pub(crate) fn rotate_runtime_log_if_oversized(path: &std::path::Path) {
     let _ = std::fs::rename(path, &backup);
 }
 
+#[cfg(unix)]
+fn redirect_stderr_to_log_file(path: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+        return false;
+    };
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
+    unsafe { libc::dup2(fd, libc::STDERR_FILENO) >= 0 }
+}
+
+#[cfg(windows)]
+const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetStdHandle(n_std_handle: u32, h_handle: *mut std::ffi::c_void) -> i32;
+    #[cfg(test)]
+    fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+}
+
+#[cfg(windows)]
+static WINDOWS_STDERR_LOG_FILE: std::sync::Mutex<Option<std::fs::File>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn redirect_stderr_to_log_file(path: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
+        return false;
+    };
+    use std::os::windows::io::AsRawHandle;
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` 为刚打开的有效文件句柄；成功后转存至静态 Mutex 保持存活，避免 Drop 关闭句柄。
+    let ok = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) } != 0;
+    if ok {
+        if let Ok(mut guard) = WINDOWS_STDERR_LOG_FILE.lock() {
+            *guard = Some(file);
+        } else {
+            std::mem::forget(file);
+        }
+    }
+    ok
+}
+
+#[cfg(not(any(unix, windows)))]
+fn redirect_stderr_to_log_file(_path: &std::path::Path) -> bool {
+    false
+}
+
 fn setup_runtime_log_stderr(
     runtime_log_path: Option<&std::path::Path>,
 ) -> persistence_status::SaveFailureWitness {
@@ -266,20 +316,7 @@ fn setup_runtime_log_stderr(
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    #[cfg(unix)]
-    let mut stderr_redirected = false;
-    #[cfg(not(unix))]
-    let stderr_redirected = false;
-    #[cfg(unix)]
-    if let Some(path) = runtime_log_path {
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::os::unix::io::AsRawFd;
-            let fd = file.as_raw_fd();
-            // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
-            let dup_ok = unsafe { libc::dup2(fd, libc::STDERR_FILENO) } >= 0;
-            stderr_redirected = dup_ok;
-        }
-    }
+    let stderr_redirected = runtime_log_path.is_some_and(redirect_stderr_to_log_file);
     if stderr_redirected {
         pony_agent_core::agent::otel::log::set_stderr_output(true);
     }
@@ -503,21 +540,9 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    // 只在 unix 分支被赋值；Windows 下保持不可变，否则发版构建的 `-D warnings` 会报 `unused_mut`。
-    #[cfg(unix)]
-    let mut stderr_redirected = false;
-    #[cfg(not(unix))]
-    let stderr_redirected = false;
-    #[cfg(unix)]
-    if let Some(path) = runtime_log_path.as_ref() {
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::os::unix::io::AsRawFd;
-            let fd = file.as_raw_fd();
-            // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
-            let dup_ok = unsafe { libc::dup2(fd, libc::STDERR_FILENO) } >= 0;
-            stderr_redirected = dup_ok;
-        }
-    }
+    let stderr_redirected = runtime_log_path
+        .as_deref()
+        .is_some_and(redirect_stderr_to_log_file);
     // 与 run_tui 同一收口：仅在 stderr 已落盘时改道 JSON 日志，严禁污染备用屏。
     if stderr_redirected {
         pony_agent_core::agent::otel::log::set_stderr_output(true);
@@ -588,5 +613,47 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
     match result {
         Ok(inner) => inner.map(|_| ()),
         Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_stderr_redirect_tests {
+    use super::*;
+
+    struct RestoreStderrGuard(*mut std::ffi::c_void);
+
+    impl Drop for RestoreStderrGuard {
+        fn drop(&mut self) {
+            // SAFETY: 恢复测试前保存的原始 STD_ERROR_HANDLE，随后释放静态文件句柄以便清理临时文件。
+            unsafe {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, self.0);
+            }
+            if let Ok(mut guard) = WINDOWS_STDERR_LOG_FILE.lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    #[test]
+    fn redirect_stderr_routes_eprintln_to_log_file_on_windows() {
+        let log_path = std::env::temp_dir().join(format!(
+            "pony-tui-win-stderr-{}.log",
+            uuid::Uuid::new_v4()
+        ));
+        // SAFETY: 读取当前进程 STD_ERROR_HANDLE 以便测试结束后恢复。
+        let orig = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+        let _guard = RestoreStderrGuard(orig);
+
+        assert!(redirect_stderr_to_log_file(&log_path));
+        let marker = "pony-win-stderr-redirect-marker-2026";
+        eprintln!("{marker}");
+        drop(_guard);
+
+        let content = std::fs::read_to_string(&log_path).expect("log file should exist");
+        let _ = std::fs::remove_file(&log_path);
+        assert!(
+            content.contains(marker),
+            "expected eprintln marker in redirected log file, got: {content:?}"
+        );
     }
 }
