@@ -50,7 +50,8 @@ pub(crate) fn render_progress_bar(downloaded: u64, total: u64, width: usize) -> 
     let clamped = downloaded.min(total);
     let pct_u64 = clamped.saturating_mul(100) / total;
     let pct = u8::try_from(pct_u64).unwrap_or(100);
-    let filled_u64 = clamped.saturating_mul(width as u64) / total;
+    let width_u64 = u64::try_from(width).unwrap_or(u64::MAX);
+    let filled_u64 = clamped.saturating_mul(width_u64) / total;
     let filled = usize::try_from(filled_u64).unwrap_or(width).min(width);
     let empty = width.saturating_sub(filled);
     let mut bar = String::with_capacity(width * 3);
