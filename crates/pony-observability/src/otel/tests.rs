@@ -1458,22 +1458,89 @@ https://api.example.com\",\"stdout\":\"{}\"}}",
         "P0-1：属性长度必须有硬上界，实际 {}",
         input.len()
     );
-    assert!(input.ends_with(TOOL_PAYLOAD_TRUNCATION_MARKER), "P0-1：必须带截断标记");
+    assert!(input.contains(TOOL_PAYLOAD_TRUNCATION_MARKER), "P0-1：必须带截断标记");
     assert!(!input.contains("sk-test-TOPSECRET-0123456789"), "P0-1：裸 token 必须脱敏");
     assert!(!input.contains("/home/"), "P0-1：家目录路径必须脱敏");
     assert_eq!(output, "{\"ok\":true,\"exitCode\":0}", "P0-1：短预览原样（脱敏后）");
 }
 
-/// P0-1：UTF-8 安全 —— 多字节字符不得被切成半个码点。
+/// P0-1：UTF-8 安全 —— 首尾截断多字节字符均不得被切成半个码点。
 #[test]
 fn truncation_respects_char_boundaries() {
     let text = "中".repeat(2000); // 6000 字节
     let truncated = truncate_tool_payload_preview(&text);
     assert!(truncated.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
-    assert!(truncated.ends_with(TOOL_PAYLOAD_TRUNCATION_MARKER));
-    let body = truncated.trim_end_matches(TOOL_PAYLOAD_TRUNCATION_MARKER);
-    assert!(body.chars().all(|ch| ch == '中'), "P0-1：截断后不得出现替换字符/半个码点");
-    assert_eq!(body.len() % 3, 0, "P0-1：UTF-8 边界必须对齐");
+    let marker = format!("\n{TOOL_PAYLOAD_TRUNCATION_MARKER}\n");
+    let (head, tail) = truncated
+        .split_once(&marker)
+        .expect("P0-1：首尾截断必须包含中置截断标记");
+    assert!(!head.is_empty() && !tail.is_empty());
+    assert!(head.chars().all(|ch| ch == '中'), "P0-1：头部不得出现半个码点");
+    assert!(tail.chars().all(|ch| ch == '中'), "P0-1：尾部不得出现半个码点");
+    assert_eq!(head.len() % 3, 0, "P0-1：头部 UTF-8 边界必须对齐");
+    assert_eq!(tail.len() % 3, 0, "P0-1：尾部 UTF-8 边界必须对齐");
+}
+
+/// P0-1：超长工具输出首尾保留 —— 头部命令上下文与尾部退出码/健康检查结果均不丢失。
+#[test]
+fn tool_payload_truncation_preserves_head_and_tail_exit_status() {
+    let tail_json = r#"{"ok":true,"exitCode":0,"status":"healthy"}"#;
+    let huge_output = format!(
+        "==> starting preprod healthcheck\n{}\n{tail_json}",
+        "log line payload\n".repeat(400)
+    );
+    let truncated = truncate_tool_payload_preview(&huge_output);
+    assert!(truncated.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
+    assert!(truncated.starts_with("==> starting preprod healthcheck"));
+    assert!(truncated.contains(TOOL_PAYLOAD_TRUNCATION_MARKER));
+    assert!(truncated.ends_with(tail_json));
+}
+
+/// P0-1 回归：当敏感 JSON 键值对（如 `"api_key": "..."`）恰好落在首尾截断切点（~1016 字节）时，
+/// 不得因二次正则脱敏跨 `\n…[truncated]\n` 匹配而吞掉截断标记与尾部状态。
+#[test]
+fn tool_payload_redacted_kv_at_cut_boundary_preserves_marker_and_tail() {
+    let prefix = format!("{{\"pad\":\"{}\",", "a".repeat(995));
+    let secret_kv = r#""api_key":"sk-test-TOPSECRET-0123456789","mid":""#;
+    let tail = r#"","status":"healthy","exitCode":0}"#;
+    let payload = format!("{prefix}{secret_kv}{}{tail}", "b".repeat(4000));
+
+    let attrs = tool_span_attributes(&ToolSpanInput {
+        tool_name: "workspace_run_command".to_string(),
+        status: "success".to_string(),
+        duration_ms: Some(15),
+        error: None,
+        args_preview: None,
+        result_preview: Some(payload),
+    });
+
+    let output = attrs
+        .iter()
+        .find(|(key, _)| key == ATTR_LANGFUSE_OBSERVATION_OUTPUT)
+        .and_then(|(_, value)| match value {
+            AttrValue::Str(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("result_preview 必须写出");
+
+    assert!(
+        output.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES,
+        "截断后长度不得超过 2KB，实际={}",
+        output.len()
+    );
+    assert!(
+        output.contains(TOOL_PAYLOAD_TRUNCATION_MARKER),
+        "截断标记不得被二次正则脱敏吞掉，实际={output:?}"
+    );
+    assert!(
+        !output.contains("sk-test-TOPSECRET-0123456789"),
+        "裸凭据必须脱敏"
+    );
+    assert!(
+        output.ends_with(tail),
+        "尾部健康状态与退出码必须完整保留，实际尾部={:?}",
+        &output[output.len().saturating_sub(64)..]
+    );
 }
 
 /// P0-1：LLM / Turn span 预览脱敏与 4KB 安全截断

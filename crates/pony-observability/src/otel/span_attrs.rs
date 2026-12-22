@@ -402,11 +402,11 @@ pub(super) fn capture_tool_payloads_enabled() -> bool {
 
 /// P0-1：写出一个 payload 预览属性。
 ///
-/// 顺序固定为「先脱敏、再截断、最后 `push_str`」：
-/// 1. 先脱敏 ⇒ 截断不会把凭据切成「前缀残缺但仍可识别」的碎片留在属性里；
-/// 2. 再截断到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`]（**含**截断标记），保证属性长度有硬上界；
-/// 3. `push_str` 内部还会再脱敏一次 —— 对已脱敏文本是**幂等**的（替换标记不再命中任何规则），
-///    因此不会把长度顶回上限之上，同时保持「所有字符串属性统一过 PonySentry」这一不变量。
+/// 顺序固定为「先脱敏、再首尾截断、直接落属性」：
+/// 1. 先过 [`crate::ponysentry::sanitize`] 脱敏 ⇒ 截断不会把裸凭据切成残缺碎片留在属性里；
+/// 2. 再按 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 做首尾截断（**含**中置截断标记），保证属性长度有硬上界；
+/// 3. 不再经 `push_str` 二次脱敏 ⇒ 避免 `RE_KEY_VALUE_SECRET`（`[^"]+` 可跨换行）在敏感 JSON 键值对
+///    恰好跨中置截断标记时吞掉 `…[truncated]` 与尾部内容，同时也避免把已截断的占位符重新展开顶破 2KB 上限。
 pub(super) fn push_tool_payload_preview(
     attributes: &mut Vec<(String, AttrValue)>,
     key: &str,
@@ -417,25 +417,47 @@ pub(super) fn push_tool_payload_preview(
     }
     let sanitized = crate::ponysentry::sanitize(raw);
     let truncated = truncate_tool_payload_preview(&sanitized);
-    push_str(attributes, key, &truncated);
+    attributes.push((key.to_string(), AttrValue::Str(truncated)));
 }
 
-/// P0-1：按 **char 边界**把预览截到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 以内，并追加截断标记。
+/// P0-1：按 **char 边界**把工具预览截到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 以内，
+/// 采用首尾均衡保留（50% 头部 + 截断标记 + 50% 尾部），确保命令退出码、最终健康状态
+/// 与尾部错误堆栈不会因头部日志过长而被截丢。
 ///
-/// 不切出非法 UTF-8：从「预算末尾」向前回退到最近的 `is_char_boundary` 位置。
+/// 不切出非法 UTF-8：头部向前回退到 `is_char_boundary`，尾部向后推进到 `is_char_boundary`。
 /// 未超限的文本原样返回（不追加标记）。
 pub(super) fn truncate_tool_payload_preview(text: &str) -> String {
     if text.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES {
         return text.to_string();
     }
-    let budget = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES.saturating_sub(TOOL_PAYLOAD_TRUNCATION_MARKER.len());
-    let mut end = budget.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let marker = format!("\n{TOOL_PAYLOAD_TRUNCATION_MARKER}\n");
+    if TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES <= marker.len() {
+        let mut end = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
     }
-    let mut truncated = String::with_capacity(end + TOOL_PAYLOAD_TRUNCATION_MARKER.len());
-    truncated.push_str(&text[..end]);
-    truncated.push_str(TOOL_PAYLOAD_TRUNCATION_MARKER);
+    let budget = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES - marker.len();
+    let head_budget = budget.div_ceil(2);
+    let tail_budget = budget - head_budget;
+
+    let mut head_end = head_budget.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+
+    let mut tail_start = text.len().saturating_sub(tail_budget);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    tail_start = tail_start.max(head_end);
+
+    let mut truncated =
+        String::with_capacity(head_end + marker.len() + (text.len() - tail_start));
+    truncated.push_str(&text[..head_end]);
+    truncated.push_str(&marker);
+    truncated.push_str(&text[tail_start..]);
     truncated
 }
 

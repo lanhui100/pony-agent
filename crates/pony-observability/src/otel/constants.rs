@@ -219,7 +219,7 @@ pub const TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES: usize = 2 * 1024;
 /// P0-1：LLM / Turn span 单个预览字段的字节上限（4096 字节 = 4KB，脱敏后、含截断标记）。
 pub const LLM_PAYLOAD_PREVIEW_LIMIT_BYTES: usize = 4 * 1024;
 
-/// P0-1：截断标记（追加在被截断预览末尾）。
+/// P0-1：截断标记（LLM 预览追加在末尾，工具预览置于首尾保留段之间）。
 pub(super) const TOOL_PAYLOAD_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// P0-1：LLM / Turn payload 采集开关环境变量（契约定义：默认开启，opt-out）。
