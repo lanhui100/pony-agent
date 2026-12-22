@@ -142,6 +142,25 @@ pub struct UpdateOptions {
 }
 
 /// 自更新成功收据（`run_self_update` 的产物，供 CLI 渲染人可读 / JSON 两种形态）。
+/// `pony update` 各阶段实时进度事件（由终端层决定渲染形态；`--json` 模式可传空回调）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateProgressEvent {
+    /// 正在查询远端发布清单。
+    Checking,
+    /// 正在流式下载目标版本制品（含已下载字节与清单声明总字节）。
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: u64,
+    },
+    /// 正在校验下载文件的 SHA256。
+    Verifying { version: String },
+    /// 正在原子替换本机二进制文件。
+    Installing { version: String },
+    /// 正在启动新二进制 `--version` 回验。
+    VerifyingInstalled { version: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateOutcome {
     pub previous_version: String,
@@ -782,14 +801,34 @@ pub fn is_newer_semver(candidate: &str, current: &str) -> bool {
 /// 同步签名：内部自建 current-thread tokio 运行时（CLI 进程无共享 runtime，`main` 与
 /// 测试都在同步上下文里调用），避免把 async 传染到 bin 的派发链。
 pub fn run_self_update(options: &UpdateOptions) -> Result<UpdateOutcome, UpdateError> {
+    run_self_update_with_progress(options, |_| {})
+}
+
+/// 带进度回调的 `pony update` 自更新编排入口。
+///
+/// # Errors
+/// 当平台不受支持、网络/清单校验失败、SHA256 不匹配或二进制替换/回验失败时返回 [`UpdateError`]。
+pub fn run_self_update_with_progress<F>(
+    options: &UpdateOptions,
+    mut on_progress: F,
+) -> Result<UpdateOutcome, UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| UpdateError::Network(format!("异步运行时启动失败：{error}")))?;
-    runtime.block_on(run_self_update_async(options))
+    runtime.block_on(run_self_update_async(options, &mut on_progress))
 }
 
-async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome, UpdateError> {
+async fn run_self_update_async<F>(
+    options: &UpdateOptions,
+    on_progress: &mut F,
+) -> Result<UpdateOutcome, UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let config = UpdateConfig::from_env();
     let install_path = resolve_install_path()?;
     let current_version = env!("CARGO_PKG_VERSION").to_string();
@@ -801,6 +840,7 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
         ))
     })?;
 
+    on_progress(UpdateProgressEvent::Checking);
     let control_client = build_control_plane_client(&config)?;
     let resolved = match resolve_manifest(&control_client, &config, options.pin.as_deref()).await {
         Ok(resolved) => resolved,
@@ -869,8 +909,20 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
     cleanup_stale_update_files(&install_path);
     let part_path = part_path(&install_path);
     let download_client = build_download_client(&config)?;
-    if let Err(error) =
-        download_artifact(&download_client, &asset_url, &part_path, &plan, &config).await
+    on_progress(UpdateProgressEvent::Downloading {
+        version: plan.version.clone(),
+        downloaded: 0,
+        total: plan.size,
+    });
+    if let Err(error) = download_artifact(
+        &download_client,
+        &asset_url,
+        &part_path,
+        &plan,
+        &config,
+        on_progress,
+    )
+    .await
     {
         phase_log("download", "fail", &format!("code={}", error.code()));
         return Err(error);
@@ -881,6 +933,9 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
         &format!("bytes={} url={asset_url}", plan.size),
     );
 
+    on_progress(UpdateProgressEvent::Verifying {
+        version: plan.version.clone(),
+    });
     if let Err(error) = verify_sha256(&part_path, &plan.sha256) {
         let _ = std::fs::remove_file(&part_path);
         phase_log("verify", "fail", &format!("code={}", error.code()));
@@ -888,21 +943,43 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
     }
     phase_log("verify", "ok", &format!("sha256={}", plan.sha256));
 
+    install_and_verify_artifact(
+        &part_path,
+        install_path,
+        current_version,
+        plan,
+        on_progress,
+    )
+}
+
+fn install_and_verify_artifact<F>(
+    part_path: &Path,
+    install_path: PathBuf,
+    current_version: String,
+    plan: UpdatePlan,
+    on_progress: &mut F,
+) -> Result<UpdateOutcome, UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    on_progress(UpdateProgressEvent::Installing {
+        version: plan.version.clone(),
+    });
     // 回滚面：安装前保留旧二进制副本，回验失败即用它恢复（正常路径安装后删除）。
     let backup_path = sibling_path(&install_path, "old");
     let had_existing = install_path.exists();
     if had_existing {
         if let Err(error) = std::fs::copy(&install_path, &backup_path) {
-            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(part_path);
             let error = write_error(&backup_path, error);
             phase_log("install", "fail", &format!("code={}", error.code()));
             return Err(error);
         }
     }
-    let receipt = match install_atomically(&part_path, &install_path) {
+    let receipt = match install_atomically(part_path, &install_path) {
         Ok(receipt) => receipt,
         Err(error) => {
-            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(part_path);
             // 目标缺失（安装器已移走旧件且未能回位）时保留备份，避免丢失最后可恢复副本。
             if had_existing && install_path.exists() {
                 let _ = std::fs::remove_file(&backup_path);
@@ -911,9 +988,12 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
             return Err(error);
         }
     };
-    let _ = std::fs::remove_file(&part_path);
+    let _ = std::fs::remove_file(part_path);
     phase_log("install", "ok", &format!("path={}", receipt.target.display()));
 
+    on_progress(UpdateProgressEvent::VerifyingInstalled {
+        version: plan.version.clone(),
+    });
     match verify_installed(&receipt.target, &plan.version) {
         Ok(()) => {
             if had_existing {
@@ -1418,15 +1498,24 @@ fn asset_download_url(
 }
 
 /// 下载制品：整体受 `download_budget` 约束，边下边累计，超限/超预算立即失败并删临时文件。
-async fn download_artifact(
+async fn download_artifact<F>(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
     plan: &UpdatePlan,
     config: &UpdateConfig,
-) -> Result<(), UpdateError> {
+    on_progress: &mut F,
+) -> Result<(), UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let budget = config.download_budget;
-    match tokio::time::timeout(budget, download_to_file(client, url, dest, plan, config)).await {
+    match tokio::time::timeout(
+        budget,
+        download_to_file(client, url, dest, plan, config, on_progress),
+    )
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
             let _ = std::fs::remove_file(dest);
@@ -1438,13 +1527,17 @@ async fn download_artifact(
     }
 }
 
-async fn download_to_file(
+async fn download_to_file<F>(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
     plan: &UpdatePlan,
     config: &UpdateConfig,
-) -> Result<(), UpdateError> {
+    on_progress: &mut F,
+) -> Result<(), UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     use futures_util::StreamExt;
 
     let response = get_following_redirects(client, url, config, None).await?;
@@ -1469,6 +1562,11 @@ async fn download_to_file(
             let _ = std::fs::remove_file(dest);
             return Err(write_error(dest, error));
         }
+        on_progress(UpdateProgressEvent::Downloading {
+            version: plan.version.clone(),
+            downloaded: written,
+            total: plan.size,
+        });
     }
     let flush_result = file.flush();
     drop(file);
