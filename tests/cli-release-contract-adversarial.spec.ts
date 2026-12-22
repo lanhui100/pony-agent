@@ -258,9 +258,9 @@ describe("L2-AT 制品目录扫描（collectArtifactEntries）", () => {
   });
 
   it("大写 .EXE 变体不被识别 ⇒ 抛 /未登记的资产/（fail-closed）", async () => {
+    // 仅放 .EXE（不与小写 .exe 共处同目录），避免 Windows NTFS 大小写不敏感覆盖并保留原小写名
     const dir = artifactDir({
       [assetNameFor("linux-x86_64", VERSION)]: "linux-binary-payload",
-      [`pony-tui_${VERSION}_windows-x86_64.exe`]: "lower",
       [`pony-tui_${VERSION}_windows-x86_64.EXE`]: "upper",
     });
     await expect(collectArtifactEntries(dir, VERSION)).rejects.toThrow(/未登记的资产/);

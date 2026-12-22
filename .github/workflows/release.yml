@@ -437,16 +437,17 @@ jobs:
           set -euo pipefail
           # Windows runner 自带 Git Bash：产物是 target/release/pony.exe，Linux 是 pony。
           # 存在 `.exe` 时用 pony.exe（跨平台解析，不硬编码 runner 判断）。
-          # 使用 grep -m1 避免 `| head -1` 在 pipefail 下触发 SIGPIPE (141)
+          # 先完整捕获 stdout 再用 grep -m1 提取版本号，避免管道提前关闭导致 Rust println! 触发 Broken pipe (exit 101)
           if [ -f target/release/pony.exe ]; then
             bin="target/release/pony.exe"
             ext=".exe"
-            ver="$(./target/release/pony.exe --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+            ver_out="$(./target/release/pony.exe --version)"
           else
             bin="target/release/pony"
             ext=""
-            ver="$(./target/release/pony --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+            ver_out="$(./target/release/pony --version)"
           fi
+          ver="$(printf '%s\n' "$ver_out" | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
           core="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
           echo "cli_version=$ver core_version=$core platform=$TARGET_PLATFORM"
           if [ -z "$ver" ] || [ "$ver" != "$core" ]; then
