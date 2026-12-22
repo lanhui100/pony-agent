@@ -55,6 +55,7 @@ impl AgentRuntime {
         let mut current_assistant_reasoning_value = first_decision.reasoning_content_value.clone();
         let mut all_tools_ok = true;
         let mut completed_hops = 0usize;
+        let mut convergence_reminder = super::convergence_reminder::ConvergenceReminderTracker::from_env();
         let mut accumulated_fallback_reason = first_decision.fallback_reason.clone();
         let mut accumulated_token_usage = first_decision.token_usage.clone();
         let mut hook_trace_records = initial_model_hook_trace_records;
@@ -379,6 +380,7 @@ impl AgentRuntime {
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
             let _ = flush_step_boundary_events(session_id);
             self.drain_sync_step_settlements(session_id, &mut executed_results);
+            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops()));
             let (mut response, pure_call_window) = match self.run_sync_tool_followup_with_rescue(
                 input, ask_injection, &prior_batches, provider, &mut planning_request,
                 &mut active_provider_meta, &mut context_observation, tools,
