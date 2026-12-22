@@ -133,6 +133,11 @@ pub struct AppSettings {
     /// `1..=SUBAGENT_MAX_CONCURRENT_CEILING`（保存前规范化，读回即生效值）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_max_concurrent: Option<usize>,
+    /// Linux `bwrap` 沙箱是否允许共享宿主网络命名空间（落盘键 `sandboxAllowNetwork`）。
+    /// `None` 缺省等价于 `true`（仅隔离文件系统/PID/IPC，允许 `git`/代理等正常开发联网）；
+    /// 设为 `false` 时强制附加 `--unshare-net` 断网隔离。优先级：`PONY_SANDBOX_ALLOW_NETWORK` > 本字段 > `true`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_allow_network: Option<bool>,
 }
 
 impl std::fmt::Debug for AppSettings {
@@ -161,6 +166,7 @@ impl std::fmt::Debug for AppSettings {
             .field("usage_governance_policy", &self.usage_governance_policy)
             .field("skill_dirs", &self.skill_dirs)
             .field("subagent_max_concurrent", &self.subagent_max_concurrent)
+            .field("sandbox_allow_network", &self.sandbox_allow_network)
             .finish()
     }
 }
@@ -225,6 +231,8 @@ struct AppSettingsStorage {
     skill_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subagent_max_concurrent: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sandbox_allow_network: Option<bool>,
 }
 
 impl From<AppSettingsStorage> for AppSettings {
@@ -244,6 +252,7 @@ impl From<AppSettingsStorage> for AppSettings {
             usage_governance_policy: value.usage_governance_policy,
             skill_dirs: value.skill_dirs,
             subagent_max_concurrent: value.subagent_max_concurrent,
+            sandbox_allow_network: value.sandbox_allow_network,
         }
     }
 }
@@ -265,7 +274,44 @@ impl From<AppSettings> for AppSettingsStorage {
             usage_governance_policy: value.usage_governance_policy,
             skill_dirs: value.skill_dirs,
             subagent_max_concurrent: value.subagent_max_concurrent,
+            sandbox_allow_network: value.sandbox_allow_network,
         }
+    }
+}
+
+/// 沙箱网络放行环境变量覆盖键（优先级高于 `settings.json` 中的 `sandboxAllowNetwork`）。
+pub const SANDBOX_ALLOW_NETWORK_ENV: &str = "PONY_SANDBOX_ALLOW_NETWORK";
+
+/// 解析生效的沙箱网络放行策略（`PONY_SANDBOX_ALLOW_NETWORK` > `settings.sandboxAllowNetwork` > 默认 `true`）。
+///
+/// 安全兜底：若环境变量被设为非空但无法识别的拼写（如 `flase`），一律 fail-closed 返回 `false`，
+/// 防止用户试图收紧网络隔离时因拼写错误而静默放行。
+pub fn resolve_sandbox_allow_network_with_env(
+    settings_value: Option<bool>,
+    env_value: Option<&str>,
+) -> bool {
+    if let Some(raw) = env_value {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            // 仅显式真值放行；显式假值（0/false/no/off）与任何非法拼写统一 fail-closed 为 false。
+            return matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+    }
+    settings_value.unwrap_or(true)
+}
+
+/// 读取当前进程环境与 `AppSettings.sandbox_allow_network` 计算生效的沙箱网络策略。
+/// 若环境变量含非法 UTF-8 字节序列，同样 fail-closed 返回 `false`。
+pub fn resolve_sandbox_allow_network(settings_value: Option<bool>) -> bool {
+    match std::env::var_os(SANDBOX_ALLOW_NETWORK_ENV) {
+        Some(raw) => match raw.to_str() {
+            Some(text) => resolve_sandbox_allow_network_with_env(settings_value, Some(text)),
+            None => false,
+        },
+        None => resolve_sandbox_allow_network_with_env(settings_value, None),
     }
 }
 
@@ -709,6 +755,68 @@ mod tests {
             .try_load_view()
             .expect_err("corrupt settings.json must fail closed");
         assert!(err.contains("fail-closed"), "unexpected error: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sandbox_allow_network_round_trip_and_resolution_precedence() {
+        let dir = temp_settings_dir("sandbox-allow-network");
+        let path = dir.join("settings.json");
+        let store = AppSettingsStore::with_path(path.clone());
+
+        // 默认不写键且解析为 true
+        let default_view = store.load_view();
+        assert_eq!(default_view.sandbox_allow_network, None);
+        assert!(resolve_sandbox_allow_network_with_env(
+            default_view.sandbox_allow_network,
+            None
+        ));
+
+        // 显式关闭联网落盘并回读
+        let saved_false = store
+            .save_view(AppSettings {
+                sandbox_allow_network: Some(false),
+                ..Default::default()
+            })
+            .expect("save false");
+        assert_eq!(saved_false.sandbox_allow_network, Some(false));
+        let raw_false = fs::read_to_string(&path).expect("read settings.json");
+        assert!(
+            raw_false.contains(r#""sandboxAllowNetwork": false"#),
+            "missing camelCase key: {raw_false}"
+        );
+        assert!(!resolve_sandbox_allow_network_with_env(
+            saved_false.sandbox_allow_network,
+            None
+        ));
+
+        // 环境变量优先级高于 settings.json，且非法值 fail-closed 为 false
+        assert!(resolve_sandbox_allow_network_with_env(Some(false), Some("1")));
+        assert!(resolve_sandbox_allow_network_with_env(Some(false), Some("TRUE")));
+        assert!(resolve_sandbox_allow_network_with_env(Some(false), Some(" yes ")));
+        assert!(!resolve_sandbox_allow_network_with_env(Some(true), Some("0")));
+        assert!(!resolve_sandbox_allow_network_with_env(Some(true), Some("false")));
+        assert!(!resolve_sandbox_allow_network_with_env(Some(true), Some("off")));
+        assert!(!resolve_sandbox_allow_network_with_env(Some(true), Some("flase")));
+        assert!(!resolve_sandbox_allow_network_with_env(None, Some("invalid")));
+        // 空串 / 纯空白视为未设置，回落 settings.json
+        assert!(!resolve_sandbox_allow_network_with_env(Some(false), Some("   ")));
+        assert!(resolve_sandbox_allow_network_with_env(None, Some("")));
+
+        // 清空为 None 后不再写出该键
+        let cleared = store
+            .save_view(AppSettings {
+                sandbox_allow_network: None,
+                ..Default::default()
+            })
+            .expect("save None");
+        assert_eq!(cleared.sandbox_allow_network, None);
+        let raw_cleared = fs::read_to_string(&path).expect("read cleared settings.json");
+        assert!(
+            !raw_cleared.contains("sandboxAllowNetwork"),
+            "None should omit key: {raw_cleared}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -29,4 +29,9 @@ export type AppSettings = {
    * 后端把生效值 clamp 到 1..=8 并回显；`null`/缺省 = 使用默认值（4）。
    */
   subagentMaxConcurrent?: number | null;
+  /**
+   * Linux `bwrap` 沙箱是否允许共享宿主网络命名空间（落盘键 `sandboxAllowNetwork`）。
+   * 缺省 `null`/未设置等价于 `true`（仅隔离文件系统/PID/IPC）；设为 `false` 时附加 `--unshare-net` 断网。
+   */
+  sandboxAllowNetwork?: boolean | null;
 };

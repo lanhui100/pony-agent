@@ -595,4 +595,115 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&ws);
     }
+
+    #[test]
+    fn wrap_command_with_bwrap_toggles_unshare_net_flag() {
+        let ws = std::env::temp_dir();
+        let allow_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "true".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap allow_network=true");
+        assert!(
+            !allow_spec.args.iter().any(|a| a == "--unshare-net"),
+            "allow_network=true must omit --unshare-net: {:?}",
+            allow_spec.args
+        );
+        assert!(allow_spec.args.iter().any(|a| a == "--ro-bind"));
+        assert!(allow_spec.args.iter().any(|a| a == "--unshare-pid"));
+        assert!(allow_spec.args.iter().any(|a| a == "--unshare-ipc"));
+
+        let deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "true".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap allow_network=false");
+        assert!(
+            deny_spec.args.iter().any(|a| a == "--unshare-net"),
+            "allow_network=false must include --unshare-net: {:?}",
+            deny_spec.args
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_allow_network_shares_host_netns_while_keeping_fs_readonly() {
+        if !probe_linux_bwrap() {
+            return;
+        }
+        let host_netns = std::fs::read_link("/proc/self/ns/net").expect("read host netns");
+        let unique = format!(
+            "pony-bwrap-net-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let ws = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&ws).expect("create temp ws");
+
+        // 1. allow_network=true shares host network namespace
+        let allow_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "readlink /proc/self/ns/net".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap allow_network=true");
+        let out_allow = std::process::Command::new(&allow_spec.program)
+            .args(&allow_spec.args)
+            .output()
+            .expect("run bwrap allow_network=true");
+        assert!(out_allow.status.success());
+        let child_netns_allow = String::from_utf8_lossy(&out_allow.stdout).trim().to_string();
+        assert_eq!(
+            child_netns_allow,
+            host_netns.to_string_lossy(),
+            "allow_network=true must keep host netns"
+        );
+
+        // 2. allow_network=true still blocks writes outside workspace
+        let fs_deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "touch /etc/pony_bwrap_net_escape_test".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap fs deny with allow_network=true");
+        let st_fs_deny = std::process::Command::new(&fs_deny_spec.program)
+            .args(&fs_deny_spec.args)
+            .status()
+            .expect("run bwrap fs deny");
+        assert!(
+            !st_fs_deny.success(),
+            "allow_network=true must still block writes outside workspace"
+        );
+
+        // 3. allow_network=false isolates into a new network namespace
+        let deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "readlink /proc/self/ns/net".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap allow_network=false");
+        let out_deny = std::process::Command::new(&deny_spec.program)
+            .args(&deny_spec.args)
+            .output()
+            .expect("run bwrap allow_network=false");
+        assert!(out_deny.status.success());
+        let child_netns_deny = String::from_utf8_lossy(&out_deny.stdout).trim().to_string();
+        assert_ne!(
+            child_netns_deny,
+            host_netns.to_string_lossy(),
+            "allow_network=false must isolate into a separate netns"
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
 }

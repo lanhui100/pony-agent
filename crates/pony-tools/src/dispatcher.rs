@@ -556,6 +556,7 @@ pub struct Inner {
     pre_dispatch_hooks: Mutex<Vec<Arc<dyn PreDispatchHook>>>,
     policy_evaluator: RwLock<Arc<dyn ToolPolicyEvaluator>>,
     sandbox_backend: RwLock<Option<Arc<dyn SandboxBackend>>>,
+    sandbox_allow_network: std::sync::atomic::AtomicBool,
     lifecycle_observers: Mutex<Vec<Arc<dyn DispatchLifecycleObserver>>>,
     pending_requests: Mutex<BTreeMap<String, PendingControlRequest>>,
     timed_ask_signal: TimedAskSignal,
@@ -608,6 +609,9 @@ impl GovernedDispatcher {
             pre_dispatch_hooks: Mutex::new(Vec::new()),
             policy_evaluator: RwLock::new(Arc::new(DescriptorPolicyEvaluator)),
             sandbox_backend: RwLock::new(None),
+            sandbox_allow_network: std::sync::atomic::AtomicBool::new(
+                crate::app_settings::resolve_sandbox_allow_network(None),
+            ),
             lifecycle_observers: Mutex::new(Vec::new()),
             pending_requests: Mutex::new(BTreeMap::new()),
             timed_ask_signal: TimedAskSignal::new(),
@@ -910,6 +914,14 @@ impl GovernedDispatcher {
             .inner
             .sandbox_backend
             .write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(backend);
+    }
+
+    /// 配置预检阶段 `SandboxRequest.allow_network` 的生效值（与 `ToolRouter` 保持同源）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+    pub fn set_sandbox_allow_network(&self, allow_network: bool) {
+        self.inner
+            .sandbox_allow_network
+            .store(allow_network, Ordering::Relaxed);
     }
 
     /// Register an exactly-once lifecycle observer.
@@ -1452,7 +1464,7 @@ impl Inner {
                             .workspace_root
                             .clone()
                             .unwrap_or_else(|| ".".to_string()),
-                        allow_network: false,
+                        allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
                         environment_allowlist: Vec::new(),
                         isolate_environment: true,
                     };

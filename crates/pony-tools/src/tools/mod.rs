@@ -192,6 +192,7 @@ pub struct ToolRouter {
     pub workspace_root: PathBuf,
     process_manager: ProcessManager,
     sandbox_backend: Option<Arc<dyn SandboxBackend>>,
+    sandbox_allow_network: bool,
     web_resolver: Arc<dyn WebResolver>,
     /// 路径权限判定器（PA-080）：所有文件工具的路径解析统一走 `classify_path`。
     path_checker: crate::path_permission::PathPermissionChecker,
@@ -411,6 +412,7 @@ impl ToolRouter {
             ),
             process_manager: ProcessManager::new(),
             sandbox_backend: None,
+            sandbox_allow_network: crate::app_settings::resolve_sandbox_allow_network(None),
             web_resolver: Arc::new(FailClosedResolver),
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
@@ -425,6 +427,7 @@ impl ToolRouter {
             workspace_root,
             process_manager: ProcessManager::new(),
             sandbox_backend: None,
+            sandbox_allow_network: crate::app_settings::resolve_sandbox_allow_network(None),
             web_resolver: Arc::new(FailClosedResolver),
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
@@ -516,6 +519,19 @@ impl ToolRouter {
     pub fn with_sandbox_backend<B: SandboxBackend + 'static>(mut self, backend: B) -> Self {
         self.sandbox_backend = Some(Arc::new(backend));
         self
+    }
+
+    /// 显式设置沙箱是否允许网络访问（Linux `bwrap` 下控制是否附加 `--unshare-net`）。
+    #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+    pub fn with_sandbox_allow_network(mut self, allow_network: bool) -> Self {
+        self.sandbox_allow_network = allow_network;
+        self
+    }
+
+    /// 返回当前 `ToolRouter` 生效的沙箱网络放行配置。
+    pub fn sandbox_allow_network(&self) -> bool {
+        self.sandbox_allow_network
     }
 
     /// Inject a `WebResolver` for the legacy `web_fetch_url` path (design Decision 8).

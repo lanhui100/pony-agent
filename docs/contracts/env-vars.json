@@ -848,6 +848,14 @@
         "crates/pony-storage/src/session/rewind_files.rs"
       ]
     },
+    "PONY_SANDBOX_ALLOW_NETWORK": {
+      "domain": "tools",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/app_settings.rs"
+      ]
+    },
     "PONY_SERVE_TOKEN": {
       "domain": "control_plane",
       "in_env_example": false,
