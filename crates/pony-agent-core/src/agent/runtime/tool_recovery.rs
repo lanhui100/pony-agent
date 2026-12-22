@@ -671,7 +671,7 @@ pub(super) fn maybe_soft_trim_accumulated_followup_messages(
     if accumulated_messages.len() <= 2 {
         return;
     }
-    let config = crate::agent::compression::CompressionConfig::default();
+    let config = crate::agent::compression::CompressionConfig::from_env();
     let Some(threshold) =
         crate::agent::compression::compression_threshold_tokens(provider, &config)
     else {

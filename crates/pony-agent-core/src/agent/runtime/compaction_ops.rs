@@ -321,7 +321,7 @@ fn compact_session_with_options(
     retain_override: Option<usize>,
     prefix_ctx: &CompactionPrefixContext,
 ) -> Result<ManualCompactionOutcome, String> {
-    let config = CompressionConfig::default();
+    let config = CompressionConfig::from_env();
 
     // 1) 短读锁：取**两条记忆载体**（文本历史 + 原生 transcript）的快照后立刻释放。
     let base = read_session_snapshot(sessions, session_id);
