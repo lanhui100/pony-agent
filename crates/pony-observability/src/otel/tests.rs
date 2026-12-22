@@ -119,6 +119,8 @@ fn concurrent_turns_do_not_share_parent_span() {
             let slot = register_active_turn(
                 &format!("turn-{index}"),
                 &format!("sess-{index}"),
+                index as u64,
+                true,
                 expected.clone(),
                 true,
             );
@@ -1124,7 +1126,7 @@ fn turn_error_aggregation_first_wins_and_take_clears() {
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     assert_eq!(take_active_turn_error(), None, "无活动 turn 时不得产生聚合");
 
-    let slot = register_active_turn("turn-err", "sess-err", span_context(0x2000), true);
+    let slot = register_active_turn("turn-err", "sess-err", 0, true, span_context(0x2000), true);
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     mark_active_turn_error(TURN_ERROR_PREFIX_QUOTA_BLOCKED);
     assert_eq!(
@@ -1683,4 +1685,95 @@ fn force_export_replay_returns_fresh_trace_ids_and_emits_child_spans() {
     assert!(wire.contains(ATTR_LANGFUSE_RELEASE), "必须写入 langfuse.release");
     assert!(wire.contains(ATTR_GEN_AI_COST_USD), "必须写入 gen_ai.cost.usd");
     assert!(wire.contains("gpt-4.1-mini"), "llm.chat 必须携带模型名");
+}
+
+#[test]
+fn child_spans_propagate_trace_name_and_surface_tags_from_active_turn() {
+    let _guard = test_lock();
+    shutdown();
+    set_reporting_enabled(false);
+    set_client_surface("tui");
+
+    let scope = begin_turn_trace("sess-meta-prop", "turn-abcdef123456", 7);
+    let mut attributes: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut attributes);
+
+    let session_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_SESSION_ID)
+        .expect("must include langfuse.session.id");
+    assert_eq!(
+        session_attr.value,
+        opentelemetry::Value::String("sess-meta-prop".into())
+    );
+
+    let trace_name_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_NAME)
+        .expect("must include langfuse.trace.name");
+    assert_eq!(
+        trace_name_attr.value,
+        opentelemetry::Value::String("pony-agent#turn-7@123456".into())
+    );
+
+    let tags_attr = attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_TAGS)
+        .expect("must include langfuse.trace.tags when surface is set");
+    assert_eq!(
+        tags_attr.value,
+        opentelemetry::Value::Array(opentelemetry::Array::String(vec!["surface:tui".into()]))
+    );
+
+    // 嵌套子 turn（带合法 parent traceparent，共享宿主 trace_id）不得下沉自身 trace.name 覆盖宿主
+    let parent_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let child_scope =
+        begin_turn_trace_with_parent("sess-child", "turn-child999999", 9, Some(parent_tp));
+    let mut child_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut child_attrs);
+    assert!(
+        child_attrs
+            .iter()
+            .any(|pair| pair.key.as_str() == ATTR_LANGFUSE_SESSION_ID),
+        "child turn still propagates langfuse.session.id"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .all(|pair| pair.key.as_str() != ATTR_LANGFUSE_TRACE_NAME),
+        "child turn sharing parent trace_id must NOT emit langfuse.trace.name"
+    );
+    drop(child_scope);
+
+    // 子 turn 退出后，外层根 turn 的 trace_name 完整恢复
+    let mut restored_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut restored_attrs);
+    let restored_name = restored_attrs
+        .iter()
+        .find(|pair| pair.key.as_str() == ATTR_LANGFUSE_TRACE_NAME)
+        .expect("restored outer root turn must emit langfuse.trace.name");
+    assert_eq!(
+        restored_name.value,
+        opentelemetry::Value::String("pony-agent#turn-7@123456".into())
+    );
+
+    // surface 清空后不输出 langfuse.trace.tags
+    set_client_surface("");
+    let mut no_surface_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut no_surface_attrs);
+    assert!(
+        no_surface_attrs
+            .iter()
+            .all(|pair| pair.key.as_str() != ATTR_LANGFUSE_TRACE_TAGS),
+        "empty client surface must omit langfuse.trace.tags"
+    );
+
+    drop(scope);
+
+    // 无活跃 turn 时即使设置了 surface 也不输出任何键
+    set_client_surface("tui");
+    let mut empty_attrs: Vec<KeyValue> = Vec::new();
+    push_active_session_attribute(&mut empty_attrs);
+    assert!(empty_attrs.is_empty(), "no active turn must emit zero attributes");
+    set_client_surface("");
 }

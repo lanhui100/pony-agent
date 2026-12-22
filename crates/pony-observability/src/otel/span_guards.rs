@@ -812,7 +812,7 @@ pub fn begin_tool_call_span(
 pub(super) fn finish_pending_tool_span(span: &mut opentelemetry_sdk::trace::Span, input: &ToolSpanInput) {
     // Wave-6 K4.1：span 在工具执行前创建（当时不写会话归属），终态由记账入口按同一份
     // 活跃 turn 快照补写，保证与 backdate 路径的属性集一致。
-    let mut session_attributes: Vec<KeyValue> = Vec::with_capacity(1);
+    let mut session_attributes: Vec<KeyValue> = Vec::with_capacity(3);
     push_active_session_attribute(&mut session_attributes);
     for attribute in session_attributes {
         span.set_attribute(attribute);
