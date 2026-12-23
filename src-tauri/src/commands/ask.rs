@@ -64,6 +64,10 @@ pub(crate) fn ask_lifecycle_state(
     clippy::needless_pass_by_value,
     reason = "Tauri 命令入参由 IPC 反序列化注入（AppHandle/State 必须按值接收），函数内只借用"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC 命令需同时接收 AppHandle、两个 State 与五个序列化入参，参数列表由前端调用契约冻结"
+)]
 #[tauri::command]
 pub(crate) fn ask_answer(
     app: AppHandle,
