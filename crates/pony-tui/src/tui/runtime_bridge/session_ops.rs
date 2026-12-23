@@ -631,6 +631,7 @@ pub(crate) fn switch_session_scope(
         goal_cancel.cancel_for(&previous);
         goal_cancel.reset_for(target_session_id);
     }
+    close_pending_request_overlay(state);
     state.session_id = target_session_id.to_string();
     state.reset_session_scope();
     hydrate_state_from_session(state, control_plane, target_session_id);
@@ -663,6 +664,7 @@ pub(crate) fn switch_viewport_session_non_destructive(
         }
     }
     let cached = state.session_live_views.remove(target_session_id);
+    close_pending_request_overlay(state);
     state.session_id = target_session_id.to_string();
     state.reset_session_scope();
     hydrate_state_from_session(state, control_plane, target_session_id);

@@ -232,13 +232,138 @@ pub(crate) fn close_stale_pending_request(state: &mut TuiState) {
     });
 }
 
+pub(crate) const ASK_TIMED_DEGRADED_NOTICE: &str =
+    "提问已超时转入后台待答 · 按 Alt+A 或输入 /ask 随时唤回作答";
+pub(crate) const ASK_MINIMIZED_NOTICE: &str =
+    "提问已暂存后台待答 · 按 Alt+A 或输入 /ask 随时唤回";
+pub(crate) const ASK_NO_PENDING_NOTICE: &str = "当前没有待回答的提问";
+
 /// 关闭当前控制请求覆盖层（仅当确实处于该覆盖层：`end_overlay()` 会从栈里回弹）。
 pub(crate) fn close_pending_request_overlay(state: &mut TuiState) {
     match state.mode {
         InteractionMode::PermissionApproval => state.cancel_permission_approval(),
         InteractionMode::AskUserQuestion => state.cancel_ask_user(),
-        _ => {}
+        _ => {
+            if state
+                .ask_user_state
+                .as_ref()
+                .is_some_and(crate::tui::AskUserState::is_minimized)
+            {
+                state.ask_user_state = None;
+            }
+        }
     }
+}
+
+/// 判断 `StreamToolResult` 的展示标签是否对应 `ask_user` 工具结果。
+pub(crate) fn is_ask_user_tool_result_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed == "提问" || trimmed.starts_with("提问 ·") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower == "ask_user"
+        || lower.starts_with("ask_user ·")
+        || lower == "builtin:ask_user"
+        || lower.starts_with("builtin:ask_user ·")
+}
+
+/// Layer 3：将当前阻塞式 `AskUserQuestion` 模态框优雅降级为非阻塞后台待答条。
+///
+/// 释放 Composer 输入框（`end_overlay()` 退回 `Normal`），但保留 `pending_request` 与
+/// `ask_user_state`（置 `minimized = true`），以便用户随时通过 `Alt+A` 或 `/ask` 唤回作答。
+pub(crate) fn degrade_active_ask_to_pending_banner(
+    state: &mut TuiState,
+    reason_notice: &str,
+) -> bool {
+    if state.mode != InteractionMode::AskUserQuestion {
+        return false;
+    }
+    let has_ask_handle = state
+        .pending_request
+        .as_ref()
+        .is_some_and(|handle| !handle.is_approval);
+    if !has_ask_handle {
+        return false;
+    }
+    let Some(ask) = state.ask_user_state.as_mut() else {
+        return false;
+    };
+    ask.minimize();
+    state.end_overlay();
+    state.set_status_notice(reason_notice.to_string());
+    true
+}
+
+/// Layer 3：当 timed ask 超时返回 `{ pending: true }` 或当前轮次结束时，
+/// 若提问仍在持久化存储中处于 `Pending`，自动降级模态框释放输入框。
+pub(crate) fn maybe_degrade_timed_ask_on_turn_progress(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+) -> bool {
+    if state.mode != InteractionMode::AskUserQuestion {
+        return false;
+    }
+    let Some(handle) = state
+        .pending_request
+        .clone()
+        .filter(|handle| !handle.is_approval)
+    else {
+        return false;
+    };
+    // HardWait（`timeoutSeconds == -1`）绑定的图运行处于 `Suspended` + `ask_wait`，
+    // 绝不得因滞后的流事件误降级为后台待答条。
+    if control_plane.is_ask_hard_waiting(
+        &state.session_id,
+        &handle.request_id,
+        handle.run_id.as_deref(),
+    ) {
+        return false;
+    }
+    match control_plane.get_ask_lifecycle_state(&state.session_id, &handle.request_id) {
+        Ok(Some(AskLifecycleState::Pending)) => {
+            degrade_active_ask_to_pending_banner(state, ASK_TIMED_DEGRADED_NOTICE)
+        }
+        Ok(_) => settle_ask_panel_by_lifecycle(state, control_plane, &handle),
+        Err(_) => false,
+    }
+}
+
+/// Layer 3：通过 `Alt+A` 或 `/ask` 唤回已降级的待答提问面板；若本地无暂存则从宿主同步一次。
+pub(crate) fn recall_pending_ask_overlay(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+) -> bool {
+    if crate::tui::is_modal_mode(&state.mode) {
+        return false;
+    }
+    if let Some(handle) = state
+        .pending_request
+        .clone()
+        .filter(|handle| !handle.is_approval)
+    {
+        if state.ask_user_state.is_some() {
+            return match control_plane
+                .get_ask_lifecycle_state(&state.session_id, &handle.request_id)
+            {
+                Ok(Some(AskLifecycleState::Pending)) | Err(_) => {
+                    if let Some(ask) = state.ask_user_state.as_mut() {
+                        ask.restore();
+                    }
+                    state.begin_overlay(InteractionMode::AskUserQuestion);
+                    true
+                }
+                Ok(_) => settle_ask_panel_by_lifecycle(state, control_plane, &handle),
+            };
+        }
+    }
+    if sync_pending_control_request(state, control_plane)
+        && state.mode == InteractionMode::AskUserQuestion
+    {
+        return true;
+    }
+    state.set_status_notice(ASK_NO_PENDING_NOTICE.to_string());
+    false
 }
 
 /// 同步当前会话的待决宿主控制请求（Ask / Approval）→ 面板：**生命周期驱动，无墙钟判定**。
@@ -284,7 +409,21 @@ pub(crate) fn sync_pending_control_request(
         return settle_ask_panel_by_lifecycle(state, control_plane, &handle);
     }
     if state.pending_request.is_some() {
-        return false;
+        let approval_waiting = approvals.as_array().is_some_and(|arr| !arr.is_empty());
+        let minimized_ask = state
+            .pending_request
+            .as_ref()
+            .is_some_and(|handle| !handle.is_approval)
+            && state
+                .ask_user_state
+                .as_ref()
+                .is_some_and(crate::tui::AskUserState::is_minimized);
+        if approval_waiting && minimized_ask {
+            state.pending_request = None;
+            state.ask_user_state = None;
+        } else {
+            return false;
+        }
     }
     // 2) 覆盖层已被其它模态占用（审批弹窗、`--demo-ask-user` 演示面板、无句柄的问答面板）：
     //    不抢、不重复建 —— 演示面板本就没有宿主句柄，抢开会让它闪断。
@@ -786,6 +925,38 @@ pub(crate) fn plan_review_answer_json(
     }
 }
 
+/// Layer 2：处理 `session_injection` / `queue` 落点的 Idle vs. Running 分流与即时状态回显。
+///
+/// 抽成独立函数以保持 `submit_ask_answer_json` 嵌套深度 <= 8，同时复用在 `run_id = Some/None` 两条路径。
+fn resolve_session_injection_resume(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    request_id: &str,
+    run_id: Option<&str>,
+    landed: &str,
+) -> Option<String> {
+    let turn_active =
+        state.is_streaming || control_plane.is_session_turn_active(&state.session_id, run_id);
+    if turn_active {
+        state.set_status_notice("已收到你的回答，将在当前步骤完成后生效".to_string());
+        eprintln!(
+            "[pony-tui] ask_resume_skipped: request={request_id} run={} landed={landed}              reason=answer_landed_by_session_injection_while_running",
+            run_id.unwrap_or("none")
+        );
+        None
+    } else {
+        state.set_status_notice("已收到你的回答，正在继续执行…".to_string());
+        eprintln!(
+            "[pony-tui] ask_session_injection_idle_resume: request={request_id} run={} landed={landed}",
+            run_id.unwrap_or("none")
+        );
+        // `run_id` 缺失时传空串给 `UiEvent::AskResumeTurn`：`continue_ask_resume_turn_stream_checked`
+        // 会按 `NotContinuable` 回落到 `start_ask_aware_turn_stream_with_kind(..., TurnKind::AskResume)`，
+        // 从而消费会话级注入队列。
+        Some(run_id.unwrap_or_default().to_string())
+    }
+}
+
 pub(crate) fn submit_ask_answer_json(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -819,7 +990,11 @@ pub(crate) fn submit_ask_answer_json(
         version,
         answer_json.clone(),
     ) {
-        Ok(_) => {
+        Ok(answer_val) => {
+            let answer_landed_via_injection = matches!(
+                answer_val.get("landed").and_then(serde_json::Value::as_str),
+                Some("queue" | "session_injection")
+            );
             state.pending_request = None;
             state.cancel_ask_user();
             if let Some(run_id) = run_id {
@@ -844,31 +1019,33 @@ pub(crate) fn submit_ask_answer_json(
                         resume_version,
                         answer_json,
                     ) {
-                        // 作答成功 ≠ 本轮已继续。`graph_resume_ask` 的 Ok 有三种语义，只有
-                        // `resumed == true`（真的把 graph run 恢复成可续）才需要新起续轮；
-                        // `landed = session_injection` / `already_landed` 时原轮仍在跑（或已
-                        // 跑完），答案由会话注入落点，新起一轮只会撞
-                        // `Graph run ... already has an active turn`。
-                        // 缺失 `resumed` 键的旧语义按**不续轮**保守处理：少起一轮的代价是用户
-                        // 多发一条消息，多起一轮的代价是并发 turn + 又一次上游失败。
+                        // Layer 2（Idle vs. Running 区分）：
+                        // - `resumed == true`：传统 HardWait 绑定恢复，立即续轮；
+                        // - `session_injection` 落点：
+                        //   - 活跃态（`is_streaming` 或会话/run 仍有活跃 turn）：保留队列由当前轮步界消费，
+                        //     绝不并发起新轮，立即在状态栏回显「将在当前步骤完成后生效」；
+                        //   - Idle 态（原轮已结束）：自动触发新轮消费会话注入，立即回显「正在继续执行…」。
                         Ok(value) => {
                             let resumed = value
                                 .get("resumed")
                                 .and_then(serde_json::Value::as_bool)
                                 .unwrap_or(false);
+                            let landed = value
+                                .get("landed")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("unknown");
                             if resumed {
                                 resume_target = Some(run_id);
+                            } else if answer_landed_via_injection || landed == "session_injection" {
+                                resume_target = resolve_session_injection_resume(
+                                    state,
+                                    control_plane,
+                                    &request_id,
+                                    Some(&run_id),
+                                    landed,
+                                );
                             } else {
-                                let landed = value
-                                    .get("landed")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("unknown");
-                                // `reason` 必须由 `landed` 派生，不能写死：`session_injection`
-                                // （答案已由会话注入落点、原轮会自己消费）与 `already_landed`
-                                // （幂等重放，答案早已落点）是两种不同成因，写死会让按 reason
-                                // 检索时归因错位。
                                 let reason = match landed {
-                                    "session_injection" => "answer_landed_by_session_injection",
                                     "already_landed" => "answer_already_landed",
                                     _ => "resume_not_performed",
                                 };
@@ -888,6 +1065,14 @@ pub(crate) fn submit_ask_answer_json(
                             );
                         }
                     }
+            } else if answer_landed_via_injection {
+                    resume_target = resolve_session_injection_resume(
+                        state,
+                        control_plane,
+                        &request_id,
+                        None,
+                        "queue",
+                    );
             } else {
                     // 挂起请求没有 run 身份 ⇒ 没有 ask-wait 可恢复（C3 的不可恢复形态）：
                     // 必须上屏可读提示 + 结构化日志，绝不静默。

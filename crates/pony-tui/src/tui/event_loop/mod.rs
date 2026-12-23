@@ -800,6 +800,7 @@ pub(crate) fn tui_event_loop(
                         KeyFlow::ExitLoop => break 'main_loop,
                         KeyFlow::Fallthrough => {}
                     }
+                    if handle_alt_ask_recall(&mut ctx, key) { continue 'main_loop; }
                     if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::ALT) {
                         let turn_in_flight = ctx.turn_loop_in_flight
                             .lock()
@@ -1919,4 +1920,16 @@ mod subagent_settlement_gate_tests {
         assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
         assert_eq!(state.input_buffer, "我正在写草稿");
     }
+}
+
+fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyEvent) -> bool {
+    if !key.modifiers.contains(KeyModifiers::ALT)
+        || key.modifiers.contains(KeyModifiers::CONTROL)
+        || !matches!(key.code, KeyCode::Char('a' | 'A'))
+    {
+        return false;
+    }
+    crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
+    ctx.dirty = true;
+    true
 }

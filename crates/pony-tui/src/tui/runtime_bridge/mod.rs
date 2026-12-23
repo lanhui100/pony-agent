@@ -13,9 +13,14 @@ pub use self::control_requests::{
     ApprovalPlan, SuspendedTurnContext, apply_approval_decision, apply_models_discovered,
     approval_continuation_prompt, approval_plan, compose_approval_resume_message,
 };
+#[cfg(test)]
+pub(crate) use self::control_requests::{ASK_NO_PENDING_NOTICE, ASK_TIMED_DEGRADED_NOTICE};
 pub(crate) use self::control_requests::{
     ASK_RESUME_CONTINUATION_PROMPT, ask_answer_values, ask_selected_index,
-    build_approval_resume_turn_input, close_pending_request_overlay, dispatch_approval_resume,
+    ASK_MINIMIZED_NOTICE,
+    build_approval_resume_turn_input, close_pending_request_overlay,
+    degrade_active_ask_to_pending_banner, dispatch_approval_resume, is_ask_user_tool_result_label,
+    maybe_degrade_timed_ask_on_turn_progress, recall_pending_ask_overlay,
     report_control_request_error, spawn_model_discovery, PlanReviewAction, plan_review_answer_json, submit_ask_answer_json, submit_ask_answers,
     sync_pending_control_request,
 };

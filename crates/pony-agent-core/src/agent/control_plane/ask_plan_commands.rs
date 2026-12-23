@@ -269,6 +269,79 @@ impl HostControlPlane {
         Ok(value)
     }
 
+    /// Layer 2：判断指定会话（及可选 run）当前是否仍有活跃执行中的 turn。
+    ///
+    /// 同时检查 `execution_control` 活跃轮次表与 `graph_runs` 中目标 run / 同会话 run 的
+    /// `phase == Running || active_turn_id.is_some()`，任一为真即视为活跃态（避免并发撞 turn）。
+    pub fn is_session_turn_active(&self, session_id: &str, run_id: Option<&str>) -> bool {
+        let scoped = session_id.trim();
+        if !scoped.is_empty()
+            && !self
+                .execution_control
+                .active_turn_ids_for_session(scoped)
+                .is_empty()
+        {
+            return true;
+        }
+        let graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] graph run lock poisoned");
+            e.into_inner()
+        });
+        if let Some(rid) = run_id.map(str::trim).filter(|r| !r.is_empty()) {
+            if let Some(run) = graph_runs.load_run(rid) {
+                if run.phase == crate::agent::graph::GraphRunPhase::Running
+                    || run.active_turn_id.is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        if scoped.is_empty() {
+            return false;
+        }
+        graph_runs.list_runs().iter().any(|run| {
+            run.session_id.as_deref() == Some(scoped)
+                && (run.phase == crate::agent::graph::GraphRunPhase::Running
+                    || run.active_turn_id.is_some())
+        })
+    }
+
+    /// Returns `true` when `request_id` is currently bound to a `Suspended` graph run via
+    /// `ask_wait` (HardWait mode). Timed asks that timed out and returned `{ pending: true }`
+    /// do NOT hold a `Suspended` `ask_wait` binding, so TUI Layer 3 uses this to guarantee a
+    /// HardWait ask is never degraded into a background badge by a late stream event.
+    pub fn is_ask_hard_waiting(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        run_id: Option<&str>,
+    ) -> bool {
+        let scoped = session_id.trim();
+        let req_id = request_id.trim();
+        if scoped.is_empty() || req_id.is_empty() {
+            return false;
+        }
+        let graph_runs = self
+            .graph_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(target_run_id) = run_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return self
+                .graph_runner
+                .list_ask_waits(&graph_runs, target_run_id)
+                .iter()
+                .any(|wait| wait.request_id == req_id);
+        }
+        graph_runs.list_runs().iter().any(|run| {
+            run.session_id.as_deref() == Some(scoped)
+                && self
+                    .graph_runner
+                    .list_ask_waits(&graph_runs, &run.id)
+                    .iter()
+                    .any(|wait| wait.request_id == req_id)
+        })
+    }
+
     /// Approve an Approval control request by stable `request_id` with a compare-and-swap `expected_version`.
     pub fn approve_control_request(
         &self,

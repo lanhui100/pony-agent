@@ -219,13 +219,7 @@ UiEvent::StreamToolCall(call) => {
     ctx.state.upstream_idle.reset();
     ctx.mark_coalesced();
 }
-UiEvent::StreamToolResult(res) => {
-    ctx.state.add_or_update_tool_event(&res, true);
-    // 状态行聚合的唯一写入点②：工具收口为「最近完成」，不重置轮内计数。
-    ctx.state.tool_activity.complete(&res);
-    ctx.state.transition_runtime_mode(RuntimeMode::Responding);
-    ctx.mark_coalesced();
-}
+UiEvent::StreamToolResult(res) => handle_stream_tool_result_event(ctx, &res),
 UiEvent::SubagentSettled(text) => {
     ctx.state.push_subagent_settled_notice(text);
     ctx.dirty = true;
@@ -247,6 +241,7 @@ UiEvent::StreamCompleted => {
     // 轮末统一刷新：团队看板（/tasks 覆盖层）+ 抽屉 live 数据源（plan/todo）+ goal。
     sync_tasks_from_store(&mut ctx.state);
     projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
+    if crate::tui::maybe_degrade_timed_ask_on_turn_progress(&mut ctx.state, &ctx.control_plane) { ctx.dirty = true; }
     // AI 标题：首轮完成后自动生成（仅当标题来源仍为「派生」）。后台线程发起，
     // 结果经事件回主循环；in-flight 旗标防止每轮重复并发（生成成功即置 ai_title，
     // 次轮 `needs_ai_title` 即返回 false）。
@@ -1008,4 +1003,19 @@ pub(super) fn dispatch_subagent_settlement_wakeup(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(turn_thread);
+}
+
+fn handle_stream_tool_result_event(ctx: &mut EventLoopCtx<'_>, res: &str) {
+    ctx.state.add_or_update_tool_event(res, true);
+    ctx.state.tool_activity.complete(res);
+    ctx.state.transition_runtime_mode(RuntimeMode::Responding);
+    if crate::tui::is_ask_user_tool_result_label(res)
+        && crate::tui::maybe_degrade_timed_ask_on_turn_progress(
+            &mut ctx.state,
+            &ctx.control_plane,
+        )
+    {
+        ctx.dirty = true;
+    }
+    ctx.mark_coalesced();
 }
