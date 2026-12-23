@@ -9,7 +9,7 @@
 //!     6 套个体频谱轮廓错峰律动；
 //!   - `NeedsYou`：琥珀色居中大叹号 `!` + 两侧脉冲括号 `[ ]` 2 帧呼吸；
 //!   - `Error`：珊瑚红粗体 `×` + 四角故障针脚（静态 0 重绘）；
-//!   - `Idle`：低饱和灰阶平稳待机基线（静态 0 重绘）；
+//!   - `Idle`：低饱和灰阶满宽平稳基线 + 居中菱形待机节点（静态 0 重绘）；
 //! - 所有颜色均来自 [`crate::tui::theme`]（零蓝色）。
 
 use ratatui::style::{Color, Style};
@@ -321,15 +321,24 @@ fn fill_error_cross(matrix: &mut LedMatrix, pal: LedPalette) {
 
 fn fill_idle_baseline(matrix: &mut LedMatrix, pal: LedPalette) {
     *matrix = LedMatrix::new(pal.dark);
-    for cx in 0..AVATAR_COLS {
-        matrix.set_dot(cx * 2, 6);
-        if (1..=4).contains(&cx) {
-            matrix.set_dot(cx * 2 + 1, 6);
-            matrix.set_cell_color(cx, 1, pal.mid);
-        }
+    // 满宽 2px 水平待机基线，消除两端缺口与孤立散点
+    for x in 0..AVATAR_PIXEL_WIDTH {
+        matrix.set_dot(x, 5);
+        matrix.set_dot(x, 6);
     }
-    for x in [1, 5, 6, 10] {
-        matrix.set_dot(x, 10);
+    // 居中 4×4 实心菱形待机节点
+    for x in 4..=7 {
+        matrix.set_dot(x, 4);
+        matrix.set_dot(x, 7);
+    }
+    for x in 5..=6 {
+        matrix.set_dot(x, 3);
+        matrix.set_dot(x, 8);
+    }
+    for cx in [2, 3] {
+        matrix.set_cell_color(cx, 0, pal.mid);
+        matrix.set_cell_color(cx, 1, pal.light);
+        matrix.set_cell_color(cx, 2, pal.mid);
     }
 }
 
@@ -554,6 +563,57 @@ mod tests {
             1,
         );
         assert_ne!(warn_0, warn_1, "待拍板态应有脉冲括号呼吸动效");
+    }
+
+    #[test]
+    fn idle_flatline_diamond_is_symmetric_and_gap_free() {
+        let matrix = build_avatar_matrix(
+            AvatarSpriteKind::Crown,
+            AvatarTone::Jade,
+            AgentVisualState::Idle,
+            0,
+        );
+        // 满宽 2px 水平基线无缺口
+        for x in 0..AVATAR_PIXEL_WIDTH {
+            assert!(matrix.dots[5][x], "基线上沿 x={x} 应点亮");
+            assert!(matrix.dots[6][x], "基线下沿 x={x} 应点亮");
+        }
+        // 左右与上下严格对称
+        for y in 0..AVATAR_PIXEL_HEIGHT {
+            for x in 0..AVATAR_PIXEL_WIDTH {
+                assert_eq!(
+                    matrix.dots[y][x],
+                    matrix.dots[y][AVATAR_PIXEL_WIDTH - 1 - x],
+                    "空闲态点阵应左右对称 ({x}, {y})"
+                );
+                assert_eq!(
+                    matrix.dots[y][x],
+                    matrix.dots[AVATAR_PIXEL_HEIGHT - 1 - y][x],
+                    "空闲态点阵应上下对称 ({x}, {y})"
+                );
+            }
+        }
+        // 盲文编码精确匹配平稳基线菱形
+        let lines = render_avatar_lines(
+            AvatarSpriteKind::Crown,
+            AvatarTone::Jade,
+            AgentVisualState::Idle,
+            0,
+            theme::SURFACE,
+        );
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(rendered, vec!["  ⢀⡀  ", "⠶⠶⣿⣿⠶⠶", "  ⠈⠁  "]);
+
+        // 色彩层级：两侧暗阶导轨、上下菱形尖端中阶、中心菱形核高亮
+        assert_eq!(matrix.cell_colors[1][0], theme::AVATAR_IDLE_1);
+        assert_eq!(matrix.cell_colors[1][5], theme::AVATAR_IDLE_1);
+        assert_eq!(matrix.cell_colors[0][2], theme::AVATAR_IDLE_2);
+        assert_eq!(matrix.cell_colors[2][3], theme::AVATAR_IDLE_2);
+        assert_eq!(matrix.cell_colors[1][2], theme::AVATAR_IDLE_3);
+        assert_eq!(matrix.cell_colors[1][3], theme::AVATAR_IDLE_3);
     }
 
     #[test]
