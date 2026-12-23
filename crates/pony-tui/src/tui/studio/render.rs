@@ -656,7 +656,6 @@ fn build_card_detail_lines(
 /// 统一的克制智能体卡片（方案 A：4 行呼吸卡）：中性哑光底色、6×3 正方形高密像素头像；
 /// 第一行「名字 + 极简状态（工具显示映射中文名）+ 耗时（右对齐）」（零身份角标），
 /// 第二行起「工具调用状态图标 + description 摘要 / 错误信息」（最多 2 行自动换行，经 `StatusDwell` 防闪烁驻留）。
-#[expect(clippy::too_many_arguments, reason = "卡片绘制需帧、区域、模型、选中态、双动效节拍、驻留详情与原生放置输出")]
 pub fn render_agent_card(
     f: &mut Frame<'_>,
     area: Rect,
