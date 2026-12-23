@@ -878,6 +878,20 @@ onBeforeUnmount(() => {
       style="pointer-events: auto;"
     >
       <slot name="top-right" />
+      <div
+        v-if="askStore.statusNotice && !activeAsk"
+        data-testid="composer-ask-status-notice"
+        class="mb-2 flex items-center justify-between gap-2 rounded-md border border-stone-200/80 bg-stone-50/90 px-2.5 py-1.5 text-[12px] text-stone-600"
+      >
+        <span>{{ askStore.statusNotice }}</span>
+        <button
+          type="button"
+          class="cursor-pointer text-[11px] text-stone-400 hover:text-stone-600"
+          @click="askStore.clearStatusNotice()"
+        >
+          关闭
+        </button>
+      </div>
       <!-- ASK 模式：若声明合法 plan_review 意图则渲染专用决策面板，否则回退通用问答面板 -->
       <div v-if="activeAsk && activePlanReview" data-testid="composer-ask-container" class="p-2 sm:p-2.5">
         <PlanReviewPanel

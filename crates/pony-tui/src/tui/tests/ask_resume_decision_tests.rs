@@ -216,6 +216,10 @@ fn session_injection_landing_does_not_request_a_new_turn() {
         GraphRunPhase::Running,
         "T3-A：无绑定作答不得改变 run 阶段（原轮仍在跑）"
     );
+    assert_eq!(
+        state.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some("已收到你的回答，将在当前步骤完成后生效")
+    );
 }
 
 /// T3-B：有 ask-wait 绑定 ⇒ 真实 resume（`resumed=true`）⇒ 返回 `Some(run_id)` 且 run 被推进。
@@ -287,5 +291,161 @@ fn real_resume_requests_a_new_turn_with_the_run_identity() {
         waits.as_array().map(Vec::len),
         Some(0),
         "T3-B：resume 后不得残留 ask-wait，实际 = {waits}"
+    );
+}
+
+/// 建一个已终态（Completed、无 active_turn_id）的 run，模拟 timed ask 超时后原轮已结束的 Idle 现场。
+fn graph_store_with_completed_run(session_id: &str, run_id: &str) -> GraphRunStore {
+    let mut graph_store = GraphRunStore::new();
+    GraphRunner::new().start_run(
+        &mut graph_store,
+        GraphRun {
+            id: run_id.to_string(),
+            goal: "T3-C idle ask injection 判定".to_string(),
+            session_id: Some(session_id.to_string()),
+            phase: GraphRunPhase::Completed,
+            steps: Vec::new(),
+            active_turn_id: None,
+            last_completed_turn_id: Some("turn-t3c-done".to_string()),
+            stop_reason: None,
+            last_handoff: None,
+            resume_count: 0,
+            last_decision: None,
+            control_boundary_evidence: Vec::new(),
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+        },
+    );
+    graph_store
+}
+
+/// T3-C（Layer 2）：无 ask-wait 绑定（`session_injection` 落点）且原轮已结束（Idle）⇒
+/// 必须返回 `Some(run_id)` 自动触发新轮消费会话注入，并立即回显状态提示。
+#[test]
+fn session_injection_landing_when_idle_triggers_new_turn() {
+    isolate_process_data_dir();
+    let session_id = "session-t3c-idle";
+    let run_id = "run-t3c-idle";
+    let store: Arc<dyn AskPersistenceStore> =
+        Arc::from(open_in_memory_ask_store().expect("in-memory ask store must open"));
+    let dispatcher = governed_dispatcher();
+    let control_plane = plane(
+        graph_store_with_completed_run(session_id, run_id),
+        Arc::clone(&store),
+        Arc::clone(&dispatcher),
+    );
+    let (request_id, version) = dispatch_ask(&dispatcher, session_id, Some(run_id), "call-t3c");
+
+    let mut state = state_with_pending(session_id, &request_id, version, run_id);
+    state.is_streaming = false;
+    let (tx, _rx) = std::sync::mpsc::channel();
+
+    let resume_target = submit_ask_answer_json(
+        &mut state,
+        &control_plane,
+        &tx,
+        serde_json::json!("方案A"),
+        vec![(ASK_QUESTION.to_string(), vec!["方案A".to_string()])],
+    );
+
+    assert_eq!(
+        resume_target.as_deref(),
+        Some(run_id),
+        "T3-C：session_injection 且 Agent 处于 Idle ⇒ 必须返回 Some(run_id) 自动起新轮"
+    );
+    assert_eq!(
+        state.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some("已收到你的回答，正在继续执行…")
+    );
+}
+
+/// T3-D（Layer 2）：即使原 run 已 Completed，只要 TUI 当前仍在 `is_streaming == true`（活跃轮次中），
+/// `session_injection` 仍绝不并发起新轮，只回显「将在当前步骤完成后生效」。
+#[test]
+fn session_injection_landing_while_tui_streaming_does_not_trigger_new_turn() {
+    isolate_process_data_dir();
+    let session_id = "session-t3d-streaming";
+    let run_id = "run-t3d-streaming";
+    let store: Arc<dyn AskPersistenceStore> =
+        Arc::from(open_in_memory_ask_store().expect("in-memory ask store must open"));
+    let dispatcher = governed_dispatcher();
+    let control_plane = plane(
+        graph_store_with_completed_run(session_id, run_id),
+        Arc::clone(&store),
+        Arc::clone(&dispatcher),
+    );
+    let (request_id, version) = dispatch_ask(&dispatcher, session_id, Some(run_id), "call-t3d");
+
+    let mut state = state_with_pending(session_id, &request_id, version, run_id);
+    state.is_streaming = true;
+    let (tx, _rx) = std::sync::mpsc::channel();
+
+    let resume_target = submit_ask_answer_json(
+        &mut state,
+        &control_plane,
+        &tx,
+        serde_json::json!("方案B"),
+        vec![(ASK_QUESTION.to_string(), vec!["方案B".to_string()])],
+    );
+
+    assert_eq!(
+        resume_target, None,
+        "T3-D：TUI 活跃流式态不得并发起新轮"
+    );
+    assert_eq!(
+        state.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some("已收到你的回答，将在当前步骤完成后生效")
+    );
+}
+
+/// T3-E（Layer 2）：`run_id == None` 但答案已经 `queue` 落会话注入队列时，不得误报
+/// `ASK_RESUME_UNAVAILABLE_NOTICE`；Idle 态返回 `Some("")` 触发通用 ask-aware 续轮。
+#[test]
+fn session_injection_without_run_id_triggers_idle_resume_instead_of_unavailable_error() {
+    isolate_process_data_dir();
+    let session_id = "session-t3e-no-run";
+    let store: Arc<dyn AskPersistenceStore> =
+        Arc::from(open_in_memory_ask_store().expect("in-memory ask store must open"));
+    let dispatcher = governed_dispatcher();
+    let control_plane = plane(
+        GraphRunStore::new(),
+        Arc::clone(&store),
+        Arc::clone(&dispatcher),
+    );
+    let (request_id, version) = dispatch_ask(&dispatcher, session_id, None, "call-t3e");
+
+    let mut state = TuiState::default();
+    state.session_id = session_id.to_string();
+    state.is_streaming = false;
+    state.pending_request = Some(PendingUiRequest {
+        request_id: request_id.clone(),
+        version,
+        run_id: None,
+        expires_at_ms: None,
+        is_approval: false,
+    });
+    state.mode = InteractionMode::AskUserQuestion;
+    let (tx, _rx) = std::sync::mpsc::channel();
+
+    let resume_target = submit_ask_answer_json(
+        &mut state,
+        &control_plane,
+        &tx,
+        serde_json::json!("确认"),
+        vec![(ASK_QUESTION.to_string(), vec!["确认".to_string()])],
+    );
+
+    assert_eq!(
+        resume_target.as_deref(),
+        Some(""),
+        "T3-E：run_id=None 且 landed=queue 且 Idle ⇒ 返回 Some(空串) 以触发通用续轮"
+    );
+    assert_eq!(
+        state.status_notice.as_ref().map(|(msg, _)| msg.as_str()),
+        Some("已收到你的回答，正在继续执行…")
+    );
+    assert!(
+        state.messages.is_empty(),
+        "T3-E：不得误推送 ASK_RESUME_UNAVAILABLE_NOTICE 系统报错"
     );
 }

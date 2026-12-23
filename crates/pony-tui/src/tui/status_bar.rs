@@ -689,6 +689,29 @@ fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'stati
 /// 使宽屏（如 120 列）可完整显示子会话切换/拦截等提示，窄屏仍按既定优先级让位。
 const MIDDLE_MIN_BUDGET: usize = 34;
 
+/// Layer 3：已降级为后台待答态的提问在状态栏中槽持续展示非阻塞徽标（流式期与空闲期均可见）；
+/// 若同时存在排队消息，合并展示排队条数，避免排队状态被隐藏。
+pub(crate) fn minimized_pending_ask_badge(state: &TuiState) -> Option<String> {
+    let has_minimized_ask = state.mode != InteractionMode::AskUserQuestion
+        && state
+            .pending_request
+            .as_ref()
+            .is_some_and(|handle| !handle.is_approval)
+        && state
+            .ask_user_state
+            .as_ref()
+            .is_some_and(crate::tui::AskUserState::is_minimized);
+    if !has_minimized_ask {
+        return None;
+    }
+    let queued = state.queued_count();
+    if queued > 0 {
+        Some(format!("待答提问 · 排队 {queued} 条 · Alt+A / /ask 唤回"))
+    } else {
+        Some("待答提问 · Alt+A / /ask 唤回".to_string())
+    }
+}
+
 fn middle_segment(state: &TuiState, max_width: usize) -> Option<(String, Style)> {
     let notice = state
         .status_notice
@@ -707,6 +730,12 @@ fn middle_segment(state: &TuiState, max_width: usize) -> Option<(String, Style)>
         });
     if notice.is_some() {
         return notice;
+    }
+    if let Some(badge) = minimized_pending_ask_badge(state) {
+        let trimmed = truncate_width(&badge, max_width);
+        if !trimmed.is_empty() {
+            return Some((trimmed, Style::default().fg(theme::WARN)));
+        }
     }
     let queued = state.queued_count();
     queue_indicator_line(

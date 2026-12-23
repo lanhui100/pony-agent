@@ -1736,7 +1736,12 @@ impl Inner {
         let now = self.clock.now_ms();
         let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let ask_wait_mode = if matches!(ready.decision.verdict, PermissionVerdict::WaitingHost) {
-            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, config.default_ask_timeout_seconds)
+            let effective_default_timeout =
+                crate::timed_ask::effective_default_ask_timeout_seconds(
+                    context,
+                    config.default_ask_timeout_seconds,
+                );
+            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, effective_default_timeout)
                 .map_err(|msg| DispatchError::new("invalid_arguments", msg))?
         } else {
             pony_protocol::AskWaitMode::HardWait

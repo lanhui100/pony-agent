@@ -13,6 +13,8 @@ export const ASK_POLL_INTERVAL_MS = 2500;
  * Mirrors the TUI `ASK_STALE_NOTICE` wording so both clients speak the same Chinese sentence.
  */
 export const ASK_STALE_MESSAGE = "该提问已收口，已同步最新状态";
+export const ASK_INJECTION_RUNNING_NOTICE = "已收到你的回答，将在当前步骤完成后生效";
+export const ASK_INJECTION_IDLE_NOTICE = "已收到你的回答，正在继续执行…";
 
 /**
  * Lifecycle-driven settled notices (mirror of the TUI `ask_settled_notice`).
@@ -55,6 +57,7 @@ type AskState = {
   pendingAsks: PendingAsk[];
   loading: boolean;
   error: string | null;
+  statusNotice: string | null;
   answeringRequestId: string | null;
   cancellingRequestId: string | null;
   lastRefreshMs: number | null;
@@ -170,6 +173,7 @@ export const useAskStore = defineStore("ask", {
     pendingAsks: [],
     loading: false,
     error: null,
+    statusNotice: null,
     answeringRequestId: null,
     cancellingRequestId: null,
     lastRefreshMs: null,
@@ -241,6 +245,7 @@ export const useAskStore = defineStore("ask", {
      */
     async openSession(sessionId?: string | null): Promise<PendingAsk[]> {
       this.sessionId = sessionId?.trim() || null;
+      this.statusNotice = null;
       this.pollingDesired = true;
       // No eager `pendingAsks = []` here: `refresh()` replaces the snapshot atomically. Clearing
       // first would flash an empty panel (and discard any list already synced for this session),
@@ -290,6 +295,7 @@ export const useAskStore = defineStore("ask", {
       this.removePendingAsk(request.requestId);
       this.answeringRequestId = request.requestId;
       this.error = null;
+      this.statusNotice = null;
       const scope = askSessionScope(this.sessionId);
       try {
         const result = await safeInvoke<unknown>("ask_answer", {
@@ -299,10 +305,24 @@ export const useAskStore = defineStore("ask", {
           ...(scope ? { sessionId: scope } : {}),
           answer: answerValue ?? null
         });
-        // PA-076 phase-4 P0: `ask_answer` CAS-consumed the dispatcher request; the graph run is
-        // still bound at `WaitingUser`. Resume the graph so the terminal result (the answer) is
-        // injected into the next turn and the run can continue.
-        await this.resumeGraphAsk(request, answerValue ?? null);
+        const landingRecord =
+          result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+        if (landingRecord?.landed === "queue" || landingRecord?.landed === "session_injection") {
+          // Layer 2: answer landed via session injection (no bound ask_wait).
+          // Host already discriminated idle vs. running and triggered a new turn when idle.
+          if (landingRecord.idleTurnTriggered === true) {
+            this.statusNotice = ASK_INJECTION_IDLE_NOTICE;
+          } else {
+            // Covers both `turnActive === true` and fallback when idle turn trigger failed:
+            // answer is safely queued in session injection and will apply on the next step/turn.
+            this.statusNotice = ASK_INJECTION_RUNNING_NOTICE;
+          }
+        } else {
+          // PA-076 phase-4 P0: `ask_answer` CAS-consumed the dispatcher request; the graph run is
+          // still bound at `WaitingUser`. Resume the graph so the terminal result (the answer) is
+          // injected into the next turn and the run can continue.
+          await this.resumeGraphAsk(request, answerValue ?? null);
+        }
         if (
           scope &&
           askSessionScope(this.sessionId) === scope &&
@@ -408,6 +428,7 @@ export const useAskStore = defineStore("ask", {
       this.removePendingAsk(request.requestId);
       this.cancellingRequestId = request.requestId;
       this.error = null;
+      this.statusNotice = null;
       const scope = askSessionScope(this.sessionId);
       try {
         const result = await safeInvoke<unknown>("ask_cancel", {
@@ -441,6 +462,10 @@ export const useAskStore = defineStore("ask", {
       } finally {
         this.cancellingRequestId = null;
       }
+    },
+
+    clearStatusNotice(): void {
+      this.statusNotice = null;
     },
 
     /** Drop a request from the local snapshot without a host round-trip. */
@@ -551,6 +576,7 @@ export const useAskStore = defineStore("ask", {
       this.pendingAsks = [];
       this.loading = false;
       this.error = null;
+      this.statusNotice = null;
       this.answeringRequestId = null;
       this.cancellingRequestId = null;
       this.lastRefreshMs = null;
