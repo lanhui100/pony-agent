@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use crate::tui::status_dwell::{StatusCandidate, StatusDwell, StatusTone};
-use crate::tui::studio::avatar_native::{NativeAvatarPlacement, NativeGraphicsProtocol};
 
 /// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
 pub const STUDIO_MIN_WIDTH: u16 = 100;
@@ -11,7 +10,7 @@ pub const STUDIO_MIN_WIDTH: u16 = 100;
 pub const STUDIO_MIN_HEIGHT: u16 = 12;
 
 /// 忙碌/待拍板头像微动效节拍（毫秒）：复用主循环帧节拍，全员空闲时 0 重绘。
-pub const STUDIO_AVATAR_TICK_MS: u64 = 500;
+pub const STUDIO_AVATAR_TICK_MS: u64 = 300;
 
 /// 主界面布局模式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -140,12 +139,6 @@ pub struct StudioState {
     pub last_avatar_tick_ms: u64,
     pub avatar_frame: u8,
     pub last_grid_cols: usize,
-    /// 探测到的现代终端原生像素协议（默认 `None` 走通用四分块，生产事件循环入口按环境启用）。
-    pub native_graphics: NativeGraphicsProtocol,
-    /// 当帧渲染阶段收集的原生 16×16 头像放置列表（由同步帧后置钩子原子提交）。
-    pub pending_native_avatars: Vec<NativeAvatarPlacement>,
-    /// 上一帧已提交至终端的原生头像放置列表（用于增量对比与切出清理）。
-    pub last_native_avatars: Vec<NativeAvatarPlacement>,
     /// 各智能体卡片第二行（工具描述/错误）独立防闪烁状态机：每卡单槽覆盖、零排队积压。
     pub card_detail_dwells: HashMap<String, StatusDwell>,
     /// 最近一帧是否实际按工坊双栏渲染（用于选区命中与自动复制区分工坊/消息流数据源）。
@@ -364,16 +357,16 @@ mod tests {
     }
 
     #[test]
-    fn avatar_tick_is_idle_zero_redraw_and_paces_at_500ms() {
+    fn avatar_tick_is_idle_zero_redraw_and_paces_at_300ms() {
         let mut s = StudioState::default();
         assert!(!s.advance_avatar_frame_if_due(1000, false));
         assert_eq!(s.avatar_frame, 0);
 
         assert!(s.advance_avatar_frame_if_due(1000, true));
         assert_eq!(s.avatar_frame, 1);
-        assert!(!s.advance_avatar_frame_if_due(1300, true));
+        assert!(!s.advance_avatar_frame_if_due(1200, true));
         assert_eq!(s.avatar_frame, 1);
-        assert!(s.advance_avatar_frame_if_due(1500, true));
+        assert!(s.advance_avatar_frame_if_due(1300, true));
         assert_eq!(s.avatar_frame, 2);
     }
 

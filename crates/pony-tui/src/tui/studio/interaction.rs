@@ -865,8 +865,8 @@ mod tests {
         state.is_streaming = true;
         assert!(tick_studio_avatar_animation(&mut state, 600, 120, 32));
         assert_eq!(state.studio.avatar_frame, 1);
-        assert!(!tick_studio_avatar_animation(&mut state, 900, 120, 32));
-        assert!(tick_studio_avatar_animation(&mut state, 1100, 120, 32));
+        assert!(!tick_studio_avatar_animation(&mut state, 800, 120, 32));
+        assert!(tick_studio_avatar_animation(&mut state, 900, 120, 32));
         assert_eq!(state.studio.avatar_frame, 2);
 
         assert!(!tick_studio_avatar_animation(&mut state, 2000, 80, 32));

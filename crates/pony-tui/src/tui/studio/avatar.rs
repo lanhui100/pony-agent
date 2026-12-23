@@ -1,12 +1,15 @@
-//! 6×6 半块字符（`▀` U+2580）真彩像素头像引擎（全终端通用回退版）。
+//! 12×12 Braille 盲文纯 LED 点阵头像引擎（全终端统一渲染）。
 //!
-//! 终端每个字符格用 Unicode 1.1 标准上半块（`▀`）切分为 `1×2` 共 2 个子像素：
-//! - 每像素独立 24-bit 真彩（`fg` = 上像素，`bg` = 下像素），零 2 色量化串色；
-//! - 单像素在常规 `1:2` 等宽字体下天然呈 `1:1` 正方形，无四分块纵向拉扁畸变；
-//! - 画布尺寸为 **6×6 逻辑像素**（占用 **6 列 × 3 行** 字符格，与 4 行卡片内 3 行文字完全齐平），
-//!   与现代终端 `16×16`（6× 最近邻放大至 `96×96`）原生头像保持完全一致的 `6×3` 正方形槽位；
-//! - 支持 4 帧微动效（`Busy` 眼神偏移/轻眨眼/小手微动，`NeedsYou` 右上角 `!` 呼吸与招手）；
-//! - 100% 兼容 SSH / tmux / macOS Terminal / Windows Terminal，零图片协议依赖；
+//! 终端每个字符格使用 Unicode Braille 盲文块（`U+2800..=U+28FF`）切分为 `2×4` 共 8 个独立点阵灯珠：
+//! - 画布尺寸为 **12×12 逻辑灯珠**（占用 **6 列 × 3 行** 字符格，与 4 行卡片内 3 行文字完全齐平）；
+//! - 100% 纯文本字符渲染，零图片协议依赖、零半块接缝，在 Ghostty / Kitty / iTerm2 / WezTerm /
+//!   Windows Terminal / macOS Terminal / VS Code / tmux / SSH 下呈现完全一致的视觉效果；
+//! - 采用「方案 A · 脉冲波谱（Pulse & Equalizer）」纯 LED 动效：
+//!   - `Busy`：6 列频谱柱 4 帧起伏 + 峰值浮标，按行梯度着色（顶行高亮、中行主色、底行暗阶），
+//!     6 套个体频谱轮廓错峰律动；
+//!   - `NeedsYou`：琥珀色居中大叹号 `!` + 两侧脉冲括号 `[ ]` 2 帧呼吸；
+//!   - `Error`：珊瑚红粗体 `×` + 四角故障针脚（静态 0 重绘）；
+//!   - `Idle`：低饱和灰阶平稳待机基线（静态 0 重绘）；
 //! - 所有颜色均来自 [`crate::tui::theme`]（零蓝色）。
 
 use ratatui::style::{Color, Style};
@@ -15,29 +18,29 @@ use ratatui::text::{Line, Span};
 use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::theme;
 
-/// 头像逻辑像素宽度（列，半块模式下 1 像素 = 1 列）。
-pub const AVATAR_PIXEL_WIDTH: usize = 6;
-/// 头像逻辑像素高度（行，必须为偶数以便上下两两合成半块字符 `▀`）。
-pub const AVATAR_PIXEL_HEIGHT: usize = 6;
+/// 头像逻辑点阵宽度（列，Braille 每字符格水平 2 点：`6 × 2 = 12`）。
+pub const AVATAR_PIXEL_WIDTH: usize = 12;
+/// 头像逻辑点阵高度（行，Braille 每字符格垂直 4 点：`3 × 4 = 12`）。
+pub const AVATAR_PIXEL_HEIGHT: usize = 12;
 /// 头像在终端中占用的显示列数（与 `1:2` 字符格配对成 `6×3` 近似 `1:1` 正方形）。
-pub const AVATAR_COLS: usize = AVATAR_PIXEL_WIDTH;
-/// 头像在终端中占用的显示行数（每行 2 子像素，与 4 行卡片内 3 行文本齐平）。
-pub const AVATAR_ROWS: usize = AVATAR_PIXEL_HEIGHT / 2;
+pub const AVATAR_COLS: usize = AVATAR_PIXEL_WIDTH / 2;
+/// 头像在终端中占用的显示行数（与 4 行卡片内 3 行文本齐平）。
+pub const AVATAR_ROWS: usize = AVATAR_PIXEL_HEIGHT / 4;
 
-/// 6 套同一几何家族的像素剪影，用于区分个体。
+/// 6 套独立 LED 频谱轮廓，用于在多智能体并发忙碌时错峰律动并区分个体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AvatarSpriteKind {
-    /// 主理专属皇冠款。
+    /// 主管专属居中主峰波谱。
     Crown,
-    /// 单天线款。
+    /// 双峰对称波谱。
     Antenna,
-    /// 双耳款。
+    /// 两侧高耸波谱。
     TwinEar,
-    /// 圆顶款。
+    /// 平滑拱形波谱。
     Dome,
-    /// 宽护目镜款。
+    /// 扫描行波谱。
     Visor,
-    /// 经典方顶款。
+    /// 阶梯律动波谱。
     Square,
 }
 
@@ -52,7 +55,7 @@ const NON_LEAD_SPRITES: [AvatarSpriteKind; 5] = [
 /// 正常忙碌态使用的 3 套非蓝莫兰迪 3 阶主色调。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AvatarTone {
-    /// 翡翠绿（主理默认）。
+    /// 翡翠绿（主管默认）。
     Jade,
     /// 青苔橄榄绿。
     Moss,
@@ -62,7 +65,7 @@ pub enum AvatarTone {
 
 const NON_LEAD_TONES: [AvatarTone; 3] = [AvatarTone::Jade, AvatarTone::Moss, AvatarTone::Mauve];
 
-/// 稳定 FNV-1a 32 位哈希：跨进程、跨平台确定性分配个体造型与主色调。
+/// 稳定 FNV-1a 32 位哈希：跨进程、跨平台确定性分配个体频谱轮廓与主色调。
 fn stable_hash(input: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in input.as_bytes() {
@@ -72,7 +75,7 @@ fn stable_hash(input: &str) -> u32 {
     hash
 }
 
-/// 按身份与个体键确定性映射像素造型（主理固定皇冠款）。
+/// 按身份与个体键确定性映射 LED 频谱轮廓（主管固定 `Crown`）。
 #[must_use]
 pub fn sprite_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarSpriteKind {
     if role == AgentRoleKind::Lead {
@@ -83,7 +86,7 @@ pub fn sprite_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarSpriteKin
     NON_LEAD_SPRITES[idx]
 }
 
-/// 按身份与个体键确定性映射忙碌态主色调（主理固定翡翠绿）。
+/// 按身份与个体键确定性映射忙碌态主色调（主管固定翡翠绿）。
 #[must_use]
 pub fn tone_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarTone {
     if role == AgentRoleKind::Lead {
@@ -94,262 +97,290 @@ pub fn tone_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarTone {
     NON_LEAD_TONES[idx]
 }
 
-/// 3 阶像素调色板 + 点睛色（半块字符与原生 16×16 精灵共用单一真值源）。
+/// 3 阶 LED 调色板 + 点睛高亮色。
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PixelPalette {
+pub(crate) struct LedPalette {
     pub(crate) dark: Color,
     pub(crate) mid: Color,
     pub(crate) light: Color,
-    pub(crate) accent: Color,
+    pub(crate) ivory: Color,
 }
 
-pub(crate) fn palette_for(tone: AvatarTone, state: AgentVisualState) -> PixelPalette {
+pub(crate) fn palette_for(tone: AvatarTone, state: AgentVisualState) -> LedPalette {
     match state {
-        AgentVisualState::NeedsYou => PixelPalette {
+        AgentVisualState::NeedsYou => LedPalette {
             dark: theme::AVATAR_AMBER_1,
             mid: theme::AVATAR_AMBER_2,
             light: theme::AVATAR_AMBER_3,
-            accent: theme::AVATAR_IVORY,
+            ivory: theme::AVATAR_IVORY,
         },
-        AgentVisualState::Error => PixelPalette {
+        AgentVisualState::Error => LedPalette {
             dark: theme::AVATAR_CORAL_1,
             mid: theme::AVATAR_CORAL_2,
             light: theme::AVATAR_CORAL_3,
-            accent: theme::AVATAR_CORAL_3,
+            ivory: theme::AVATAR_IVORY,
         },
-        AgentVisualState::Idle => PixelPalette {
+        AgentVisualState::Idle => LedPalette {
             dark: theme::AVATAR_IDLE_1,
             mid: theme::AVATAR_IDLE_2,
             light: theme::AVATAR_IDLE_3,
-            accent: theme::AVATAR_IDLE_3,
+            ivory: theme::AVATAR_IDLE_3,
         },
         AgentVisualState::Busy => match tone {
-            AvatarTone::Jade => PixelPalette {
+            AvatarTone::Jade => LedPalette {
                 dark: theme::AVATAR_JADE_1,
                 mid: theme::AVATAR_JADE_2,
                 light: theme::AVATAR_JADE_3,
-                accent: theme::AVATAR_AMBER_2,
+                ivory: theme::AVATAR_IVORY,
             },
-            AvatarTone::Moss => PixelPalette {
+            AvatarTone::Moss => LedPalette {
                 dark: theme::AVATAR_MOSS_1,
                 mid: theme::AVATAR_MOSS_2,
                 light: theme::AVATAR_MOSS_3,
-                accent: theme::AVATAR_AMBER_3,
+                ivory: theme::AVATAR_IVORY,
             },
-            AvatarTone::Mauve => PixelPalette {
+            AvatarTone::Mauve => LedPalette {
                 dark: theme::AVATAR_MAUVE_1,
                 mid: theme::AVATAR_MAUVE_2,
                 light: theme::AVATAR_MAUVE_3,
-                accent: theme::AVATAR_AMBER_3,
+                ivory: theme::AVATAR_IVORY,
             },
         },
     }
 }
 
-pub type PixelGrid = [[Option<Color>; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
+/// 12×12 逻辑 LED 灯珠矩阵与 `3×6` 字符格前景色表（严格对齐 Braille 单格单前景约束）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedMatrix {
+    pub dots: [[bool; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT],
+    pub cell_colors: [[Color; AVATAR_COLS]; AVATAR_ROWS],
+}
 
-fn set_px(grid: &mut PixelGrid, x: usize, y: usize, color: Color) {
-    if x < AVATAR_PIXEL_WIDTH && y < AVATAR_PIXEL_HEIGHT {
-        grid[y][x] = Some(color);
+impl LedMatrix {
+    fn new(default_fg: Color) -> Self {
+        Self {
+            dots: [[false; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT],
+            cell_colors: [[default_fg; AVATAR_COLS]; AVATAR_ROWS],
+        }
+    }
+
+    fn set_dot(&mut self, x: usize, y: usize) {
+        if x < AVATAR_PIXEL_WIDTH && y < AVATAR_PIXEL_HEIGHT {
+            self.dots[y][x] = true;
+        }
+    }
+
+    fn set_cell_color(&mut self, cx: usize, cy: usize, color: Color) {
+        if cx < AVATAR_COLS && cy < AVATAR_ROWS {
+            self.cell_colors[cy][cx] = color;
+        }
     }
 }
 
-fn fill_row(grid: &mut PixelGrid, y: usize, x0: usize, x1_excl: usize, color: Color) {
-    for x in x0..x1_excl.min(AVATAR_PIXEL_WIDTH) {
-        set_px(grid, x, y, color);
+/// 6 套个体频谱柱 4 帧高度表（每列取值 `1..=11`，严格保证任意两套轮廓在同帧下两两不同）。
+const fn equalizer_heights(sprite: AvatarSpriteKind, phase: usize) -> [usize; AVATAR_COLS] {
+    let table: [[usize; AVATAR_COLS]; 4] = match sprite {
+        AvatarSpriteKind::Crown => [
+            [4, 8, 11, 7, 9, 5],
+            [7, 11, 8, 10, 6, 8],
+            [10, 7, 5, 11, 8, 6],
+            [6, 9, 10, 6, 11, 9],
+        ],
+        AvatarSpriteKind::Antenna => [
+            [9, 5, 8, 11, 5, 8],
+            [6, 9, 11, 7, 9, 5],
+            [8, 11, 6, 8, 11, 7],
+            [11, 7, 9, 5, 8, 10],
+        ],
+        AvatarSpriteKind::TwinEar => [
+            [11, 6, 4, 5, 7, 10],
+            [8, 10, 6, 4, 11, 7],
+            [5, 8, 10, 9, 6, 11],
+            [10, 5, 7, 11, 9, 6],
+        ],
+        AvatarSpriteKind::Dome => [
+            [5, 9, 10, 10, 8, 4],
+            [8, 10, 7, 9, 11, 6],
+            [6, 8, 11, 8, 7, 9],
+            [9, 11, 8, 6, 10, 7],
+        ],
+        AvatarSpriteKind::Visor => [
+            [3, 5, 7, 9, 11, 8],
+            [5, 7, 9, 11, 8, 4],
+            [7, 9, 11, 8, 4, 6],
+            [9, 11, 8, 4, 6, 10],
+        ],
+        AvatarSpriteKind::Square => [
+            [8, 8, 5, 5, 10, 10],
+            [5, 10, 10, 6, 6, 9],
+            [10, 6, 6, 9, 9, 5],
+            [6, 9, 9, 11, 7, 7],
+        ],
+    };
+    table[phase % 4]
+}
+
+fn fill_busy_equalizer(
+    matrix: &mut LedMatrix,
+    sprite: AvatarSpriteKind,
+    pal: LedPalette,
+    frame: u8,
+) {
+    let phase = usize::from(frame % 4);
+    let heights = equalizer_heights(sprite, phase);
+    for (cx, &h) in heights.iter().enumerate() {
+        let x0 = cx * 2;
+        for row_from_bottom in 0..h.min(AVATAR_PIXEL_HEIGHT) {
+            let y = AVATAR_PIXEL_HEIGHT - 1 - row_from_bottom;
+            matrix.set_dot(x0, y);
+            if row_from_bottom + 1 < h || h >= 9 {
+                matrix.set_dot(x0 + 1, y);
+            }
+        }
+        // 顶部峰值浮标（留 1px 气隙）
+        if h + 2 <= AVATAR_PIXEL_HEIGHT && (cx + phase).is_multiple_of(2) {
+            let peak_y = AVATAR_PIXEL_HEIGHT - 2 - h;
+            matrix.set_dot(x0, peak_y);
+            matrix.set_dot(x0 + 1, peak_y);
+        }
+        // 按行梯度着色：顶行高亮、中行主色、底行暗阶
+        let top_color = if h >= 9 { pal.light } else { pal.ivory };
+        matrix.set_cell_color(cx, 0, top_color);
+        matrix.set_cell_color(cx, 1, pal.mid);
+        matrix.set_cell_color(cx, 2, pal.dark);
     }
 }
 
-/// 构建 `6×6` 正方形半块像素大头贴矩阵（纯函数，便于单测逐像素校验）。
-///
-/// 布局：`y = 0` 头饰，`y = 1..=4` 圆润大头剪影与眼神，`y = 5` 紧凑小脚；
-/// `Busy` 4 帧循环驱动眼神偏移/轻眨眼与侧边微动，`NeedsYou` 2 帧呼吸 `!` 与招手。
+fn fill_needs_you_pulse(matrix: &mut LedMatrix, pal: LedPalette, frame: u8) {
+    let outer_phase = (frame % 2) == 1;
+    let base_fg = if outer_phase { pal.mid } else { pal.dark };
+    *matrix = LedMatrix::new(base_fg);
+
+    // 居中 2px 粗体 `!`
+    for y in 2..7 {
+        matrix.set_dot(5, y);
+        matrix.set_dot(6, y);
+    }
+    for y in 8..10 {
+        matrix.set_dot(5, y);
+        matrix.set_dot(6, y);
+    }
+    let mark_color = if outer_phase { pal.ivory } else { pal.light };
+    for cy in 0..AVATAR_ROWS {
+        matrix.set_cell_color(2, cy, mark_color);
+        matrix.set_cell_color(3, cy, mark_color);
+    }
+
+    // 两侧脉冲括号 `[ ]` 交替呼吸
+    if outer_phase {
+        for y in 2..10 {
+            matrix.set_dot(1, y);
+            matrix.set_dot(10, y);
+        }
+        for x in [1, 2, 9, 10] {
+            matrix.set_dot(x, 1);
+            matrix.set_dot(x, 10);
+        }
+        for cy in 0..AVATAR_ROWS {
+            matrix.set_cell_color(0, cy, pal.mid);
+            matrix.set_cell_color(5, cy, pal.mid);
+        }
+    } else {
+        for y in 4..8 {
+            matrix.set_dot(2, y);
+            matrix.set_dot(9, y);
+        }
+        for cy in 0..AVATAR_ROWS {
+            matrix.set_cell_color(1, cy, pal.dark);
+            matrix.set_cell_color(4, cy, pal.dark);
+        }
+    }
+}
+
+fn fill_error_cross(matrix: &mut LedMatrix, pal: LedPalette) {
+    *matrix = LedMatrix::new(pal.mid);
+    for i in 2..10 {
+        matrix.set_dot(i, i);
+        matrix.set_dot(11 - i, i);
+        if i < 9 {
+            matrix.set_dot(i + 1, i);
+            matrix.set_dot(10 - i, i);
+        }
+    }
+    // 四角故障针脚
+    for (x, y) in [(0, 0), (11, 0), (0, 11), (11, 11)] {
+        matrix.set_dot(x, y);
+    }
+    for cy in [0, 2] {
+        matrix.set_cell_color(0, cy, pal.dark);
+        matrix.set_cell_color(5, cy, pal.dark);
+    }
+    matrix.set_cell_color(2, 1, pal.light);
+    matrix.set_cell_color(3, 1, pal.light);
+}
+
+fn fill_idle_baseline(matrix: &mut LedMatrix, pal: LedPalette) {
+    *matrix = LedMatrix::new(pal.dark);
+    for cx in 0..AVATAR_COLS {
+        matrix.set_dot(cx * 2, 6);
+        if (1..=4).contains(&cx) {
+            matrix.set_dot(cx * 2 + 1, 6);
+            matrix.set_cell_color(cx, 1, pal.mid);
+        }
+    }
+    for x in [1, 5, 6, 10] {
+        matrix.set_dot(x, 10);
+    }
+}
+
+/// 构建 `12×12` 纯 LED 点阵矩阵（纯函数，便于单测逐灯珠校验）。
 #[must_use]
-pub fn build_avatar_grid(
+pub fn build_avatar_matrix(
     sprite: AvatarSpriteKind,
     tone: AvatarTone,
     state: AgentVisualState,
     frame: u8,
-) -> PixelGrid {
+) -> LedMatrix {
     let pal = palette_for(tone, state);
-    let busy_phase = if state == AgentVisualState::Busy {
-        frame % 4
-    } else {
-        0
-    };
-    let warn_alt = state == AgentVisualState::NeedsYou && (frame % 2 == 1);
-
-    let mut grid: PixelGrid = [[None; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
-
-    // 1. 圆润大头底形（y=1..=4）+ 紧凑双脚（y=5）
-    fill_row(&mut grid, 1, 1, 5, pal.light);
-    fill_row(&mut grid, 2, 0, 6, pal.mid);
-    set_px(&mut grid, 0, 2, pal.light);
-    set_px(&mut grid, 5, 2, pal.dark);
-    fill_row(&mut grid, 3, 0, 6, pal.mid);
-    set_px(&mut grid, 0, 3, pal.light);
-    set_px(&mut grid, 5, 3, pal.dark);
-    fill_row(&mut grid, 4, 1, 5, pal.dark);
-
-    if state == AgentVisualState::Busy && busy_phase == 2 {
-        set_px(&mut grid, 2, 5, pal.dark);
-        set_px(&mut grid, 3, 5, pal.dark);
-    } else {
-        set_px(&mut grid, 1, 5, pal.dark);
-        set_px(&mut grid, 4, 5, pal.dark);
+    let mut matrix = LedMatrix::new(pal.dark);
+    match state {
+        AgentVisualState::Busy => fill_busy_equalizer(&mut matrix, sprite, pal, frame),
+        AgentVisualState::NeedsYou => fill_needs_you_pulse(&mut matrix, pal, frame),
+        AgentVisualState::Error => fill_error_cross(&mut matrix, pal),
+        AgentVisualState::Idle => fill_idle_baseline(&mut matrix, pal),
     }
-
-    // 2. 6 套可明确区分的头饰与轮廓（刻意预留 (5, 0) 避免与 NeedsYou `!` 重叠）
-    match sprite {
-        AvatarSpriteKind::Crown => {
-            let crown_c = if state == AgentVisualState::Busy {
-                theme::AVATAR_AMBER_2
-            } else {
-                pal.light
-            };
-            let tip_c = if state == AgentVisualState::Busy {
-                theme::AVATAR_AMBER_3
-            } else {
-                pal.accent
-            };
-            set_px(&mut grid, 0, 0, crown_c);
-            set_px(&mut grid, 2, 0, tip_c);
-            set_px(&mut grid, 4, 0, crown_c);
-        }
-        AvatarSpriteKind::Antenna => {
-            set_px(&mut grid, 2, 0, pal.accent);
-            set_px(&mut grid, 3, 0, pal.accent);
-        }
-        AvatarSpriteKind::TwinEar => {
-            set_px(&mut grid, 1, 0, pal.light);
-            set_px(&mut grid, 4, 0, pal.light);
-        }
-        AvatarSpriteKind::Dome => {
-            fill_row(&mut grid, 0, 1, 5, pal.light);
-            set_px(&mut grid, 2, 0, theme::AVATAR_IVORY);
-        }
-        AvatarSpriteKind::Visor => {
-            fill_row(&mut grid, 0, 1, 5, pal.mid);
-            fill_row(&mut grid, 1, 1, 5, pal.dark);
-        }
-        AvatarSpriteKind::Square => {
-            fill_row(&mut grid, 0, 0, 5, pal.light);
-            set_px(&mut grid, 0, 1, pal.light);
-            set_px(&mut grid, 5, 1, pal.dark);
-        }
-    }
-
-    // 3. 眼部表情与微动效
-    if sprite == AvatarSpriteKind::Visor {
-        fill_row(&mut grid, 2, 0, 6, theme::AVATAR_PUPIL);
-        match state {
-            AgentVisualState::Idle => {
-                fill_row(&mut grid, 2, 2, 4, pal.dark);
-            }
-            AgentVisualState::Error => {
-                set_px(&mut grid, 1, 2, pal.light);
-                set_px(&mut grid, 4, 2, pal.light);
-            }
-            AgentVisualState::Busy => match busy_phase {
-                1 => {
-                    set_px(&mut grid, 2, 2, pal.light);
-                    set_px(&mut grid, 5, 2, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 5, 4, pal.accent);
-                }
-                2 => {
-                    fill_row(&mut grid, 2, 1, 5, pal.light);
-                }
-                3 => {
-                    set_px(&mut grid, 0, 2, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 3, 2, pal.light);
-                    set_px(&mut grid, 0, 4, pal.accent);
-                }
-                _ => {
-                    set_px(&mut grid, 1, 2, pal.light);
-                    set_px(&mut grid, 4, 2, theme::AVATAR_IVORY);
-                }
-            },
-            AgentVisualState::NeedsYou => {
-                set_px(&mut grid, 1, 2, pal.light);
-                set_px(&mut grid, 4, 2, theme::AVATAR_IVORY);
-            }
-        }
-    } else {
-        match state {
-            AgentVisualState::Idle => {
-                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
-            }
-            AgentVisualState::Error => {
-                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 2, 3, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 3, 3, theme::AVATAR_PUPIL);
-            }
-            AgentVisualState::Busy => match busy_phase {
-                1 => {
-                    // 眼神右偏 + 右小手微抬
-                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 5, 4, pal.accent);
-                }
-                2 => {
-                    // 轻眨眼
-                    set_px(&mut grid, 1, 3, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 4, 3, theme::AVATAR_PUPIL);
-                }
-                3 => {
-                    // 眼神左偏 + 左小手微抬
-                    set_px(&mut grid, 0, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 0, 4, pal.accent);
-                }
-                _ => {
-                    set_px(&mut grid, 1, 1, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 4, 1, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
-                }
-            },
-            AgentVisualState::NeedsYou => {
-                set_px(&mut grid, 1, 1, theme::AVATAR_IVORY);
-                set_px(&mut grid, 4, 1, theme::AVATAR_IVORY);
-                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
-            }
-        }
-    }
-
-    // 4. NeedsYou 右上角呼吸 `!` 与右侧招手
-    if state == AgentVisualState::NeedsYou {
-        let mark_c = if warn_alt {
-            theme::AVATAR_IVORY
-        } else {
-            theme::AVATAR_AMBER_3
-        };
-        set_px(&mut grid, 5, 0, mark_c);
-        set_px(&mut grid, 5, 1, mark_c);
-        if warn_alt {
-            set_px(&mut grid, 5, 4, pal.light);
-        }
-    }
-
-    grid
+    matrix
 }
 
-/// 将上下两个逻辑像素无损编码为单个半块字符格 `(glyph, fg, bg)`。
-///
-/// - 上下同色时输出空格（`bg = top`），消除不同字体下半块字符可能出现的细微接缝；
-/// - 上下异色时输出上半块 `▀`（`fg = top`, `bg = bot`），100% 保留每像素独立 24-bit 真彩。
-fn encode_halfblock_cell(top: Color, bot: Color) -> (&'static str, Color, Color) {
-    if top == bot {
-        (" ", top, top)
+/// 将 `2×4` 逻辑灯珠无损编码为单个 Unicode Braille 字符（全暗时返回空格以避免空白盲文差异）。
+#[must_use]
+fn encode_braille_cell(dots: &[[bool; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT], cx: usize, cy: usize) -> char {
+    const BIT_MAP: [(usize, usize, u32); 8] = [
+        (0, 0, 0x01),
+        (0, 1, 0x02),
+        (0, 2, 0x04),
+        (1, 0, 0x08),
+        (1, 1, 0x10),
+        (1, 2, 0x20),
+        (0, 3, 0x40),
+        (1, 3, 0x80),
+    ];
+    let x0 = cx * 2;
+    let y0 = cy * 4;
+    let mut mask = 0u32;
+    for (dx, dy, bit) in BIT_MAP {
+        if dots[y0 + dy][x0 + dx] {
+            mask |= bit;
+        }
+    }
+    if mask == 0 {
+        ' '
     } else {
-        ("▀", top, bot)
+        char::from_u32(0x2800 + mask).unwrap_or(' ')
     }
 }
 
-/// 将 6×6 像素矩阵编码为 3 行 × 6 列半块真彩 `Line`。
+/// 将 12×12 纯 LED 点阵矩阵编码为 3 行 × 6 列 Braille 真彩 `Line`。
 #[must_use]
 pub fn render_avatar_lines(
     sprite: AvatarSpriteKind,
@@ -358,16 +389,13 @@ pub fn render_avatar_lines(
     frame: u8,
     card_bg: Color,
 ) -> [Line<'static>; AVATAR_ROWS] {
-    let grid = build_avatar_grid(sprite, tone, state, frame);
-    std::array::from_fn(|row_idx| {
-        let top_y = row_idx * 2;
-        let bot_y = top_y + 1;
+    let matrix = build_avatar_matrix(sprite, tone, state, frame);
+    std::array::from_fn(|cy| {
         let spans: Vec<Span<'static>> = (0..AVATAR_COLS)
-            .map(|col_idx| {
-                let top = grid[top_y][col_idx].unwrap_or(card_bg);
-                let bot = grid[bot_y][col_idx].unwrap_or(card_bg);
-                let (glyph, fg, bg) = encode_halfblock_cell(top, bot);
-                Span::styled(glyph, Style::default().fg(fg).bg(bg))
+            .map(|cx| {
+                let ch = encode_braille_cell(&matrix.dots, cx, cy);
+                let fg = matrix.cell_colors[cy][cx];
+                Span::styled(ch.to_string(), Style::default().fg(fg).bg(card_bg))
             })
             .collect();
         Line::from(spans)
@@ -400,35 +428,30 @@ mod tests {
     }
 
     #[test]
-    fn all_six_sprites_are_pairwise_distinct_in_every_state() {
-        for state in [
-            AgentVisualState::NeedsYou,
-            AgentVisualState::Busy,
-            AgentVisualState::Error,
-            AgentVisualState::Idle,
-        ] {
-            for frame in 0u8..4 {
-                let grids: Vec<PixelGrid> = ALL_SPRITES
-                    .iter()
-                    .map(|&s| build_avatar_grid(s, AvatarTone::Jade, state, frame))
-                    .collect();
-                for i in 0..grids.len() {
-                    for j in (i + 1)..grids.len() {
-                        assert_ne!(
-                            grids[i], grids[j],
-                            "造型 {:?} 与 {:?} 在 {:?} 状态第 {frame} 帧撞图",
-                            ALL_SPRITES[i], ALL_SPRITES[j], state
-                        );
-                    }
+    fn all_six_sprites_are_pairwise_distinct_in_busy_state() {
+        for frame in 0u8..4 {
+            let grids: Vec<LedMatrix> = ALL_SPRITES
+                .iter()
+                .map(|&s| build_avatar_matrix(s, AvatarTone::Jade, AgentVisualState::Busy, frame))
+                .collect();
+            for i in 0..grids.len() {
+                for j in (i + 1)..grids.len() {
+                    assert_ne!(
+                        grids[i], grids[j],
+                        "频谱轮廓 {:?} 与 {:?} 在 Busy 第 {frame} 帧撞图",
+                        ALL_SPRITES[i], ALL_SPRITES[j]
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn render_avatar_always_produces_3_rows_by_6_columns() {
+    fn render_avatar_always_produces_3_rows_by_6_columns_of_braille_or_space() {
         assert_eq!(AVATAR_ROWS, 3);
         assert_eq!(AVATAR_COLS, 6);
+        assert_eq!(AVATAR_PIXEL_WIDTH, 12);
+        assert_eq!(AVATAR_PIXEL_HEIGHT, 12);
         for sprite in ALL_SPRITES {
             for state in [
                 AgentVisualState::NeedsYou,
@@ -438,32 +461,51 @@ mod tests {
             ] {
                 let lines = render_avatar_lines(sprite, AvatarTone::Jade, state, 0, theme::SURFACE);
                 assert_eq!(lines.len(), AVATAR_ROWS);
+                let mut lit_cells = 0usize;
                 for line in &lines {
                     assert_eq!(line.spans.len(), AVATAR_COLS);
+                    for span in &line.spans {
+                        let mut chars = span.content.chars();
+                        let ch = chars.next().expect("每格恰好 1 个字符");
+                        assert!(chars.next().is_none(), "每格只能包含单字符");
+                        let is_braille = ('\u{2801}'..='\u{28FF}').contains(&ch);
+                        assert!(
+                            ch == ' ' || is_braille,
+                            "仅允许空格或非空 Braille 点阵字符，实际: {ch:?}"
+                        );
+                        if is_braille {
+                            lit_cells += 1;
+                        }
+                    }
                 }
+                assert!(lit_cells >= 4, "{state:?} 状态应至少点亮 4 个 Braille 字符格");
             }
         }
     }
 
     #[test]
-    fn encode_halfblock_cell_preserves_independent_truecolor_pixels() {
-        let bg = theme::SURFACE;
-        let fg = theme::AVATAR_JADE_2;
-        assert_eq!(encode_halfblock_cell(bg, bg), (" ", bg, bg));
-        assert_eq!(encode_halfblock_cell(fg, fg), (" ", fg, fg));
-        assert_eq!(encode_halfblock_cell(fg, bg), ("▀", fg, bg));
-        assert_eq!(encode_halfblock_cell(bg, fg), ("▀", bg, fg));
+    fn encode_braille_cell_maps_all_eight_dots_correctly() {
+        let mut dots = [[false; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
+        assert_eq!(encode_braille_cell(&dots, 0, 0), ' ');
+        dots[0][0] = true;
+        assert_eq!(encode_braille_cell(&dots, 0, 0), '\u{2801}');
+        for row in dots.iter_mut().take(4) {
+            for cell in row.iter_mut().take(2) {
+                *cell = true;
+            }
+        }
+        assert_eq!(encode_braille_cell(&dots, 0, 0), '\u{28FF}');
     }
 
     #[test]
     fn idle_and_error_are_strictly_static_while_busy_and_needs_you_animate() {
-        let idle_0 = build_avatar_grid(
+        let idle_0 = build_avatar_matrix(
             AvatarSpriteKind::TwinEar,
             AvatarTone::Moss,
             AgentVisualState::Idle,
             0,
         );
-        let idle_1 = build_avatar_grid(
+        let idle_1 = build_avatar_matrix(
             AvatarSpriteKind::TwinEar,
             AvatarTone::Moss,
             AgentVisualState::Idle,
@@ -471,13 +513,13 @@ mod tests {
         );
         assert_eq!(idle_0, idle_1, "空闲态必须零动效");
 
-        let err_0 = build_avatar_grid(
+        let err_0 = build_avatar_matrix(
             AvatarSpriteKind::TwinEar,
             AvatarTone::Moss,
             AgentVisualState::Error,
             0,
         );
-        let err_1 = build_avatar_grid(
+        let err_1 = build_avatar_matrix(
             AvatarSpriteKind::TwinEar,
             AvatarTone::Moss,
             AgentVisualState::Error,
@@ -485,26 +527,33 @@ mod tests {
         );
         assert_eq!(err_0, err_1, "异常态必须静默不闪烁");
 
-        let busy_frames: Vec<PixelGrid> = (0u8..4)
-            .map(|f| build_avatar_grid(AvatarSpriteKind::TwinEar, AvatarTone::Moss, AgentVisualState::Busy, f))
+        let busy_frames: Vec<LedMatrix> = (0u8..4)
+            .map(|f| {
+                build_avatar_matrix(
+                    AvatarSpriteKind::Crown,
+                    AvatarTone::Jade,
+                    AgentVisualState::Busy,
+                    f,
+                )
+            })
             .collect();
-        assert_ne!(busy_frames[0], busy_frames[1], "忙碌态第 0/1 帧应有微动效");
-        assert_ne!(busy_frames[1], busy_frames[2], "忙碌态第 1/2 帧应有微动效");
-        assert_ne!(busy_frames[2], busy_frames[3], "忙碌态第 2/3 帧应有微动效");
+        assert_ne!(busy_frames[0], busy_frames[1], "忙碌态第 0/1 帧应有波谱律动");
+        assert_ne!(busy_frames[1], busy_frames[2], "忙碌态第 1/2 帧应有波谱律动");
+        assert_ne!(busy_frames[2], busy_frames[3], "忙碌态第 2/3 帧应有波谱律动");
 
-        let warn_0 = build_avatar_grid(
+        let warn_0 = build_avatar_matrix(
             AvatarSpriteKind::Antenna,
             AvatarTone::Jade,
             AgentVisualState::NeedsYou,
             0,
         );
-        let warn_1 = build_avatar_grid(
+        let warn_1 = build_avatar_matrix(
             AvatarSpriteKind::Antenna,
             AvatarTone::Jade,
             AgentVisualState::NeedsYou,
             1,
         );
-        assert_ne!(warn_0, warn_1, "待拍板态应有呼吸提示动效");
+        assert_ne!(warn_0, warn_1, "待拍板态应有脉冲括号呼吸动效");
     }
 
     #[test]

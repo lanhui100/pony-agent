@@ -149,9 +149,6 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     let rule_rect = Rect { y: content.y + 1, height: 1, ..content };
     f.render_widget(Paragraph::new(hairline(usize::from(content.width))), rule_rect);
 
-    // 每帧开始清空待提交的原生像素头像队列：若本帧退出工坊模式或被模态打断，同步帧后置钩子将自动清除旧图像。
-    state.studio.pending_native_avatars.clear();
-
     state.studio.last_frame_rendered_studio = false;
     // 工坊模式（Studio）：复用统一 Header 与 Hairline，宽屏（≥100 列）且无模态打断时渲染双栏视图。
     if state.studio.is_active_for_size(area.width, area.height)

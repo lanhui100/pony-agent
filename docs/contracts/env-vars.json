@@ -959,14 +959,6 @@
         "crates/pony-provider/src/config.rs"
       ]
     },
-    "PONY_TUI_AVATAR_PROTOCOL": {
-      "domain": "tui",
-      "in_env_example": false,
-      "file_count": 1,
-      "sample_files": [
-        "crates/pony-tui/src/tui/studio/avatar_native.rs"
-      ]
-    },
     "PONY_TUI_RUNTIME_LOG": {
       "domain": "tui",
       "in_env_example": false,
