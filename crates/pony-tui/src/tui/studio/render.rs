@@ -12,9 +12,6 @@ use crate::tui::render::composer::composer_display_text;
 use crate::tui::render::messages::{MessageRenderCtx, message_lines_and_meta_with_ctx};
 use crate::tui::selection::{LineBreakKind, LineCopyMeta, apply_selection_highlight};
 use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
-use crate::tui::studio::avatar_native::{
-    NATIVE_AVATAR_COLS, NATIVE_AVATAR_ROWS, NativeAvatarPlacement,
-};
 use crate::tui::scroll_motion::{
     agent_running_frame, executing_tool_frame, mode_status_icon, spinner_frame,
 };
@@ -196,11 +193,6 @@ fn render_left_column(
             width: area.width,
             height: CARD_HEIGHT,
         };
-        let native_out = state
-            .studio
-            .native_graphics
-            .is_enabled()
-            .then_some(&mut state.studio.pending_native_avatars);
         render_agent_card(
             f,
             lead_rect,
@@ -209,7 +201,6 @@ fn render_left_column(
             state.studio.avatar_frame,
             state.spinner_tick,
             lead_detail,
-            native_out,
         );
         cursor_y = cursor_y.saturating_add(CARD_HEIGHT).saturating_add(STUDIO_CHAT_TOP_PAD);
     }
@@ -674,7 +665,6 @@ pub fn render_agent_card(
     avatar_frame: u8,
     spinner_tick: usize,
     resolved_detail: (&str, StatusTone),
-    native_out: Option<&mut Vec<NativeAvatarPlacement>>,
 ) {
     if area.width < 16 || area.height < CARD_HEIGHT {
         return;
@@ -686,32 +676,15 @@ pub fn render_agent_card(
     };
     fill_rect(f, area, bg);
 
-    // 左侧 6×3 正方形像素头像（与 4 行卡片内 3 行文字 y+1..=y+3 完全齐平）：
-    // 现代终端登记 16×16（6× 最近邻预放大至 96×96）原生放置，通用终端渲染 6×6 半块真彩大头贴，槽位完全统一。
-    if let Some(placements) = native_out {
-        let native_rect = Rect {
-            x: area.x.saturating_add(1),
-            y: area.y.saturating_add(1),
-            width: NATIVE_AVATAR_COLS,
-            height: NATIVE_AVATAR_ROWS,
-        };
-        placements.push(NativeAvatarPlacement {
-            rect: native_rect,
-            sprite: card.sprite,
-            tone: card.tone,
-            state: card.state,
-            frame: avatar_frame,
-        });
-    } else {
-        let avatar_rect = Rect {
-            x: area.x.saturating_add(1),
-            y: area.y.saturating_add(1),
-            width: to_u16(AVATAR_COLS),
-            height: to_u16(AVATAR_ROWS),
-        };
-        let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
-        f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
-    }
+    // 左侧 6×3 正方形 12×12 Braille 纯 LED 点阵头像（与 4 行卡片内 3 行文字 y+1..=y+3 完全齐平）。
+    let avatar_rect = Rect {
+        x: area.x.saturating_add(1),
+        y: area.y.saturating_add(1),
+        width: to_u16(AVATAR_COLS),
+        height: to_u16(AVATAR_ROWS),
+    };
+    let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
+    f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
 
     let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 3);
     let text_w = usize::from(
@@ -853,11 +826,6 @@ fn render_right_column(
                 width: card_w,
                 height: CARD_HEIGHT,
             };
-            let native_out = state
-                .studio
-                .native_graphics
-                .is_enabled()
-                .then_some(&mut state.studio.pending_native_avatars);
             let detail = details
                 .get(idx)
                 .map_or(("", StatusTone::Faint), |(t, tone)| (t.as_str(), *tone));
@@ -869,7 +837,6 @@ fn render_right_column(
                 state.studio.avatar_frame,
                 state.spinner_tick,
                 detail,
-                native_out,
             );
         }
     }
@@ -892,11 +859,6 @@ fn render_agent_detail(
         width: area.width,
         height: CARD_HEIGHT,
     };
-    let native_out = state
-        .studio
-        .native_graphics
-        .is_enabled()
-        .then_some(&mut state.studio.pending_native_avatars);
     render_agent_card(
         f,
         header_rect,
@@ -905,7 +867,6 @@ fn render_agent_detail(
         state.studio.avatar_frame,
         state.spinner_tick,
         resolved_detail,
-        native_out,
     );
 
     let sep_y = area.y.saturating_add(CARD_HEIGHT);
@@ -1679,24 +1640,18 @@ mod tests {
     }
 
     #[test]
-    fn native_graphics_records_placements_in_studio_and_clears_in_stream() {
+    fn studio_renders_braille_led_avatar_directly_without_native_protocol() {
         let mut state = TuiState::default();
         state.studio.mode = ViewMode::Studio;
-        state.studio.native_graphics = crate::tui::studio::NativeGraphicsProtocol::Kitty;
-        let _ = render_to_string(&mut state, 120, 32);
+        state.is_streaming = true;
+        let screen = render_to_string(&mut state, 120, 32);
+        let braille_count = screen
+            .chars()
+            .filter(|ch| ('\u{2801}'..='\u{28FF}').contains(ch))
+            .count();
         assert!(
-            !state.studio.pending_native_avatars.is_empty(),
-            "启用 Kitty 协议时应收集主管原生头像放置"
-        );
-        assert_eq!(state.studio.pending_native_avatars[0].rect.width, 6);
-        assert_eq!(state.studio.pending_native_avatars[0].rect.height, 3);
-
-        // 切回消息流模式后必须清空 pending 队列，触发后置钩子清理屏幕残留
-        state.studio.toggle_mode();
-        let _ = render_to_string(&mut state, 120, 32);
-        assert!(
-            state.studio.pending_native_avatars.is_empty(),
-            "切出工坊模式后待提交原生头像队列必须为空"
+            braille_count >= 6,
+            "工坊模式应直接渲染 12×12 Braille LED 点阵头像，实际盲文字符数: {braille_count}"
         );
     }
 
