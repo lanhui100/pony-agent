@@ -1450,11 +1450,24 @@ impl Drop for TurnTraceGuard {
                     };
                     span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_OUTCOME, outcome));
                 }
+                (false, None) if completed_with_failures => {
+                    // Issue #5：ADR 0055 下非致命工具失败（如 `non_zero_exit`）不设根 span Error，
+                    // 但仍须与 `agent.turn.degraded=true` / `tool_failures>0` 保持 outcome 一致，
+                    // 并向 Langfuse 上报 `WARNING` 级别便于运维筛查。
+                    span.set_attribute(KeyValue::new(
+                        ATTR_AGENT_TURN_OUTCOME,
+                        TURN_OUTCOME_DEGRADED,
+                    ));
+                    span.set_attribute(KeyValue::new(
+                        ATTR_LANGFUSE_OBSERVATION_LEVEL,
+                        LANGFUSE_LEVEL_WARNING,
+                    ));
+                }
                 (false, None) => {}
             }
         }
         // wave-54 C2（L3 收口）：未显式记录速度/timing 时，由本轮各 `llm.chat` 在
-        // `record_call_timing` 时累积的真值在此结算 ⇒ 根 span 属性**不随退出点漂移**
+        // `Drop` 时累积的主循环真值在此结算 ⇒ 根 span 属性**不随退出点漂移**
         // （completed / cancelled / failed / 多跳 全部覆盖，无需逐点接线）。
         // 显式值优先（冻结契约 T2 语义不变）。
         let derived = read_active_turn_call_truth();

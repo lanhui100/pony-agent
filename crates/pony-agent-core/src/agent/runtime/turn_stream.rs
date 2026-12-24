@@ -2898,6 +2898,11 @@ impl AgentRuntime {
             otel_turn_scope.set_phase(super::otel_bridge::resolve_delegated_turn_phase(
                 &otel_delegated_status,
             ));
+            crate::agent::turn_flow::record_turn_speed_truth(
+                &mut otel_turn_scope,
+                &provider_call_records,
+                Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            );
             return;
         }
 
