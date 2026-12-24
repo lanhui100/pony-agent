@@ -1087,8 +1087,7 @@ fn resolve_kill_grace_duration() -> Duration {
     let ms = std::env::var("PONY_JOB_KILL_GRACE_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .map(|v| v.clamp(50, 30_000))
-        .unwrap_or(DEFAULT_KILL_GRACE_MS);
+        .map_or(DEFAULT_KILL_GRACE_MS, |v| v.clamp(50, 30_000));
     Duration::from_millis(ms)
 }
 
@@ -1103,7 +1102,7 @@ struct ProcIdentity {
 #[cfg(unix)]
 #[inline]
 fn is_safe_target_pid(pid: i32, self_pid: u32) -> bool {
-    pid > 1 && pid as u32 != self_pid
+    pid > 1 && u32::try_from(pid).is_ok_and(|p| p != self_pid)
 }
 
 #[cfg(unix)]
@@ -1129,14 +1128,14 @@ fn read_linux_proc_stat(pid: i32) -> Option<LinuxProcStat> {
     let after = raw.get(rparen + 2..)?;
     let mut parts = after.split_whitespace();
     let state = parts.next()?.chars().next()?;
-    let ppid = parts.next()?.parse::<i32>().ok()?;
-    let pgid = parts.next()?.parse::<i32>().ok()?;
+    let parent_id = parts.next()?.parse::<i32>().ok()?;
+    let group_id = parts.next()?.parse::<i32>().ok()?;
     // Fields after ") ": 0=state, 1=ppid, 2=pgrp, ..., 19=starttime (field 22 overall).
     let start_time_ticks = parts.nth(16)?.parse::<u64>().ok()?;
     Some(LinuxProcStat {
         pid,
-        ppid,
-        pgid,
+        ppid: parent_id,
+        pgid: group_id,
         state,
         start_time_ticks,
     })
@@ -1197,19 +1196,21 @@ fn proc_identity_still_alive(id: ProcIdentity) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn proc_identity_still_alive(id: ProcIdentity) -> bool {
+    // SAFETY: `id.pid > 1` is verified and signal 0 only probes process existence without sending a signal.
     id.pid > 1 && unsafe { libc::kill(id.pid, 0) == 0 }
 }
 
 #[cfg(target_os = "linux")]
 fn pgid_has_live_members(pgid: i32) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
+        // SAFETY: `pgid > 1` is verified and signal 0 only probes process-group existence.
         return pgid > 1 && unsafe { libc::killpg(pgid, 0) == 0 };
     };
     for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+        let Some(entry_pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
             continue;
         };
-        if let Some(st) = read_linux_proc_stat(pid) {
+        if let Some(st) = read_linux_proc_stat(entry_pid) {
             if st.pgid == pgid && st.state != 'Z' {
                 return true;
             }
@@ -1220,6 +1221,7 @@ fn pgid_has_live_members(pgid: i32) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn pgid_has_live_members(pgid: i32) -> bool {
+    // SAFETY: `pgid > 1` is verified and signal 0 only probes process-group existence.
     pgid > 1 && unsafe { libc::killpg(pgid, 0) == 0 }
 }
 
@@ -1236,7 +1238,8 @@ fn terminate_unix_process_tree(
     use std::os::unix::process::ExitStatusExt;
 
     let self_pid = std::process::id();
-    let self_pgid = unsafe { libc::getpgrp() };
+    // SAFETY: `getpgrp()` is a read-only POSIX syscall with no preconditions.
+    let own_group = unsafe { libc::getpgrp() };
     let target_pgid = root_pid;
 
     // 1. 先快照后代树，避免父进程先退出后脱离原 PGID 的孙进程被 reparent 到 PID 1 失联。
@@ -1246,7 +1249,8 @@ fn terminate_unix_process_tree(
     }
 
     // 2. 第一阶段：SIGTERM（先发给进程组，再补发给脱离原 PGID 的后代）。
-    if is_safe_target_pgid(target_pgid, self_pgid) {
+    if is_safe_target_pgid(target_pgid, own_group) {
+        // SAFETY: `target_pgid > 1` and `target_pgid != own_group` are verified by `is_safe_target_pgid`.
         unsafe {
             let _ = libc::killpg(target_pgid, libc::SIGTERM);
         }
@@ -1256,6 +1260,7 @@ fn terminate_unix_process_tree(
             && is_safe_target_pid(desc.pid, self_pid)
             && proc_identity_still_alive(*desc)
         {
+            // SAFETY: `desc.pid` is verified safe and identity-checked via `(pid, starttime)`.
             unsafe {
                 let _ = libc::kill(desc.pid, libc::SIGTERM);
             }
@@ -1276,7 +1281,7 @@ fn terminate_unix_process_tree(
                 child = None;
             }
         }
-        let group_alive = is_safe_target_pgid(target_pgid, self_pgid) && pgid_has_live_members(target_pgid);
+        let group_alive = is_safe_target_pgid(target_pgid, own_group) && pgid_has_live_members(target_pgid);
         let detached_alive = tracked
             .values()
             .any(|d| d.pgid != target_pgid && is_safe_target_pid(d.pid, self_pid) && proc_identity_still_alive(*d));
@@ -1293,20 +1298,23 @@ fn terminate_unix_process_tree(
             tracked.entry((desc.pid, desc.start_time_ticks)).or_insert(desc);
         }
     }
-    if is_safe_target_pgid(target_pgid, self_pgid)
+    if is_safe_target_pgid(target_pgid, own_group)
         && (child.is_some() || pgid_has_live_members(target_pgid))
     {
+        // SAFETY: `target_pgid > 1` and `target_pgid != own_group` are verified by `is_safe_target_pgid`.
         unsafe {
             let _ = libc::killpg(target_pgid, libc::SIGKILL);
         }
     }
     if child.is_some() && is_safe_target_pid(root_pid, self_pid) {
+        // SAFETY: `child` is still unreaped (no PID reuse) and `root_pid` is verified safe.
         unsafe {
             let _ = libc::kill(root_pid, libc::SIGKILL);
         }
     }
     for desc in tracked.values() {
         if is_safe_target_pid(desc.pid, self_pid) && proc_identity_still_alive(*desc) {
+            // SAFETY: `desc.pid` is verified safe and identity-checked via `(pid, starttime)`.
             unsafe {
                 let _ = libc::kill(desc.pid, libc::SIGKILL);
             }

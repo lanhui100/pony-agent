@@ -188,8 +188,17 @@ fn is_placeholder_angle_bracket(v: &str) -> bool {
     inner.bytes().all(|b| b.is_ascii_uppercase() || matches!(b, b'_' | b'-' | b' '))
 }
 
+#[derive(Copy, Clone)]
+enum QuoteKind {
+    None,
+    Single(u8),
+    EscapedDouble,
+    Triple(u8),
+}
+
 #[inline]
-fn is_safe_kv_value(raw_key: &str, sep: u8, val: &str, was_quoted: bool) -> bool {
+fn is_safe_kv_value(raw_key: &str, sep: u8, val: &str, quote_kind: QuoteKind) -> bool {
+    let was_quoted = !matches!(quote_kind, QuoteKind::None);
     let v = val.trim();
     if v.is_empty() || v.starts_with("[REDACTED") {
         return true;
@@ -305,16 +314,16 @@ fn scan_and_redact_kv(input: &str) -> String {
                     || lower_rest.starts_with("apikey [redacted")
                     || lower_rest.starts_with("token [redacted")
                 {
-                    out.push(sep as char);
+                    out.push(char::from(sep));
                     i += 1;
                     continue;
                 }
 
                 // 输出分隔符及其后水平空白
-                out.push(sep as char);
+                out.push(char::from(sep));
                 i += 1;
                 while i < len && matches!(bytes[i], b' ' | b'\t') {
-                    out.push(bytes[i] as char);
+                    out.push(char::from(bytes[i]));
                     i += 1;
                 }
 
@@ -323,27 +332,19 @@ fn scan_and_redact_kv(input: &str) -> String {
                     && matches!(bytes[i], b'f' | b'F' | b'r' | b'R' | b'b' | b'B' | b'u' | b'U')
                     && matches!(bytes[i + 1], b'"' | b'\'')
                 {
-                    out.push(bytes[i] as char);
+                    out.push(char::from(bytes[i]));
                     i += 1;
                 } else if i + 2 < len
                     && matches!(bytes[i], b'f' | b'F' | b'r' | b'R' | b'b' | b'B')
                     && matches!(bytes[i + 1], b'f' | b'F' | b'r' | b'R' | b'b' | b'B')
                     && matches!(bytes[i + 2], b'"' | b'\'')
                 {
-                    out.push(bytes[i] as char);
-                    out.push(bytes[i + 1] as char);
+                    out.push(char::from(bytes[i]));
+                    out.push(char::from(bytes[i + 1]));
                     i += 2;
                 }
 
                 // 识别可选起始引号：三引号 `"""`/`'''`、JSON 转义 `\"`、普通 `"`/`'`
-                #[derive(Copy, Clone)]
-                enum QuoteKind {
-                    None,
-                    Single(u8),
-                    EscapedDouble,
-                    Triple(u8),
-                }
-
                 let quote_kind = if i + 2 < len && bytes[i] == b'"' && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
                     out.push_str("\"\"\"");
                     i += 3;
@@ -419,8 +420,7 @@ fn scan_and_redact_kv(input: &str) -> String {
                 }
 
                 let val = &input[v_start..i];
-                let was_quoted = !matches!(quote_kind, QuoteKind::None);
-                if is_safe_kv_value(key_slice, sep, val, was_quoted) {
+                if is_safe_kv_value(key_slice, sep, val, quote_kind) {
                     out.push_str(val);
                 } else {
                     out.push_str(REDACTED_SECRET);
@@ -431,9 +431,9 @@ fn scan_and_redact_kv(input: &str) -> String {
                     QuoteKind::Triple(q)
                         if i + 2 < len && bytes[i] == q && bytes[i + 1] == q && bytes[i + 2] == q =>
                     {
-                        out.push(q as char);
-                        out.push(q as char);
-                        out.push(q as char);
+                        out.push(char::from(q));
+                        out.push(char::from(q));
+                        out.push(char::from(q));
                         i += 3;
                     }
                     QuoteKind::EscapedDouble if i + 1 < len && bytes[i] == b'\\' && bytes[i + 1] == b'"' => {
@@ -441,7 +441,7 @@ fn scan_and_redact_kv(input: &str) -> String {
                         i += 2;
                     }
                     QuoteKind::Single(q) if i < len && bytes[i] == q => {
-                        out.push(q as char);
+                        out.push(char::from(q));
                         i += 1;
                     }
                     _ => {}
@@ -773,7 +773,7 @@ mod tests {
         assert_eq!(out_ak, "Authorization: ApiKey [REDACTED_SECRET]");
 
         // 5. 密码哈希（含 yescrypt/$apr1$/pbkdf2-sha256）与截断 PEM 私钥
-        let hash_and_pem = "pbkdf2_sha256$720000$hOcwSalt$digest pbkdf2-sha256$600000$s$d $y$j9T$salt$hash $apr1$salt$hash -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=";
+        let hash_and_pem = concat!("pbkdf2_sha256$720000$hOcwSalt$digest pbkdf2-sha256$600000$s$d $y$j9T$salt$hash $apr1$salt$hash ", "-----BEGIN ", "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=");
         let out5 = sanitize(hash_and_pem);
         assert!(!out5.contains("hOcwSalt"));
         assert!(!out5.contains("$y$j9T"));

@@ -213,6 +213,7 @@ pub fn probe_linux_bwrap() -> bool {
 
 /// 生成单行、确定性的执行边界摘要（无动态时间戳，KV-Cache 稳定），基于实际注册的 `SandboxBackend` 与
 /// `allow_network` 配置如实向模型区分 `Run` 沙箱与 `JobStart` 宿主边界。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
 pub fn execution_boundary_summary(backend: &dyn SandboxBackend, allow_network: bool) -> String {
     let net = if allow_network { "host" } else { "isolated" };
     if cfg!(target_os = "linux") && backend.enforces_os_sandbox() {

@@ -17,7 +17,7 @@ impl ToolRouter {
     const MAX_OBSERVATION_SESSIONS: usize = 256;
     const MAX_OBSERVATIONS_PER_SESSION: usize = 512;
 
-    fn observation_bucket_key(&self, context: &ToolExecutionContext) -> Option<String> {
+    fn observation_bucket_key(context: &ToolExecutionContext) -> Option<String> {
         context
             .session_id
             .as_deref()
@@ -45,7 +45,7 @@ impl ToolRouter {
         target: &Path,
         content_sha256: &str,
     ) {
-        let Some(bucket) = self.observation_bucket_key(context) else {
+        let Some(bucket) = Self::observation_bucket_key(context) else {
             return;
         };
         let key = Self::canonical_observation_path(target);
@@ -93,7 +93,7 @@ impl ToolRouter {
         _ws_id: Option<&str>,
         target: &Path,
     ) -> Option<super::FileObservation> {
-        let bucket = self.observation_bucket_key(context)?;
+        let bucket = Self::observation_bucket_key(context)?;
         let key = Self::canonical_observation_path(target);
         let guard = self
             .file_observations
@@ -107,7 +107,7 @@ impl ToolRouter {
         context: &ToolExecutionContext,
         target: &Path,
     ) {
-        let Some(bucket) = self.observation_bucket_key(context) else {
+        let Some(bucket) = Self::observation_bucket_key(context) else {
             return;
         };
         let key = Self::canonical_observation_path(target);
