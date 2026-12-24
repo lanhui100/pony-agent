@@ -789,15 +789,27 @@ pub fn tool_failure_signal(
 /// Tracks how many consecutive failures share the same `(tool name, argument fingerprint, error code)` signal.
 /// A success, an unclassifiable result, or a different signal resets the run.
 #[derive(Clone, Debug, Default)]
+struct BatchFailureAcc {
+    tool: Option<String>,
+    max_severity: Option<super::failure_gate::FailureSeverity>,
+    had_success: bool,
+    had_exempt: bool,
+    last_error_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub(super) struct ConsecutiveFailureTracker {
     pub(super) signal: Option<(String, String, String)>,
     pub(super) count: usize,
     /// 工具级连续失败：只看工具名，忽略入参与错误码（P1-3 第二道闸）。
     pub(super) tool_name: Option<String>,
     pub(super) tool_count: usize,
-    /// 批边界标记：单轮 LLM 响应的一批工具调用内，同一工具多次失败共享同一前提，最多计 +1。
-    in_batch: bool,
-    batch_counted: bool,
+    /// 当前连续失败序列的严重级别模式（一旦混入阻塞类错误即单调锁存为 `Blocking`）。
+    streak_mode: super::failure_gate::StreakMode,
+    /// 当前连续失败序列的最近一次错误码。
+    last_error_code: Option<String>,
+    /// 批边界累计器：`Some` 表示正在执行一批工具调用，在 `finish_batch()` 一次性提交。
+    batch: Option<BatchFailureAcc>,
 }
 
 /// 单轮（per-turn）连续空命中搜索软护栏：当 `workspace_search_text` / `workspace_glob_files`
@@ -1110,40 +1122,84 @@ impl ConsecutiveFailureTracker {
         Self::default()
     }
 
-    /// 标记进入新一批（单轮 LLM 响应）工具调用；同一批内同工具连续失败最多累加一次，
-    /// 对齐 deepseek-harness 的批结算语义，避免单批并行 Read 尚未回传模型即误触硬熔断。
+    /// 标记进入新一批（单轮 LLM 响应）工具调用；批内累计最高严重级别并在 `finish_batch()`
+    /// 一次性提交，避免单批并行 Read 误触硬熔断或先出现的探索类错误掩盖后出现的阻塞类错误。
     pub(super) fn begin_batch(&mut self) {
-        self.in_batch = true;
-        self.batch_counted = false;
+        self.batch = Some(BatchFailureAcc::default());
     }
 
-    /// Record one tool outcome signal; returns the updated consecutive-failure count.
-    ///
-    /// 同时维护「同工具连续失败」计数（`same_tool_count`）：既有指纹闸要求
-    /// `(工具, 入参指纹, 错误码)` 三元组完全一致，模型换参数/换错误码即可绕过；工具级
-    /// 计数只看工具名，用于拦住「反复锤同一工具」的卡死循环。
-    ///
-    /// 例外：`non_zero_exit` 是命令级语义信号（如 `grep` 无匹配、`test` 判假或探测脚本退出码 1），
-    /// 说明 `Run` 工具本身已成功拉起并完成执行。它仍计入三元组指纹闸（同一命令反复失败满 3 次
-    /// 依旧熔断），但不累积到「忽略入参差异的同工具计数」中，避免正常多步排障被误掐断。
+    /// 在批边界一次性结算本批对 Gate 2（同工具连续失败）状态的影响。
+    pub(super) fn finish_batch(&mut self) {
+        let Some(acc) = self.batch.take() else {
+            return;
+        };
+        if acc.had_success || (acc.tool.is_none() && acc.had_exempt) {
+            self.reset_same_tool_streak();
+        } else if let (Some(tool), Some(sev)) = (acc.tool, acc.max_severity) {
+            self.commit_same_tool_failure(&tool, sev, acc.last_error_code);
+        }
+    }
+
+    fn reset_same_tool_streak(&mut self) {
+        self.tool_name = None;
+        self.tool_count = 0;
+        self.streak_mode = super::failure_gate::StreakMode::PureExploratory;
+        self.last_error_code = None;
+    }
+
+    fn commit_same_tool_failure(
+        &mut self,
+        tool: &str,
+        severity: super::failure_gate::FailureSeverity,
+        error_code: Option<String>,
+    ) {
+        use super::failure_gate::{FailureSeverity, StreakMode};
+        let next_mode = if severity == FailureSeverity::Exploratory {
+            StreakMode::PureExploratory
+        } else {
+            StreakMode::Blocking
+        };
+        if self.tool_name.as_deref() == Some(tool) {
+            self.tool_count += 1;
+            if next_mode == StreakMode::Blocking {
+                self.streak_mode = StreakMode::Blocking;
+            }
+        } else {
+            self.tool_name = Some(tool.to_string());
+            self.tool_count = 1;
+            self.streak_mode = next_mode;
+        }
+        self.last_error_code = error_code;
+    }
+
+    /// Record one tool outcome signal; returns the updated consecutive-failure count (Gate 1).
     pub(super) fn record(&mut self, signal: Option<(String, String, String)>) -> usize {
+        use super::failure_gate::{classify_failure_code, FailureSeverity};
         match signal {
             Some(next) => {
-                if next.2 == "non_zero_exit" {
-                    self.tool_name = None;
-                    self.tool_count = 0;
-                    self.batch_counted = false;
-                } else if self.tool_name.as_deref() == Some(next.0.as_str()) {
-                    if !self.in_batch || !self.batch_counted {
-                        self.tool_count += 1;
-                        if self.in_batch {
-                            self.batch_counted = true;
+                let severity = classify_failure_code(&next.2);
+                if let Some(acc) = self.batch.as_mut() {
+                    match severity {
+                        FailureSeverity::Exempt => {
+                            acc.had_exempt = true;
+                        }
+                        FailureSeverity::Exploratory | FailureSeverity::Blocking => {
+                            // 批内高严重度永远优先（Blocking > Exploratory），同级别以最后出现者为准，
+                            // 防止后出现的探索类失败掩盖同批已发生的阻塞类失败及错误码。
+                            if acc.max_severity.is_none_or(|prev| severity >= prev) {
+                                acc.tool = Some(next.0.clone());
+                                acc.max_severity = Some(severity);
+                                acc.last_error_code = Some(next.2.clone());
+                            }
                         }
                     }
                 } else {
-                    self.tool_name = Some(next.0.clone());
-                    self.tool_count = 1;
-                    self.batch_counted = self.in_batch;
+                    match severity {
+                        FailureSeverity::Exempt => self.reset_same_tool_streak(),
+                        FailureSeverity::Exploratory | FailureSeverity::Blocking => {
+                            self.commit_same_tool_failure(&next.0, severity, Some(next.2.clone()));
+                        }
+                    }
                 }
                 if self.signal.as_ref() == Some(&next) {
                     self.count += 1;
@@ -1157,9 +1213,11 @@ impl ConsecutiveFailureTracker {
             None => {
                 self.signal = None;
                 self.count = 0;
-                self.tool_name = None;
-                self.tool_count = 0;
-                self.batch_counted = false;
+                if let Some(acc) = self.batch.as_mut() {
+                    acc.had_success = true;
+                } else {
+                    self.reset_same_tool_streak();
+                }
                 0
             }
         }
@@ -1173,6 +1231,16 @@ impl ConsecutiveFailureTracker {
     /// 当前连续失败序列归属的工具名。
     pub(super) fn same_tool_name(&self) -> Option<&str> {
         self.tool_name.as_deref()
+    }
+
+    /// 当前连续失败序列的严重级别模式（阻塞类失败单调锁存为 `Blocking`）。
+    pub(super) fn streak_mode(&self) -> super::failure_gate::StreakMode {
+        self.streak_mode
+    }
+
+    /// 当前连续失败序列最近一次记录的错误码。
+    pub(super) fn last_error_code(&self) -> Option<&str> {
+        self.last_error_code.as_deref()
     }
 }
 

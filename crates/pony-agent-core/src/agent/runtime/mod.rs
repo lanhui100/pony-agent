@@ -85,6 +85,7 @@ pub mod turn_runner;
 
 mod compaction_ops;
 mod convergence_reminder;
+mod failure_gate;
 mod image_normalization;
 #[cfg(test)]
 mod image_normalization_tests;

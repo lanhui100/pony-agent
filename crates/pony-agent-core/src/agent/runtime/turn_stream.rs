@@ -769,21 +769,24 @@ impl AgentRuntime {
                     break;
                 }
             }
-            // P1-3 第二道闸（批边界结算）：整批工具结果落定后再判跨批连续失败，避免单批并行调用误熔断。
-            let same_tool_limit = same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode);
-            if !control.has_pending_steer(turn_id) && consecutive_failures.same_tool_count() >= same_tool_limit {
-                let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
-                let last_output = executed_results.last().map_or("", |r| r.output.as_str());
-                self.fail_stream_turn_gated_dispatch(
-                    sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
-                    Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(false),
-                    tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
-                    first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
-                    build_same_tool_consecutive_failure_error(same_tool_limit, failing_tool, last_output),
-                    Some(accumulated_turn_text.clone()),
-                    failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
-                );
-                return;
+            // P1-3 第二道闸（批边界分级结算）：先无条件提交本批状态（防并发 steer 丢账），再按分级策略判定硬停/软提醒。
+            consecutive_failures.finish_batch();
+            if !control.has_pending_steer(turn_id) && !super::turn_runner::should_cancel_turn(control, turn_id) {
+                if let super::failure_gate::BatchGateOutcome::HardFail { tool_name, limit } = super::failure_gate::apply_batch_failure_gate(
+                    &mut consecutive_failures, &executed_calls, &mut executed_results, governed_context, input.session_id.as_deref(), input.harness_mode,
+                ) {
+                    let last_output = executed_results.last().map_or("", |r| r.output.as_str());
+                    self.fail_stream_turn_gated_dispatch(
+                        sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                        Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(false),
+                        tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                        first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
+                        build_same_tool_consecutive_failure_error(limit, &tool_name, last_output),
+                        Some(accumulated_turn_text.clone()),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
+                    );
+                    return;
+                }
             }
 
             // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1；位置取工具段之后，因为用户正在那段窗口里切模型）──
@@ -1196,8 +1199,8 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                let recovery_reason = if completed_hops >= self.effective_max_tool_followups() {
-                    Some(build_tool_followup_limit_error(self.effective_max_tool_followups()))
+                let recovery_trigger = if completed_hops >= self.effective_max_tool_followups() {
+                    Some((next_tool_call.clone(), true, build_tool_followup_limit_error(self.effective_max_tool_followups()), None))
                 } else if completed_hops >= self.effective_max_tool_hops() {
                     self.fail_stream_turn_gated_dispatch(
                         sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
@@ -1212,21 +1215,20 @@ impl AgentRuntime {
                     );
                     return;
                 } else {
-                    // 同签名重复闸（契约矩阵 C3）：**只读**判定（不记账、不改状态），
-                    // 命中后走恢复式收尾而不是继续 follow-up。
                     let next_signature = tool_call_signature(&next_tool_call);
                     let same_signature_limit = max_same_signature_occurrences_per_turn();
                     if same_signatures.is_exhausted(&next_signature, same_signature_limit) {
                         let occurrences = same_signatures.occurrence_count(&next_signature) + 1;
-                        Some(build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit))
-                    } else {
-                        None
-                    }
+                        Some((next_tool_call.clone(), true, build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit), None))
+                    } else if !control.has_pending_steer(turn_id) {
+                        super::failure_gate::match_exploratory_recovery_trigger(&consecutive_failures, &next_tool_calls, governed_context, input.session_id.as_deref(), input.harness_mode)
+                            .map(|m| (m.blocked_call, next_tool_calls.len() == 1, m.reason, Some(super::failure_gate::SAME_TOOL_EXPLORATORY_RECOVERY_FALLBACK_REASON)))
+                    } else { None }
                 };
-                if let Some(reason) = recovery_reason {
+                if let Some((blocked_call, preserve_assistant_msg, reason, extra_fallback)) = recovery_trigger {
                     let recovery = match recover_tool_followup_completion_stream(
                         sink, control, provider, &planning_request, &mut accumulated_messages,
-                        &hop_records, &next_tool_call, response.assistant_message.as_ref(),
+                        &hop_records, &blocked_call, if preserve_assistant_msg { response.assistant_message.as_ref() } else { None },
                         &reason, &context_observation, turn_id, input.session_id.clone(),
                         &first_token_latency, turn_started_at,
                     ) {
@@ -1246,6 +1248,7 @@ impl AgentRuntime {
                     };
                     provider_call_records.push(recovery.provider_call_record);
                     accumulated_token_usage = merge_token_usage(accumulated_token_usage, recovery.response.token_usage.as_ref());
+                    accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, extra_fallback.map(str::to_string));
                     accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone());
                     response = recovery.response;
                 } else {

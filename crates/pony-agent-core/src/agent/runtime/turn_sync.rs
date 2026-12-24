@@ -340,15 +340,14 @@ impl AgentRuntime {
                 }
             }
             if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
-            // P1-3 第二道闸（批边界结算）：与流式路径同口径，整批落定后再判跨批连续失败。
-            let same_tool_limit = same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode);
-            if consecutive_failures.same_tool_count() >= same_tool_limit {
-                let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
+            // P1-3 第二道闸（批边界分级结算）：阻塞类达上限硬停，探索类先软提醒、达上限后走恢复式收尾。
+            if let super::failure_gate::BatchGateOutcome::HardFail { tool_name, limit } = super::failure_gate::apply_batch_failure_gate(
+                &mut consecutive_failures, &executed_calls, &mut executed_results, governed_context, session_id, input.harness_mode,
+            ) {
                 let last_output = executed_results.last().map_or("", |r| r.output.as_str());
                 return Err(self.fail_sync_turn_result(
                     Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(false),
-                    tool_activities, hook_trace_records,
-                    build_same_tool_consecutive_failure_error(same_tool_limit, failing_tool, last_output),
+                    tool_activities, hook_trace_records, build_same_tool_consecutive_failure_error(limit, &tool_name, last_output),
                 ));
             }
             // ── 2) 批后**一次** followup：N==1 走既有 1:1 入口（逐字不变），N>1 走批量入口 ──
@@ -508,33 +507,26 @@ impl AgentRuntime {
                         build_tool_hop_limit_error(self.effective_max_tool_hops()),
                     ));
                 } else {
-                    // 重复调用闸：按**调用**判定（批内首个）、**只读**（不记账、不改状态）；
-                    // 命中则恢复式收尾，不整批重放。
                     let next_signature = tool_call_signature(&next_tool_call);
                     let same_signature_limit = max_same_signature_occurrences_per_turn();
-                    if same_signatures.is_exhausted(&next_signature, same_signature_limit) {
+                    let recovery_trigger = if same_signatures.is_exhausted(&next_signature, same_signature_limit) {
                         let occurrences = same_signatures.occurrence_count(&next_signature) + 1;
+                        Some((next_tool_call.clone(), true, build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit), None))
+                    } else {
+                        super::failure_gate::match_exploratory_recovery_trigger(&consecutive_failures, &next_tool_calls, governed_context, session_id, input.harness_mode)
+                            .map(|m| (m.blocked_call, next_tool_calls.len() == 1, m.reason, Some(super::failure_gate::SAME_TOOL_EXPLORATORY_RECOVERY_FALLBACK_REASON)))
+                    };
+                    if let Some((blocked_call, preserve_assistant_msg, reason, extra_fallback)) = recovery_trigger {
                         let recovery = recover_tool_followup_completion(
-                            provider,
-                            &planning_request,
-                            &mut accumulated_messages,
-                            &hop_records,
-                            &next_tool_call,
-                            response.assistant_message.as_ref(),
-                            &build_duplicate_tool_call_error(
-                                &next_tool_call,
-                                occurrences,
-                                same_signature_limit,
-                            ),
-                            &context_observation,
+                            provider, &planning_request, &mut accumulated_messages, &hop_records, &blocked_call,
+                            if preserve_assistant_msg { response.assistant_message.as_ref() } else { None },
+                            &reason, &context_observation,
                         );
                         provider_call_records.push(recovery.provider_call_record);
-                        (accumulated_token_usage, accumulated_fallback_reason) =
-                            merge_response_usage_into_accumulators(
-                                accumulated_token_usage,
-                                accumulated_fallback_reason,
-                                &recovery.response,
-                            );
+                        accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, extra_fallback.map(str::to_string));
+                        (accumulated_token_usage, accumulated_fallback_reason) = merge_response_usage_into_accumulators(
+                            accumulated_token_usage, accumulated_fallback_reason, &recovery.response,
+                        );
                         response = recovery.response;
                     } else {
                         prior_batches.push((
