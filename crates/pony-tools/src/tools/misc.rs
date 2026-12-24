@@ -438,16 +438,34 @@ impl ToolRouter {
         let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization);
         let git_env = self.git_identity_env(owner);
         match crate::jobs::job_start_scoped_with_env(args, root.as_deref(), owner, &git_env) {
-            Ok(res) => ToolResult {
-                tool_name: TOOL_JOB_START.to_string(),
-                status: "ok".to_string(),
-                output: json_string(json!({
+            Ok(res) => {
+                let active_jobs_count = owner.map_or(1, |sid| {
+                    crate::jobs::list_active_jobs_for_session(sid).len()
+                });
+                let mut payload = json!({
                     "ok": true,
                     "tool": TOOL_JOB_START,
                     "result": res,
-                })),
-                duration_ms: 0,
-            },
+                    "execution_boundary": "host-unsandboxed",
+                    "active_jobs_count": active_jobs_count,
+                });
+                if active_jobs_count >= 2 {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert(
+                            "warning".to_string(),
+                            json!(format!(
+                                "{active_jobs_count} active background jobs in this session; poll with JobOutput or stop unused jobs with JobKill before finishing."
+                            )),
+                        );
+                    }
+                }
+                ToolResult {
+                    tool_name: TOOL_JOB_START.to_string(),
+                    status: "ok".to_string(),
+                    output: json_string(payload),
+                    duration_ms: 0,
+                }
+            }
             Err(err) => error_result(TOOL_JOB_START, "job_start_failed", err, None),
         }
     }

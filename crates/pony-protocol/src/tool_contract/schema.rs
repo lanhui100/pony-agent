@@ -779,7 +779,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     "args": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "命令参数列表（可选）"
+                        "description": "命令参数列表（可选；若 command 为交互式 shell 如 bash/sh/zsh，必须传入 -c 或脚本路径，不能留空）"
                     },
                     "cwd": {
                         "type": "string",
@@ -787,7 +787,8 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "timeoutMs": {
                         "type": "integer",
-                        "description": "超时上限毫秒数（可选）"
+                        "minimum": 1,
+                        "description": "超时上限毫秒数（可选，必须 > 0；省略表示无超时限制）"
                     }
                 },
                 "required": ["command"],

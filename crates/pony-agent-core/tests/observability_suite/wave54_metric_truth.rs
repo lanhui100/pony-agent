@@ -1475,3 +1475,131 @@ fn t7_root_span_accumulates_without_explicit_turn_calls() {
         "T7 正向对照：根 span 的 `gen_ai.usage.output_tokens` 必须聚合为 300（证明累加链路生效）"
     );
 }
+
+// ------------------------------------------------- Issue #5 回归：时序无关累加 + 非致命降级 WARNING + compaction purpose 隔离
+
+#[test]
+fn audit_issue5_timing_before_usage_degraded_warning_and_compaction_purpose() {
+    let _guard = gate_lock();
+
+    let spans = run_export(Duration::from_millis(8_000), || {
+        let mut turn = otel::begin_turn_trace("sess-issue5", "turn-issue5-degraded", 1);
+
+        // 1. 复现生产主循环时序（真实模式 `initial` / `tool_followup`）：先 record_call_timing，后 record_usage
+        let mut initial = otel::start_llm_span_with_provider(
+            "openai-completions",
+            Some("PonyLlm"),
+            Some("gpt-5.4-mini"),
+            "chat",
+        );
+        initial.record_request_shape("initial", 4, true, "stream");
+        initial.record_call_timing(Some(1_200), Some(200));
+        initial.record_usage(Some(400), Some(100));
+        drop(initial);
+
+        let mut followup = otel::start_llm_span_with_provider(
+            "openai-completions",
+            Some("PonyLlm"),
+            Some("gpt-5.4-mini"),
+            "chat",
+        );
+        followup.record_request_shape("tool_followup", 6, true, "buffered");
+        followup.record_call_timing(Some(800), None);
+        followup.record_usage(Some(600), Some(50));
+        drop(followup);
+
+        // 2. compaction 辅助调用：保持 gen_ai.operation.name="chat"，附带 purpose="compaction"，
+        //    且其耗时/输出不得污染父 turn 的 calls / duration_ms / ttft_ms / speed
+        let mut compact = otel::start_llm_span_with_provider(
+            "openai-completions",
+            Some("PonyLlm"),
+            Some("gpt-5.4-mini"),
+            "chat",
+        );
+        compact.record_request_shape("compaction", 12, true, "stream");
+        compact.record_call_timing(Some(600), Some(100));
+        compact.record_usage(Some(2_000), Some(300));
+        drop(compact);
+
+        // 3. 非致命工具失败（如 non_zero_exit）：不设根 span Error，但递增 tool_failures
+        otel::record_tool_call_span_with_call_id_and_kind(
+            otel::ToolSpanInput {
+                tool_name: "Run".to_string(),
+                status: "failed".to_string(),
+                duration_ms: Some(15),
+                error: Some("exit code 1".to_string()),
+                args_preview: None,
+                result_preview: None,
+            },
+            Some("call-issue5-1".to_string()),
+            Some("non_zero_exit"),
+        );
+
+        turn.set_phase("completed");
+        drop(turn);
+    });
+
+    let root = find_span_with(&spans, "agent.turn", KEY_TURN_ID, "turn-issue5-degraded");
+
+    // 1. 验证先 record_call_timing 后 record_usage 仍正确结算主循环指标，且 compaction 未污染
+    assert_eq!(
+        require_i64(root, KEY_TURN_CALLS, "Issue #5"),
+        1,
+        "仅 initial 流式主循环调用应计入 agent.turn.calls=1（compaction 不得污染）"
+    );
+    assert_eq!(
+        require_i64(root, KEY_TURN_TTFT, "Issue #5"),
+        200,
+        "agent.turn.ttft_ms 须保留首跳 200ms"
+    );
+    assert_eq!(
+        require_i64(root, KEY_TURN_DURATION, "Issue #5"),
+        2_000,
+        "agent.turn.duration_ms 下界须为主循环有效调用之和 1200 + 800 = 2000ms（不含 compaction 600ms）"
+    );
+    let speed = wire_f64(root, KEY_TURN_SPEED).expect("agent.turn.speed 须已结算");
+    assert_close(
+        speed,
+        99.0,
+        "Issue #5 根 span 速度应为 (100 - 1) / ((1200 - 200)/1000) = 99 t/s（不含 compaction 300/500ms）",
+    );
+
+    // 2. 验证非致命工具失败（completed + tool_failures=1）输出 degraded outcome + WARNING level
+    assert_eq!(
+        require_str(root, "agent.turn.outcome", "Issue #5"),
+        "degraded",
+        "非致命工具失败完成轮必须写出 agent.turn.outcome=degraded"
+    );
+    assert_eq!(
+        require_str(root, otel::ATTR_LANGFUSE_OBSERVATION_LEVEL, "Issue #5"),
+        otel::LANGFUSE_LEVEL_WARNING,
+        "非致命工具失败完成轮必须写出 langfuse.observation.level=WARNING"
+    );
+
+    // 3. 验证仅 compaction 带有 purpose=compaction 且保持 gen_ai.operation.name=chat，主循环 initial/tool_followup 均不带 purpose
+    let chats = find_spans_named(&spans, "llm.chat");
+    assert_eq!(chats.len(), 3, "应导出 3 个 llm.chat span");
+    let compact_spans: Vec<_> = chats
+        .iter()
+        .filter(|s| wire_str(s, otel::ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE) == Some("compaction"))
+        .collect();
+    assert_eq!(
+        compact_spans.len(),
+        1,
+        "仅 compaction 调用必须携带 langfuse.observation.metadata.purpose=compaction"
+    );
+    assert_eq!(
+        require_str(compact_spans[0], "gen_ai.operation.name", "Issue #5"),
+        "chat",
+        "compaction 调用必须保持 gen_ai.operation.name=chat 以兼容 Langfuse Generation"
+    );
+    let primary_without_purpose = chats
+        .iter()
+        .filter(|s| wire_str(s, otel::ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE).is_none())
+        .count();
+    assert_eq!(
+        primary_without_purpose,
+        2,
+        "主循环 initial 与 tool_followup 调用均不得写出 langfuse.observation.metadata.purpose"
+    );
+}

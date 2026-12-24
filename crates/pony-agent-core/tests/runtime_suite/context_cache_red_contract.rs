@@ -73,6 +73,7 @@ fn test_prefix_mutation_reasons_real_collection() {
             workspace_mode: None,
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
         },
         session_context,
         run_state: RunState {

@@ -71,6 +71,7 @@ pub fn start_llm_span_with_provider(
         error_message: None,
         usage_details: None,
         anthropic_cache_read_tokens: None,
+        is_auxiliary_purpose: false,
     };
     if !spans_allowed() {
         return empty;
@@ -117,6 +118,7 @@ pub fn start_llm_span_with_provider(
         error_message: None,
         usage_details: None,
         anthropic_cache_read_tokens: None,
+        is_auxiliary_purpose: false,
     }
 }
 
@@ -168,6 +170,8 @@ pub struct LlmSpanGuard {
     usage_details: Option<String>,
     /// Anthropic 缓存命中读取 token（不写入 `gen_ai.usage.cache_read.input_tokens`，仅用于 `cache_hit_ratio`）。
     anthropic_cache_read_tokens: Option<u64>,
+    /// 是否为辅助调用（如 `compaction`）：用于输出 Langfuse `purpose` 元数据并避免污染父 turn 速度/耗时聚合。
+    is_auxiliary_purpose: bool,
 }
 
 impl LlmSpanGuard {
@@ -306,13 +310,8 @@ impl LlmSpanGuard {
         self.call_duration_ms = rebased.duration_ms;
         self.call_ttft_ms = rebased.first_token_ms;
         self.retry_wait_ms = rebased.retry_wait_ms;
-        // wave-54 C2（L3 收口）：累加到**当前活动 turn**（同一 task/线程上下文），
-        // 这样根 span 的真值不依赖「每个终态出口都记得显式调用」——所有 provider 路径
-        // 都会经此函数，Drop 时统一结算。门禁关闭（无 span）时不累加。
-        if self.span.is_some() {
-            // turn 级累加与 span 同一口径（重基后的纯耗时），避免根 span 与子 span 对不上。
-            accumulate_active_turn_call(rebased.duration_ms, rebased.first_token_ms, self.output_tokens);
-        }
+        // Issue #5：仅暂存重基后的耗时与首包；向当前活动 turn 的真值累加移至 `Drop`，
+        // 确保无论调用方先调 `record_call_timing` 还是先调 `record_usage`，`output_tokens` 均已就位。
     }
 
     /// 记录 usage 来源（wave-54 C1/C3 契约）：映射 [`ATTR_AGENT_USAGE_ORIGIN`]
@@ -336,8 +335,20 @@ impl LlmSpanGuard {
         has_system_prefix: bool,
         transport: &'static str,
     ) {
-        self.request_shape_attributes =
+        let mut attrs =
             llm_request_shape_attributes(mode, messages, has_system_prefix, transport);
+        // 生产主对话循环模式为 `initial` / `tool_followup` / `tool_recovery`；
+        // 仅非主循环辅助调用（如 `compaction`）附加 Langfuse `purpose` 并跳过父 turn 速率累加。
+        let is_auxiliary = !mode.is_empty()
+            && !matches!(mode, "initial" | "tool_followup" | "tool_recovery" | "turn");
+        self.is_auxiliary_purpose = is_auxiliary;
+        if is_auxiliary {
+            attrs.push((
+                super::ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE.to_string(),
+                AttrValue::Str(mode.to_string()),
+            ));
+        }
+        self.request_shape_attributes = attrs;
     }
 
     /// 记录本次 LLM 请求 Prompt 预览（门禁关闭或 `PONY_AGENT_CAPTURE_LLM_PAYLOADS=0` 时零存储）。
@@ -620,6 +631,18 @@ impl Drop for LlmSpanGuard {
             }
             if let Some(error_message) = self.error_message.take() {
                 span.set_status(opentelemetry::trace::Status::error(error_message));
+            }
+            // Issue #5：在 Drop 时统一向当前活动 turn 累加主循环有效调用真值，彻底消除
+            // `record_call_timing` 早于 `record_usage` 调用时 `output_tokens=None` 被静默丢弃的时序缺陷；
+            // 辅助调用（如 `compaction`）不计入父 turn 速度/耗时聚合，与 `provider_call_records` 口径一致。
+            if !self.is_auxiliary_purpose
+                && (self.call_duration_ms.is_some() || self.call_ttft_ms.is_some())
+            {
+                accumulate_active_turn_call(
+                    self.call_duration_ms,
+                    self.call_ttft_ms,
+                    self.output_tokens,
+                );
             }
             span.end();
         }

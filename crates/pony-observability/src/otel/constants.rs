@@ -247,6 +247,12 @@ pub const ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME: &str =
 
 /// Langfuse 原生细分用量 JSON（供 Anthropic 等与 OTel semconv 扣减逻辑不同的协议精准上报）。
 pub const ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS: &str = "langfuse.observation.usage_details";
+/// Langfuse 观测级别（`DEBUG` | `DEFAULT` | `WARNING` | `ERROR`）；用于表达非致命工具降级告警而不污染 Tempo 错误率。
+pub const ATTR_LANGFUSE_OBSERVATION_LEVEL: &str = "langfuse.observation.level";
+/// Langfuse WARNING 观测级别取值。
+pub const LANGFUSE_LEVEL_WARNING: &str = "WARNING";
+/// Langfuse 观测用途元数据（对齐 deepseek-harness `delivery.purpose`），在不破坏 `gen_ai.operation.name="chat"` 的前提下区分 compaction 等辅助调用。
+pub const ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE: &str = "langfuse.observation.metadata.purpose";
 
 // ------------------------------------------------------- 属性键（pony-agent 自有维度）
 

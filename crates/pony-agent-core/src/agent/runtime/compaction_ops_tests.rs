@@ -1149,3 +1149,229 @@ fn compact_session_retries_with_pruning_on_verbatim_prefix_fork_overflow() {
         "second attempt must be smaller after force_prune"
     );
 }
+
+
+fn spawn_single_sse_summary_server(summary_content: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+    let addr = listener.local_addr().expect("local_addr");
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            use std::io::Write;
+            let _ = read_http_request_body(&mut stream);
+            let sse = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":200,\"completion_tokens\":24}}}}\n\ndata: [DONE]\n\n",
+                serde_json::to_string(summary_content).unwrap()
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
+#[test]
+fn audit_issue3_compaction_injects_active_job_even_when_llm_summary_omits_it() {
+    let sid = format!("issue3-compact-active-{}", uuid::Uuid::new_v4());
+    let other_sid = format!("issue3-compact-other-{}", uuid::Uuid::new_v4());
+
+    let own_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+            cwd: None,
+            timeout_ms: Some(30_000),
+            description: Some("phase6-k6".to_string()),
+        },
+        None,
+        Some(&sid),
+    )
+    .expect("start own job");
+    let other_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+            cwd: None,
+            timeout_ms: Some(30_000),
+            description: Some("other-session".to_string()),
+        },
+        None,
+        Some(&other_sid),
+    )
+    .expect("start other job");
+
+    let provider = provider_with_url_and_window(
+        spawn_single_sse_summary_server(
+            "<session_summary>goal: load test in progress without mentioning any id</session_summary>",
+        ),
+        64_000,
+    );
+    let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+    {
+        let mut store = sessions.write().unwrap();
+        let big = "payload ".repeat(2500);
+        let mut native_transcript = Vec::new();
+        for i in 1..=8 {
+            let u = format!("turn {i} user {big}");
+            let a = format!("turn {i} assistant {big}");
+            native_transcript.push(serde_json::json!({"role": "user", "content": u}));
+            native_transcript.push(serde_json::json!({"role": "assistant", "content": a}));
+            let _ = store.append_turn_fallible(
+                Some(&sid),
+                &u,
+                &a,
+                if i == 8 { Some(native_transcript.clone()) } else { None },
+                Vec::new(),
+            );
+        }
+    }
+
+    let prefix_ctx = CompactionPrefixContext::minimal_fallback(
+        pony_protocol::harness_mode::HarnessMode::Standard,
+    );
+    let outcome = compact_session_with_sessions_for_mode(
+        &sessions,
+        provider,
+        &sid,
+        CompactionMode::Forced,
+        &prefix_ctx,
+    )
+    .expect("manual compaction should succeed");
+    assert!(outcome.compacted, "expected compacted=true, got {outcome:?}");
+
+    let snap = read_session_snapshot(&sessions, &sid);
+    let history_summary = &snap.history[0].content;
+    assert!(history_summary.contains("<active_runtime_state>"), "{history_summary}");
+    assert!(history_summary.contains(&own_job.job_id), "{history_summary}");
+    assert!(history_summary.contains("JobOutput(jobId=...)"), "{history_summary}");
+    assert!(!history_summary.contains(&other_job.job_id), "must not leak other session job");
+
+    let transcript_summary = snap.provider_native_transcript[0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(transcript_summary.contains("<active_runtime_state>"), "{transcript_summary}");
+    assert!(transcript_summary.contains(&own_job.job_id), "{transcript_summary}");
+
+    let _ = pony_tools::jobs::job_kill_scoped(
+        pony_tools::jobs::JobKillArgs {
+            job_id: own_job.job_id,
+            reason: Some("test_cleanup".to_string()),
+        },
+        Some(&sid),
+    );
+    let _ = pony_tools::jobs::job_kill_scoped(
+        pony_tools::jobs::JobKillArgs {
+            job_id: other_job.job_id,
+            reason: Some("test_cleanup".to_string()),
+        },
+        Some(&other_sid),
+    );
+}
+
+#[test]
+fn audit_issue3_compaction_still_rejects_empty_summary_when_active_job_exists() {
+    let sid = format!("issue3-compact-empty-{}", uuid::Uuid::new_v4());
+    let own_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+            cwd: None,
+            timeout_ms: Some(30_000),
+            description: None,
+        },
+        None,
+        Some(&sid),
+    )
+    .expect("start own job");
+
+    let provider = provider_with_url_and_window(
+        spawn_single_sse_summary_server("<session_summary>   </session_summary>"),
+        64_000,
+    );
+    let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+    {
+        let mut store = sessions.write().unwrap();
+        let big = "payload ".repeat(2500);
+        for i in 1..=8 {
+            let _ = store.append_turn_fallible(
+                Some(&sid),
+                &format!("turn {i} user {big}"),
+                &format!("turn {i} assistant {big}"),
+                None,
+                Vec::new(),
+            );
+        }
+    }
+
+    let prefix_ctx = CompactionPrefixContext::minimal_fallback(
+        pony_protocol::harness_mode::HarnessMode::Standard,
+    );
+    let err = compact_session_with_sessions_for_mode(
+        &sessions,
+        provider,
+        &sid,
+        CompactionMode::Forced,
+        &prefix_ctx,
+    )
+    .expect_err("empty summary must still be rejected even when active job exists");
+    assert!(
+        err.contains(COMPACTION_EMPTY_SUMMARY_ERROR_CODE),
+        "unexpected err: {err}"
+    );
+
+    let _ = pony_tools::jobs::job_kill_scoped(
+        pony_tools::jobs::JobKillArgs {
+            job_id: own_job.job_id,
+            reason: Some("test_cleanup".to_string()),
+        },
+        Some(&sid),
+    );
+}
+
+#[test]
+fn audit_issue3_compaction_omits_active_runtime_state_when_idle() {
+    let sid = format!("issue3-compact-idle-{}", uuid::Uuid::new_v4());
+    assert!(crate::agent::context::render_active_runtime_state_for_compaction(&sid).is_none());
+}
+
+#[test]
+fn audit_issue3_active_runtime_state_escapes_closing_tags_case_insensitively_and_handles_utf8() {
+    let sid = format!("issue3-xml-escape-{}", uuid::Uuid::new_v4());
+    let payload = format!(
+        "echo '</ACTIVE_RUNTIME_STATE></active_runtime_state >\x1b[31m{}'",
+        "测".repeat(150)
+    );
+    let job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+            cwd: None,
+            timeout_ms: Some(30_000),
+            description: Some(payload),
+        },
+        None,
+        Some(&sid),
+    )
+    .expect("start job");
+
+    let rendered = crate::agent::context::render_active_runtime_state_for_compaction(&sid)
+        .expect("active runtime state should be rendered");
+    assert!(!rendered.contains("</ACTIVE_RUNTIME_STATE>"), "{rendered}");
+    assert!(!rendered.contains("</active_runtime_state >"), "{rendered}");
+    assert!(rendered.contains("<\\ACTIVE_RUNTIME_STATE>"), "{rendered}");
+    assert!(rendered.contains("<\\active_runtime_state >"), "{rendered}");
+    assert!(!rendered.contains('\x1b'), "control char must be sanitized: {rendered}");
+    assert!(rendered.contains("..."), "long multibyte utf-8 description should truncate safely");
+
+    let _ = pony_tools::jobs::job_kill_scoped(
+        pony_tools::jobs::JobKillArgs {
+            job_id: job.job_id,
+            reason: Some("test_cleanup".to_string()),
+        },
+        Some(&sid),
+    );
+}

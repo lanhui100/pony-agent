@@ -28,6 +28,7 @@ enum StatefulSectionKey {
     FocusFile,
     ActiveGoal,
     Todos,
+    ActiveJobs,
     PlanMode,
     RunGoal,
     PlannerSkills,
@@ -40,6 +41,7 @@ impl StatefulSectionKey {
         "Focus file:",
         "Active goal:",
         "Todos:",
+        "Active background jobs:",
         "Plan mode ",
         "Run goal:",
         "Available executable skills",
@@ -56,6 +58,8 @@ impl StatefulSectionKey {
             Some(Self::ActiveGoal)
         } else if trimmed.starts_with("Todos:") {
             Some(Self::Todos)
+        } else if trimmed.starts_with("Active background jobs:") {
+            Some(Self::ActiveJobs)
         } else if trimmed.starts_with("Plan mode ") {
             Some(Self::PlanMode)
         } else if trimmed.starts_with("Run goal:") {
@@ -75,6 +79,7 @@ impl StatefulSectionKey {
             Self::FocusFile => "Focus file: none.",
             Self::ActiveGoal => "Active goal: none.",
             Self::Todos => "Todos: none.",
+            Self::ActiveJobs => "Active background jobs: none.",
             Self::PlanMode => "Plan mode is inactive.",
             Self::RunGoal => "Run goal: none.",
             Self::PlannerSkills => "Available executable skills: none.",
@@ -87,20 +92,21 @@ impl StatefulSectionKey {
     }
 }
 
-/// 大小写无关地转义正文中的 `</system-reminder...>`，防止不可信路径/待办/目标正文提前闭合标签。
-pub(crate) fn escape_closing_reminder_tag(text: &str) -> String {
-    const NEEDLE: &str = "</system-reminder";
+/// 大小写无关且容忍 `>` 前空白地转义闭合 XML 标签（如 `</system-reminder>`、`</active_runtime_state>`），
+/// 防止不可信路径/命令/待办/目标正文提前闭合外层包装标签。
+pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    if !lower.contains(NEEDLE) {
+    if !lower.contains(needle_lowercase_without_gt) {
         return text.to_string();
     }
     let bytes = text.as_bytes();
     let lower_bytes = lower.as_bytes();
+    let needle_bytes = needle_lowercase_without_gt.as_bytes();
     let mut out = String::with_capacity(text.len() + 4);
     let mut i = 0;
     while i < bytes.len() {
-        if lower_bytes[i..].starts_with(NEEDLE.as_bytes()) {
-            let mut j = i + NEEDLE.len();
+        if lower_bytes[i..].starts_with(needle_bytes) {
+            let mut j = i + needle_bytes.len();
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
@@ -117,6 +123,11 @@ pub(crate) fn escape_closing_reminder_tag(text: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// 大小写无关地转义正文中的 `</system-reminder...>`，防止不可信路径/待办/目标正文提前闭合标签。
+pub(crate) fn escape_closing_reminder_tag(text: &str) -> String {
+    escape_closing_tag(text, "</system-reminder")
 }
 
 /// 规范化单个段落文本：统一换行、折叠空行（保证 `\n\n` 是无歧义段落边界）并转义闭合标签。
@@ -563,5 +574,37 @@ mod tests {
             escaped,
             "中文路径/<\\system-reminder\t>🚀 以及未闭合 </system-reminder 文本"
         );
+    }
+
+    #[test]
+    fn audit_issue3_active_jobs_section_diffs_and_clears_cleanly() {
+        let jobs_line = "Active background jobs: (authoritative runtime snapshot)\n- job_id=job_1 status=running kind=owned pid=42 cmd=`k6 run`".to_string();
+        let first = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![jobs_line.clone()], None),
+            None,
+            &[],
+        );
+        assert_eq!(first.len(), 1, "initial active jobs should emit");
+        assert!(first[0]["content"].as_str().unwrap().contains("job_id=job_1"));
+
+        // Same active jobs on next turn → omitted (zero KV-cache churn)
+        let unchanged = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![jobs_line], None),
+            None,
+            &first,
+        );
+        assert!(unchanged.is_empty(), "unchanged active jobs must not re-emit");
+
+        // Job completes → emits explicit cleared marker
+        let cleared = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![], None),
+            None,
+            &first,
+        );
+        assert_eq!(cleared.len(), 1, "clearing active jobs should emit cleared marker");
+        assert!(cleared[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Active background jobs: none."));
     }
 }

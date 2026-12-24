@@ -924,6 +924,23 @@ impl GovernedDispatcher {
             .store(allow_network, Ordering::Relaxed);
     }
 
+    /// 返回当前已注册沙箱后端与网络开关的权威执行边界摘要（单一真相源，零子进程开销）。
+    pub fn execution_boundary_summary(&self) -> String {
+        let allow_network = self.inner.sandbox_allow_network.load(Ordering::Relaxed);
+        let guard = self
+            .inner
+            .sandbox_backend
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_deref() {
+            Some(backend) => crate::sandbox::execution_boundary_summary(backend, allow_network),
+            None => crate::sandbox::execution_boundary_summary(
+                &crate::sandbox::NoSandboxBackend,
+                allow_network,
+            ),
+        }
+    }
+
     /// Register an exactly-once lifecycle observer.
     pub fn register_lifecycle_observer(&self, observer: Arc<dyn DispatchLifecycleObserver>) {
         self.inner

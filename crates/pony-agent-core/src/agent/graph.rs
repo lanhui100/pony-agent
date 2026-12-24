@@ -1512,6 +1512,7 @@ mod tests {
                 workspace_mode: None,
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
             },
             session_context: SessionContext {
                 conversation_id: "session-1".to_string(),

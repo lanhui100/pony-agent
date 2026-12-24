@@ -211,6 +211,30 @@ pub fn probe_linux_bwrap() -> bool {
     false
 }
 
+/// 生成单行、确定性的执行边界摘要（无动态时间戳，KV-Cache 稳定），基于实际注册的 `SandboxBackend` 与
+/// `allow_network` 配置如实向模型区分 `Run` 沙箱与 `JobStart` 宿主边界。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+pub fn execution_boundary_summary(backend: &dyn SandboxBackend, allow_network: bool) -> String {
+    let net = if allow_network { "host" } else { "isolated" };
+    if cfg!(target_os = "linux") && backend.enforces_os_sandbox() {
+        return format!(
+            "Run=bwrap-sandbox(ro-root,rw-workspace,tmpfs=/tmp,unshare-pid/ipc,net={net}); JobStart=host-unsandboxed."
+        );
+    }
+    match backend.availability() {
+        SandboxAvailability::Available => {
+            // 非 Linux 或未启用 OS 级包装器的后端仅执行策略预检，不实施网络/文件系统 OS 隔离，绝不虚报 net=isolated。
+            "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed.".to_string()
+        }
+        SandboxAvailability::HostApprovedUnsandboxed => {
+            "Run=host-unsandboxed(approved); JobStart=host-unsandboxed.".to_string()
+        }
+        SandboxAvailability::Unavailable => {
+            "Run=unavailable(fail-closed); JobStart=host-unsandboxed.".to_string()
+        }
+    }
+}
+
 /// 将任意命令包装为 Linux `bwrap` 隔离执行计划：
 /// - 根文件系统只读挂载（`--ro-bind / /`）
 /// - 仅将规范化后的 `workspace_root` 以可写绑定挂载（`--bind <ws> <ws>`）
@@ -705,5 +729,45 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn audit_issue6_execution_boundary_summary_covers_all_modes() {
+        let bwrap_like = NativeSandboxBackend {
+            availability: SandboxAvailability::Available,
+            sandbox_root: None,
+        };
+        let summary_net_host = execution_boundary_summary(&bwrap_like, true);
+        let summary_net_iso = execution_boundary_summary(&bwrap_like, false);
+        assert!(summary_net_host.contains("JobStart=host-unsandboxed."));
+        if cfg!(target_os = "linux") {
+            assert!(summary_net_host.contains("Run=bwrap-sandbox("));
+            assert!(summary_net_host.contains("net=host"));
+            assert!(summary_net_iso.contains("net=isolated"));
+        } else {
+            assert_eq!(
+                summary_net_iso,
+                "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed."
+            );
+        }
+
+        // 未启用 OS 沙箱包装的 Available 后端不得虚报 net=isolated
+        let non_os_available = TestSandboxBackend::available();
+        assert_eq!(
+            execution_boundary_summary(&non_os_available, false),
+            "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed."
+        );
+
+        let host_approved = HostApprovedUnsandboxedBackend::new();
+        assert_eq!(
+            execution_boundary_summary(&host_approved, true),
+            "Run=host-unsandboxed(approved); JobStart=host-unsandboxed."
+        );
+
+        let no_sandbox = NoSandboxBackend;
+        assert_eq!(
+            execution_boundary_summary(&no_sandbox, false),
+            "Run=unavailable(fail-closed); JobStart=host-unsandboxed."
+        );
     }
 }

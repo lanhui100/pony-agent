@@ -122,6 +122,8 @@ pub struct TurnContext {
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_boundary_summary: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -742,6 +744,7 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 workspace_mode: query.workspace_mode.map(str::to_string),
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -1025,8 +1028,16 @@ fn volatile_context_notes(
         } else {
             format!(" {guidance}")
         };
+        let boundary_suffix = retrieved
+            .turn_context
+            .execution_boundary_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" Execution: {s}"))
+            .unwrap_or_default();
         body.push(format!(
-            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{} 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
+            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{}{boundary_suffix} Safety: before mutating live configs or services, run a read-only syntax/dry-run check or backup first, then verify health after applying. 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
             env_info.cwd,
             env_info.platform,
             shell_label,
@@ -1081,6 +1092,13 @@ fn volatile_context_notes(
         }
     }
 
+    if let Some(jobs_section) = render_active_background_jobs_section(
+        &retrieved.session_context.conversation_id,
+        None,
+    ) {
+        body.push(jobs_section);
+    }
+
     if let Some(note) = crate::agent::plan_mode::volatile_policy_note(&retrieved.session_context.conversation_id) {
         body.push(note.to_string());
     }
@@ -1102,6 +1120,10 @@ fn volatile_context_notes(
     }
 }
 
+mod runtime_state;
+pub(crate) use runtime_state::{
+    render_active_background_jobs_section, render_active_runtime_state_for_compaction,
+};
 
 fn build_memory_messages(retrieved: &RetrievedContextState) -> Vec<ProviderMessage> {
     if retrieved.long_term_memory.entries.is_empty() {
@@ -2956,6 +2978,8 @@ mod tests {
             Some(ConversationCarryMode::FullReplay)
         );
     }
+
+    mod audit_issue6_tests;
 }
 
 /// B235：宿主续轮历史行（`host` 角色）的 provider 投影回归（独立文件，避免撑大本文件）。

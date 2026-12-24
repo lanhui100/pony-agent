@@ -23,6 +23,12 @@ pub trait ToolExecutor: Send + Sync {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
     }
+
+    /// 返回该执行器实际生效的 `Run` / `JobStart` 执行边界摘要（单一真相源）。
+    /// 未覆写时返回 `None`，保持所有既有 `ToolExecutor` 实现源码兼容。
+    fn execution_boundary_summary(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 单次工具调用的不可变执行上下文（PA-080 consultant 方案 A）。

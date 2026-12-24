@@ -2895,9 +2895,7 @@ impl AgentRuntime {
                 .load_checkpoint(Some(turn_id.as_str()), input.session_id.as_deref())
                 .map(|checkpoint| checkpoint.status)
                 .unwrap_or_default();
-            otel_turn_scope.set_phase(super::otel_bridge::resolve_delegated_turn_phase(
-                &otel_delegated_status,
-            ));
+            super::otel_bridge::finish_delegated_turn_scope(&mut otel_turn_scope, &otel_delegated_status, &provider_call_records, &turn_started_at);
             return;
         }
 

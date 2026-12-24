@@ -558,6 +558,14 @@
         "scripts/install.sh"
       ]
     },
+    "PONY_JOB_KILL_GRACE_MS": {
+      "domain": "tools",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/jobs.rs"
+      ]
+    },
     "PONY_KEY": {
       "domain": "general",
       "in_env_example": false,
