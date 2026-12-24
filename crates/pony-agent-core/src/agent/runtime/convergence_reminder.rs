@@ -162,12 +162,20 @@ Consolidate any final necessary verification into at most 1-2 targeted calls, or
 }
 
 fn attach_reminder_to_last_result(results: &mut [ToolResult], reminder: &str) {
+    attach_reminder_to_last_result_with_key(results, "convergenceReminder", reminder);
+}
+
+pub(super) fn attach_reminder_to_last_result_with_key(
+    results: &mut [ToolResult],
+    json_key: &str,
+    reminder: &str,
+) {
     let Some(last) = results.last_mut() else {
         return;
     };
     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&last.output) {
         map.insert(
-            "convergenceReminder".to_string(),
+            json_key.to_string(),
             Value::String(reminder.to_string()),
         );
         match map.get_mut("summary") {
