@@ -367,7 +367,8 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:present", "Present", "read", "model_visible", 0xe92daba81a9b350d),
     ("builtin:fuzzy_file_search", "Find", "search", "model_visible", 0x0a29b307e2ebe54d),
     ("builtin:git_diff_remote", "GitDiff", "read", "model_visible", 0x701e2ff535594884),
-    ("builtin:job_start", "JobStart", "execute", "model_visible", 0x93d777a699425df8),
+    // Issue #2 (audit hardening): JobStart schema adds minimum=1 on timeoutMs & interactive shell args guidance.
+    ("builtin:job_start", "JobStart", "execute", "model_visible", 0xb0aa6741f185e179),
     ("builtin:job_output", "JobOutput", "execute", "model_visible", 0xefbe12c5f778ae09),
     ("builtin:job_kill", "JobKill", "execute", "model_visible", 0x48dc1dc492ee2adc),
     ("builtin:job_list", "JobList", "execute", "model_visible", 0x439ad3b9da88d665),
