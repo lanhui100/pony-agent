@@ -712,7 +712,7 @@ impl AgentRuntime {
                     &current_tool_call,
                     &tool_result,
                 );
-                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
+                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result); if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。
@@ -918,7 +918,7 @@ impl AgentRuntime {
                 turn_id,
                 &mut executed_results,
             );
-            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops()));
+            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops())); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
             self.prepare_hop_boundary_compaction(hop_rebind.rebind_trim(), input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &executed_calls, &executed_results, &mut followup_compaction_state);
             let context_obs_snapshot = context_observation.clone();
             let response = loop {
@@ -994,7 +994,7 @@ impl AgentRuntime {
                 );
                 match followup_outcome {
                     Ok(response) if !control.has_pending_steer(turn_id) => break response,
-                    Ok(_) => { super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation); let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
+                    Ok(_) => { super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation); let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
                     Err((error, tagged)) => {
                         if self.should_cancel_turn(control, turn_id) {
                             self.cancel_stream_turn(
@@ -1009,7 +1009,7 @@ impl AgentRuntime {
                         if control.has_pending_steer(turn_id) {
                             super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation);
                             let steers = control.take_pending_steers(turn_id);
-                            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers);
+                            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
                             super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers);
                             continue;
                         }

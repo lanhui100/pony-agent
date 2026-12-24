@@ -9,7 +9,9 @@ use super::{
     ATTR_GEN_AI_USAGE_REASONING_TOKENS, ATTR_LANGFUSE_OBSERVATION_INPUT,
     ATTR_LANGFUSE_OBSERVATION_MODEL_NAME, ATTR_LANGFUSE_OBSERVATION_OUTPUT,
     ATTR_LANGFUSE_OBSERVATION_TYPE, ATTR_LANGFUSE_SESSION_ID, ATTR_LANGFUSE_TRACE_NAME,
-    ATTR_LANGFUSE_USER_ID, ATTR_LLM_REQUEST_MESSAGES, ATTR_LLM_REQUEST_MODE,
+    ATTR_LANGFUSE_USER_ID, ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS,
+    ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT, ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH,
+    ATTR_LLM_REQUEST_MESSAGES, ATTR_LLM_REQUEST_MODE,
     ATTR_LLM_REQUEST_SYSTEM_PREFIX, ATTR_LLM_REQUEST_TRANSPORT, ENV_CAPTURE_LLM_PAYLOADS,
     ENV_CAPTURE_TOOL_PAYLOADS, LLM_PAYLOAD_PREVIEW_LIMIT_BYTES, OBSERVATION_TYPE_TOOL,
     OPERATION_AGENT_TURN, TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES, TOOL_PAYLOAD_TRUNCATION_MARKER,
@@ -244,6 +246,41 @@ pub fn llm_request_shape_attributes(
             AttrValue::Str(transport.to_string()),
         ),
     ]
+}
+
+/// `llm.chat` 缓存前缀诊断属性映射（纯函数，无网络、无全局态，避开 `gen_ai.usage.*`）。
+///
+/// 独立于 [`llm_request_shape_attributes`]，不改变既有请求形状四键的索引顺序：
+/// - [`ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT`] 恒输出（Bool）；
+/// - [`ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH`] 仅在非空时输出（16 位小写 hex，非 PII）；
+/// - [`ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS`] 仅在非空时输出（逗号拼接枚举名）。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit prompt_cache_key_present flag")]
+pub fn llm_cache_prefix_attributes(
+    stable_prefix_hash: Option<&str>,
+    prefix_mutation_reasons: Option<&str>,
+    prompt_cache_key_present: bool,
+) -> Vec<(String, AttrValue)> {
+    let mut attributes = Vec::with_capacity(3);
+    attributes.push((
+        ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT.to_string(),
+        AttrValue::Bool(prompt_cache_key_present),
+    ));
+    if let Some(hash) = stable_prefix_hash.map(str::trim).filter(|s| !s.is_empty()) {
+        attributes.push((
+            ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH.to_string(),
+            AttrValue::Str(hash.to_string()),
+        ));
+    }
+    if let Some(reasons) = prefix_mutation_reasons
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        attributes.push((
+            ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS.to_string(),
+            AttrValue::Str(reasons.to_string()),
+        ));
+    }
+    attributes
 }
 
 /// `u64 -> i64` 安全饱和（契约 PA51-C3-T3）：超出 `i64::MAX` 钳到 `i64::MAX`。

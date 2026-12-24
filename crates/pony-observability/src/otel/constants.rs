@@ -75,6 +75,20 @@ pub const ATTR_GEN_AI_USAGE_CONTEXT_RATIO: &str = "llm.context.ratio";
 /// 因此该断崖属**上游侧**缓存失效；本键把它变成可直接查询/告警的派生指标。
 pub const ATTR_LLM_CONTEXT_CACHE_HIT_RATIO: &str = "llm.context.cache_hit_ratio";
 
+/// 稳定前缀内容（`ProviderRequestObservation.stable_prefix_text`）的 16 位小写 SHA-256 十六进制指纹。
+///
+/// 非 PII、低基数：用于跨 turn / 跨 hop 归因缓存命中断崖是「客户端前缀漂移」还是「上游路由/驱逐」；
+/// 前缀为空时不输出该键（ADR 0055：避开 `gen_ai.usage.*`）。
+pub const ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH: &str = "llm.context.stable_prefix_hash";
+
+/// 本次请求检测到的客户端前缀变更原因列表（逗号拼接的 `snake_case` 枚举名，空则不输出）。
+///
+/// 与 [`ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH`] 联合使用，可在 Langfuse 直接区分上游驱逐与客户端变更。
+pub const ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS: &str = "llm.context.prefix_mutation_reasons";
+
+/// 本次请求是否携带非空 `prompt_cache_key`（Bool，不含任何 session_id 原文）。
+pub const ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT: &str = "llm.context.prompt_cache_key_present";
+
 /// Langfuse trace release：与 `service.version` 同值（ADR 0055）。
 ///
 /// 现状缺口：真实 trace `f47fd028` 的 `version=0.1.167` 但 `release=null`——Langfuse 只从

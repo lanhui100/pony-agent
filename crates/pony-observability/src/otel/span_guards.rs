@@ -2,7 +2,8 @@ use super::{
     accumulate_active_turn_call, accumulate_active_turn_cost,
     accumulate_active_turn_tool_failure, accumulate_active_turn_usage,
     accumulate_active_turn_usage_details, capture_tool_payloads_enabled, cost_details_json,
-    llm_request_shape_attributes, llm_span_attributes_with_provider, llm_usage_detail_attributes,
+    llm_cache_prefix_attributes, llm_request_shape_attributes, llm_span_attributes_with_provider,
+    llm_usage_detail_attributes,
     mark_active_turn_error, push_active_session_attribute, push_str, push_tool_payload_preview,
     sanitize_and_truncate_llm_payload, spans_allowed, start_child_span, start_child_span_at,
     to_key_values, tool_span_attributes_with_call_id, tool_span_bounds, AttrValue, KeyValue,
@@ -65,6 +66,7 @@ pub fn start_llm_span_with_provider(
         usage_recorded: false,
         cost_recorded: false,
         request_shape_attributes: Vec::new(),
+        cache_prefix_attributes: Vec::new(),
         prompt_preview: None,
         completion_preview: None,
         completion_start_time: None,
@@ -96,6 +98,7 @@ pub fn start_llm_span_with_provider(
     LlmSpanGuard {
         span: Some(span),
         request_shape_attributes: Vec::new(),
+        cache_prefix_attributes: Vec::new(),
         input_tokens: None,
         output_tokens: None,
         reasoning_tokens: None,
@@ -158,6 +161,8 @@ pub struct LlmSpanGuard {
     cost_recorded: bool,
     /// 请求形状属性（模式 / 消息条数 / 是否带 system 前缀）；空 ⇒ 不输出任何键。
     request_shape_attributes: Vec<(String, AttrValue)>,
+    /// 缓存前缀诊断属性（`llm.context.*`，独立于 `request_shape_attributes`）。
+    cache_prefix_attributes: Vec<(String, AttrValue)>,
     /// P0-1：LLM 请求 Prompt 预览（`Drop` 时统一脱敏截断并双轨写出）。
     prompt_preview: Option<String>,
     /// P0-1：LLM 响应 Completion 预览（`Drop` 时统一脱敏截断并双轨写出）。
@@ -349,6 +354,26 @@ impl LlmSpanGuard {
             ));
         }
         self.request_shape_attributes = attrs;
+    }
+
+    /// 记录本次 LLM 请求的缓存前缀诊断属性（非 PII，独立于 `record_request_shape`）。
+    ///
+    /// 门禁关闭时为空操作（零分配、零导出）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit prompt_cache_key_present flag")]
+    pub fn record_cache_prefix_diagnostics(
+        &mut self,
+        stable_prefix_hash: Option<&str>,
+        prefix_mutation_reasons: Option<&str>,
+        prompt_cache_key_present: bool,
+    ) {
+        if self.span.is_none() {
+            return;
+        }
+        self.cache_prefix_attributes = llm_cache_prefix_attributes(
+            stable_prefix_hash,
+            prefix_mutation_reasons,
+            prompt_cache_key_present,
+        );
     }
 
     /// 记录本次 LLM 请求 Prompt 预览（门禁关闭或 `PONY_AGENT_CAPTURE_LLM_PAYLOADS=0` 时零存储）。
@@ -602,6 +627,13 @@ impl Drop for LlmSpanGuard {
             if !self.request_shape_attributes.is_empty() {
                 let request_attributes = std::mem::take(&mut self.request_shape_attributes);
                 for attribute in to_key_values(request_attributes) {
+                    span.set_attribute(attribute);
+                }
+            }
+            // 缓存前缀诊断（稳定前缀指纹/客户端变更原因/prompt_cache_key 存在性）。
+            if !self.cache_prefix_attributes.is_empty() {
+                let cache_attributes = std::mem::take(&mut self.cache_prefix_attributes);
+                for attribute in to_key_values(cache_attributes) {
                     span.set_attribute(attribute);
                 }
             }

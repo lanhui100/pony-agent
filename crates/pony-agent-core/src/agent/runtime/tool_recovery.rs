@@ -826,6 +826,13 @@ fn tool_batch_assistant_message(
         }
     }
 
+    if !protocol.is_anthropic() && first.assistant_message.is_some() {
+        return crate::agent::provider::openai_assistant_message_for_tool_results(
+            first.assistant_message.as_ref(),
+            &calls,
+        );
+    }
+
     let reasoning_value = first.assistant_reasoning_content_value.clone().or_else(|| {
         first
             .assistant_reasoning_content

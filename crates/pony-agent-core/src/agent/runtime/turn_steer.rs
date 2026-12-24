@@ -241,6 +241,33 @@ pub(super) fn drain_and_apply_subagent_settlements_to_tool_results_sync(
     notices.len()
 }
 
+/// 将步边界（`empty_search_guard` / `steer` / `subagent_settlement` / `convergence_reminder`）
+/// 原地改写后的 `executed_results` 同步回写到 `hop_records` 尾部对应批，保证轮内 `accumulated_messages`
+/// 与跨轮落盘的 `provider_native_transcript` 逐字节一致（防 KV-Cache 前缀分叉）。
+pub(super) fn sync_batch_tool_results_to_hop_records(
+    hop_records: &mut [super::types::ToolTurnHopRecord],
+    executed_calls: &[crate::agent::tools::ToolCall],
+    executed_results: &[crate::agent::tools::ToolResult],
+) {
+    let count = executed_calls.len().min(executed_results.len());
+    if count == 0 || hop_records.len() < count {
+        return;
+    }
+    let start = hop_records.len() - count;
+    for i in 0..count {
+        let hop = &mut hop_records[start + i];
+        let call = &executed_calls[i];
+        let id_matches = match (hop.tool_call.call_id.as_deref(), call.call_id.as_deref()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => hop.tool_call.name == call.name,
+            _ => false,
+        };
+        if id_matches {
+            hop.tool_result = executed_results[i].clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

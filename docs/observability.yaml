@@ -1820,3 +1820,19 @@ note: >-
   `crates/pony-tui/src/tui/status_dwell.rs`（工具描述提取与占位句过滤）、
   `crates/pony-tui/src/tui/runtime_bridge/turn_sink.rs`（占位描述过滤单测）。
   提交信息须带 [decl-change-approved]。
+
+  【归属登记（2026-12-24）｜llm.chat 缓存前缀稳定性诊断属性（`llm.context.stable_prefix_hash` / `llm.context.prefix_mutation_reasons` / `llm.context.prompt_cache_key_present`）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次仅在既有 `llm.chat` span（`LlmSpanGuard`）上
+  新增 3 个低基数、非 PII 的 `llm.context.*` 诊断键（严格避开 `gen_ai.usage.*`，遵循 ADR 0055），
+  且独立于 `llm_request_shape_attributes`（不改变既有 4 键索引顺序）：
+  (1) 新增属性（无新增 span、无新增 metric、无新增日志事件、无新增环境变量或网络出口）：
+      - `llm.context.prompt_cache_key_present`（Bool，恒输出）：本次请求是否携带非空 `prompt_cache_key`（不泄露 session_id）；
+      - `llm.context.stable_prefix_hash`（字符串，16 位小写 SHA-256 hex，空前缀时缺席）：跨 turn/hop 区分客户端前缀漂移与上游路由/驱逐；
+      - `llm.context.prefix_mutation_reasons`（字符串，逗号拼接 `PrefixMutationReason` 枚举名，空时缺席）：直接标出客户端前缀变更动因。
+  (2) 变更面：`crates/pony-observability/src/otel/{constants.rs, span_attrs.rs, span_guards.rs, tests.rs}`、
+      `crates/pony-agent-core/src/agent/turn_flow_otel.rs`。
+  (3) 行为门落在测试层：`context_keys_are_outside_gen_ai_usage_prefix`（ADR 0055 前缀校验）、
+      `llm_cache_prefix_attributes_emit_diagnostics_without_empty_placeholders`、
+      `stable_prefix_hash_is_deterministic_16_hex_and_skips_empty` 与
+      `format_prefix_mutation_reasons_dedupes_and_preserves_order`。
+  提交信息须带 [decl-change-approved]。
