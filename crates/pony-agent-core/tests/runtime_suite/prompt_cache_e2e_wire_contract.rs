@@ -243,7 +243,7 @@ fn make_selection(base_url: &str) -> ResolvedProviderSelection {
         protocol: ProviderProtocol::OpenAiCompletions,
         base_url: base_url.to_string(),
         auth_type: ProviderAuthType::Bearer,
-        api_key_env_var: "PONY_CACHE_E2E_KEY".to_string(),
+        api_key_env_var: "CACHE_E2E_TEST_API_KEY".to_string(),
         api_key: Some("cache-e2e-token".to_string()),
         model: "workbuddy/deepseek-v4.1-flash".to_string(),
         temperature: 0.0,
