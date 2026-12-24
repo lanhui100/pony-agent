@@ -344,7 +344,7 @@ impl AgentRuntime {
             let same_tool_limit = same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode);
             if consecutive_failures.same_tool_count() >= same_tool_limit {
                 let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
-                let last_output = executed_results.last().map(|r| r.output.as_str()).unwrap_or("");
+                let last_output = executed_results.last().map_or("", |r| r.output.as_str());
                 return Err(self.fail_sync_turn_result(
                     Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(false),
                     tool_activities, hook_trace_records,

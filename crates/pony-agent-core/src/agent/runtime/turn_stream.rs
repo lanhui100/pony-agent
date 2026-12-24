@@ -773,7 +773,7 @@ impl AgentRuntime {
             let same_tool_limit = same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode);
             if !control.has_pending_steer(turn_id) && consecutive_failures.same_tool_count() >= same_tool_limit {
                 let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
-                let last_output = executed_results.last().map(|r| r.output.as_str()).unwrap_or("");
+                let last_output = executed_results.last().map_or("", |r| r.output.as_str());
                 self.fail_stream_turn_gated_dispatch(
                     sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
                     Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(false),
