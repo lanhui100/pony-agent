@@ -1959,12 +1959,22 @@ pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
 /// - `caller = Some(session)`：严格只保留 `owner == Some(session)` 的作业（无归属或空白 caller 不暴露）；
 /// - `caller = None`：内部无作用域直调（`job_list`），返回全部作业。
 pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobListResult, String> {
-    let sessions = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list();
+    // 遵循与 `has_running_jobs_for_session` 一致的锁序：先在注册表锁内按归属收集 Arc，
+    // 释放全局锁后再逐个调用 `update_status()`，避免持锁回调外部 ProcessManager 或 settlement 钩子。
+    let sessions: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            // 契约 B012：非本会话归属的作业**直接过滤掉**（列表接口泄露存在性同样算泄露），
+            // 而不是返回错误 —— 错误会让调用方区分「不存在」与「存在但无权」。
+            .filter(|session| is_visible_to_list_caller(session, caller))
+            .collect()
+    };
     let jobs = sessions
         .into_iter()
-        // 契约 B012：非本会话归属的作业**直接过滤掉**（列表接口泄露存在性同样算泄露），
-        // 而不是返回错误 —— 错误会让调用方区分「不存在」与「存在但无权」。
-        .filter(|session| is_visible_to_list_caller(session, caller))
         .map(|session| {
             let (status, _) = session.update_status();
             JobListItem {
@@ -1979,6 +1989,44 @@ pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobLi
         })
         .collect();
     Ok(JobListResult { jobs })
+}
+
+/// 供 Compaction Checkpoint 与 Volatile `<system-reminder>` 使用的活跃后台作业快照：
+/// - 严格按 `owner == Some(session_id)` 隔离（空串/空白 fail-closed 返回空）；
+/// - 仅返回 `running` / `killing` 状态的作业；
+/// - 按 `(started_at, job_id)` 稳定排序，避免 HashMap 遍历抖动破坏 KV-Cache 前缀去重。
+pub fn list_active_jobs_for_session(session_id: &str) -> Vec<JobListItem> {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let sessions: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            .filter(|session| is_visible_to_list_caller(session, Some(target)))
+            .collect()
+    };
+    let mut active: Vec<JobListItem> = Vec::new();
+    for session in sessions {
+        let (status, _) = session.update_status();
+        if matches!(status.as_str(), "running" | "killing") {
+            active.push(JobListItem {
+                job_id: session.job_id.clone(),
+                command: session.command_line.clone(),
+                status,
+                pid: session.pid,
+                started_at: session.started_at,
+                kind: session.kind.label().to_string(),
+                description: session.description.clone(),
+            });
+        }
+    }
+    active.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.job_id.cmp(&b.job_id)));
+    active
 }
 
 #[cfg(test)]
@@ -2881,5 +2929,65 @@ mod audit_issue2_tests {
         assert_eq!(final_out.exit_code, Some(137));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_issue3_list_active_jobs_for_session_filters_owner_and_active_status() {
+        assert!(list_active_jobs_for_session("").is_empty());
+        assert!(list_active_jobs_for_session("   ").is_empty());
+
+        let owner_a = format!("issue3-owner-a-{}", uuid::Uuid::new_v4());
+        let owner_b = format!("issue3-owner-b-{}", uuid::Uuid::new_v4());
+
+        let job_a = job_start_scoped(
+            JobStartArgs {
+                command: "sh".to_string(),
+                args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+                cwd: None,
+                timeout_ms: Some(30_000),
+                description: Some("phase6-k6-load".to_string()),
+            },
+            None,
+            Some(&owner_a),
+        )
+        .expect("start job_a");
+
+        let job_b = job_start_scoped(
+            JobStartArgs {
+                command: "sh".to_string(),
+                args: Some(vec!["-c".to_string(), "sleep 30".to_string()]),
+                cwd: None,
+                timeout_ms: Some(30_000),
+                description: Some("other-session-job".to_string()),
+            },
+            None,
+            Some(&owner_b),
+        )
+        .expect("start job_b");
+
+        let active_a = list_active_jobs_for_session(&owner_a);
+        assert_eq!(active_a.len(), 1);
+        assert_eq!(active_a[0].job_id, job_a.job_id);
+        assert_eq!(active_a[0].status, "running");
+        assert_eq!(active_a[0].description.as_deref(), Some("phase6-k6-load"));
+
+        // Kill job_a and verify it disappears from active snapshot
+        let _ = job_kill_scoped(
+            JobKillArgs {
+                job_id: job_a.job_id.clone(),
+                reason: Some("test_done".to_string()),
+            },
+            Some(&owner_a),
+        );
+        assert!(list_active_jobs_for_session(&owner_a).is_empty());
+
+        // Cleanup job_b
+        let _ = job_kill_scoped(
+            JobKillArgs {
+                job_id: job_b.job_id,
+                reason: Some("test_cleanup".to_string()),
+            },
+            Some(&owner_b),
+        );
     }
 }

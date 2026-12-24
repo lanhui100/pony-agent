@@ -413,13 +413,23 @@ fn compact_session_with_options(
         prefix_ctx,
         sanitized_measured,
     )?;
-    let summary_message = wrap_summary_to_message(&summary_text);
+    let mut summary_message = wrap_summary_to_message(&summary_text);
     // F3：空摘要（空串/仅空白/仅有 `<session_summary></session_summary>` 壳）一律中止，
     // 不得用空摘要替换历史，也不得报成功。
     if summary_body(&summary_message.content).is_empty() {
         return Err(format!(
             "{COMPACTION_EMPTY_SUMMARY_ERROR_CODE}: compaction aborted (model returned an empty summary)"
         ));
+    }
+    // Issue #3：在空摘要校验通过后，确定性注入当前会话的活跃运行时状态（活跃后台 job_id、goal、未完成 todos），
+    // 不依赖 LLM 自由摘要记忆，避免压缩后丢失长任务 job_id 触发盲目轮询。
+    if let Some(runtime_state) =
+        crate::agent::context::render_active_runtime_state_for_compaction(session_id)
+    {
+        summary_message.content = format!(
+            "{}\n\n<active_runtime_state>\n{}\n</active_runtime_state>",
+            summary_message.content, runtime_state
+        );
     }
     // 体积收敛校验：当待压缩文本超过基础阈值（>=512 tokens）时，摘要不得大于等于原文。
     let summary_tokens = estimate_native_message_tokens(&serde_json::json!({
