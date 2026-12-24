@@ -795,6 +795,9 @@ pub(super) struct ConsecutiveFailureTracker {
     /// 工具级连续失败：只看工具名，忽略入参与错误码（P1-3 第二道闸）。
     pub(super) tool_name: Option<String>,
     pub(super) tool_count: usize,
+    /// 批边界标记：单轮 LLM 响应的一批工具调用内，同一工具多次失败共享同一前提，最多计 +1。
+    in_batch: bool,
+    batch_counted: bool,
 }
 
 /// 单轮（per-turn）连续空命中搜索软护栏：当 `workspace_search_text` / `workspace_glob_files`
@@ -1107,6 +1110,13 @@ impl ConsecutiveFailureTracker {
         Self::default()
     }
 
+    /// 标记进入新一批（单轮 LLM 响应）工具调用；同一批内同工具连续失败最多累加一次，
+    /// 对齐 deepseek-harness 的批结算语义，避免单批并行 Read 尚未回传模型即误触硬熔断。
+    pub(super) fn begin_batch(&mut self) {
+        self.in_batch = true;
+        self.batch_counted = false;
+    }
+
     /// Record one tool outcome signal; returns the updated consecutive-failure count.
     ///
     /// 同时维护「同工具连续失败」计数（`same_tool_count`）：既有指纹闸要求
@@ -1122,11 +1132,18 @@ impl ConsecutiveFailureTracker {
                 if next.2 == "non_zero_exit" {
                     self.tool_name = None;
                     self.tool_count = 0;
+                    self.batch_counted = false;
                 } else if self.tool_name.as_deref() == Some(next.0.as_str()) {
-                    self.tool_count += 1;
+                    if !self.in_batch || !self.batch_counted {
+                        self.tool_count += 1;
+                        if self.in_batch {
+                            self.batch_counted = true;
+                        }
+                    }
                 } else {
                     self.tool_name = Some(next.0.clone());
                     self.tool_count = 1;
+                    self.batch_counted = self.in_batch;
                 }
                 if self.signal.as_ref() == Some(&next) {
                     self.count += 1;
@@ -1142,14 +1159,20 @@ impl ConsecutiveFailureTracker {
                 self.count = 0;
                 self.tool_name = None;
                 self.tool_count = 0;
+                self.batch_counted = false;
                 0
             }
         }
     }
 
-    /// 同一工具连续失败次数（成功或换工具即归零）。
+    /// 同一工具连续失败次数（成功或换工具即归零；批内最多递增一次）。
     pub(super) fn same_tool_count(&self) -> usize {
         self.tool_count
+    }
+
+    /// 当前连续失败序列归属的工具名。
+    pub(super) fn same_tool_name(&self) -> Option<&str> {
+        self.tool_name.as_deref()
     }
 }
 

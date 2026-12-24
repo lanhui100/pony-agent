@@ -238,23 +238,6 @@ impl AgentRuntime {
                         ),
                     ));
                 }
-                // P1-3 第二道闸：同一工具连续失败（忽略入参/错误码差异），与流式路径同口径。
-                if consecutive_failures.same_tool_count()
-                    >= same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode)
-                {
-                    return Err(self.fail_sync_turn_result(
-                        Some(provider_meta),
-                        display_message,
-                        self.telemetry_builder.failed_trace_after_tool(false),
-                        tool_activities,
-                        hook_trace_records,
-                        build_same_tool_consecutive_failure_error(
-                            same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode),
-                            &tool_call.name,
-                            tool_result.output.as_str(),
-                        ),
-                    ));
-                }
 
                 let tool_end_hook_outcome =
                     self.dispatch_hook_trace_records(TurnHookPoint::ToolCallEnd);
@@ -299,6 +282,7 @@ impl AgentRuntime {
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
+            consecutive_failures.begin_batch();
             sync_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、跑 ToolCallStart hook。
@@ -355,8 +339,18 @@ impl AgentRuntime {
                     break;
                 }
             }
-
             if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
+            // P1-3 第二道闸（批边界结算）：与流式路径同口径，整批落定后再判跨批连续失败。
+            let same_tool_limit = same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode);
+            if consecutive_failures.same_tool_count() >= same_tool_limit {
+                let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
+                let last_output = executed_results.last().map_or("", |r| r.output.as_str());
+                return Err(self.fail_sync_turn_result(
+                    Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(false),
+                    tool_activities, hook_trace_records,
+                    build_same_tool_consecutive_failure_error(same_tool_limit, failing_tool, last_output),
+                ));
+            }
             // ── 2) 批后**一次** followup：N==1 走既有 1:1 入口（逐字不变），N>1 走批量入口 ──
             // B1796393376646：同步/子智能体路径在 step 边界补齐中间工具事件发射与 running trace 落盘。
             if !tool_activities.is_empty() {
