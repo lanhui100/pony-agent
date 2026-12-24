@@ -673,37 +673,6 @@ impl AgentRuntime {
                     );
                     return;
                 }
-                // P1-3 第二道闸：同一工具连续失败（忽略入参/错误码差异）。既有指纹闸要求三元组
-                // 完全一致，模型换参数或换错误码即可绕过——实测 JobOutput 连续失败 5 次未停。
-                if consecutive_failures.same_tool_count()
-                    >= same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode)
-                {
-                    self.fail_stream_turn_gated_dispatch(
-                        sink,
-                        control,
-                        input.session_id.as_deref(),
-                        turn_id,
-                        persisted_display.as_str(),
-                        Some(provider_meta),
-                        Some(context_observation.clone()),
-                        self.telemetry_builder.failed_trace_after_tool(false),
-                        tool_activities.clone(),
-                        provider_call_records.clone(),
-                        hook_trace_records.clone(),
-                        first_token_latency.get(),
-                        Some(turn_started_at.elapsed().as_millis() as u64),
-                        completed_hops,
-                        build_same_tool_consecutive_failure_error(
-                            same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode),
-                            &current_tool_call.name,
-                            tool_result.output.as_str(),
-                        ),
-                        // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        Some(accumulated_turn_text.clone()),
-                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
-                    );
-                    return;
-                }
 
                 // 逐调用记录（供批后**一次**回填）：同签名计数亦按 per-call 口径在**执行点**记账
                 // （闸点只读；被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
@@ -741,6 +710,7 @@ impl AgentRuntime {
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
+            consecutive_failures.begin_batch();
             stream_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、发工具事件、跑 ToolCallStart hook。
@@ -798,6 +768,22 @@ impl AgentRuntime {
                 if stream_batch_terminated || control.has_pending_steer(turn_id) {
                     break;
                 }
+            }
+            // P1-3 第二道闸（批边界结算）：整批工具结果落定后再判跨批连续失败，避免单批并行调用误熔断。
+            let same_tool_limit = same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode);
+            if !control.has_pending_steer(turn_id) && consecutive_failures.same_tool_count() >= same_tool_limit {
+                let failing_tool = consecutive_failures.same_tool_name().or_else(|| executed_calls.last().map(|c| c.name.as_str())).unwrap_or("unknown");
+                let last_output = executed_results.last().map(|r| r.output.as_str()).unwrap_or("");
+                self.fail_stream_turn_gated_dispatch(
+                    sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                    Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(false),
+                    tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                    first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
+                    build_same_tool_consecutive_failure_error(same_tool_limit, failing_tool, last_output),
+                    Some(accumulated_turn_text.clone()),
+                    failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
+                );
+                return;
             }
 
             // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1；位置取工具段之后，因为用户正在那段窗口里切模型）──
