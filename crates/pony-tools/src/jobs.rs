@@ -729,8 +729,8 @@ impl JobSession {
 
         #[cfg(windows)]
         {
-            let _ = grace;
             use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            let _ = grace;
             // C19：先整体终止 Job（含孙进程），再 drop 句柄走 kill-on-close 兜底。
             let job_handle = self
                 .job
