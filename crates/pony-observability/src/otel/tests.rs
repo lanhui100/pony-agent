@@ -1382,6 +1382,9 @@ fn context_keys_are_outside_gen_ai_usage_prefix() {
         ATTR_GEN_AI_USAGE_CONTEXT_WINDOW,
         ATTR_GEN_AI_USAGE_CONTEXT_RATIO,
         ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
+        ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH,
+        ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS,
+        ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT,
         ATTR_GEN_AI_USAGE_REASONING_TOKENS,
     ] {
         assert!(
@@ -1843,4 +1846,21 @@ fn child_spans_propagate_trace_name_and_surface_tags_from_active_turn() {
     push_active_session_attribute(&mut empty_attrs);
     assert!(empty_attrs.is_empty(), "no active turn must emit zero attributes");
     set_client_surface("");
+}
+
+#[test]
+fn llm_cache_prefix_attributes_emit_diagnostics_without_empty_placeholders() {
+    let full = llm_cache_prefix_attributes(
+        Some("0123456789abcdef"),
+        Some("history_boundary_shifted,model_selection_changed"),
+        true,
+    );
+    assert_eq!(full.len(), 3);
+    assert_eq!(full[0].0, ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT);
+    assert_eq!(full[1].0, ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH);
+    assert_eq!(full[2].0, ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS);
+
+    let minimal = llm_cache_prefix_attributes(Some("   "), None, false);
+    assert_eq!(minimal.len(), 1);
+    assert_eq!(minimal[0].0, ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT);
 }

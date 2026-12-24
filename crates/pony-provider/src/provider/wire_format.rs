@@ -1766,7 +1766,7 @@ pub(super) fn openai_tool_calls_payload(calls: &[ToolCall]) -> Vec<Value> {
 }
 
 /// 批量版 assistant 消息：**一条**消息承载全部 `tool_calls`。
-pub(super) fn openai_assistant_message_for_tool_results(
+pub fn openai_assistant_message_for_tool_results(
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
 ) -> Value {

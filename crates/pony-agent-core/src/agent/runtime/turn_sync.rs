@@ -271,7 +271,7 @@ impl AgentRuntime {
                 }
                 // 逐调用记录（供批后一次性回填）+ 同签名计数在**执行点**记账（闸点只读；
                 // 被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
-                empty_search_guard.observe_and_annotate(tool_call, &mut tool_result);
+                empty_search_guard.observe_and_annotate(tool_call, &mut tool_result); if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
                 record_tool_execution_for_same_signature(
                     &mut same_signatures,
                     tool_call,
@@ -380,7 +380,7 @@ impl AgentRuntime {
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
             let _ = flush_step_boundary_events(session_id);
             self.drain_sync_step_settlements(session_id, &mut executed_results);
-            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops()));
+            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops())); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
             let (mut response, pure_call_window) = match self.run_sync_tool_followup_with_rescue(
                 input, ask_injection, &prior_batches, provider, &mut planning_request,
                 &mut active_provider_meta, &mut context_observation, tools,
