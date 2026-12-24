@@ -205,6 +205,16 @@ pub struct ToolRouter {
     orchestration_bridge: Option<Arc<dyn OrchestrationToolBridge>>,
     /// 显式 DI 会话级 git 身份环境变量提供器（由 pony-agent-core 构造期注入，替代 L0 host_hooks）。
     git_identity_provider: Option<GitIdentityProviderFn>,
+    /// 会话级文件观测状态机（对齐 DeepSeek Harness `ObservedStateGate`）：
+    /// 记录各会话最近一次经 `Read`/`ReadSegment`/`Write`/`Edit` 观察到的文件 SHA-256，
+    /// 使 `Write`→`Edit` 与 `Read`→`Edit`/`Write` 无需强迫模型手动搬运 `expectedHash`，同时保留外部篡改 `cas_conflict` 防线。
+    file_observations: Arc<std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<PathBuf, FileObservation>>>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FileObservation {
+    pub(crate) content_sha256: String,
+    pub(crate) seq: u64,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -419,6 +429,7 @@ impl ToolRouter {
             root_resolver: None,
             orchestration_bridge: None,
             git_identity_provider: None,
+            file_observations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 
@@ -434,6 +445,7 @@ impl ToolRouter {
             root_resolver: None,
             orchestration_bridge: None,
             git_identity_provider: None,
+            file_observations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 

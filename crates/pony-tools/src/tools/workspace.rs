@@ -14,6 +14,112 @@ pub(super) const DEFAULT_LIST_LIMIT: usize = 40;
 pub(super) const SUMMARY_ITEM_LIMIT: usize = 3;
 
 impl ToolRouter {
+    const MAX_OBSERVATION_SESSIONS: usize = 256;
+    const MAX_OBSERVATIONS_PER_SESSION: usize = 512;
+
+    fn observation_bucket_key(&self, context: &ToolExecutionContext) -> Option<String> {
+        context
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|sid| format!("session:{sid}"))
+    }
+
+    fn canonical_observation_path(target: &Path) -> PathBuf {
+        if let Ok(canon) = fs::canonicalize(target) {
+            return canon;
+        }
+        if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.join(name);
+            }
+        }
+        target.to_path_buf()
+    }
+
+    pub(crate) fn record_file_observation(
+        &self,
+        context: &ToolExecutionContext,
+        _ws_id: Option<&str>,
+        target: &Path,
+        content_sha256: &str,
+    ) {
+        let Some(bucket) = self.observation_bucket_key(context) else {
+            return;
+        };
+        let key = Self::canonical_observation_path(target);
+        let mut guard = self
+            .file_observations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.contains_key(&bucket) && guard.len() >= Self::MAX_OBSERVATION_SESSIONS {
+            if let Some(evict_bucket) = guard
+                .iter()
+                .min_by_key(|(_, m)| m.values().map(|o| o.seq).max().unwrap_or(0))
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&evict_bucket);
+            }
+        }
+        let session_map = guard.entry(bucket).or_default();
+        let next_seq = session_map
+            .values()
+            .map(|o| o.seq)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        if !session_map.contains_key(&key) && session_map.len() >= Self::MAX_OBSERVATIONS_PER_SESSION {
+            if let Some(oldest_key) = session_map
+                .iter()
+                .min_by_key(|(_, o)| o.seq)
+                .map(|(k, _)| k.clone())
+            {
+                session_map.remove(&oldest_key);
+            }
+        }
+        session_map.insert(
+            key,
+            super::FileObservation {
+                content_sha256: content_sha256.to_string(),
+                seq: next_seq,
+            },
+        );
+    }
+
+    pub(crate) fn get_file_observation(
+        &self,
+        context: &ToolExecutionContext,
+        _ws_id: Option<&str>,
+        target: &Path,
+    ) -> Option<super::FileObservation> {
+        let bucket = self.observation_bucket_key(context)?;
+        let key = Self::canonical_observation_path(target);
+        let guard = self
+            .file_observations
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(&bucket).and_then(|m| m.get(&key)).cloned()
+    }
+
+    pub(crate) fn remove_file_observation(
+        &self,
+        context: &ToolExecutionContext,
+        target: &Path,
+    ) {
+        let Some(bucket) = self.observation_bucket_key(context) else {
+            return;
+        };
+        let key = Self::canonical_observation_path(target);
+        let mut guard = self
+            .file_observations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(m) = guard.get_mut(&bucket) {
+            m.remove(&key);
+        }
+    }
+
     pub(super) fn write_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -74,14 +180,18 @@ impl ToolRouter {
                     Some("如需覆盖，请显式传入 {\"overwrite\": true}；覆盖写入需先 Read 获取 expectedHash。".to_string()),
                 );
             }
-            // W37-C2 读前写观察门（与 edit_file wave-22 同语义）：对已存在文件的覆盖写入，
-            // 在未携带 expectedHash 且环境未显式豁免（PONY_ALLOW_UNOBSERVED_EDIT）时 fail-closed，
-            // 杜绝"未观察旧版本就静默覆盖"的丢写风险。新文件路径不设门。
-            if expected_hash.is_none()
-                && std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
-                    .map(|v| v != "1" && v != "true")
-                    .unwrap_or(true)
-            {
+            // Issue #4：显式 expectedHash 优先；未传 expectedHash 时查会话级 FileObservationStore，
+            // 命中则用已观测哈希执行隐式 CAS（防外部篡改丢写），未命中且未豁免则 fail-closed 报 fs_not_observed。
+            let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false);
+            let effective_expected_hash: Option<String> = if let Some(expected) = expected_hash {
+                Some(expected.to_string())
+            } else if allow_unobserved {
+                None
+            } else if let Some(obs) = self.get_file_observation(context, ws_id, &target) {
+                Some(obs.content_sha256)
+            } else {
                 let display_path =
                     self.display_resolved_workspace_relative(&target, context, ws_id);
                 return ToolResult {
@@ -90,19 +200,19 @@ impl ToolRouter {
                     output: json_string(json!({
                         "ok": false,
                         "code": "fs_not_observed",
-                        "message": format!("文件 {} 已存在但未传入 expectedHash，禁止未观察覆盖写入。", display_path),
+                        "message": format!("文件 {} 已存在且当前会话尚未观察，禁止未观察覆盖写入。", display_path),
                         "details": {
                             "path": display_path,
                             "recoveryHint": {
                                 "action": "read_then_write",
-                                "instruction": "请先调用 Read 读取当前文件内容并取其 content_hash，随后携带该 expectedHash 重试写入；或显式设置环境变量 PONY_ALLOW_UNOBSERVED_EDIT=1 豁免本门。"
+                                "instruction": "请先调用 Read 读取目标文件后重试写入（或在已知最新版本时显式传入 expectedHash）。"
                             }
                         }
                     })),
                     duration_ms: 0,
                 };
-            }
-            if let Some(expected) = expected_hash {
+            };
+            if let Some(expected) = effective_expected_hash.as_deref() {
                 let current_content = match fs::read_to_string(&target) {
                     Ok(c) => c,
                     Err(e) => {
@@ -171,6 +281,36 @@ impl ToolRouter {
                 })),
                 duration_ms: 0,
             };
+        } else {
+            let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false);
+            if !allow_unobserved {
+                if let Some(obs) = self.get_file_observation(context, ws_id, &target) {
+                    // 清理已过期的观测记录：本次返回 cas_conflict 通知模型文件已被外部删除，
+                    // 若模型确认仍需重建，下一次重试 Write 将按新建文件正常放行。
+                    self.remove_file_observation(context, &target);
+                    return ToolResult {
+                        tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+                        status: "error".to_string(),
+                        output: json_string(json!({
+                            "ok": false,
+                            "code": "cas_conflict",
+                            "message": "目标文件此前已被本会话观察，但当前已被外部删除（CAS 校验失败）。",
+                            "details": {
+                                "path": self.display_resolved_workspace_relative(&target, context, ws_id),
+                                "expectedHash": obs.content_sha256,
+                                "actualHash": null,
+                                "recoveryHint": {
+                                    "action": "confirm_recreate_after_external_delete",
+                                    "instruction": "目标文件已被外部删除；如确认仍需重新创建，请再次调用 Write 写入。"
+                                }
+                            }
+                        })),
+                        duration_ms: 0,
+                    };
+                }
+            }
         }
 
         if let Some(parent) = target.parent() {
@@ -194,6 +334,7 @@ impl ToolRouter {
         }
 
         let content_hash = compute_content_sha256(content);
+        self.record_file_observation(context, ws_id, &target, &content_hash);
 
         ToolResult {
             tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
@@ -294,20 +435,29 @@ impl ToolRouter {
             }
         };
 
-        // PA-076 wave-22 读前写物理硬不变量：
-        // 若环境未开启遗留宽松模式（PONY_ALLOW_UNOBSERVED_EDIT），任何编辑操作必须校验 expected_hash，
-        // 或者如果既没有 expected_hash 且环境要求观察，则必须通过 fs_not_observed 阻断。
+        // PA-076 wave-22 / Issue #4 读前写物理硬不变量（对齐 DeepSeek Harness ObservedStateGate）：
+        // 显式 expectedHash 优先；未传时查询会话级 FileObservationStore（Read/Write/Edit 成功后自动刷新），
+        // 命中则校验磁盘实际哈希（防外部篡改丢写），未命中且未豁免则 fail-closed 报 fs_not_observed。
         let expected_hash = call.arguments.get("expectedHash").or_else(|| call.arguments.get("expected_hash")).and_then(Value::as_str);
-        if expected_hash.is_none() && std::env::var("PONY_ALLOW_UNOBSERVED_EDIT").map(|v| v != "1" && v != "true").unwrap_or(true) {
+        let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let effective_expected_hash: Option<String> = if let Some(expected) = expected_hash {
+            Some(expected.to_string())
+        } else if allow_unobserved {
+            None
+        } else if let Some(obs) = self.get_file_observation(context, ws_id, &target) {
+            Some(obs.content_sha256)
+        } else {
             return error_result(
                 TOOL_WORKSPACE_EDIT_FILE,
                 "fs_not_observed",
-                format!("文件 {} 尚未被观察（未传入 expectedHash），禁止直接编辑覆盖。", self.display_workspace_relative(&target)),
-                Some("请先调用 Read 读取文件并传入返回的 content_hash 作为 expectedHash，确保在最新版本上进行编辑。".to_string()),
+                format!("文件 {} 尚未在当前会话中被观察，禁止直接编辑。", self.display_workspace_relative(&target)),
+                Some("请先调用 Read 读取文件后重试编辑（或在已知最新版本时显式传入 expectedHash）。".to_string()),
             );
-        }
+        };
 
-        if let Some(expected) = expected_hash {
+        if let Some(expected) = effective_expected_hash.as_deref() {
             let actual_hash = compute_content_sha256(&original);
             if actual_hash != expected {
                 return ToolResult {
@@ -379,6 +529,7 @@ impl ToolRouter {
         }
 
         let content_hash = compute_content_sha256(&updated);
+        self.record_file_observation(context, ws_id, &target, &content_hash);
 
         ToolResult {
             tool_name: TOOL_WORKSPACE_EDIT_FILE.to_string(),
@@ -498,6 +649,7 @@ impl ToolRouter {
         match fs::read_to_string(&resolved) {
             Ok(content) => {
                 let content_hash = compute_content_sha256(&content);
+                self.record_file_observation(context, ws_id, &resolved, &content_hash);
                 ToolResult {
                     tool_name: TOOL_WORKSPACE_READ_FILE.to_string(),
                     status: "ok".to_string(),
@@ -557,7 +709,9 @@ impl ToolRouter {
         };
 
         match read_file_lines(&resolved, start_line, line_count) {
-            Ok(FileSegment::Empty { content_hash }) => ToolResult {
+            Ok(FileSegment::Empty { content_hash }) => {
+                self.record_file_observation(context, ws_id, &resolved, &content_hash);
+                ToolResult {
                 tool_name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
                 status: "ok".to_string(),
                 output: format!(
@@ -566,7 +720,8 @@ impl ToolRouter {
                     content_hash
                 ),
                 duration_ms: 0,
-            },
+                }
+            }
             Ok(FileSegment::Range {
                 start_line,
                 end_line,
@@ -575,6 +730,7 @@ impl ToolRouter {
                 content_hash,
                 outline,
             }) => {
+                self.record_file_observation(context, ws_id, &resolved, &content_hash);
                 let segment = lines
                     .iter()
                     .map(|(line_number, line)| format!("{:>4} | {}", line_number, line))
@@ -1199,4 +1355,227 @@ pub(super) fn read_file_lines(
         None
     };
     Ok(FileSegment::Range { start_line, end_line, lines, total_lines, content_hash, outline })
+}
+
+
+#[cfg(test)]
+mod audit_issue4_observation_tests {
+    use super::*;
+    use crate::tools::ToolRouter;
+
+    fn ctx(session_id: Option<&str>) -> ToolExecutionContext {
+        ToolExecutionContext {
+            session_id: session_id.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn call(name: &str, arguments: Value) -> ToolCall {
+        ToolCall {
+            call_id: None,
+            name: name.to_string(),
+            arguments,
+            plan: None,
+        }
+    }
+
+    #[test]
+    fn write_then_edit_and_chained_edits_succeed_without_explicit_expected_hash() {
+        let dir = std::env::temp_dir().join(format!("pony-issue4-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create tempdir");
+        let router = ToolRouter::with_workspace_root(dir.clone());
+        let session_ctx = ctx(Some("session-issue4-write-edit"));
+
+        // 1. Write new file (Session 3 scenario: probe_prod2.py)
+        let w = router.write_file(
+            &call(
+                TOOL_WORKSPACE_WRITE_FILE,
+                json!({ "path": "probe_prod2.py", "content": "print('v1')\n" }),
+            ),
+            &session_ctx,
+        );
+        assert_eq!(w.status, "ok", "initial Write failed: {}", w.output);
+
+        // 2. Immediately Edit without expectedHash using path alias `./probe_prod2.py`
+        let e1 = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "./probe_prod2.py", "oldText": "v1", "newText": "v2" }),
+            ),
+            &session_ctx,
+        );
+        assert_eq!(e1.status, "ok", "Edit right after Write must succeed: {}", e1.output);
+
+        // 3. Second chained Edit without expectedHash must also succeed (observation refreshed)
+        let e2 = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "probe_prod2.py", "oldText": "v2", "newText": "v3" }),
+            ),
+            &session_ctx,
+        );
+        assert_eq!(e2.status, "ok", "second Edit must succeed: {}", e2.output);
+        assert_eq!(
+            fs::read_to_string(dir.join("probe_prod2.py")).unwrap(),
+            "print('v3')\n"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_then_edit_and_overwrite_succeed_and_external_tamper_triggers_cas_conflict() {
+        let dir = std::env::temp_dir().join(format!("pony-issue4-cas-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create tempdir");
+        fs::write(dir.join("app.txt"), "hello world\n").expect("seed file");
+
+        let router = ToolRouter::with_workspace_root(dir.clone());
+        let ctx_a = ctx(Some("session-a"));
+        let ctx_b = ctx(Some("session-b"));
+
+        // Unobserved Edit must still fail closed with fs_not_observed
+        let unobs = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "app.txt", "oldText": "hello", "newText": "hi" }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(unobs.status, "error");
+        assert!(unobs.output.contains("fs_not_observed"), "{}", unobs.output);
+
+        // Read in session-a records observation
+        let r = router.read_file(
+            &call(TOOL_WORKSPACE_READ_FILE, json!({ "path": "app.txt" })),
+            &ctx_a,
+        );
+        assert_eq!(r.status, "ok", "{}", r.output);
+
+        // Session-b is isolated and still gets fs_not_observed
+        let cross = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "app.txt", "oldText": "hello", "newText": "hi" }),
+            ),
+            &ctx_b,
+        );
+        assert_eq!(cross.status, "error");
+        assert!(cross.output.contains("fs_not_observed"), "{}", cross.output);
+
+        // Session-a Edit succeeds without explicit expectedHash
+        let e = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "app.txt", "oldText": "hello", "newText": "hi" }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(e.status, "ok", "{}", e.output);
+
+        // Explicit wrong expectedHash STILL overrides observation and returns cas_conflict
+        let bad_cas = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "app.txt", "oldText": "hi", "newText": "hey", "expectedHash": "deadbeef" }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(bad_cas.status, "error");
+        assert!(bad_cas.output.contains("cas_conflict"), "{}", bad_cas.output);
+
+        // Simulate external modification (e.g. Run(sed ...)) -> Edit & Write must detect cas_conflict!
+        fs::write(dir.join("app.txt"), "external change\n").expect("external write");
+        let stale_edit = router.edit_file(
+            &call(
+                TOOL_WORKSPACE_EDIT_FILE,
+                json!({ "path": "app.txt", "oldText": "external", "newText": "mine" }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(stale_edit.status, "error");
+        assert!(stale_edit.output.contains("cas_conflict"), "{}", stale_edit.output);
+
+        let stale_write = router.write_file(
+            &call(
+                TOOL_WORKSPACE_WRITE_FILE,
+                json!({ "path": "app.txt", "content": "clobber", "overwrite": true }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(stale_write.status, "error");
+        assert!(stale_write.output.contains("cas_conflict"), "{}", stale_write.output);
+
+        // Re-read in session-a refreshes observation, allowing overwrite=true Write
+        let r2 = router.read_file(
+            &call(TOOL_WORKSPACE_READ_FILE, json!({ "path": "app.txt" })),
+            &ctx_a,
+        );
+        assert_eq!(r2.status, "ok");
+        let w2 = router.write_file(
+            &call(
+                TOOL_WORKSPACE_WRITE_FILE,
+                json!({ "path": "app.txt", "content": "fresh write\n", "overwrite": true }),
+            ),
+            &ctx_a,
+        );
+        assert_eq!(w2.status, "ok", "{}", w2.output);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_delete_triggers_cas_conflict_and_anonymous_calls_do_not_share_observations() {
+        let dir = std::env::temp_dir().join(format!("pony-issue4-extdel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create tempdir");
+        fs::write(dir.join("seg.txt"), "line1\nline2\n").expect("seed seg.txt");
+        let router = ToolRouter::with_workspace_root(dir.clone());
+        let s1 = ctx(Some("session-extdel"));
+        let anon = ctx(None);
+
+        // 1. read_file_segment records observation -> edit_file succeeds without expectedHash
+        let seg = router.read_file_segment(
+            &call(TOOL_WORKSPACE_READ_FILE_SEGMENT, json!({ "path": "seg.txt", "startLine": 1, "lineCount": 10 })),
+            &s1,
+        );
+        assert_eq!(seg.status, "ok", "{}", seg.output);
+
+        // overwrite=false on observed file still returns file_exists
+        let fe = router.write_file(
+            &call(TOOL_WORKSPACE_WRITE_FILE, json!({ "path": "seg.txt", "content": "x", "overwrite": false })),
+            &s1,
+        );
+        assert_eq!(fe.status, "error");
+        assert!(fe.output.contains("file_exists"), "{}", fe.output);
+
+        // External delete -> write_file without expectedHash returns cas_conflict (actualHash: null)
+        fs::remove_file(dir.join("seg.txt")).expect("external delete");
+        let del_cas = router.write_file(
+            &call(TOOL_WORKSPACE_WRITE_FILE, json!({ "path": "seg.txt", "content": "recreated\n" })),
+            &s1,
+        );
+        assert_eq!(del_cas.status, "error");
+        assert!(del_cas.output.contains("cas_conflict"), "{}", del_cas.output);
+
+        // Deliberate retry after stale observation evicted recreates cleanly
+        let recreate = router.write_file(
+            &call(TOOL_WORKSPACE_WRITE_FILE, json!({ "path": "seg.txt", "content": "recreated\n" })),
+            &s1,
+        );
+        assert_eq!(recreate.status, "ok", "{}", recreate.output);
+
+        // 2. Anonymous context (session_id: None) never caches observations across calls
+        let r_anon = router.read_file(
+            &call(TOOL_WORKSPACE_READ_FILE, json!({ "path": "seg.txt" })),
+            &anon,
+        );
+        assert_eq!(r_anon.status, "ok");
+        let e_anon = router.edit_file(
+            &call(TOOL_WORKSPACE_EDIT_FILE, json!({ "path": "seg.txt", "oldText": "recreated", "newText": "edited" })),
+            &anon,
+        );
+        assert_eq!(e_anon.status, "error");
+        assert!(e_anon.output.contains("fs_not_observed"), "{}", e_anon.output);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
