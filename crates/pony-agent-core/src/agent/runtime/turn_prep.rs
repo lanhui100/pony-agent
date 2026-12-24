@@ -341,6 +341,8 @@ impl AgentRuntime {
             )
         };
         retrieved.turn_context.harness_mode = harness_mode;
+        retrieved.turn_context.execution_boundary_summary =
+            self.tool_executor.execution_boundary_summary();
         if harness_mode.is_minimal() {
             retrieved.turn_context.meter_line =
                 Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));

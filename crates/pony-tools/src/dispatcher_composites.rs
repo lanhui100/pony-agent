@@ -182,6 +182,10 @@ impl ToolExecutor for GovernedToolExecutor {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+
+    fn execution_boundary_summary(&self) -> Option<String> {
+        Some(self.dispatcher.execution_boundary_summary())
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

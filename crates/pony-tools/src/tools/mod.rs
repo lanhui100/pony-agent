@@ -639,6 +639,17 @@ impl ToolExecutor for ToolRouter {
     fn execute_with_context(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         ToolRouter::execute_with_context(self, call, context)
     }
+
+    fn execution_boundary_summary(&self) -> Option<String> {
+        let backend: &dyn SandboxBackend = self
+            .sandbox_backend
+            .as_deref()
+            .unwrap_or(&NoSandboxBackend);
+        Some(crate::sandbox::execution_boundary_summary(
+            backend,
+            self.sandbox_allow_network,
+        ))
+    }
 }
 
 

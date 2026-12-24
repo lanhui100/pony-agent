@@ -122,6 +122,8 @@ pub struct TurnContext {
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_boundary_summary: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -742,6 +744,7 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 workspace_mode: query.workspace_mode.map(str::to_string),
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -1025,8 +1028,16 @@ fn volatile_context_notes(
         } else {
             format!(" {guidance}")
         };
+        let boundary_suffix = retrieved
+            .turn_context
+            .execution_boundary_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" Execution: {s}"))
+            .unwrap_or_default();
         body.push(format!(
-            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{} 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
+            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{}{boundary_suffix} Safety: before mutating live configs or services, run a read-only syntax/dry-run check or backup first, then verify health after applying. 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
             env_info.cwd,
             env_info.platform,
             shell_label,
@@ -1141,7 +1152,9 @@ pub(crate) fn render_active_background_jobs_section(
     }
     let total = jobs.len();
     let mut lines = vec![
-        "Active background jobs: (authoritative runtime snapshot — do NOT busy-poll with `Run` e.g. `docker ps`/`ps`/`sleep`; use `JobOutput(jobId=...)`, `JobKill(jobId=...)`, or `JobList`)".to_string(),
+        format!(
+            "Active background jobs: ({total} active; authoritative runtime snapshot — do NOT busy-poll with `Run` e.g. `docker ps`/`ps`/`sleep`; before finishing your turn, poll with `JobOutput(jobId=...)` or stop unused jobs with `JobKill(jobId=...)`)"
+        ),
     ];
     for job in jobs.into_iter().take(MAX_RUNTIME_STATE_JOBS) {
         let cmd_preview = sanitize_runtime_state_inline(&job.command, MAX_RUNTIME_STATE_CMD_CHARS);
@@ -3091,6 +3104,105 @@ mod tests {
         assert_eq!(
             request.observation.conversation_carry_mode,
             Some(ConversationCarryMode::FullReplay)
+        );
+    }
+
+    #[test]
+    fn audit_issue6_volatile_notes_include_execution_boundary_safety_and_active_jobs_guidance() {
+        struct JobCleanupGuard {
+            session_id: String,
+            job_ids: Vec<String>,
+        }
+        impl Drop for JobCleanupGuard {
+            fn drop(&mut self) {
+                for job_id in self.job_ids.drain(..) {
+                    let _ = pony_tools::jobs::job_kill_scoped(
+                        pony_tools::jobs::JobKillArgs {
+                            job_id,
+                            reason: Some("test cleanup".to_string()),
+                        },
+                        Some(&self.session_id),
+                    );
+                }
+            }
+        }
+
+        let builder = DefaultTurnContextBuilder;
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None);
+        session.env_info = Some(EnvironmentInfo {
+            cwd: "/tmp/demo-ws".to_string(),
+            platform: "linux".to_string(),
+            shell: Some("bash".to_string()),
+            os_version: None,
+            current_date: "2026-12-23".to_string(),
+            timezone: Some("UTC".to_string()),
+            is_git_repo: true,
+            git_branch: Some("main".to_string()),
+        });
+        let mut retrieved =
+            builder.retrieve_context_state("check status", &[], None, &session, None, None);
+        retrieved.turn_context.execution_boundary_summary = Some(
+            pony_tools::sandbox::execution_boundary_summary(
+                &pony_tools::sandbox::HostApprovedUnsandboxedBackend::new(),
+                false,
+            ),
+        );
+        let notes = volatile_context_notes(&retrieved, &[], None, None);
+        let env_line = notes
+            .body
+            .iter()
+            .find(|line| line.starts_with("Environment: "))
+            .expect("Environment line must be present");
+        assert!(
+            env_line.contains("Execution: Run=host-unsandboxed(approved); JobStart=host-unsandboxed."),
+            "env_line={env_line}"
+        );
+        assert!(
+            env_line.contains("Safety: before mutating live configs or services, run a read-only syntax/dry-run check or backup first, then verify health after applying."),
+            "env_line={env_line}"
+        );
+
+        let sid = format!("sess-issue6-ctx-{}", uuid::Uuid::new_v4());
+        let mut cleanup = JobCleanupGuard {
+            session_id: sid.clone(),
+            job_ids: Vec::new(),
+        };
+        let j1 = pony_tools::jobs::job_start_scoped(
+            pony_tools::jobs::JobStartArgs {
+                command: "sleep".to_string(),
+                args: Some(vec!["30".to_string()]),
+                cwd: None,
+                timeout_ms: None,
+                description: Some("first job".to_string()),
+            },
+            None,
+            Some(&sid),
+        )
+        .expect("start j1");
+        cleanup.job_ids.push(j1.job_id);
+        let j2 = pony_tools::jobs::job_start_scoped(
+            pony_tools::jobs::JobStartArgs {
+                command: "sleep".to_string(),
+                args: Some(vec!["30".to_string()]),
+                cwd: None,
+                timeout_ms: None,
+                description: Some("second job".to_string()),
+            },
+            None,
+            Some(&sid),
+        )
+        .expect("start j2");
+        cleanup.job_ids.push(j2.job_id);
+
+        let jobs_section =
+            render_active_background_jobs_section(&sid, None).expect("active jobs section");
+        assert!(
+            jobs_section.contains("2 active;"),
+            "jobs_section={jobs_section}"
+        );
+        assert!(
+            jobs_section.contains("before finishing your turn, poll with `JobOutput(jobId=...)` or stop unused jobs with `JobKill(jobId=...)`"),
+            "jobs_section={jobs_section}"
         );
     }
 }

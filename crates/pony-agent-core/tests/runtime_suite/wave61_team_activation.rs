@@ -1784,6 +1784,7 @@ fn retrieved_state(cwd: &Path, conversation_id: &str) -> RetrievedContextState {
             workspace_mode: None,
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
         },
         session_context: SessionContext {
             conversation_id: conversation_id.to_string(),

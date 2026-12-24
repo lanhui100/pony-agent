@@ -882,3 +882,125 @@ fn run_command_denies_recursive_force_rm_across_segments_and_flag_forms() {
         );
     }
 }
+
+#[test]
+fn audit_issue6_job_start_emits_execution_boundary_and_concurrent_job_warning() {
+    struct CleanupGuard {
+        workspace: std::path::PathBuf,
+        session_id: String,
+        job_ids: Vec<String>,
+    }
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            for job_id in self.job_ids.drain(..) {
+                let _ = crate::jobs::job_kill_scoped(
+                    crate::jobs::JobKillArgs {
+                        job_id,
+                        reason: Some("test cleanup".to_string()),
+                    },
+                    Some(&self.session_id),
+                );
+            }
+            let _ = std::fs::remove_dir_all(&self.workspace);
+        }
+    }
+
+    let workspace = temp_workspace();
+    let session_id = format!("sess-issue6-{}", uuid::Uuid::new_v4());
+    let mut guard = CleanupGuard {
+        workspace: workspace.clone(),
+        session_id: session_id.clone(),
+        job_ids: Vec::new(),
+    };
+    let router = ToolRouter::new();
+    let ctx = ToolExecutionContext {
+        workspace_root: Some(workspace),
+        session_id: Some(session_id),
+        ..Default::default()
+    };
+
+    let first = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: TOOL_JOB_START.to_string(),
+            arguments: json!({ "command": "sleep", "args": ["30"] }),
+            plan: None,
+        },
+        &ctx,
+    );
+    assert_eq!(first.status, "ok", "1st job_start failed: {}", first.output);
+    let first_json: serde_json::Value = serde_json::from_str(&first.output).expect("json");
+    let first_id = first_json["result"]["job_id"]
+        .as_str()
+        .expect("first job_id")
+        .to_string();
+    guard.job_ids.push(first_id);
+    assert_eq!(first_json["execution_boundary"], "host-unsandboxed");
+    assert_eq!(first_json["active_jobs_count"], 1);
+    assert!(
+        first_json.get("warning").is_none(),
+        "single active job should not emit concurrent warning: {}",
+        first.output
+    );
+
+    let second = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: TOOL_JOB_START.to_string(),
+            arguments: json!({ "command": "sleep", "args": ["30"] }),
+            plan: None,
+        },
+        &ctx,
+    );
+    assert_eq!(second.status, "ok", "2nd job_start failed: {}", second.output);
+    let second_json: serde_json::Value = serde_json::from_str(&second.output).expect("json");
+    let second_id = second_json["result"]["job_id"]
+        .as_str()
+        .expect("second job_id")
+        .to_string();
+    guard.job_ids.push(second_id);
+    assert_eq!(second_json["execution_boundary"], "host-unsandboxed");
+    assert_eq!(second_json["active_jobs_count"], 2);
+    let warning = second_json["warning"]
+        .as_str()
+        .expect("2nd concurrent job must emit warning");
+    assert!(warning.contains("2 active background jobs"), "warning={warning}");
+    assert!(warning.contains("JobOutput") && warning.contains("JobKill"), "warning={warning}");
+}
+
+#[test]
+fn audit_issue6_dispatcher_and_router_reflect_registered_sandbox_backend_and_network() {
+    // 默认无后端时必须 fail-closed 汇报 unavailable
+    let router_default = ToolRouter::new();
+    assert_eq!(
+        ToolExecutor::execution_boundary_summary(&router_default).as_deref(),
+        Some("Run=unavailable(fail-closed); JobStart=host-unsandboxed.")
+    );
+
+    // HostApprovedUnsandboxedBackend 必须如实汇报 host-unsandboxed(approved)
+    let router_host = ToolRouter::new()
+        .with_sandbox_backend(crate::sandbox::HostApprovedUnsandboxedBackend::new())
+        .with_sandbox_allow_network(false);
+    assert_eq!(
+        ToolExecutor::execution_boundary_summary(&router_host).as_deref(),
+        Some("Run=host-unsandboxed(approved); JobStart=host-unsandboxed.")
+    );
+
+    // GovernedDispatcher / GovernedToolExecutor 必须直接反映已注册后端与 sandbox_allow_network
+    let dispatcher = crate::dispatcher::GovernedDispatcher::new(
+        std::sync::Arc::new(crate::tools::ToolRegistrySnapshot::builtin().expect("builtin")),
+        std::sync::Arc::new(crate::tool_runtime::SystemClock),
+    );
+    assert_eq!(
+        dispatcher.execution_boundary_summary(),
+        "Run=unavailable(fail-closed); JobStart=host-unsandboxed."
+    );
+    dispatcher.register_sandbox_backend(std::sync::Arc::new(
+        crate::sandbox::HostApprovedUnsandboxedBackend::new(),
+    ));
+    let executor = crate::dispatcher_composites::GovernedToolExecutor::new(dispatcher);
+    assert_eq!(
+        ToolExecutor::execution_boundary_summary(&executor).as_deref(),
+        Some("Run=host-unsandboxed(approved); JobStart=host-unsandboxed.")
+    );
+}
