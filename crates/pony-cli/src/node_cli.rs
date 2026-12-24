@@ -17,11 +17,11 @@ use hyper_util::rt::TokioIo;
 use pony_agent_core::agent::star_node::{
     now_unix_ms, EdgeNodeState, EventIngestAck, NodeCommand, NodeCommandResult, NodeEvent,
     NodeHeartbeatRequest, NodeRecord, NodeRegisterRequest, MAX_COMMAND_POLL_LIMIT,
-    MAX_EVENT_BATCH_SIZE,
+    MAX_EVENT_BATCH_SIZE, MAX_NODE_PAYLOAD_BYTES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -174,16 +174,32 @@ impl EdgeCommandExecutor for SafeReadOnlyExecutor {
                 error: None,
                 completed_at_ms: now,
             },
-            "echo" => NodeCommandResult {
-                command_id: cmd.command_id.clone(),
-                ok: true,
-                output: json!({
+            "echo" => {
+                let wrapped = json!({
                     "echo": cmd.payload,
                     "nodeId": self.node_id,
-                }),
-                error: None,
-                completed_at_ms: now,
-            },
+                });
+                let wrapped_size = serde_json::to_vec(&wrapped).map_or(usize::MAX, |v| v.len());
+                if wrapped_size > MAX_NODE_PAYLOAD_BYTES {
+                    NodeCommandResult {
+                        command_id: cmd.command_id.clone(),
+                        ok: false,
+                        output: Value::Null,
+                        error: Some(format!(
+                            "echo output size {wrapped_size} exceeds limit {MAX_NODE_PAYLOAD_BYTES} bytes"
+                        )),
+                        completed_at_ms: now,
+                    }
+                } else {
+                    NodeCommandResult {
+                        command_id: cmd.command_id.clone(),
+                        ok: true,
+                        output: wrapped,
+                        error: None,
+                        completed_at_ms: now,
+                    }
+                }
+            }
             "status" => NodeCommandResult {
                 command_id: cmd.command_id.clone(),
                 ok: true,
@@ -226,6 +242,7 @@ pub struct EdgeNodeClient {
     config: EdgeNodeConfig,
     registered: bool,
     state: EdgeNodeState,
+    pending_results: VecDeque<NodeCommandResult>,
 }
 
 impl fmt::Debug for EdgeNodeClient {
@@ -252,7 +269,23 @@ struct PollCommandsEnvelope {
 }
 
 impl EdgeNodeClient {
-    pub fn new(config: EdgeNodeConfig) -> Result<Self, String> {
+    pub fn new(mut config: EdgeNodeConfig) -> Result<Self, String> {
+        config.bearer_token = match config.bearer_token {
+            Some(raw) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.chars().any(char::is_control) {
+                    return Err("bearer token must not contain control characters".to_string());
+                } else {
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        if config.hostname.trim().is_empty() || config.hostname.chars().any(char::is_control) {
+            return Err("hostname cannot be empty or contain control characters".to_string());
+        }
         let target = validate_hub_url(&config.hub_url, config.bearer_token.as_deref())?;
         let state = EdgeNodeState::new(config.node_id.clone()).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -260,6 +293,7 @@ impl EdgeNodeClient {
             config,
             registered: false,
             state,
+            pending_results: VecDeque::new(),
         })
     }
 
@@ -291,11 +325,7 @@ impl EdgeNodeClient {
 
         if self.registered {
             match self.heartbeat().await {
-                Ok(record) => {
-                    self.state
-                        .sync_cursor_on_cold_start(record.last_acked_event_seq)
-                        .map_err(|e| e.to_string())?;
-                }
+                Ok(_record) => {}
                 Err(HttpCallError::Status(StatusCode::NOT_FOUND, _)) => {
                     let record = self.register().await?;
                     self.state
@@ -308,49 +338,146 @@ impl EdgeNodeClient {
         } else {
             let record = self.register().await?;
             self.state
-                .sync_cursor_on_cold_start(record.last_acked_event_seq)
+                .rebaseline_after_hub_reset(record.last_acked_event_seq)
                 .map_err(|e| e.to_string())?;
             self.registered = true;
             report.registered = true;
         }
 
-        // 分批补发本地离线事件，每批确认后立即裁剪本地缓冲。
+        let mut deferred_error: Option<String> = None;
+
+        // 分批补发本地离线事件，每批确认后立即裁剪本地缓冲；失败/缺口不饿死后续指令拉取。
         while self.state.buffered_event_count() > 0 {
             let batch = self.state.peek_event_batch(MAX_EVENT_BATCH_SIZE);
             if batch.is_empty() {
                 break;
             }
-            let ack = self.push_events(&batch).await.map_err(|e| e.to_string())?;
-            report.event_batches_sent += 1;
-            let trimmed = self.state.ack_events_up_to(ack.acked_seq);
-            report.events_acked += trimmed;
-            if ack.gap_detected {
-                return Err(format!(
-                    "hub reported event sequence gap (expected={:?}, received={:?}, acked={})",
-                    ack.expected_seq, ack.received_seq, ack.acked_seq
-                ));
-            }
-            if trimmed == 0 {
-                break;
+            let max_sent_seq = batch.last().map_or(0, |e| e.seq);
+            match self.push_events(&batch).await {
+                Ok(ack) => {
+                    report.event_batches_sent += 1;
+                    if ack.acked_seq > max_sent_seq {
+                        deferred_error = Some(format!(
+                            "hub returned invalid acked_seq {} > max sent seq {max_sent_seq}",
+                            ack.acked_seq
+                        ));
+                        break;
+                    }
+                    let trimmed = self.state.ack_events_up_to(ack.acked_seq);
+                    report.events_acked += trimmed;
+                    if ack.gap_detected {
+                        deferred_error = Some(format!(
+                            "hub reported event sequence gap (expected={:?}, received={:?}, acked={})",
+                            ack.expected_seq, ack.received_seq, ack.acked_seq
+                        ));
+                        break;
+                    }
+                    if trimmed == 0 {
+                        deferred_error = Some(format!(
+                            "hub did not advance acked_seq ({}) or report gap for batch starting at seq {}",
+                            ack.acked_seq, batch[0].seq
+                        ));
+                        break;
+                    }
+                }
+                Err(HttpCallError::Status(StatusCode::NOT_FOUND, msg)) => {
+                    self.registered = false;
+                    deferred_error = Some(format!("hub returned HTTP 404 on push_events: {msg}"));
+                    break;
+                }
+                Err(err) => {
+                    deferred_error = Some(err.to_string());
+                    break;
+                }
             }
         }
 
-        // 拉取指令并按 command_id 边缘侧幂等执行 + 回报结果。
-        let commands = self
-            .poll_commands(MAX_COMMAND_POLL_LIMIT)
-            .await
-            .map_err(|e| e.to_string())?;
-        for cmd in commands {
-            let result = self
-                .state
-                .execute_command_idempotent(&cmd, |c| executor.execute(c));
-            self.post_command_result(&result)
-                .await
-                .map_err(|e| e.to_string())?;
-            report.commands_executed += 1;
+        // 先补发上轮未成功上报的指令结果，避免 transient 失败导致 Hub inflight 永久泄漏。
+        self.flush_pending_results(&mut deferred_error).await;
+
+        // 拉取指令并按 command_id 边缘侧幂等执行 + 回报结果；单条上报失败不丢弃本批其余指令。
+        match self.poll_commands(MAX_COMMAND_POLL_LIMIT).await {
+            Ok(commands) => {
+                for cmd in commands {
+                    let result = self
+                        .state
+                        .execute_command_idempotent(&cmd, |c| executor.execute(c));
+                    report.commands_executed += 1;
+                    match self.post_command_result(&result).await {
+                        Ok(_) => {}
+                        Err(HttpCallError::Status(st, msg))
+                            if st.is_client_error()
+                                && st != StatusCode::REQUEST_TIMEOUT
+                                && st != StatusCode::TOO_MANY_REQUESTS =>
+                        {
+                            if deferred_error.is_none() {
+                                deferred_error = Some(format!(
+                                    "hub permanently rejected result for `{}` with HTTP {}: {msg}",
+                                    result.command_id,
+                                    st.as_u16()
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            if self.pending_results.len() < 1024 {
+                                self.pending_results.push_back(result);
+                            }
+                            if deferred_error.is_none() {
+                                deferred_error = Some(err.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Err(HttpCallError::Status(StatusCode::NOT_FOUND, msg)) => {
+                self.registered = false;
+                if deferred_error.is_none() {
+                    deferred_error = Some(format!("hub returned HTTP 404 on poll_commands: {msg}"));
+                }
+            }
+            Err(err) => {
+                if deferred_error.is_none() {
+                    deferred_error = Some(err.to_string());
+                }
+            }
         }
 
+        if let Some(err) = deferred_error {
+            return Err(err);
+        }
         Ok(report)
+    }
+
+    async fn flush_pending_results(&mut self, deferred_error: &mut Option<String>) {
+        let mut remaining = self.pending_results.len();
+        while remaining > 0 {
+            remaining -= 1;
+            let Some(result) = self.pending_results.pop_front() else {
+                break;
+            };
+            match self.post_command_result(&result).await {
+                Ok(_) => {}
+                Err(HttpCallError::Status(st, msg))
+                    if st.is_client_error()
+                        && st != StatusCode::REQUEST_TIMEOUT
+                        && st != StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    // 非可重试 4xx（如 400/404/413/415/422）：丢弃避免队头阻塞与无限重试。
+                    eprintln!(
+                        "[pony-node] dropping non-retryable command result `{}` (HTTP {}): {msg}",
+                        result.command_id,
+                        st.as_u16()
+                    );
+                }
+                Err(err) => {
+                    self.pending_results.push_front(result);
+                    if deferred_error.is_none() {
+                        *deferred_error = Some(err.to_string());
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     async fn register(&self) -> Result<NodeRecord, String> {
@@ -427,9 +554,9 @@ impl EdgeNodeClient {
             .body(Full::new(Bytes::from(encoded)))
             .map_err(|err| HttpCallError::Transport(format!("build request failed: {err}")))?;
 
-        let timeout = self.config.request_timeout;
-        let stream = tokio::time::timeout(
-            timeout,
+        let deadline = tokio::time::Instant::now() + self.config.request_timeout;
+        let stream = tokio::time::timeout_at(
+            deadline,
             TcpStream::connect((self.target.host.as_str(), self.target.port)),
         )
         .await
@@ -443,8 +570,20 @@ impl EdgeNodeClient {
             ))
         })?;
 
+        if self.config.bearer_token.is_none() {
+            let peer_ip = stream
+                .peer_addr()
+                .map_err(|err| HttpCallError::Transport(format!("failed to inspect peer addr: {err}")))?
+                .ip();
+            if !peer_ip.is_loopback() {
+                return Err(HttpCallError::Transport(format!(
+                    "refusing unauthenticated connection to non-loopback resolved peer {peer_ip}"
+                )));
+            }
+        }
+
         let io = TokioIo::new(stream);
-        let (mut sender, conn) = tokio::time::timeout(timeout, http1::handshake(io))
+        let (mut sender, conn) = tokio::time::timeout_at(deadline, http1::handshake(io))
             .await
             .map_err(|_| HttpCallError::Transport("HTTP/1.1 handshake timeout".to_string()))?
             .map_err(|err| HttpCallError::Transport(format!("HTTP/1.1 handshake failed: {err}")))?;
@@ -453,13 +592,13 @@ impl EdgeNodeClient {
             let _ = conn.await;
         }));
 
-        let resp = tokio::time::timeout(timeout, sender.send_request(req))
+        let resp = tokio::time::timeout_at(deadline, sender.send_request(req))
             .await
             .map_err(|_| HttpCallError::Transport("HTTP request timeout".to_string()))?
             .map_err(|err| HttpCallError::Transport(format!("HTTP request failed: {err}")))?;
         let status = resp.status();
         let limited = Limited::new(resp.into_body(), MAX_NODE_HTTP_RESPONSE_BYTES);
-        let collected = tokio::time::timeout(timeout, limited.collect())
+        let collected = tokio::time::timeout_at(deadline, limited.collect())
             .await
             .map_err(|_| HttpCallError::Transport("HTTP response body timeout".to_string()))?
             .map_err(|err| {
@@ -536,57 +675,73 @@ fn parse_node_cli_args_with_program(
     let mut poll_interval = DEFAULT_NODE_POLL_INTERVAL;
     let mut request_timeout = DEFAULT_NODE_REQUEST_TIMEOUT;
 
+    let mut token_from_argv = false;
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => return Ok(default_help_config()),
+        let token = args[i].as_str();
+        let (flag, inline_val) = match token.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (token, None),
+        };
+        let mut next_val = |name: &str| -> Result<String, String> {
+            if let Some(val) = inline_val {
+                i += 1;
+                return Ok(val.to_string());
+            }
+            let raw = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for {name}"))?;
+            i += 2;
+            Ok(raw.clone())
+        };
+        match flag {
+            "-h" | "--help" if inline_val.is_none() => return Ok(default_help_config()),
             "--hub" => {
-                let raw = args.get(i + 1).ok_or("missing value for --hub")?;
-                hub_url = Some(raw.clone());
-                i += 2;
+                hub_url = Some(next_val("--hub")?);
             }
             "--node-id" => {
-                let raw = args.get(i + 1).ok_or("missing value for --node-id")?;
-                node_id = Some(raw.clone());
-                i += 2;
+                node_id = Some(next_val("--node-id")?);
             }
             "--hostname" => {
-                let raw = args.get(i + 1).ok_or("missing value for --hostname")?;
-                hostname.clone_from(raw);
-                i += 2;
+                hostname = next_val("--hostname")?;
             }
             "--token" => {
-                let raw = args.get(i + 1).ok_or("missing value for --token")?;
+                let raw = next_val("--token")?;
                 let trimmed = raw.trim().to_string();
-                if trimmed.is_empty() {
-                    return Err("--token cannot be empty".to_string());
+                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                    return Err("--token cannot be empty or contain control characters".to_string());
                 }
                 bearer_token = Some(trimmed);
-                i += 2;
+                token_from_argv = true;
             }
             "--label" => {
-                let raw = args.get(i + 1).ok_or("missing value for --label")?;
+                let raw = next_val("--label")?;
                 let (k, v) = raw
                     .split_once('=')
                     .ok_or_else(|| format!("invalid --label `{raw}` (expected key=value)"))?;
                 labels.insert(k.to_string(), v.to_string());
-                i += 2;
             }
             "--poll-ms" => {
-                let raw = args.get(i + 1).ok_or("missing value for --poll-ms")?;
+                let raw = next_val("--poll-ms")?;
                 let ms: u64 = raw
                     .parse()
                     .map_err(|_| format!("invalid --poll-ms `{raw}`"))?;
-                poll_interval = Duration::from_millis(ms.clamp(100, 60_000));
-                i += 2;
+                let clamped = ms.clamp(100, 60_000);
+                if clamped != ms {
+                    eprintln!("[pony-node] warning: --poll-ms {ms} clamped to {clamped} (valid range 100..=60000)");
+                }
+                poll_interval = Duration::from_millis(clamped);
             }
             "--timeout-ms" => {
-                let raw = args.get(i + 1).ok_or("missing value for --timeout-ms")?;
+                let raw = next_val("--timeout-ms")?;
                 let ms: u64 = raw
                     .parse()
                     .map_err(|_| format!("invalid --timeout-ms `{raw}`"))?;
-                request_timeout = Duration::from_millis(ms.clamp(500, 120_000));
-                i += 2;
+                let clamped = ms.clamp(500, 120_000);
+                if clamped != ms {
+                    eprintln!("[pony-node] warning: --timeout-ms {ms} clamped to {clamped} (valid range 500..=120000)");
+                }
+                request_timeout = Duration::from_millis(clamped);
             }
             other => {
                 return Err(format!(
@@ -597,8 +752,17 @@ fn parse_node_cli_args_with_program(
         }
     }
 
+    if token_from_argv {
+        eprintln!(
+            "[pony-node] warning: passing --token via CLI exposes it in process listings; prefer PONY_NODE_TOKEN"
+        );
+    }
+    if hostname.trim().is_empty() || hostname.chars().any(char::is_control) {
+        return Err("--hostname cannot be empty or contain control characters".to_string());
+    }
     let hub_url = hub_url.ok_or("missing required flag --hub <http://host:port>")?;
     let node_id = node_id.unwrap_or_else(|| format!("node-{}", uuid::Uuid::new_v4()));
+    let _ = EdgeNodeState::new(node_id.clone()).map_err(|e| e.to_string())?;
     let config = EdgeNodeConfig {
         hub_url,
         node_id,
@@ -683,6 +847,7 @@ pub async fn run_edge_loop(
     poll_interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    let mut consecutive_failures: u32 = 0;
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -695,11 +860,24 @@ pub async fn run_edge_loop(
                 }
             }
             res = client.sync_once(executor) => {
-                if let Err(err) = res {
-                    eprintln!("[pony-node] sync cycle failed: {err}");
+                match res {
+                    Ok(_) => consecutive_failures = 0,
+                    Err(err) => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        eprintln!("[pony-node] sync cycle failed (attempt {consecutive_failures}): {err}");
+                    }
                 }
             }
         }
+        let sleep_dur = if consecutive_failures == 0 {
+            poll_interval
+        } else {
+            let shift = (consecutive_failures - 1).min(6);
+            let factor = 1u32 << shift;
+            poll_interval
+                .saturating_mul(factor)
+                .min(Duration::from_secs(60))
+        };
         tokio::select! {
             biased;
             changed = shutdown_rx.changed() => {
@@ -707,7 +885,7 @@ pub async fn run_edge_loop(
                     break;
                 }
             }
-            () = tokio::time::sleep(poll_interval) => {}
+            () = tokio::time::sleep(sleep_dur) => {}
         }
     }
 }

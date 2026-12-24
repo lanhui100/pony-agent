@@ -32,6 +32,14 @@ pub const MAX_EDGE_OFFLINE_EVENTS: usize = 4096;
 pub const MAX_EDGE_COMMAND_CACHE: usize = 1024;
 /// 默认节点心跳租约超时（30 秒）。
 pub const DEFAULT_NODE_LEASE_TIMEOUT_MS: u64 = 30_000;
+/// 默认过期离线节点淘汰宽限期（1 小时）：达到 `max_nodes` 时优先淘汰超期 `Stale` 节点。
+pub const DEFAULT_STALE_EVICTION_TTL_MS: u64 = 3_600_000;
+/// 默认在途指令租约超时（60 秒）：超期未回报结果的在途指令自动回队重派，防止 `inflight` 永久死锁。
+pub const DEFAULT_COMMAND_LEASE_TIMEOUT_MS: u64 = 60_000;
+/// 单条指令 payload / 事件 payload / 结果 output 的最大 JSON 字节数（64 KiB）。
+pub const MAX_NODE_PAYLOAD_BYTES: usize = 64 * 1024;
+/// 指令结果错误文案最大字节数（4 KiB）。
+pub const MAX_NODE_ERROR_LEN: usize = 4096;
 
 /// 字段长度与数量约束上限。
 pub const MAX_NODE_ID_LEN: usize = 128;
@@ -184,6 +192,8 @@ pub struct EventIngestAck {
 #[derive(Debug, Clone, Copy)]
 pub struct StarNodeHubConfig {
     pub lease_timeout_ms: u64,
+    pub stale_eviction_ttl_ms: u64,
+    pub command_lease_timeout_ms: u64,
     pub max_nodes: usize,
     pub max_pending_commands_per_node: usize,
     pub max_inflight_commands_per_node: usize,
@@ -195,6 +205,8 @@ impl Default for StarNodeHubConfig {
     fn default() -> Self {
         Self {
             lease_timeout_ms: DEFAULT_NODE_LEASE_TIMEOUT_MS,
+            stale_eviction_ttl_ms: DEFAULT_STALE_EVICTION_TTL_MS,
+            command_lease_timeout_ms: DEFAULT_COMMAND_LEASE_TIMEOUT_MS,
             max_nodes: MAX_REGISTERED_NODES,
             max_pending_commands_per_node: MAX_PENDING_COMMANDS_PER_NODE,
             max_inflight_commands_per_node: MAX_INFLIGHT_COMMANDS_PER_NODE,
@@ -214,7 +226,7 @@ struct NodeSlot {
     last_heartbeat_ms: u64,
     pending_queue: VecDeque<NodeCommand>,
     pending_ids: HashSet<String>,
-    inflight_ids: HashSet<String>,
+    inflight: HashMap<String, (NodeCommand, u64)>,
     completed_results: HashMap<String, NodeCommandResult>,
     completed_order: VecDeque<String>,
     last_acked_event_seq: u64,
@@ -239,7 +251,7 @@ impl NodeSlot {
             last_heartbeat_ms: self.last_heartbeat_ms,
             last_acked_event_seq: self.last_acked_event_seq,
             pending_commands: self.pending_queue.len(),
-            inflight_commands: self.inflight_ids.len(),
+            inflight_commands: self.inflight.len(),
         }
     }
 }
@@ -287,10 +299,23 @@ impl StarNodeHub {
         }
 
         if nodes.len() >= self.config.max_nodes {
-            return Err(StarNodeError::CapacityExceeded(format!(
-                "registered node limit ({}) reached",
-                self.config.max_nodes
-            )));
+            let stale_victim = nodes
+                .iter()
+                .filter(|(_, slot)| {
+                    let elapsed = now_ms.saturating_sub(slot.last_heartbeat_ms);
+                    elapsed > self.config.lease_timeout_ms
+                        && elapsed >= self.config.stale_eviction_ttl_ms
+                })
+                .min_by_key(|(_, slot)| slot.last_heartbeat_ms)
+                .map(|(id, _)| id.clone());
+            if let Some(victim_id) = stale_victim {
+                nodes.remove(&victim_id);
+            } else {
+                return Err(StarNodeError::CapacityExceeded(format!(
+                    "registered node limit ({}) reached",
+                    self.config.max_nodes
+                )));
+            }
         }
 
         let slot = NodeSlot {
@@ -302,7 +327,7 @@ impl StarNodeHub {
             last_heartbeat_ms: now_ms,
             pending_queue: VecDeque::new(),
             pending_ids: HashSet::new(),
-            inflight_ids: HashSet::new(),
+            inflight: HashMap::new(),
             completed_results: HashMap::new(),
             completed_order: VecDeque::new(),
             last_acked_event_seq: 0,
@@ -364,6 +389,7 @@ impl StarNodeHub {
         validate_identifier(node_id, "nodeId", MAX_NODE_ID_LEN)?;
         validate_identifier(&cmd.command_id, "commandId", MAX_COMMAND_ID_LEN)?;
         validate_non_empty_text(&cmd.kind, "kind", MAX_COMMAND_KIND_LEN)?;
+        validate_json_size(&cmd.payload, "command.payload", MAX_NODE_PAYLOAD_BYTES)?;
         if cmd.issued_at_ms == 0 {
             cmd.issued_at_ms = now_ms;
         }
@@ -381,7 +407,7 @@ impl StarNodeHub {
                 already_completed: true,
             });
         }
-        if slot.pending_ids.contains(&cmd.command_id) || slot.inflight_ids.contains(&cmd.command_id)
+        if slot.pending_ids.contains(&cmd.command_id) || slot.inflight.contains_key(&cmd.command_id)
         {
             return Ok(EnqueueCommandOutcome {
                 node_id: node_id.to_string(),
@@ -414,6 +440,16 @@ impl StarNodeHub {
         node_id: &str,
         limit: usize,
     ) -> Result<Vec<NodeCommand>, StarNodeError> {
+        self.poll_commands_at(node_id, limit, now_unix_ms())
+    }
+
+    /// 按显式时间戳拉取待执行指令：先回收租约已过期的在途指令回队，避免单次回报失败造成永久死锁。
+    pub fn poll_commands_at(
+        &self,
+        node_id: &str,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<Vec<NodeCommand>, StarNodeError> {
         validate_identifier(node_id, "nodeId", MAX_NODE_ID_LEN)?;
         let capped = limit.clamp(1, MAX_COMMAND_POLL_LIMIT);
 
@@ -422,16 +458,41 @@ impl StarNodeHub {
             .get_mut(node_id)
             .ok_or_else(|| StarNodeError::NotFound(format!("node `{node_id}` not registered")))?;
 
+        let expired_ids: Vec<String> = slot
+            .inflight
+            .iter()
+            .filter(|(_, (_, dispatched_at))| {
+                now_ms.saturating_sub(*dispatched_at) >= self.config.command_lease_timeout_ms
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for cmd_id in expired_ids {
+            if slot.completed_results.contains_key(&cmd_id)
+                || slot.pending_ids.contains(&cmd_id)
+            {
+                slot.inflight.remove(&cmd_id);
+                continue;
+            }
+            if slot.pending_queue.len() >= self.config.max_pending_commands_per_node {
+                continue;
+            }
+            if let Some((cmd, _)) = slot.inflight.remove(&cmd_id) {
+                slot.pending_ids.insert(cmd_id);
+                slot.pending_queue.push_front(cmd);
+            }
+        }
+
         let mut drained = Vec::new();
         while drained.len() < capped {
-            if slot.inflight_ids.len() >= self.config.max_inflight_commands_per_node {
+            if slot.inflight.len() >= self.config.max_inflight_commands_per_node {
                 break;
             }
             let Some(cmd) = slot.pending_queue.pop_front() else {
                 break;
             };
             slot.pending_ids.remove(&cmd.command_id);
-            slot.inflight_ids.insert(cmd.command_id.clone());
+            slot.inflight
+                .insert(cmd.command_id.clone(), (cmd.clone(), now_ms));
             drained.push(cmd);
         }
         Ok(drained)
@@ -448,6 +509,10 @@ impl StarNodeHub {
     ) -> Result<RecordResultOutcome, StarNodeError> {
         validate_identifier(node_id, "nodeId", MAX_NODE_ID_LEN)?;
         validate_identifier(&result.command_id, "commandId", MAX_COMMAND_ID_LEN)?;
+        validate_json_size(&result.output, "result.output", MAX_NODE_PAYLOAD_BYTES)?;
+        if let Some(err_text) = result.error.as_deref() {
+            validate_optional_text(err_text, "result.error", MAX_NODE_ERROR_LEN)?;
+        }
         if result.completed_at_ms == 0 {
             result.completed_at_ms = now_ms;
         }
@@ -465,14 +530,8 @@ impl StarNodeHub {
             });
         }
 
-        let was_inflight = slot.inflight_ids.remove(&result.command_id);
-        let was_pending = slot.pending_ids.remove(&result.command_id);
-        if was_pending {
-            slot.pending_queue
-                .retain(|cmd| cmd.command_id != result.command_id);
-        }
-
-        if !was_inflight && !was_pending {
+        let was_inflight = slot.inflight.remove(&result.command_id).is_some();
+        if !was_inflight {
             return Err(StarNodeError::NotFound(format!(
                 "command `{}` was not dispatched to node `{node_id}`",
                 result.command_id
@@ -543,6 +602,7 @@ impl StarNodeHub {
                 ));
             }
             validate_non_empty_text(&evt.kind, "event.kind", MAX_EVENT_KIND_LEN)?;
+            validate_json_size(&evt.payload, "event.payload", MAX_NODE_PAYLOAD_BYTES)?;
         }
 
         let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -705,6 +765,7 @@ impl EdgeNodeState {
     ) -> Result<NodeEvent, StarNodeError> {
         let kind = kind.into();
         validate_non_empty_text(&kind, "event.kind", MAX_EVENT_KIND_LEN)?;
+        validate_json_size(&payload, "event.payload", MAX_NODE_PAYLOAD_BYTES)?;
         if self.offline_events.len() >= self.max_offline_events {
             return Err(StarNodeError::CapacityExceeded(format!(
                 "edge offline event buffer limit ({}) reached",
@@ -812,6 +873,19 @@ fn validate_non_empty_text(raw: &str, field: &str, max_len: usize) -> Result<(),
     if raw.chars().any(char::is_control) {
         return Err(StarNodeError::InvalidInput(format!(
             "{field} contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_json_size(value: &Value, field: &str, max_bytes: usize) -> Result<(), StarNodeError> {
+    let encoded = serde_json::to_vec(value).map_err(|err| {
+        StarNodeError::InvalidInput(format!("{field} failed JSON serialization: {err}"))
+    })?;
+    if encoded.len() > max_bytes {
+        return Err(StarNodeError::InvalidInput(format!(
+            "{field} size {} exceeds limit {max_bytes} bytes",
+            encoded.len()
         )));
     }
     Ok(())

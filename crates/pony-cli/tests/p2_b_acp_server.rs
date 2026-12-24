@@ -399,3 +399,138 @@ async fn p2_b_acp_server_resolve_session_store_is_lazy_with_durable_ask_store() 
         .expect("join");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn p2_b_hardening_jsonrpc_spec_utf8_and_protocol_version() {
+    let plane = make_test_plane();
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let server_task = tokio::spawn(async move {
+        serve_acp_stdio(plane, BufReader::new(server_rx), server_tx, stop_rx)
+            .await
+            .expect("acp server exits cleanly");
+    });
+    let mut client_in = BufReader::new(client_rx);
+
+    // 1. Invalid JSON -> -32700 Parse Error
+    client_tx.write_all(b"{not valid json\n").await.expect("write");
+    client_tx.flush().await.expect("flush");
+    let r1 = read_rpc(&mut client_in).await;
+    assert_eq!(r1["error"]["code"], -32700);
+    assert_eq!(r1["id"], Value::Null);
+
+    // 2. Invalid UTF-8 -> -32700 Parse Error
+    client_tx.write_all(&[0xff, 0xfe, b'\n']).await.expect("write");
+    client_tx.flush().await.expect("flush");
+    let r2 = read_rpc(&mut client_in).await;
+    assert_eq!(r2["error"]["code"], -32700);
+
+    // 3. Non-object (batch array) -> -32600 Invalid Request
+    client_tx.write_all(b"[]\n").await.expect("write");
+    client_tx.flush().await.expect("flush");
+    let r3 = read_rpc(&mut client_in).await;
+    assert_eq!(r3["error"]["code"], -32600);
+
+    // 4. Wrong jsonrpc version without id -> -32600 with id: null
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"1.0","method":"initialize"})).await;
+    let r4 = read_rpc(&mut client_in).await;
+    assert_eq!(r4["error"]["code"], -32600);
+    assert_eq!(r4["id"], Value::Null);
+
+    // 5. Explicit `"id": null` is a Request and MUST receive a response with `"id": null`
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":null,"method":"initialize","params":{}})).await;
+    let r5 = read_rpc(&mut client_in).await;
+    assert_eq!(r5["id"], Value::Null);
+    assert_eq!(r5["result"]["protocolVersion"], 1);
+
+    // 6. Unsupported protocolVersion -> -32602
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":999}})).await;
+    let (r6, _) = read_until_id(&mut client_in, 10).await;
+    assert_eq!(r6["error"]["code"], -32602);
+
+    let _ = stop_tx.send(true);
+    drop(client_tx);
+    drop(client_in);
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("shutdown")
+        .expect("join");
+}
+
+#[tokio::test]
+async fn p2_b_hardening_approval_list_mailbox_peek_and_cli_validation() {
+    let plane = make_test_plane();
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let server_plane = Arc::clone(&plane);
+    let server_task = tokio::spawn(async move {
+        serve_acp_stdio(server_plane, BufReader::new(server_rx), server_tx, stop_rx)
+            .await
+            .expect("acp server exits cleanly");
+    });
+    let mut client_in = BufReader::new(client_rx);
+
+    // 1. Deliver mailbox item, peek with drain: false, then drain: true
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":1,"method":"mailbox/deliver",
+        "params":{"sessionId":"acp-peek","content":"peekable note","mode":"silent_inject"}
+    })).await;
+    let (d1, _) = read_until_id(&mut client_in, 1).await;
+    assert!(d1.get("result").is_some());
+
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":2,"method":"mailbox/drain",
+        "params":{"sessionId":"acp-peek","drain":false}
+    })).await;
+    let (peek, _) = read_until_id(&mut client_in, 2).await;
+    assert_eq!(peek["result"]["drained"], false);
+    assert_eq!(peek["result"]["pendingCount"], 1);
+
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":3,"method":"mailbox/drain",
+        "params":{"sessionId":"acp-peek","drain":true}
+    })).await;
+    let (drained, _) = read_until_id(&mut client_in, 3).await;
+    assert_eq!(drained["result"]["drained"], true);
+    assert_eq!(drained["result"]["messages"].as_array().map(Vec::len), Some(1));
+
+    // 2. approval/list returns structured arrays and approval/respond rejects invalid requestId
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":4,"method":"approval/list",
+        "params":{"sessionId":"acp-peek"}
+    })).await;
+    let (alist, _) = read_until_id(&mut client_in, 4).await;
+    assert!(alist["result"]["pendingApprovals"].is_array());
+    assert!(alist["result"]["pendingAsks"].is_array());
+
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":5,"method":"approval/respond",
+        "params":{"sessionId":"acp-peek","requestId":"../bad","decision":"approve"}
+    })).await;
+    let (bad_req, _) = read_until_id(&mut client_in, 5).await;
+    assert_eq!(bad_req["error"]["code"], -32602);
+
+    // 3. CLI flag validation
+    let code1 = pony_cli::acp_server::run_acp_server_subcommand_if_requested(
+        &["pony".into(), "acp-server".into(), "--workspace=".into()],
+        "pony",
+    );
+    assert_eq!(code1, Some(2));
+    let code2 = pony_cli::acp_server::run_acp_server_subcommand_if_requested(
+        &["pony".into(), "acp-server".into(), "--data-dir".into(), "--workspace".into()],
+        "pony",
+    );
+    assert_eq!(code2, Some(2));
+
+    let _ = stop_tx.send(true);
+    drop(client_tx);
+    drop(client_in);
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("shutdown")
+        .expect("join");
+}

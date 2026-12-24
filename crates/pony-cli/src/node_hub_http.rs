@@ -151,9 +151,15 @@ fn parse_optional_usize(
     default_val: usize,
 ) -> Result<usize, String> {
     match query_param(query, key) {
-        Some(raw) => raw
-            .parse::<usize>()
-            .map_err(|_| format!("invalid integer query param `{key}`: `{raw}`")),
+        Some(raw) => {
+            let parsed = raw
+                .parse::<usize>()
+                .map_err(|_| format!("invalid integer query param `{key}`: `{raw}`"))?;
+            if parsed == 0 {
+                return Err(format!("query param `{key}` must be >= 1"));
+            }
+            Ok(parsed)
+        }
         None => Ok(default_val),
     }
 }

@@ -569,3 +569,191 @@ async fn cli_arg_parsing_ipv6_and_watch_shutdown_exit_cleanly() {
         .expect("task join");
     handle.shutdown().await;
 }
+
+#[test]
+fn p3_a_hardening_star_node_lease_expiry_unpolled_result_stale_eviction_and_caps() {
+    use pony_agent_core::agent::star_node::{
+        NodeEvent, NodeHeartbeatRequest, NodeRegisterRequest, StarNodeError, StarNodeHub,
+        StarNodeHubConfig, MAX_NODE_PAYLOAD_BYTES,
+    };
+
+    let cfg = StarNodeHubConfig {
+        max_nodes: 2,
+        lease_timeout_ms: 1_000,
+        stale_eviction_ttl_ms: 5_000,
+        command_lease_timeout_ms: 2_000,
+        ..StarNodeHubConfig::default()
+    };
+    let hub = StarNodeHub::new(cfg);
+
+    // 1. Register 2 nodes at t=1000
+    hub.register_node(
+        NodeRegisterRequest {
+            node_id: "n1".into(),
+            hostname: "h1".into(),
+            version: "0.1".into(),
+            labels: BTreeMap::new(),
+        },
+        1_000,
+    )
+    .expect("reg n1");
+    hub.register_node(
+        NodeRegisterRequest {
+            node_id: "n2".into(),
+            hostname: "h2".into(),
+            version: "0.1".into(),
+            labels: BTreeMap::new(),
+        },
+        1_000,
+    )
+    .expect("reg n2");
+
+    // 2. Enqueue command -> un-polled result must be rejected
+    let cmd = NodeCommand {
+        command_id: "cmd-lease-1".into(),
+        kind: "ping".into(),
+        payload: json!({}),
+        issued_at_ms: 1_100,
+    };
+    hub.enqueue_command("n1", cmd, 1_100).expect("enqueue");
+    let err_unpolled = hub
+        .record_command_result(
+            "n1",
+            NodeCommandResult {
+                command_id: "cmd-lease-1".into(),
+                ok: true,
+                output: json!({}),
+                error: None,
+                completed_at_ms: 1_200,
+            },
+            1_200,
+        )
+        .expect_err("unpolled command result must be rejected");
+    assert!(matches!(err_unpolled, StarNodeError::NotFound(_)));
+
+    // 3. Poll at t=1_200 leases command; poll at t=2_000 returns empty; poll at t=3_500 reclaims expired lease
+    let p1 = hub.poll_commands_at("n1", 10, 1_200).expect("poll 1");
+    assert_eq!(p1.len(), 1);
+    let p2 = hub.poll_commands_at("n1", 10, 2_000).expect("poll 2");
+    assert!(p2.is_empty(), "command should still be leased before timeout");
+    let p3 = hub.poll_commands_at("n1", 10, 3_500).expect("poll 3");
+    assert_eq!(p3.len(), 1, "expired inflight command must be reclaimed");
+    assert_eq!(p3[0].command_id, "cmd-lease-1");
+
+    // 4. Stale node eviction at capacity: n2 is stale past stale_eviction_ttl_ms at t=10_000, n1 refreshed at t=9_500
+    hub.heartbeat(
+        "n1",
+        NodeHeartbeatRequest {
+            version: None,
+            labels: None,
+        },
+        9_500,
+    )
+    .expect("hb n1");
+    let n3 = hub
+        .register_node(
+            NodeRegisterRequest {
+                node_id: "n3".into(),
+                hostname: "h3".into(),
+                version: "0.1".into(),
+                labels: BTreeMap::new(),
+            },
+            10_000,
+        )
+        .expect("n3 must evict expired stale n2");
+    assert_eq!(n3.node_id, "n3");
+    assert!(!hub.list_nodes(10_000).iter().any(|n| n.node_id == "n2"));
+
+    // 5. Payload size cap enforcement
+    let big = "a".repeat(MAX_NODE_PAYLOAD_BYTES + 128);
+    let err_big_cmd = hub
+        .enqueue_command(
+            "n1",
+            NodeCommand {
+                command_id: "cmd-big".into(),
+                kind: "echo".into(),
+                payload: json!({ "data": big }),
+                issued_at_ms: 10_100,
+            },
+            10_100,
+        )
+        .expect_err("oversized command payload must fail");
+    assert!(matches!(err_big_cmd, StarNodeError::InvalidInput(_)));
+
+    let err_big_evt = hub
+        .ingest_events(
+            "n1",
+            vec![NodeEvent {
+                seq: 1,
+                kind: "log".into(),
+                payload: json!({ "data": "b".repeat(MAX_NODE_PAYLOAD_BYTES + 128) }),
+                timestamp_ms: 10_200,
+            }],
+            10_200,
+        )
+        .expect_err("oversized event payload must fail");
+    assert!(matches!(err_big_evt, StarNodeError::InvalidInput(_)));
+}
+
+#[tokio::test]
+async fn p3_a_hardening_http_limit_zero_echo_cap_and_cli_equals() {
+    let token = "p3a-hardening-token";
+    let handle = spawn_test_server(Some(token)).await;
+    let addr = handle.local_addr();
+
+    let (st, _) = raw_http(
+        addr,
+        Method::POST,
+        "/v1/nodes",
+        Some(token),
+        Some(json!({ "nodeId": "edge-cap", "hostname": "h-cap" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // ?limit=0 must return 400
+    let (st_lim, _) = raw_http(
+        addr,
+        Method::GET,
+        "/v1/nodes/edge-cap/commands?limit=0",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(st_lim, StatusCode::BAD_REQUEST);
+
+    // SafeReadOnlyExecutor caps oversized echo payload
+    let exec = SafeReadOnlyExecutor {
+        node_id: "edge-cap".into(),
+        hostname: "h-cap".into(),
+        version: "0.1.0".into(),
+    };
+    let huge_cmd = NodeCommand {
+        command_id: "cmd-echo-huge".into(),
+        kind: "echo".into(),
+        payload: json!({ "blob": "x".repeat(70_000) }),
+        issued_at_ms: 1,
+    };
+    let res = exec.execute(&huge_cmd);
+    assert!(!res.ok, "oversized echo payload must fail closed");
+
+    // CLI --flag=value and early validation
+    let parsed = parse_node_cli_args(&[
+        "connect".into(),
+        "--hub=http://127.0.0.1:8080".into(),
+        "--node-id=edge-eq-1".into(),
+        "--hostname=host-eq".into(),
+    ])
+    .expect("--flag=value must parse");
+    assert_eq!(parsed.node_id, "edge-eq-1");
+    assert_eq!(parsed.hostname, "host-eq");
+
+    let bad = parse_node_cli_args(&[
+        "connect".into(),
+        "--hub=http://127.0.0.1:8080".into(),
+        "--node-id=../escape".into(),
+    ]);
+    assert!(bad.is_err(), "path traversal node-id must fail early");
+
+    handle.shutdown().await;
+}
