@@ -1,7 +1,8 @@
 # ADR: Tiered Same-Tool Consecutive Failure Recovery (P1-3 Evolution)
 
+Status: implemented
+
 - **Date**: 2026-12-24
-- **Status**: implemented
 - **Related PR**: PR #364 (batch-scoped P1-3 failure gate)
 
 ## Context
