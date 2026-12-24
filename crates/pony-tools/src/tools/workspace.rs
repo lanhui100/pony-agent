@@ -13,6 +13,12 @@ pub(super) const DEFAULT_SEGMENT_LINES: usize = 80;
 pub(super) const DEFAULT_LIST_LIMIT: usize = 40;
 pub(super) const SUMMARY_ITEM_LIMIT: usize = 3;
 
+#[derive(Clone, Copy)]
+enum WriteOverwritePolicy {
+    Allow,
+    Deny,
+}
+
 impl ToolRouter {
     const MAX_OBSERVATION_SESSIONS: usize = 256;
     const MAX_OBSERVATIONS_PER_SESSION: usize = 512;
@@ -165,154 +171,14 @@ impl ToolRouter {
         let existed_before = target.exists();
         let expected_hash = call.arguments.get("expectedHash").or_else(|| call.arguments.get("expected_hash")).and_then(Value::as_str);
 
-        if existed_before {
-            // W37 barrier 修补（Lead）：`overwrite=false` 是调用方显式拒绝覆盖，
-            // 必须先于观察门判定——否则该语义路径被 fs_not_observed 吞掉，
-            // 既有契约 `file_exists` 错误码不可达（wave-37 lib 回归暴露）。
-            if expected_hash.is_none() && !overwrite {
-                return error_result(
-                    TOOL_WORKSPACE_WRITE_FILE,
-                    "file_exists",
-                    format!(
-                        "目标文件已存在：{}。",
-                        self.display_resolved_workspace_relative(&target, context, ws_id)
-                    ),
-                    Some("如需覆盖，请显式传入 {\"overwrite\": true}；覆盖写入需先 Read 获取 expectedHash。".to_string()),
-                );
-            }
-            // Issue #4：显式 expectedHash 优先；未传 expectedHash 时查会话级 FileObservationStore，
-            // 命中则用已观测哈希执行隐式 CAS（防外部篡改丢写），未命中且未豁免则 fail-closed 报 fs_not_observed。
-            let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
-                .map(|v| v == "1" || v == "true")
-                .unwrap_or(false);
-            let effective_expected_hash: Option<String> = if let Some(expected) = expected_hash {
-                Some(expected.to_string())
-            } else if allow_unobserved {
-                None
-            } else if let Some(obs) = self.get_file_observation(context, ws_id, &target) {
-                Some(obs.content_sha256)
-            } else {
-                let display_path =
-                    self.display_resolved_workspace_relative(&target, context, ws_id);
-                return ToolResult {
-                    tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
-                    status: "error".to_string(),
-                    output: json_string(json!({
-                        "ok": false,
-                        "code": "fs_not_observed",
-                        "message": format!("文件 {} 已存在且当前会话尚未观察，禁止未观察覆盖写入。", display_path),
-                        "details": {
-                            "path": display_path,
-                            "recoveryHint": {
-                                "action": "read_then_write",
-                                "instruction": "请先调用 Read 读取目标文件后重试写入（或在已知最新版本时显式传入 expectedHash）。"
-                            }
-                        }
-                    })),
-                    duration_ms: 0,
-                };
-            };
-            if let Some(expected) = effective_expected_hash.as_deref() {
-                let current_content = match fs::read_to_string(&target) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        return error_result(
-                            TOOL_WORKSPACE_WRITE_FILE,
-                            "read_for_cas_failed",
-                            format!("无法读取现有文件以执行 CAS 校验：{}。", e),
-                            None,
-                        )
-                    }
-                };
-                let actual_hash = compute_content_sha256(&current_content);
-                if actual_hash != expected {
-                    return ToolResult {
-                        tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
-                        status: "error".to_string(),
-                        output: json_string(json!({
-                            "ok": false,
-                            "code": "cas_conflict",
-                            "message": "文件已被外部修改（CAS 校验失败）。",
-                            "details": {
-                                "path": self.display_resolved_workspace_relative(&target, context, ws_id),
-                                "expectedHash": expected,
-                                "actualHash": actual_hash,
-                                "recoveryHint": {
-                                    "action": "rebase_and_retry",
-                                    "instruction": "请先调用 workspace_read_file 重新拉取最新内容，在最新版本基础上重试写入。",
-                                    "nextSuggestedCall": {
-                                        "name": "workspace_read_file",
-                                        "arguments": { "path": self.display_resolved_workspace_relative(&target, context, ws_id) }
-                                    }
-                                }
-                            }
-                        })),
-                        duration_ms: 0,
-                    };
-                }
-            } else if !overwrite {
-                return error_result(
-                    TOOL_WORKSPACE_WRITE_FILE,
-                    "file_exists",
-                    format!(
-                        "目标文件已存在：{}。",
-                        self.display_resolved_workspace_relative(&target, context, ws_id)
-                    ),
-                    Some("如需覆盖，请显式传入 {\"overwrite\": true}。".to_string()),
-                );
-            }
-        } else if let Some(expected) = expected_hash {
-            return ToolResult {
-                tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
-                status: "error".to_string(),
-                output: json_string(json!({
-                    "ok": false,
-                    "code": "cas_conflict",
-                    "message": "CAS 校验指定了 expectedHash，但目标文件不存在。",
-                    "details": {
-                        "path": self.display_resolved_workspace_relative(&target, context, ws_id),
-                        "expectedHash": expected,
-                        "actualHash": null,
-                        "recoveryHint": {
-                            "action": "remove_hash_for_new_file",
-                            "instruction": "新建文件无需传入 expectedHash，请移除后重试。"
-                        }
-                    }
-                })),
-                duration_ms: 0,
-            };
+        let cas_check = if existed_before {
+            self.verify_existing_file_cas_and_observation(&target, context, ws_id, if overwrite { WriteOverwritePolicy::Allow } else { WriteOverwritePolicy::Deny }, expected_hash)
         } else {
-            let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
-                .map(|v| v == "1" || v == "true")
-                .unwrap_or(false);
-            if !allow_unobserved {
-                if let Some(obs) = self.get_file_observation(context, ws_id, &target) {
-                    // 清理已过期的观测记录：本次返回 cas_conflict 通知模型文件已被外部删除，
-                    // 若模型确认仍需重建，下一次重试 Write 将按新建文件正常放行。
-                    self.remove_file_observation(context, &target);
-                    return ToolResult {
-                        tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
-                        status: "error".to_string(),
-                        output: json_string(json!({
-                            "ok": false,
-                            "code": "cas_conflict",
-                            "message": "目标文件此前已被本会话观察，但当前已被外部删除（CAS 校验失败）。",
-                            "details": {
-                                "path": self.display_resolved_workspace_relative(&target, context, ws_id),
-                                "expectedHash": obs.content_sha256,
-                                "actualHash": null,
-                                "recoveryHint": {
-                                    "action": "confirm_recreate_after_external_delete",
-                                    "instruction": "目标文件已被外部删除；如确认仍需重新创建，请再次调用 Write 写入。"
-                                }
-                            }
-                        })),
-                        duration_ms: 0,
-                    };
-                }
-            }
+            self.verify_new_file_cas_and_observation(&target, context, ws_id, expected_hash)
+        };
+        if let Err(err_result) = cas_check {
+            return err_result;
         }
-
         if let Some(parent) = target.parent() {
             if let Err(error) = fs::create_dir_all(parent) {
                 return error_result(
@@ -360,6 +226,164 @@ impl ToolRouter {
             })),
             duration_ms: 0,
         }
+    }
+
+
+    fn write_cas_conflict_result(display_path: &str, expected: &str, actual_hash: &str) -> ToolResult {
+        ToolResult {
+            tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+            status: "error".to_string(),
+            output: json_string(json!({
+                "ok": false,
+                "code": "cas_conflict",
+                "message": "文件已被外部修改（CAS 校验失败）。",
+                "details": {
+                    "path": display_path,
+                    "expectedHash": expected,
+                    "actualHash": actual_hash,
+                    "recoveryHint": {
+                        "action": "rebase_and_retry",
+                        "instruction": "请先调用 workspace_read_file 重新拉取最新内容，在最新版本基础上重试写入。",
+                        "nextSuggestedCall": {
+                            "name": "workspace_read_file",
+                            "arguments": { "path": display_path }
+                        }
+                    }
+                }
+            })),
+            duration_ms: 0,
+        }
+    }
+
+    fn verify_existing_file_cas_and_observation(
+        &self,
+        target: &Path,
+        context: &ToolExecutionContext,
+        ws_id: Option<&str>,
+        overwrite: WriteOverwritePolicy,
+        expected_hash: Option<&str>,
+    ) -> Result<(), ToolResult> {
+        let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let display_path = self.display_resolved_workspace_relative(target, context, ws_id);
+        if expected_hash.is_none() && matches!(overwrite, WriteOverwritePolicy::Deny) {
+            return Err(error_result(
+                TOOL_WORKSPACE_WRITE_FILE,
+                "file_exists",
+                format!("目标文件已存在：{display_path}。"),
+                Some("如需覆盖，请显式传入 {\"overwrite\": true}；覆盖写入需先 Read 获取 expectedHash。".to_string()),
+            ));
+        }
+        let effective_expected_hash: Option<String> = if let Some(expected) = expected_hash {
+            Some(expected.to_string())
+        } else if allow_unobserved {
+            None
+        } else if let Some(obs) = self.get_file_observation(context, ws_id, target) {
+            Some(obs.content_sha256)
+        } else {
+            return Err(ToolResult {
+                tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+                status: "error".to_string(),
+                output: json_string(json!({
+                    "ok": false,
+                    "code": "fs_not_observed",
+                    "message": format!("文件 {display_path} 已存在且当前会话尚未观察，禁止未观察覆盖写入。"),
+                    "details": {
+                        "path": display_path,
+                        "recoveryHint": {
+                            "action": "read_then_write",
+                            "instruction": "请先调用 Read 读取目标文件后重试写入（或在已知最新版本时显式传入 expectedHash）。"
+                        }
+                    }
+                })),
+                duration_ms: 0,
+            });
+        };
+        let Some(expected) = effective_expected_hash.as_deref() else {
+            if matches!(overwrite, WriteOverwritePolicy::Deny) {
+                return Err(error_result(
+                    TOOL_WORKSPACE_WRITE_FILE,
+                    "file_exists",
+                    format!("目标文件已存在：{display_path}。"),
+                    Some("如需覆盖，请显式传入 {\"overwrite\": true}。".to_string()),
+                ));
+            }
+            return Ok(());
+        };
+        let current_content = fs::read_to_string(target).map_err(|e| {
+            error_result(
+                TOOL_WORKSPACE_WRITE_FILE,
+                "read_for_cas_failed",
+                format!("无法读取现有文件以执行 CAS 校验：{e}。"),
+                None,
+            )
+        })?;
+        let actual_hash = compute_content_sha256(&current_content);
+        if actual_hash != expected {
+            return Err(Self::write_cas_conflict_result(&display_path, expected, &actual_hash));
+        }
+        Ok(())
+    }
+
+    fn verify_new_file_cas_and_observation(
+        &self,
+        target: &Path,
+        context: &ToolExecutionContext,
+        ws_id: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<(), ToolResult> {
+        let allow_unobserved = std::env::var("PONY_ALLOW_UNOBSERVED_EDIT")
+            .map(|v| v == "1" || v == "true")
+            .unwrap_or(false);
+        let display_path = self.display_resolved_workspace_relative(target, context, ws_id);
+        if let Some(expected) = expected_hash {
+            return Err(ToolResult {
+                tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+                status: "error".to_string(),
+                output: json_string(json!({
+                    "ok": false,
+                    "code": "cas_conflict",
+                    "message": "CAS 校验指定了 expectedHash，但目标文件不存在。",
+                    "details": {
+                        "path": display_path,
+                        "expectedHash": expected,
+                        "actualHash": null,
+                        "recoveryHint": {
+                            "action": "remove_hash_for_new_file",
+                            "instruction": "新建文件无需传入 expectedHash，请移除后重试。"
+                        }
+                    }
+                })),
+                duration_ms: 0,
+            });
+        }
+        if allow_unobserved {
+            return Ok(());
+        }
+        let Some(obs) = self.get_file_observation(context, ws_id, target) else {
+            return Ok(());
+        };
+        self.remove_file_observation(context, target);
+        Err(ToolResult {
+            tool_name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+            status: "error".to_string(),
+            output: json_string(json!({
+                "ok": false,
+                "code": "cas_conflict",
+                "message": "目标文件此前已被本会话观察，但当前已被外部删除（CAS 校验失败）。",
+                "details": {
+                    "path": display_path,
+                    "expectedHash": obs.content_sha256,
+                    "actualHash": null,
+                    "recoveryHint": {
+                        "action": "confirm_recreate_after_external_delete",
+                        "instruction": "目标文件已被外部删除；如确认仍需重新创建，请再次调用 Write 写入。"
+                    }
+                }
+            })),
+            duration_ms: 0,
+        })
     }
 
     pub(super) fn edit_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {

@@ -421,26 +421,8 @@ fn compact_session_with_options(
             "{COMPACTION_EMPTY_SUMMARY_ERROR_CODE}: compaction aborted (model returned an empty summary)"
         ));
     }
-    // Issue #3：在空摘要校验通过后，确定性注入当前会话的活跃运行时状态（活跃后台 job_id、goal、未完成 todos），
-    // 不依赖 LLM 自由摘要记忆，避免压缩后丢失长任务 job_id 触发盲目轮询。
-    if let Some(runtime_state) =
-        crate::agent::context::render_active_runtime_state_for_compaction(session_id)
-    {
-        summary_message.content = format!(
-            "{}\n\n<active_runtime_state>\n{}\n</active_runtime_state>",
-            summary_message.content, runtime_state
-        );
-    }
-    // 体积收敛校验：当待压缩文本超过基础阈值（>=512 tokens）时，摘要不得大于等于原文。
-    let summary_tokens = estimate_native_message_tokens(&serde_json::json!({
-        "role": "user",
-        "content": summary_message.content.as_str(),
-    }));
-    if pre_tokens >= 512 && summary_tokens >= pre_tokens {
-        runtime_log(format!(
-            "compact:session={session_id} skipped reason=summary_not_smaller \
-             pre_tokens={pre_tokens} summary_tokens={summary_tokens}"
-        ));
+    append_active_runtime_state_to_summary(session_id, &mut summary_message);
+    if !is_compaction_summary_smaller(session_id, &summary_message.content, pre_tokens) {
         return Ok(ManualCompactionOutcome::untouched(
             "summary_not_smaller",
             before_tokens,
@@ -519,6 +501,34 @@ fn compact_session_with_options(
         before_tokens,
         after_tokens,
     })
+}
+
+/// Issue #3：在空摘要校验通过后，确定性注入当前会话的活跃运行时状态（活跃后台 job_id、goal、未完成 todos）。
+fn append_active_runtime_state_to_summary(session_id: &str, summary_message: &mut TurnHistoryMessage) {
+    if let Some(runtime_state) =
+        crate::agent::context::render_active_runtime_state_for_compaction(session_id)
+    {
+        summary_message.content = format!(
+            "{}\n\n<active_runtime_state>\n{}\n</active_runtime_state>",
+            summary_message.content, runtime_state
+        );
+    }
+}
+
+/// 体积收敛校验：当待压缩文本超过基础阈值（>=512 tokens）时，摘要不得大于等于原文。
+fn is_compaction_summary_smaller(session_id: &str, summary_content: &str, pre_tokens: usize) -> bool {
+    let summary_tokens = estimate_native_message_tokens(&serde_json::json!({
+        "role": "user",
+        "content": summary_content,
+    }));
+    if pre_tokens >= 512 && summary_tokens >= pre_tokens {
+        runtime_log(format!(
+            "compact:session={session_id} skipped reason=summary_not_smaller \
+             pre_tokens={pre_tokens} summary_tokens={summary_tokens}"
+        ));
+        return false;
+    }
+    true
 }
 
 /// 执行 True Prefix-Fork 摘要请求：优先保持前缀原样以命中 KV Cache，仅在上下文溢出时
