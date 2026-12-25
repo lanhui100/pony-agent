@@ -8,6 +8,7 @@ members = [
     "crates/pony-acp",
     "crates/pony-agent-core",
     "crates/pony-workflow",
+    "crates/pony-http",
     "crates/pony-cli",
     "crates/pony-test-support",
     "crates/pony-tui",

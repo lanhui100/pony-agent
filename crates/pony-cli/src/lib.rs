@@ -13,6 +13,7 @@ pub mod invocation_mode;
 pub mod node_cli;
 pub mod node_hub_http;
 pub mod plugin_cli;
+pub mod pony_http_adapter;
 pub mod program_name;
 pub mod provider_preflight;
 pub mod serve_cli;

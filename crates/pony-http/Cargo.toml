@@ -1,0 +1,23 @@
+[package]
+name = "pony-http"
+version = "0.1.189"
+edition = "2021"
+description = "Mountable Axum HTTP router for pony-agent runtime turns and pony-workflow runs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "query", "matched-path"] }
+http = "1"
+pony-protocol = { path = "../pony-protocol" }
+pony-workflow = { path = "../pony-workflow" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tower = { version = "0.5", default-features = false }
+tower-layer = "0.3"
+tower-service = "0.3"
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
