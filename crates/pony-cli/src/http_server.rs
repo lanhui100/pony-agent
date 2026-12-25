@@ -385,11 +385,11 @@ fn spawn_http_connection(
     conn_tasks: &mut tokio::task::JoinSet<()>,
     stream: tokio::net::TcpStream,
     state: Arc<ServerState>,
-    _conn_permit: tokio::sync::OwnedSemaphorePermit,
+    conn_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let mut shutdown_rx = state.shutdown_rx.clone();
     conn_tasks.spawn(async move {
-        let _permit = _conn_permit;
+        let _permit = conn_permit;
         if *shutdown_rx.borrow() {
             return;
         }
@@ -645,10 +645,10 @@ fn percent_decode_segment(raw: &str) -> Result<String, ()> {
             if i + 2 >= bytes.len() {
                 return Err(());
             }
-            let hi = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
-            let lo = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
-            #[expect(clippy::cast_possible_truncation, reason = "hi/lo are hex nibbles in 0..=15")]
-            out.push(((hi << 4) | lo) as u8);
+            let hi = char::from(bytes[i + 1]).to_digit(16).ok_or(())?;
+            let lo = char::from(bytes[i + 2]).to_digit(16).ok_or(())?;
+            let decoded = u8::try_from((hi << 4) | lo).map_err(|_| ())?;
+            out.push(decoded);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -756,35 +756,33 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
     match (method, seg_refs.as_slice()) {
         (Method::GET, ["v1", "sessions"]) => handle_list_sessions(&state).await,
         (Method::POST, ["v1", "sessions"]) => handle_create_session(req, &state).await,
-        (_, ["v1", "sessions"]) => method_not_allowed_response("GET, POST"),
         (Method::GET, ["v1", "sessions", sid, "state"]) => handle_get_state(sid, &state).await,
-        (_, ["v1", "sessions", _, "state"]) => method_not_allowed_response("GET"),
         (Method::POST, ["v1", "sessions", sid, "cancel"]) => {
             handle_cancel_session(sid, &state).await
         }
-        (_, ["v1", "sessions", _, "cancel"]) => method_not_allowed_response("POST"),
         (Method::POST, ["v1", "sessions", sid, "mailbox"]) => {
             handle_mailbox_deliver(req, sid, &state).await
         }
         (Method::GET, ["v1", "sessions", sid, "mailbox"]) => {
             handle_mailbox_read(sid, query.as_deref(), &state)
         }
-        (_, ["v1", "sessions", _, "mailbox"]) => method_not_allowed_response("GET, POST"),
         (Method::GET, ["v1", "sessions", sid, "approvals"]) => {
             handle_list_approvals(sid, &state).await
         }
         (Method::POST, ["v1", "sessions", sid, "approvals"]) => {
             handle_approval_decision(req, sid, &state).await
         }
-        (_, ["v1", "sessions", _, "approvals"]) => method_not_allowed_response("GET, POST"),
         (Method::POST, ["v1", "sessions", sid, "turns"]) => {
             handle_start_turn(req, sid, &state).await
         }
-        (_, ["v1", "sessions", _, "turns"]) => method_not_allowed_response("POST"),
         (Method::GET, ["v1", "sessions", sid, "events"]) => {
             handle_sse_events(&req, sid, query.as_deref(), &state)
         }
-        (_, ["v1", "sessions", _, "events"]) => method_not_allowed_response("GET"),
+        (_, ["v1", "sessions"] | ["v1", "sessions", _, "mailbox" | "approvals"]) => {
+            method_not_allowed_response("GET, POST")
+        }
+        (_, ["v1", "sessions", _, "state" | "events"]) => method_not_allowed_response("GET"),
+        (_, ["v1", "sessions", _, "cancel" | "turns"]) => method_not_allowed_response("POST"),
         _ => error_response(StatusCode::NOT_FOUND, "not_found", "route not found"),
     }
 }

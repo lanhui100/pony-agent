@@ -123,17 +123,15 @@ fn parse_serve_cli_args_with_program(
             }
         }
     }
-    if !token_from_argv {
-        if let Ok(env_val) = std::env::var("PONY_SERVE_TOKEN") {
-            let trimmed = env_val.trim();
-            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-                return Err("PONY_SERVE_TOKEN is set but empty or contains control characters".to_string());
-            }
-        }
-    } else {
+    if token_from_argv {
         eprintln!(
             "[pony-serve] warning: passing --token via CLI exposes it in process listings; prefer PONY_SERVE_TOKEN"
         );
+    } else if let Ok(env_val) = std::env::var("PONY_SERVE_TOKEN") {
+        let trimmed = env_val.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return Err("PONY_SERVE_TOKEN is set but empty or contains control characters".to_string());
+        }
     }
     Ok(parsed)
 }

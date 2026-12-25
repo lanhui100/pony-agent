@@ -252,6 +252,7 @@ impl fmt::Debug for EdgeNodeClient {
             .field("config", &self.config)
             .field("registered", &self.registered)
             .field("state", &self.state)
+            .field("pending_results", &self.pending_results)
             .finish()
     }
 }

@@ -226,37 +226,31 @@ fn spawn_acp_writer<W: AsyncWrite + Unpin + Send + 'static>(
             let next_line = if resp_open && notif_open {
                 tokio::select! {
                     biased;
-                    msg = resp_rx.recv() => match msg {
-                        Some(line) => Some(line),
-                        None => {
+                    msg = resp_rx.recv() => {
+                        if msg.is_none() {
                             resp_open = false;
-                            None
                         }
-                    },
-                    msg = notif_rx.recv() => match msg {
-                        Some(line) => Some(line),
-                        None => {
+                        msg
+                    }
+                    msg = notif_rx.recv() => {
+                        if msg.is_none() {
                             notif_open = false;
-                            None
                         }
-                    },
+                        msg
+                    }
                 }
             } else if resp_open {
-                match resp_rx.recv().await {
-                    Some(line) => Some(line),
-                    None => {
-                        resp_open = false;
-                        None
-                    }
+                let msg = resp_rx.recv().await;
+                if msg.is_none() {
+                    resp_open = false;
                 }
+                msg
             } else {
-                match notif_rx.recv().await {
-                    Some(line) => Some(line),
-                    None => {
-                        notif_open = false;
-                        None
-                    }
+                let msg = notif_rx.recv().await;
+                if msg.is_none() {
+                    notif_open = false;
                 }
+                msg
             };
 
             if let Some(line) = next_line {
