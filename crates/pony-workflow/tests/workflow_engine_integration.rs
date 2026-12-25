@@ -15,11 +15,13 @@ use pony_workflow::{
 };
 use serde_json::{json, Value};
 
+type RecordedEvents = Arc<Mutex<Vec<(HookPoint, Option<String>)>>>;
+
 struct RecordingHook {
     id: String,
     points: Vec<HookPoint>,
     transport: HookTransport,
-    recorded: Arc<Mutex<Vec<(HookPoint, Option<String>)>>>,
+    recorded: RecordedEvents,
     decision_fn: Arc<dyn Fn(&HookEvent) -> HookDecision + Send + Sync>,
 }
 
@@ -33,7 +35,7 @@ impl RecordingHook {
     fn new<F>(
         id: &str,
         points: Vec<HookPoint>,
-        recorded: Arc<Mutex<Vec<(HookPoint, Option<String>)>>>,
+        recorded: RecordedEvents,
         decision_fn: F,
     ) -> Self
     where
@@ -179,7 +181,7 @@ async fn gate_via_before_node_hook_denies_and_suspends_across_restart() {
 
     // 1. First process instance: gate suspends before `publish`
     let build_engine = |store: Arc<dyn WorkflowCheckpointStore>,
-                        rec: Arc<Mutex<Vec<(HookPoint, Option<String>)>>>,
+                        rec: RecordedEvents,
                         gate_suspend: bool| {
         let mut engine = WorkflowEngine::new(WorkflowConfig {
             workflow_id: "deploy-wf".to_string(),

@@ -309,7 +309,7 @@ impl WorkflowEngine {
             let mut output = if skip_before_and_exec {
                 precomputed_output.unwrap_or(Value::Null)
             } else {
-                let mut before_payload = json!({ "nodeId": ctx.current_node });
+                let mut before_payload = json!({ "nodeId": ctx.current_node, "state": &ctx.state });
                 if let Some(suspended) = self
                     .handle_gate_hook(
                         HookPoint::BeforeNode,
