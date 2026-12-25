@@ -8,15 +8,17 @@
 //! - `session/prompt`：有界并发（信号量 + 按会话互斥 + panic 隔离）触发真实回合流
 //! - `session/cancel`：支持 Request 与 Notification 双形态，触发结构化级联取消树
 //! - `mailbox/deliver` / `mailbox/drain`：幂等双投递信箱（`wake_execute` / `silent_inject`）
-//! - `approval/respond`：会话作用域严格校验的审批/作答回传（阻断跨会话越权）
+//! - `approval/list` / `approval/respond`：会话作用域严格校验的待审批查询与审批/作答回传（阻断跨会话越权）
 //!
 //! 并发与安全不变量：
-//! 1. stdout 仅由唯一串行 writer 任务写入，杜绝并发响应与通知帧交错；诊断日志强制改道 stderr；
-//! 2. 读入单行上限 1 MiB（有界分块读），超限返回 `-32600` 而非 OOM；
-//! 3. 所有阻塞 `HostControlPlane` 调用通过 `spawn_blocking` 卸载，不阻塞 RPC 读写循环；
-//! 4. EOF / 停机时取消全部活跃会话与订阅任务，避免残留后台线程。
+//! 1. stdout 仅由唯一串行 writer 任务写入，响应通道与通知通道分离且响应优先，杜绝慢读阻塞 RPC 响应或帧交错；诊断日志强制改道 stderr；
+//! 2. 读入单行上限 1 MiB（有界分块读）并严格校验 UTF-8，超限返回 `-32600`、非法 UTF-8 返回 `-32700`；
+//! 3. 所有阻塞 `HostControlPlane` 调用通过有界 `spawn_blocking` 信号量卸载，不阻塞 RPC 读写循环；
+//! 4. EOF / 停机时注销全局 settlement 监听器、取消全部订阅与在途会话，并有界等待刷盘结束。
 
-use pony_agent_core::agent::control_plane::{HostControlPlane, HostControlPlaneBuilder, StartTurnStreamCommand};
+use pony_agent_core::agent::control_plane::{
+    HostControlPlane, HostControlPlaneBuilder, StartTurnStreamCommand,
+};
 use pony_agent_core::agent::mailbox::{MailboxDeliverRequest, MailboxDeliveryMode};
 use pony_agent_core::agent::runtime::{AgentRuntimeBuilder, TurnInput, TurnStreamEvent};
 use pony_agent_core::agent::session::{new_session_id, SessionStore};
@@ -30,6 +32,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -41,6 +44,12 @@ pub const MAX_RPC_LINE_BYTES: usize = 1_048_576;
 pub const DEFAULT_ACP_MAX_CONCURRENT_TURNS: usize = 16;
 /// 最大同时活跃订阅会话数。
 pub const MAX_ACP_SUBSCRIPTIONS: usize = 256;
+/// 默认单次 stdout 写入刷盘超时。
+const DEFAULT_ACP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 默认并发阻塞任务上限。
+const DEFAULT_ACP_MAX_BLOCKING_OPS: usize = 64;
+/// 去重事件窗口上限。
+const SEEN_EVENT_ID_CAP: usize = 256;
 
 const ERR_PARSE: i64 = -32700;
 const ERR_INVALID_REQUEST: i64 = -32600;
@@ -51,24 +60,24 @@ const ERR_BUSY: i64 = -32001;
 const ERR_FORBIDDEN: i64 = -32003;
 const ERR_CONFLICT: i64 = -32009;
 
+type SubscriptionMap = Arc<Mutex<HashMap<String, (u64, watch::Sender<bool>)>>>;
+
 struct AcpServerState {
     control_plane: Arc<HostControlPlane>,
-    out_tx: mpsc::Sender<String>,
+    resp_tx: mpsc::Sender<String>,
+    notif_tx: mpsc::Sender<String>,
     shutdown_rx: watch::Receiver<bool>,
     turn_semaphore: Arc<Semaphore>,
+    blocking_semaphore: Arc<Semaphore>,
     active_turns: Arc<Mutex<HashSet<String>>>,
-    created_sessions: Arc<Mutex<Vec<String>>>,
-    subscriptions: Mutex<HashMap<String, watch::Sender<bool>>>,
+    created_sessions: Arc<Mutex<VecDeque<String>>>,
+    subscriptions: SubscriptionMap,
+    next_sub_gen: AtomicU64,
 }
 
-#[derive(Debug, Deserialize)]
-struct RpcIncoming {
-    #[serde(default)]
-    jsonrpc: Option<String>,
-    #[serde(default)]
+struct ParsedRpcRequest {
     id: Option<Value>,
     method: String,
-    #[serde(default)]
     params: Value,
 }
 
@@ -90,22 +99,29 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> String {
             "message": message.into(),
         }
     }))
-    .unwrap_or_else(|_| r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"encode error"}}"#.to_string())
+    .unwrap_or_else(|_| {
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"encode error"}}"#
+            .to_string()
+    })
 }
 
-fn rpc_notification(method: &str, params: &Value) -> String {
+fn rpc_notification(method: &str, params: &Value) -> Option<String> {
     serde_json::to_string(&json!({
         "jsonrpc": "2.0",
         "method": method,
         "params": params,
     }))
-    .unwrap_or_default()
+    .ok()
 }
 
 fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        && id != "."
+        && id != ".."
+        && !id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
 }
 
 fn now_unix_ms() -> u64 {
@@ -114,12 +130,18 @@ fn now_unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-async fn run_blocking<F, R>(f: F) -> Result<R, (i64, String)>
+async fn run_blocking<F, R>(state: &AcpServerState, f: F) -> Result<R, (i64, String)>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
+    let Ok(permit) = Arc::clone(&state.blocking_semaphore).try_acquire_owned() else {
+        return Err((ERR_BUSY, "server busy: too many concurrent blocking operations".to_string()));
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
         .await
         .map_err(|err| (ERR_INTERNAL, format!("internal worker failed: {err}")))
 }
@@ -127,10 +149,11 @@ where
 enum LineReadOutcome {
     Line(String),
     TooLong,
+    InvalidUtf8,
     Eof,
 }
 
-/// 有界按行读取：超过 `max_bytes` 立即停止累积并丢弃该行余部，防止单行 OOM。
+/// 有界按行读取：超过 `max_bytes` 立即停止累积并丢弃该行余部，防止单行 OOM；同时严格校验 UTF-8。
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
@@ -146,8 +169,10 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             if buf.is_empty() {
                 return Ok(LineReadOutcome::Eof);
             }
-            let text = String::from_utf8_lossy(&buf).into_owned();
-            return Ok(LineReadOutcome::Line(text));
+            return Ok(match String::from_utf8(buf) {
+                Ok(text) => LineReadOutcome::Line(text),
+                Err(_) => LineReadOutcome::InvalidUtf8,
+            });
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if !overflow && buf.len().saturating_add(pos) <= max_bytes {
@@ -162,8 +187,10 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             if buf.last() == Some(&b'\r') {
                 let _ = buf.pop();
             }
-            let text = String::from_utf8_lossy(&buf).into_owned();
-            return Ok(LineReadOutcome::Line(text));
+            return Ok(match String::from_utf8(buf) {
+                Ok(text) => LineReadOutcome::Line(text),
+                Err(_) => LineReadOutcome::InvalidUtf8,
+            });
         }
         let len = available.len();
         if !overflow && buf.len().saturating_add(len) <= max_bytes {
@@ -175,72 +202,128 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+async fn write_line_bounded<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> bool {
+    let write_fut = async {
+        writer.write_all(line.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        writer.flush().await
+    };
+    matches!(
+        tokio::time::timeout(DEFAULT_ACP_WRITE_TIMEOUT, write_fut).await,
+        Ok(Ok(()))
+    )
+}
+
+fn spawn_acp_writer<W: AsyncWrite + Unpin + Send + 'static>(
+    mut writer: W,
+    mut resp_rx: mpsc::Receiver<String>,
+    mut notif_rx: mpsc::Receiver<String>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut resp_open = true;
+        let mut notif_open = true;
+        while resp_open || notif_open {
+            let next_line = if resp_open && notif_open {
+                tokio::select! {
+                    biased;
+                    msg = resp_rx.recv() => {
+                        if msg.is_none() {
+                            resp_open = false;
+                        }
+                        msg
+                    }
+                    msg = notif_rx.recv() => {
+                        if msg.is_none() {
+                            notif_open = false;
+                        }
+                        msg
+                    }
+                }
+            } else if resp_open {
+                let msg = resp_rx.recv().await;
+                if msg.is_none() {
+                    resp_open = false;
+                }
+                msg
+            } else {
+                let msg = notif_rx.recv().await;
+                if msg.is_none() {
+                    notif_open = false;
+                }
+                msg
+            };
+
+            if let Some(line) = next_line {
+                if !write_line_bounded(&mut writer, &line).await {
+                    break;
+                }
+            }
+        }
+    })
+}
+
 /// 在任意异步输入/输出流上运行双向 JSON-RPC 2.0 ACP Server，直到 EOF 或 `shutdown_rx` 置位。
 pub async fn serve_acp_stdio<R, W>(
     control_plane: Arc<HostControlPlane>,
     mut reader: R,
-    mut writer: W,
+    writer: W,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), String>
 where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
-    let writer_handle = tokio::spawn(async move {
-        while let Some(line) = out_rx.recv().await {
-            if writer.write_all(line.as_bytes()).await.is_err()
-                || writer.write_all(b"\n").await.is_err()
-                || writer.flush().await.is_err()
-            {
-                break;
-            }
-        }
-    });
+    let (resp_tx, resp_rx) = mpsc::channel::<String>(256);
+    let (notif_tx, notif_rx) = mpsc::channel::<String>(256);
+    let writer_handle = spawn_acp_writer(writer, resp_rx, notif_rx);
 
     let (internal_stop_tx, internal_stop_rx) = watch::channel(false);
     let weak_plane = Arc::downgrade(&control_plane);
     let shutdown_check = internal_stop_rx.clone();
-    pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
-        move |session_id| {
-            if *shutdown_check.borrow() {
-                return false;
-            }
-            let Some(plane) = weak_plane.upgrade() else {
-                return false;
-            };
-            let evt_id = plane
-                .event_bus()
-                .next_event_id(&format!("settlement:{session_id}"));
-            plane.event_bus().publish_control_event(
-                session_id,
-                "session:settlement_ready",
-                &evt_id,
-                EventAttentionTier::Milestone,
-                &json!({
-                    "sessionId": session_id,
-                }),
-            );
-            true
-        },
-    ));
+    let settlement_listener_id =
+        pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+            move |session_id| {
+                if *shutdown_check.borrow() {
+                    return false;
+                }
+                let Some(plane) = weak_plane.upgrade() else {
+                    return false;
+                };
+                let evt_id = plane
+                    .event_bus()
+                    .next_event_id(&format!("settlement:{session_id}"));
+                plane.event_bus().publish_control_event(
+                    session_id,
+                    "session:settlement_ready",
+                    &evt_id,
+                    EventAttentionTier::Milestone,
+                    &json!({
+                        "sessionId": session_id,
+                    }),
+                );
+                true
+            },
+        ));
     let state = Arc::new(AcpServerState {
         control_plane: Arc::clone(&control_plane),
-        out_tx: out_tx.clone(),
+        resp_tx: resp_tx.clone(),
+        notif_tx,
         shutdown_rx: internal_stop_rx,
         turn_semaphore: Arc::new(Semaphore::new(DEFAULT_ACP_MAX_CONCURRENT_TURNS)),
+        blocking_semaphore: Arc::new(Semaphore::new(DEFAULT_ACP_MAX_BLOCKING_OPS)),
         active_turns: Arc::new(Mutex::new(HashSet::new())),
-        created_sessions: Arc::new(Mutex::new(Vec::new())),
-        subscriptions: Mutex::new(HashMap::new()),
+        created_sessions: Arc::new(Mutex::new(VecDeque::new())),
+        subscriptions: Arc::new(Mutex::new(HashMap::new())),
+        next_sub_gen: AtomicU64::new(0),
     });
 
     loop {
-        if *shutdown_rx.borrow() || out_tx.is_closed() {
+        if *shutdown_rx.borrow() || resp_tx.is_closed() {
             break;
         }
         let outcome = tokio::select! {
             biased;
-            () = out_tx.closed() => break,
+            () = resp_tx.closed() => break,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
@@ -266,7 +349,17 @@ where
                     ERR_INVALID_REQUEST,
                     format!("JSON-RPC line exceeds {MAX_RPC_LINE_BYTES} bytes"),
                 );
-                if !send_rpc_or_stop(&out_tx, line, &mut shutdown_rx).await {
+                if !send_rpc_or_stop(&resp_tx, line, &mut shutdown_rx).await {
+                    break;
+                }
+            }
+            LineReadOutcome::InvalidUtf8 => {
+                let line = rpc_err(
+                    &Value::Null,
+                    ERR_PARSE,
+                    "invalid UTF-8 sequence in JSON-RPC line",
+                );
+                if !send_rpc_or_stop(&resp_tx, line, &mut shutdown_rx).await {
                     break;
                 }
             }
@@ -282,14 +375,36 @@ where
         }
     }
 
-    // 优雅收口：取消全部订阅、取消在途会话、关闭 writer 通道并有界等待刷盘结束。
+    shutdown_acp_server(
+        settlement_listener_id,
+        internal_stop_tx,
+        &control_plane,
+        resp_tx,
+        state,
+        writer_handle,
+    )
+    .await;
+    Ok(())
+}
+
+async fn shutdown_acp_server(
+    settlement_listener_id: u64,
+    internal_stop_tx: watch::Sender<bool>,
+    control_plane: &Arc<HostControlPlane>,
+    resp_tx: mpsc::Sender<String>,
+    state: Arc<AcpServerState>,
+    mut writer_handle: tokio::task::JoinHandle<()>,
+) {
+    pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
+        settlement_listener_id,
+    );
     let _ = internal_stop_tx.send(true);
     let subs: Vec<watch::Sender<bool>> = {
         let mut guard = state
             .subscriptions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.drain().map(|(_, tx)| tx).collect()
+        guard.drain().map(|(_, (_, tx))| tx).collect()
     };
     for tx in subs {
         let _ = tx.send(true);
@@ -302,25 +417,39 @@ where
         guard.iter().cloned().collect()
     };
     if !active.is_empty() {
-        let cancel_plane = Arc::clone(&control_plane);
-        let _ = tokio::task::spawn_blocking(move || {
+        let cancel_plane = Arc::clone(control_plane);
+        let cancel_task = tokio::task::spawn_blocking(move || {
             for sid in active {
                 let _ = cancel_plane.cancel_session_tree(&sid);
             }
-        })
-        .await;
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), cancel_task).await;
+
+        let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while tokio::time::Instant::now() < drain_deadline {
+            let remaining = state
+                .active_turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len();
+            if remaining == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
-    drop(out_tx);
+    drop(resp_tx);
     drop(state);
-    let mut wh = writer_handle;
-    if tokio::time::timeout(Duration::from_secs(2), &mut wh).await.is_err() {
-        wh.abort();
+    if tokio::time::timeout(Duration::from_secs(2), &mut writer_handle)
+        .await
+        .is_err()
+    {
+        writer_handle.abort();
     }
-    Ok(())
 }
 
 async fn send_rpc_or_stop(
-    out_tx: &mpsc::Sender<String>,
+    resp_tx: &mpsc::Sender<String>,
     line: String,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> bool {
@@ -329,8 +458,74 @@ async fn send_rpc_or_stop(
         changed = shutdown_rx.changed() => {
             !(changed.is_err() || *shutdown_rx.borrow())
         }
-        res = out_tx.send(line) => res.is_ok(),
+        res = resp_tx.send(line) => res.is_ok(),
     }
+}
+
+fn parse_rpc_request(raw: &str) -> Result<ParsedRpcRequest, (Value, i64, String)> {
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|err| (Value::Null, ERR_PARSE, format!("parse error: {err}")))?;
+    let Some(mut obj) = val.as_object().cloned() else {
+        return Err((
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            "JSON-RPC request must be a JSON object".to_string(),
+        ));
+    };
+
+    let id = match obj.remove("id") {
+        None => None,
+        Some(v @ (Value::String(_) | Value::Number(_) | Value::Null)) => Some(v),
+        Some(_) => {
+            return Err((
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "`id` must be a string, number, or null".to_string(),
+            ));
+        }
+    };
+    let err_id = id.clone().unwrap_or(Value::Null);
+
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err((
+            err_id,
+            ERR_INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"".to_string(),
+        ));
+    }
+
+    let Some(method_name) = obj.get("method").and_then(Value::as_str).map(ToString::to_string) else {
+        return Err((
+            err_id,
+            ERR_INVALID_REQUEST,
+            "`method` must be a non-empty string".to_string(),
+        ));
+    };
+    if method_name.is_empty() {
+        return Err((
+            err_id,
+            ERR_INVALID_REQUEST,
+            "`method` must be a non-empty string".to_string(),
+        ));
+    }
+
+    let params = match obj.remove("params") {
+        None | Some(Value::Null) => Value::Null,
+        Some(v @ (Value::Object(_) | Value::Array(_))) => v,
+        Some(_) => {
+            return Err((
+                err_id,
+                ERR_INVALID_REQUEST,
+                "`params` must be an object, array, or null".to_string(),
+            ));
+        }
+    };
+
+    Ok(ParsedRpcRequest {
+        id,
+        method: method_name,
+        params,
+    })
 }
 
 async fn handle_rpc_line(
@@ -338,20 +533,13 @@ async fn handle_rpc_line(
     state: &Arc<AcpServerState>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> bool {
-    let req: RpcIncoming = match serde_json::from_str(raw) {
-        Ok(v) => v,
-        Err(err) => {
-            let line = rpc_err(&Value::Null, ERR_PARSE, format!("parse error: {err}"));
-            return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
+    let req = match parse_rpc_request(raw) {
+        Ok(parsed) => parsed,
+        Err((err_id, code, msg)) => {
+            let line = rpc_err(&err_id, code, msg);
+            return send_rpc_or_stop(&state.resp_tx, line, shutdown_rx).await;
         }
     };
-    if req.jsonrpc.as_deref() != Some("2.0") {
-        if let Some(id) = req.id {
-            let line = rpc_err(&id, ERR_INVALID_REQUEST, "jsonrpc must be \"2.0\"");
-            return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
-        }
-        return true;
-    }
 
     let outcome = dispatch_method(&req.method, req.params, state).await;
     if let Some(id) = req.id {
@@ -359,9 +547,39 @@ async fn handle_rpc_line(
             Ok(result) => rpc_ok(&id, &result),
             Err((code, msg)) => rpc_err(&id, code, msg),
         };
-        return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
+        return send_rpc_or_stop(&state.resp_tx, line, shutdown_rx).await;
     }
     true
+}
+
+fn handle_initialize(params: &Value) -> Result<Value, (i64, String)> {
+    if let Some(pv) = params.get("protocolVersion") {
+        let Some(ver) = pv.as_u64() else {
+            return Err((
+                ERR_INVALID_PARAMS,
+                format!("`protocolVersion` must be integer {PROTOCOL_VERSION}"),
+            ));
+        };
+        if ver != u64::from(PROTOCOL_VERSION) {
+            return Err((
+                ERR_INVALID_PARAMS,
+                format!("unsupported `protocolVersion` {ver}; expected {PROTOCOL_VERSION}"),
+            ));
+        }
+    }
+    Ok(json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "agentInfo": {
+            "name": "pony-agent",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "agentCapabilities": {
+            "sessions": true,
+            "tieredUpdates": true,
+            "mailbox": true,
+            "approvals": true,
+        }
+    }))
 }
 
 async fn dispatch_method(
@@ -370,19 +588,7 @@ async fn dispatch_method(
     state: &Arc<AcpServerState>,
 ) -> Result<Value, (i64, String)> {
     match method {
-        method::INITIALIZE => Ok(json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "agentInfo": {
-                "name": "pony-agent",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
-            "agentCapabilities": {
-                "sessions": true,
-                "tieredUpdates": true,
-                "mailbox": true,
-                "approvals": true,
-            }
-        })),
+        method::INITIALIZE => handle_initialize(&params),
         method::SESSION_NEW => handle_session_new(&params, state).await,
         method::SESSION_LIST => handle_session_list(state).await,
         "session/state" => handle_session_state(&params, state).await,
@@ -390,8 +596,9 @@ async fn dispatch_method(
         "session/unsubscribe" => handle_session_unsubscribe(&params, state),
         method::SESSION_PROMPT => handle_session_prompt(&params, state),
         method::SESSION_CANCEL => handle_session_cancel(&params, state).await,
-        "mailbox/deliver" => handle_mailbox_deliver(params, state),
-        "mailbox/drain" => handle_mailbox_drain(&params, state),
+        "mailbox/deliver" => handle_mailbox_deliver(params, state).await,
+        "mailbox/drain" => handle_mailbox_drain(&params, state).await,
+        "approval/list" => handle_approval_list(&params, state).await,
         "approval/respond" => handle_approval_respond(params, state).await,
         other => Err((ERR_METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
@@ -404,7 +611,10 @@ fn require_session_id(params: &Value) -> Result<String, (i64, String)> {
         .map(str::trim)
         .unwrap_or_default();
     if !is_valid_id(raw) {
-        return Err((ERR_INVALID_PARAMS, "missing or invalid `sessionId`".to_string()));
+        return Err((
+            ERR_INVALID_PARAMS,
+            "missing or invalid `sessionId`".to_string(),
+        ));
     }
     Ok(raw.to_string())
 }
@@ -425,7 +635,7 @@ async fn handle_session_new(
     };
     let plane = Arc::clone(&state.control_plane);
     let sid_clone = sid.clone();
-    let snapshot = run_blocking(move || {
+    let snapshot = run_blocking(state, move || {
         plane.ensure_session_registered(&sid_clone);
         plane.get_agent_state(&sid_clone)
     })
@@ -437,16 +647,16 @@ async fn handle_session_new(
         .unwrap_or_else(PoisonError::into_inner);
     if !created.iter().any(|s| s == &sid) {
         if created.len() >= 1024 {
-            let _ = created.remove(0);
+            let _ = created.pop_front();
         }
-        created.push(sid.clone());
+        created.push_back(sid.clone());
     }
     Ok(json!({ "sessionId": sid, "state": snapshot }))
 }
 
 async fn handle_session_list(state: &Arc<AcpServerState>) -> Result<Value, (i64, String)> {
     let plane = Arc::clone(&state.control_plane);
-    let sessions = run_blocking(move || plane.list_sessions()).await?;
+    let sessions = run_blocking(state, move || plane.list_sessions()).await?;
     let mut items: Vec<Value> = sessions
         .into_iter()
         .filter_map(|s| serde_json::to_value(s).ok())
@@ -456,11 +666,13 @@ async fn handle_session_list(state: &Arc<AcpServerState>) -> Result<Value, (i64,
         .filter_map(|v| v.get("conversationId").and_then(Value::as_str))
         .map(ToString::to_string)
         .collect();
-    let created = state
+    let created: Vec<String> = state
         .created_sessions
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+        .iter()
+        .cloned()
+        .collect();
     for sid in created {
         if !existing.contains(&sid) {
             items.push(json!({
@@ -480,8 +692,29 @@ async fn handle_session_state(
 ) -> Result<Value, (i64, String)> {
     let sid = require_session_id(params)?;
     let plane = Arc::clone(&state.control_plane);
-    let snapshot = run_blocking(move || plane.get_agent_state(&sid)).await?;
+    let snapshot = run_blocking(state, move || plane.get_agent_state(&sid)).await?;
     Ok(serde_json::to_value(snapshot).unwrap_or(Value::Null))
+}
+
+struct SubscriptionCleanupGuard {
+    subscriptions: SubscriptionMap,
+    session_id: String,
+    generation: u64,
+}
+
+impl Drop for SubscriptionCleanupGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .get(&self.session_id)
+            .is_some_and(|(gen_id, _)| *gen_id == self.generation)
+        {
+            guard.remove(&self.session_id);
+        }
+    }
 }
 
 fn handle_session_subscribe(
@@ -504,31 +737,42 @@ fn handle_session_subscribe(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let subscription = state
-        .control_plane
-        .event_bus()
-        .subscribe(&sid, min_tier, last_event_id);
     let (cancel_tx, cancel_rx) = watch::channel(false);
-    {
+    let generation = state.next_sub_gen.fetch_add(1, Ordering::Relaxed) + 1;
+    let subscription = {
         let mut guard = state
             .subscriptions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if !guard.contains_key(&sid) && guard.len() >= MAX_ACP_SUBSCRIPTIONS {
-            return Err((ERR_BUSY, format!("exceeded max active subscriptions ({MAX_ACP_SUBSCRIPTIONS})")));
+            return Err((
+                ERR_BUSY,
+                format!("exceeded max active subscriptions ({MAX_ACP_SUBSCRIPTIONS})"),
+            ));
         }
-        if let Some(prev) = guard.insert(sid.clone(), cancel_tx) {
+        let sub = state
+            .control_plane
+            .event_bus()
+            .subscribe(&sid, min_tier, last_event_id);
+        if let Some((_, prev)) = guard.insert(sid.clone(), (generation, cancel_tx)) {
             let _ = prev.send(true);
         }
-    }
+        sub
+    };
 
+    let cleanup = SubscriptionCleanupGuard {
+        subscriptions: Arc::clone(&state.subscriptions),
+        session_id: sid.clone(),
+        generation,
+    };
     tokio::spawn(run_acp_subscription(
         subscription,
-        state.out_tx.clone(),
+        state.notif_tx.clone(),
         sid.clone(),
         min_tier,
         cancel_rx,
         state.shutdown_rx.clone(),
+        cleanup,
     ));
 
     Ok(json!({
@@ -550,7 +794,7 @@ fn handle_session_unsubscribe(
             .unwrap_or_else(PoisonError::into_inner);
         guard.remove(&sid)
     };
-    if let Some(tx) = removed {
+    if let Some((_, tx)) = removed {
         let _ = tx.send(true);
     }
     Ok(json!({ "sessionId": sid, "unsubscribed": true }))
@@ -577,7 +821,10 @@ fn extract_prompt_text(params: &Value) -> Result<String, (i64, String)> {
             return Ok(s.to_string());
         }
     }
-    Err((ERR_INVALID_PARAMS, "prompt/message cannot be empty".to_string()))
+    Err((
+        ERR_INVALID_PARAMS,
+        "prompt/message cannot be empty".to_string(),
+    ))
 }
 
 struct NoopTurnEventSink;
@@ -606,6 +853,9 @@ fn handle_session_prompt(
     params: &Value,
     state: &Arc<AcpServerState>,
 ) -> Result<Value, (i64, String)> {
+    if *state.shutdown_rx.borrow() {
+        return Err((ERR_BUSY, "server is shutting down".to_string()));
+    }
     let sid = require_session_id(params)?;
     let message = extract_prompt_text(params)?;
     let turn_id = match params.get("turnId").and_then(Value::as_str) {
@@ -619,8 +869,20 @@ fn handle_session_prompt(
         _ => format!("turn-{}", uuid::Uuid::now_v7()),
     };
 
+    {
+        let active = state
+            .active_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.contains(&sid) {
+            return Err((ERR_BUSY, format!("session `{sid}` already has an active turn")));
+        }
+    }
     let Ok(permit) = Arc::clone(&state.turn_semaphore).try_acquire_owned() else {
-        return Err((ERR_BUSY, "server reached maximum concurrent ACP turns".to_string()));
+        return Err((
+            ERR_BUSY,
+            "server reached maximum concurrent ACP turns".to_string(),
+        ));
     };
     {
         let mut active = state
@@ -670,7 +932,9 @@ fn handle_session_prompt(
             plane.start_turn_stream(&NoopTurnEventSink, cmd);
         }));
         if run.is_err() {
-            let evt_id = plane.event_bus().next_event_id(&format!("panic:{tid_worker}"));
+            let evt_id = plane
+                .event_bus()
+                .next_event_id(&format!("panic:{tid_worker}"));
             plane.event_bus().publish_control_event(
                 &sid_worker,
                 "turn:failed",
@@ -696,10 +960,12 @@ async fn handle_session_cancel(
     let sid = require_session_id(params)?;
     let plane = Arc::clone(&state.control_plane);
     let sid_clone = sid.clone();
-    let (cancelled_nodes, snapshot) = run_blocking(move || {
+    let (cancelled_nodes, snapshot) = run_blocking(state, move || {
         let cancelled_nodes = plane.cancel_session_tree(&sid_clone);
         let snapshot = plane.get_agent_state(&sid_clone);
-        let evt_id = plane.event_bus().next_event_id(&format!("cancel:{sid_clone}"));
+        let evt_id = plane
+            .event_bus()
+            .next_event_id(&format!("cancel:{sid_clone}"));
         plane.event_bus().publish_control_event(
             &sid_clone,
             "session:cancelled",
@@ -736,7 +1002,7 @@ struct AcpMailboxDeliverParams {
     steer: bool,
 }
 
-fn handle_mailbox_deliver(
+async fn handle_mailbox_deliver(
     params: Value,
     state: &Arc<AcpServerState>,
 ) -> Result<Value, (i64, String)> {
@@ -747,7 +1013,10 @@ fn handle_mailbox_deliver(
         return Err((ERR_INVALID_PARAMS, "invalid `sessionId`".to_string()));
     }
     if parsed.content.trim().is_empty() {
-        return Err((ERR_INVALID_PARAMS, "mailbox content cannot be empty".to_string()));
+        return Err((
+            ERR_INVALID_PARAMS,
+            "mailbox content cannot be empty".to_string(),
+        ));
     }
     let req = MailboxDeliverRequest {
         target: sid.clone(),
@@ -757,41 +1026,84 @@ fn handle_mailbox_deliver(
         mode: parsed.mode,
         steer: parsed.steer,
     };
-    let outcome = state
-        .control_plane
-        .mailbox()
-        .deliver(req, now_unix_ms())
-        .map_err(|err| (ERR_CONFLICT, err))?;
-    if !outcome.deduplicated {
-        let tier = match outcome.mode {
-            MailboxDeliveryMode::WakeExecute => EventAttentionTier::Milestone,
-            MailboxDeliveryMode::SilentInject => EventAttentionTier::Detail,
-        };
-        state.control_plane.event_bus().publish_control_event(
-            &sid,
-            "mailbox:delivered",
-            &outcome.message_id,
-            tier,
-            &json!({
-                "sessionId": sid,
-                "messageId": outcome.message_id,
-                "mode": outcome.mode,
-                "shouldWake": outcome.should_wake,
-                "pendingInboxLen": outcome.pending_inbox_len,
-                "attentionTier": tier,
-            }),
-        );
+    let plane = Arc::clone(&state.control_plane);
+    let sid_worker = sid.clone();
+    let outcome = run_blocking(state, move || {
+        let res = plane.mailbox().deliver(req, now_unix_ms());
+        if let Ok(ref out) = res {
+            if !out.deduplicated {
+                let tier = match out.mode {
+                    MailboxDeliveryMode::WakeExecute => EventAttentionTier::Milestone,
+                    MailboxDeliveryMode::SilentInject => EventAttentionTier::Detail,
+                };
+                plane.event_bus().publish_control_event(
+                    &sid_worker,
+                    "mailbox:delivered",
+                    &out.message_id,
+                    tier,
+                    &json!({
+                        "sessionId": sid_worker,
+                        "messageId": out.message_id,
+                        "mode": out.mode,
+                        "shouldWake": out.should_wake,
+                        "pendingInboxLen": out.pending_inbox_len,
+                        "attentionTier": tier,
+                    }),
+                );
+            }
+        }
+        res
+    })
+    .await?;
+
+    match outcome {
+        Ok(out) => Ok(serde_json::to_value(out).unwrap_or(Value::Null)),
+        Err(err) if err.contains("mailbox_full") => Err((ERR_BUSY, err)),
+        Err(err) => Err((ERR_CONFLICT, err)),
     }
-    Ok(serde_json::to_value(outcome).unwrap_or(Value::Null))
 }
 
-fn handle_mailbox_drain(
+async fn handle_mailbox_drain(
     params: &Value,
     state: &Arc<AcpServerState>,
 ) -> Result<Value, (i64, String)> {
     let sid = require_session_id(params)?;
-    let messages = state.control_plane.mailbox().drain(&sid);
-    Ok(json!({ "sessionId": sid, "messages": messages }))
+    let should_drain = match params.get("drain") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err((ERR_INVALID_PARAMS, "`drain` must be a boolean".to_string()));
+        }
+    };
+    let plane = Arc::clone(&state.control_plane);
+    let sid_worker = sid.clone();
+    if should_drain {
+        let messages = run_blocking(state, move || plane.mailbox().drain(&sid_worker)).await?;
+        Ok(json!({ "sessionId": sid, "drained": true, "messages": messages }))
+    } else {
+        let pending = run_blocking(state, move || plane.mailbox().pending_len(&sid_worker)).await?;
+        Ok(json!({ "sessionId": sid, "drained": false, "pendingCount": pending }))
+    }
+}
+
+async fn handle_approval_list(
+    params: &Value,
+    state: &Arc<AcpServerState>,
+) -> Result<Value, (i64, String)> {
+    let sid = require_session_id(params)?;
+    let plane = Arc::clone(&state.control_plane);
+    let sid_worker = sid.clone();
+    let (approvals, asks) = run_blocking(state, move || {
+        let approvals = plane.list_pending_approvals(&sid_worker);
+        let asks = plane.list_pending_asks(Some(&sid_worker));
+        (approvals, asks)
+    })
+    .await?;
+    Ok(json!({
+        "sessionId": sid,
+        "pendingApprovals": approvals,
+        "pendingAsks": asks,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -820,6 +1132,10 @@ async fn handle_approval_respond(
     if !is_valid_id(&sid) {
         return Err((ERR_INVALID_PARAMS, "invalid `sessionId`".to_string()));
     }
+    let req_id = parsed.request_id.trim().to_string();
+    if !is_valid_id(&req_id) {
+        return Err((ERR_INVALID_PARAMS, "invalid `requestId`".to_string()));
+    }
     let decision = parsed.decision.trim().to_ascii_lowercase();
     if !matches!(decision.as_str(), "approve" | "reject" | "answer") {
         return Err((
@@ -830,14 +1146,14 @@ async fn handle_approval_respond(
 
     let plane = Arc::clone(&state.control_plane);
     let sid_worker = sid.clone();
-    let req_id = parsed.request_id.clone();
+    let req_id_worker = req_id.clone();
     let decision_worker = decision.clone();
     let ver = parsed.expected_version;
     let ans = parsed.answer.unwrap_or(Value::Null);
-    let outcome = run_blocking(move || match decision_worker.as_str() {
-        "approve" => plane.approve_control_request_in_session(&sid_worker, &req_id, ver),
-        "reject" => plane.cancel_approval_request_in_session(&sid_worker, &req_id, ver),
-        _ => plane.answer_ask_in_session(&sid_worker, &req_id, ver, ans),
+    let outcome = run_blocking(state, move || match decision_worker.as_str() {
+        "approve" => plane.approve_control_request_in_session(&sid_worker, &req_id_worker, ver),
+        "reject" => plane.cancel_approval_request_in_session(&sid_worker, &req_id_worker, ver),
+        _ => plane.answer_ask_in_session(&sid_worker, &req_id_worker, ver, ans),
     })
     .await?;
 
@@ -846,7 +1162,7 @@ async fn handle_approval_respond(
             let evt_id = state
                 .control_plane
                 .event_bus()
-                .next_event_id(&format!("approval:{}", parsed.request_id));
+                .next_event_id(&format!("approval:{req_id}"));
             state.control_plane.event_bus().publish_control_event(
                 &sid,
                 "approval:resolved",
@@ -854,14 +1170,14 @@ async fn handle_approval_respond(
                 EventAttentionTier::Decision,
                 &json!({
                     "sessionId": sid,
-                    "requestId": parsed.request_id,
+                    "requestId": req_id,
                     "decision": decision,
                     "attentionTier": EventAttentionTier::Decision,
                 }),
             );
             Ok(json!({
                 "sessionId": sid,
-                "requestId": parsed.request_id,
+                "requestId": req_id,
                 "decision": decision,
                 "result": payload,
             }))
@@ -871,7 +1187,7 @@ async fn handle_approval_respond(
     }
 }
 
-fn envelope_to_update_notification(env: &SseEventEnvelope) -> String {
+fn envelope_to_update_notification(env: &SseEventEnvelope) -> Option<String> {
     let data_line = env
         .frame
         .lines()
@@ -891,34 +1207,79 @@ fn envelope_to_update_notification(env: &SseEventEnvelope) -> String {
     )
 }
 
-async fn send_sub_or_stop(
-    out_tx: &mpsc::Sender<String>,
-    msg: String,
-    cancel_rx: &mut watch::Receiver<bool>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) -> bool {
-    if *cancel_rx.borrow() || *shutdown_rx.borrow() || out_tx.is_closed() {
-        return false;
+fn record_seen_id(
+    event_id: &str,
+    seen_ids: &mut HashSet<String>,
+    seen_order: &mut VecDeque<String>,
+) {
+    if seen_ids.contains(event_id) {
+        return;
     }
-    tokio::select! {
-        biased;
-        changed = cancel_rx.changed() => !(changed.is_err() || *cancel_rx.borrow()),
-        changed = shutdown_rx.changed() => !(changed.is_err() || *shutdown_rx.borrow()),
-        res = out_tx.send(msg) => res.is_ok(),
+    if seen_order.len() >= SEEN_EVENT_ID_CAP {
+        if let Some(old) = seen_order.pop_front() {
+            seen_ids.remove(&old);
+        }
+    }
+    let owned = event_id.to_string();
+    seen_ids.insert(owned.clone());
+    seen_order.push_back(owned);
+}
+
+fn try_enqueue_notification(
+    notif_tx: &mpsc::Sender<String>,
+    target_session: &str,
+    msg: Option<String>,
+    dropped_backpressure: &mut u64,
+) -> bool {
+    let Some(msg) = msg else {
+        return true;
+    };
+    if *dropped_backpressure > 0 {
+        let skipped = *dropped_backpressure;
+        if let Some(lag_note) = rpc_notification(
+            method::SESSION_UPDATE,
+            &json!({
+                "sessionId": target_session,
+                "eventName": "stream:lagged",
+                "attentionTier": EventAttentionTier::Milestone,
+                "data": { "skipped": skipped, "reason": "stdout_backpressure" },
+            }),
+        ) {
+            match notif_tx.try_send(lag_note) {
+                Ok(()) => *dropped_backpressure = 0,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    *dropped_backpressure = dropped_backpressure.saturating_add(1);
+                    return true;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return false,
+            }
+        }
+    }
+
+    match notif_tx.try_send(msg) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            *dropped_backpressure = dropped_backpressure.saturating_add(1);
+            true
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
     }
 }
 
 async fn run_acp_subscription(
     mut subscription: SseSubscription,
-    out_tx: mpsc::Sender<String>,
+    notif_tx: mpsc::Sender<String>,
     target_session: String,
     min_tier: EventAttentionTier,
     mut cancel_rx: watch::Receiver<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
+    _cleanup: SubscriptionCleanupGuard,
 ) {
-    if *cancel_rx.borrow() || *shutdown_rx.borrow() || out_tx.is_closed() {
+    if *cancel_rx.borrow() || *shutdown_rx.borrow() || notif_tx.is_closed() {
         return;
     }
+    let mut dropped_backpressure: u64 = 0;
+
     if subscription.replay_gap {
         let gap = rpc_notification(
             method::SESSION_UPDATE,
@@ -929,7 +1290,7 @@ async fn run_acp_subscription(
                 "data": { "reason": "last_event_id_evicted" },
             }),
         );
-        if !send_sub_or_stop(&out_tx, gap, &mut cancel_rx, &mut shutdown_rx).await {
+        if !try_enqueue_notification(&notif_tx, &target_session, gap, &mut dropped_backpressure) {
             return;
         }
     }
@@ -937,10 +1298,9 @@ async fn run_acp_subscription(
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut seen_order: VecDeque<String> = VecDeque::new();
     for env in subscription.replay {
-        seen_ids.insert(env.event_id.clone());
-        seen_order.push_back(env.event_id.clone());
+        record_seen_id(&env.event_id, &mut seen_ids, &mut seen_order);
         let note = envelope_to_update_notification(&env);
-        if !send_sub_or_stop(&out_tx, note, &mut cancel_rx, &mut shutdown_rx).await {
+        if !try_enqueue_notification(&notif_tx, &target_session, note, &mut dropped_backpressure) {
             return;
         }
     }
@@ -948,7 +1308,7 @@ async fn run_acp_subscription(
     loop {
         let recv = tokio::select! {
             biased;
-            () = out_tx.closed() => break,
+            () = notif_tx.closed() => break,
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
                     break;
@@ -963,9 +1323,20 @@ async fn run_acp_subscription(
             }
             recv = subscription.rx.recv() => recv,
         };
-        match format_acp_recv(recv, &target_session, min_tier, &mut seen_ids, &mut seen_order) {
+        match format_acp_recv(
+            recv,
+            &target_session,
+            min_tier,
+            &mut seen_ids,
+            &mut seen_order,
+        ) {
             AcpRecvAction::Send(msg) => {
-                if !send_sub_or_stop(&out_tx, msg, &mut cancel_rx, &mut shutdown_rx).await {
+                if !try_enqueue_notification(
+                    &notif_tx,
+                    &target_session,
+                    msg,
+                    &mut dropped_backpressure,
+                ) {
                     break;
                 }
             }
@@ -976,7 +1347,7 @@ async fn run_acp_subscription(
 }
 
 enum AcpRecvAction {
-    Send(String),
+    Send(Option<String>),
     Skip,
     Close,
 }
@@ -996,13 +1367,7 @@ fn format_acp_recv(
             {
                 return AcpRecvAction::Skip;
             }
-            if seen_order.len() >= 256 {
-                if let Some(old) = seen_order.pop_front() {
-                    seen_ids.remove(&old);
-                }
-            }
-            seen_ids.insert(env.event_id.clone());
-            seen_order.push_back(env.event_id.clone());
+            record_seen_id(&env.event_id, seen_ids, seen_order);
             AcpRecvAction::Send(envelope_to_update_notification(&env))
         }
         Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -1041,52 +1406,88 @@ pub fn resolve_session_store(data_dir: Option<&std::path::Path>) -> SessionStore
     }
 }
 
+fn parse_acp_cli_flag_value<'a>(
+    args: &'a [String],
+    index: &mut usize,
+    flag: &str,
+    inline: Option<&'a str>,
+) -> Result<&'a str, String> {
+    let raw = if let Some(val) = inline {
+        *index += 1;
+        val
+    } else {
+        let Some(val) = args.get(*index + 1) else {
+            return Err(format!("missing value for {flag}"));
+        };
+        *index += 2;
+        val.as_str()
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(format!("invalid or empty value for {flag}: `{raw}`"));
+    }
+    Ok(trimmed)
+}
+
 fn run_acp_server_cli(args: &[String], program_name: &str) -> i32 {
     pony_agent_core::agent::otel::log::set_stderr_output(true);
     let mut workspace: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                eprintln!(
-                    "Usage: {prog} acp-server [--workspace <dir>] [--data-dir <dir>]",
-                    prog = crate::program_name::program_label(program_name)
-                );
-                return 0;
-            }
-            "--workspace" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("[pony-acp-server] missing value for --workspace");
-                    return 2;
-                };
-                workspace = Some(PathBuf::from(val));
-                i += 2;
-            }
-            "--data-dir" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("[pony-acp-server] missing value for --data-dir");
-                    return 2;
-                };
-                data_dir = Some(PathBuf::from(val));
-                i += 2;
-            }
-            other => {
-                eprintln!("[pony-acp-server] unknown flag `{other}`");
-                return 2;
-            }
+        let arg = args[i].as_str();
+        if matches!(arg, "-h" | "--help") {
+            eprintln!(
+                "Usage: {prog} acp-server [--workspace <dir>] [--data-dir <dir>]",
+                prog = crate::program_name::program_label(program_name)
+            );
+            return 0;
         }
+        if arg == "--workspace" || arg.starts_with("--workspace=") {
+            let inline = arg.strip_prefix("--workspace=");
+            match parse_acp_cli_flag_value(args, &mut i, "--workspace", inline) {
+                Ok(val) => workspace = Some(PathBuf::from(val)),
+                Err(err) => {
+                    eprintln!("[pony-acp-server] {err}");
+                    return 2;
+                }
+            }
+            continue;
+        }
+        if arg == "--data-dir" || arg.starts_with("--data-dir=") {
+            let inline = arg.strip_prefix("--data-dir=");
+            match parse_acp_cli_flag_value(args, &mut i, "--data-dir", inline) {
+                Ok(val) => data_dir = Some(PathBuf::from(val)),
+                Err(err) => {
+                    eprintln!("[pony-acp-server] {err}");
+                    return 2;
+                }
+            }
+            continue;
+        }
+        eprintln!("[pony-acp-server] unknown flag `{arg}`");
+        return 2;
     }
 
     let store = resolve_session_store(data_dir.as_deref());
-    let mut builder = AgentRuntimeBuilder::new()
+    let mut builder = match AgentRuntimeBuilder::new()
         .session_store(store)
         .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
-        .expect("interactive_full recipe assembly must succeed");
+    {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("[pony-acp-server] failed to assemble interactive_full recipe: {err}");
+            return 1;
+        }
+    };
     if let Some(ws) = workspace {
         builder = builder.workspace_root(ws);
     }
-    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(builder.build()).build());
+    let plane = Arc::new(
+        HostControlPlaneBuilder::new()
+            .runtime(builder.build())
+            .build(),
+    );
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

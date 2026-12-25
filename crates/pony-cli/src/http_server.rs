@@ -20,7 +20,7 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use pony_agent_core::agent::control_plane::{HostControlPlane, StartTurnStreamCommand};
 use pony_agent_core::agent::mailbox::{MailboxDeliverRequest, MailboxDeliveryMode};
 use pony_agent_core::agent::runtime::{TurnInput, TurnStreamEvent};
@@ -49,6 +49,18 @@ pub const DEFAULT_MAX_HTTP_BODY_BYTES: usize = 1_048_576;
 pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// 默认并发 HTTP 回合上限（防止无界 `spawn_blocking` 耗尽阻塞线程池）。
 pub const DEFAULT_MAX_CONCURRENT_TURNS: usize = 16;
+/// 默认最大并发 TCP 连接数（防止文件描述符耗尽）。
+pub const DEFAULT_MAX_HTTP_CONNECTIONS: usize = 512;
+/// 默认最大并发 SSE 订阅流数量。
+pub const DEFAULT_MAX_SSE_CLIENTS: usize = 256;
+/// 默认非回合类阻塞操作并发上限（与回合信号量隔离，避免读取/取消被回合打满）。
+pub const DEFAULT_MAX_BLOCKING_OPS: usize = 64;
+/// 默认 HTTP 请求头读取超时（防 Slowloris）。
+pub const DEFAULT_HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// 默认 HTTP 请求体读取超时（防慢速流耗尽连接）。
+pub const DEFAULT_HTTP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// 默认 SSE 单帧发送背压超时（慢消费者超时即断开，防止卡死心跳与停机）。
+pub const DEFAULT_SSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// HTTP/SSE 控制面服务配置。
 #[derive(Debug, Clone)]
@@ -58,6 +70,11 @@ pub struct HttpServerConfig {
     pub heartbeat_interval: Duration,
     pub max_body_bytes: usize,
     pub max_concurrent_turns: usize,
+    pub max_connections: usize,
+    pub max_sse_clients: usize,
+    pub max_blocking_ops: usize,
+    pub header_read_timeout: Duration,
+    pub body_read_timeout: Duration,
 }
 
 impl HttpServerConfig {
@@ -69,6 +86,11 @@ impl HttpServerConfig {
             heartbeat_interval: DEFAULT_SSE_HEARTBEAT_INTERVAL,
             max_body_bytes: DEFAULT_MAX_HTTP_BODY_BYTES,
             max_concurrent_turns: DEFAULT_MAX_CONCURRENT_TURNS,
+            max_connections: DEFAULT_MAX_HTTP_CONNECTIONS,
+            max_sse_clients: DEFAULT_MAX_SSE_CLIENTS,
+            max_blocking_ops: DEFAULT_MAX_BLOCKING_OPS,
+            header_read_timeout: DEFAULT_HTTP_HEADER_READ_TIMEOUT,
+            body_read_timeout: DEFAULT_HTTP_BODY_READ_TIMEOUT,
         }
     }
 
@@ -123,6 +145,7 @@ pub struct HttpServerHandle {
     control_plane: Arc<HostControlPlane>,
     star_hub: Arc<StarNodeHub>,
     active_turns: Arc<Mutex<HashSet<String>>>,
+    settlement_listener_id: u64,
     join_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -145,17 +168,42 @@ impl HttpServerHandle {
         Arc::clone(&self.star_hub)
     }
 
-    /// 触发优雅停机：取消在途 HTTP 回合会话、通知连接与 SSE 流退出并等待监听循环结束。
+    /// 触发优雅停机：注销结算监听器、取消在途 HTTP 回合、通知连接与 SSE 流退出并有界等待收尾。
     pub async fn shutdown(self) {
+        pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
+            self.settlement_listener_id,
+        );
+        let _ = self.shutdown_tx.send(true);
         let active: Vec<String> = {
             let guard = self.active_turns.lock().unwrap_or_else(PoisonError::into_inner);
             guard.iter().cloned().collect()
         };
-        for sid in active {
-            let _ = self.control_plane.cancel_session_tree(&sid);
+        if !active.is_empty() {
+            let plane = Arc::clone(&self.control_plane);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || {
+                    for sid in active {
+                        let _ = plane.cancel_session_tree(&sid);
+                    }
+                }),
+            )
+            .await;
         }
-        let _ = self.shutdown_tx.send(true);
-        let _ = self.join_handle.await;
+        let _ = tokio::time::timeout(Duration::from_secs(6), self.join_handle).await;
+        // 有界等待在途回合释放守卫，避免停机瞬间截断 SQLite 持久化。
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let remaining = self
+                .active_turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len();
+            if remaining == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -199,10 +247,15 @@ struct ServerState {
     bearer_token: Option<String>,
     heartbeat_interval: Duration,
     max_body_bytes: usize,
+    header_read_timeout: Duration,
+    body_read_timeout: Duration,
     shutdown_rx: watch::Receiver<bool>,
+    connection_semaphore: Arc<Semaphore>,
+    sse_semaphore: Arc<Semaphore>,
+    blocking_semaphore: Arc<Semaphore>,
     turn_semaphore: Arc<Semaphore>,
     active_turns: Arc<Mutex<HashSet<String>>>,
-    created_sessions: Arc<Mutex<Vec<String>>>,
+    created_sessions: Arc<Mutex<VecDeque<String>>>,
 }
 
 /// 生产级 HTTP/SSE 控制面服务入口。
@@ -229,29 +282,30 @@ impl HttpControlPlaneServer {
 
         let weak_plane = Arc::downgrade(&control_plane);
         let shutdown_check = shutdown_rx.clone();
-        pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
-            move |session_id| {
-                if *shutdown_check.borrow() {
-                    return false;
-                }
-                let Some(plane) = weak_plane.upgrade() else {
-                    return false;
-                };
-                let evt_id = plane
-                    .event_bus()
-                    .next_event_id(&format!("settlement:{session_id}"));
-                plane.event_bus().publish_control_event(
-                    session_id,
-                    "session:settlement_ready",
-                    &evt_id,
-                    EventAttentionTier::Milestone,
-                    &json!({
-                        "sessionId": session_id,
-                    }),
-                );
-                true
-            },
-        ));
+        let settlement_listener_id =
+            pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+                move |session_id| {
+                    if *shutdown_check.borrow() {
+                        return false;
+                    }
+                    let Some(plane) = weak_plane.upgrade() else {
+                        return false;
+                    };
+                    let evt_id = plane
+                        .event_bus()
+                        .next_event_id(&format!("settlement:{session_id}"));
+                    plane.event_bus().publish_control_event(
+                        session_id,
+                        "session:settlement_ready",
+                        &evt_id,
+                        EventAttentionTier::Milestone,
+                        &json!({
+                            "sessionId": session_id,
+                        }),
+                    );
+                    true
+                },
+            ));
 
         let state = Arc::new(ServerState {
             control_plane: Arc::clone(&control_plane),
@@ -259,10 +313,15 @@ impl HttpControlPlaneServer {
             bearer_token: normalized_token,
             heartbeat_interval: config.heartbeat_interval,
             max_body_bytes: config.max_body_bytes,
+            header_read_timeout: config.header_read_timeout,
+            body_read_timeout: config.body_read_timeout,
             shutdown_rx: shutdown_rx.clone(),
+            connection_semaphore: Arc::new(Semaphore::new(config.max_connections.max(1))),
+            sse_semaphore: Arc::new(Semaphore::new(config.max_sse_clients.max(1))),
+            blocking_semaphore: Arc::new(Semaphore::new(config.max_blocking_ops.max(1))),
             turn_semaphore: Arc::new(Semaphore::new(config.max_concurrent_turns.max(1))),
             active_turns: Arc::clone(&active_turns),
-            created_sessions: Arc::new(Mutex::new(Vec::new())),
+            created_sessions: Arc::new(Mutex::new(VecDeque::new())),
         });
 
         let join_handle = tokio::spawn(run_accept_loop(listener, state, shutdown_rx));
@@ -273,6 +332,7 @@ impl HttpControlPlaneServer {
             control_plane,
             star_hub,
             active_turns,
+            settlement_listener_id,
             join_handle,
         })
     }
@@ -283,8 +343,14 @@ async fn run_accept_loop(
     state: Arc<ServerState>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    let mut conn_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     loop {
+        while conn_tasks.try_join_next().is_some() {}
+        if *shutdown_rx.borrow() {
+            break;
+        }
         tokio::select! {
+            biased;
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
@@ -292,44 +358,94 @@ async fn run_accept_loop(
             }
             accept_res = listener.accept() => {
                 match accept_res {
-                    Ok((stream, _peer)) => spawn_http_connection(stream, Arc::clone(&state)),
+                    Ok((stream, _peer)) => {
+                        if let Ok(permit) = Arc::clone(&state.connection_semaphore).try_acquire_owned() {
+                            spawn_http_connection(&mut conn_tasks, stream, Arc::clone(&state), permit);
+                        } else {
+                            drop(stream);
+                        }
+                    }
                     Err(err) => eprintln!("[pony-serve] accept error: {err}"),
                 }
             }
         }
     }
+    let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < drain_deadline {
+        let remaining = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, conn_tasks.join_next()).await {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    conn_tasks.abort_all();
 }
 
-fn spawn_http_connection(stream: tokio::net::TcpStream, state: Arc<ServerState>) {
+fn spawn_http_connection(
+    conn_tasks: &mut tokio::task::JoinSet<()>,
+    stream: tokio::net::TcpStream,
+    state: Arc<ServerState>,
+    conn_permit: tokio::sync::OwnedSemaphorePermit,
+) {
     let mut shutdown_rx = state.shutdown_rx.clone();
-    tokio::spawn(async move {
+    conn_tasks.spawn(async move {
+        let _permit = conn_permit;
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let header_timeout = state.header_read_timeout;
         let io = TokioIo::new(stream);
         let svc = service_fn(move |req| {
             let req_state = Arc::clone(&state);
             async move { Ok::<_, Infallible>(handle_request(req, req_state).await) }
         });
-        let conn = http1::Builder::new().serve_connection(io, svc);
+        let mut builder = http1::Builder::new();
+        builder
+            .timer(TokioTimer::new())
+            .header_read_timeout(header_timeout);
+        let conn = builder.serve_connection(io, svc);
         tokio::pin!(conn);
         tokio::select! {
-            _ = &mut conn => {}
+            biased;
             changed = shutdown_rx.changed() => {
                 if changed.is_ok() && *shutdown_rx.borrow() {
                     conn.as_mut().graceful_shutdown();
                     let _ = tokio::time::timeout(Duration::from_secs(5), &mut conn).await;
                 }
             }
+            _ = &mut conn => {}
         }
     });
 }
 
+fn internal_error_fallback() -> Response<ServerBody> {
+    let mut resp = Response::new(ServerBody::Static(Some(Bytes::from_static(
+        br#"{"error":{"code":"internal_error","message":"failed to encode HTTP response"}}"#,
+    ))));
+    *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        http::HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
 pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response<ServerBody> {
-    let encoded = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let Ok(encoded) = serde_json::to_vec(body) else {
+        eprintln!("[pony-serve] failed to serialize JSON response body");
+        return internal_error_fallback();
+    };
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
         .body(ServerBody::Static(Some(Bytes::from(encoded))))
-        .unwrap_or_else(|_| Response::new(ServerBody::Static(None)))
+        .unwrap_or_else(|_| internal_error_fallback())
 }
 
 pub(crate) fn error_response(status: StatusCode, code: &str, message: impl Into<String>) -> Response<ServerBody> {
@@ -344,15 +460,25 @@ pub(crate) fn error_response(status: StatusCode, code: &str, message: impl Into<
     )
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
-    let mut diff: u8 = u8::from(a.len() != b.len());
-    for i in 0..max_len {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        diff |= x ^ y;
+fn method_not_allowed_response(allow: &'static str) -> Response<ServerBody> {
+    let mut resp = error_response(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        format!("method not allowed; allowed: {allow}"),
+    );
+    if let Ok(val) = http::HeaderValue::from_str(allow) {
+        resp.headers_mut().insert(header::ALLOW, val);
     }
-    diff == 0
+    resp
+}
+
+fn constant_time_eq(provided: &[u8], expected: &[u8]) -> bool {
+    let mut diff = usize::from(provided.len() != expected.len());
+    for (i, &e) in expected.iter().enumerate() {
+        let p = provided.get(i).copied().unwrap_or(0);
+        diff |= usize::from(p ^ e);
+    }
+    std::hint::black_box(diff) == 0
 }
 
 fn check_auth(req: &Request<Incoming>, expected_token: Option<&str>) -> bool {
@@ -374,30 +500,103 @@ fn check_auth(req: &Request<Incoming>, expected_token: Option<&str>) -> bool {
     constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
 }
 
+/// 无认证本机模式下校验 `Host` 头为回环主机，阻断浏览器 DNS Rebinding 攻击。
+fn is_loopback_host_header(req: &Request<Incoming>) -> bool {
+    let Some(raw) = req.headers().get(header::HOST) else {
+        return true;
+    };
+    let Ok(host_val) = raw.to_str() else {
+        return false;
+    };
+    let trimmed = host_val.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((ip_part, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        ip_part
+    } else {
+        trimmed.split_once(':').map_or(trimmed, |(h, _)| h)
+    };
+    if host_only.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host_only
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_json_content_type(req: &Request<Incoming>) -> bool {
+    let Some(raw) = req.headers().get(header::CONTENT_TYPE) else {
+        return false;
+    };
+    let Ok(val) = raw.to_str() else {
+        return false;
+    };
+    let media_type = val.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+}
+
 pub(crate) async fn read_json_body<T: for<'de> Deserialize<'de>>(
     req: Request<Incoming>,
     max_bytes: usize,
 ) -> Result<T, Response<ServerBody>> {
+    read_json_body_with_timeout(req, max_bytes, DEFAULT_HTTP_BODY_READ_TIMEOUT).await
+}
+
+async fn read_json_body_with_timeout<T: for<'de> Deserialize<'de>>(
+    req: Request<Incoming>,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<T, Response<ServerBody>> {
+    let has_content_type = req.headers().contains_key(header::CONTENT_TYPE);
+    let content_type_is_json = is_json_content_type(&req);
     let mut body = req.into_body();
     let mut buf = Vec::new();
-    while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|err| {
-            error_response(
-                StatusCode::BAD_REQUEST,
-                "body_read_failed",
-                format!("failed to read request body: {err}"),
-            )
-        })?;
-        if let Ok(chunk) = frame.into_data() {
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "payload_too_large",
-                    format!("request body exceeds limit of {max_bytes} bytes"),
-                ));
+    let read_fut = async {
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.map_err(|err| {
+                error_response(
+                    StatusCode::BAD_REQUEST,
+                    "body_read_failed",
+                    format!("failed to read request body: {err}"),
+                )
+            })?;
+            if let Ok(chunk) = frame.into_data() {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                        format!("request body exceeds limit of {max_bytes} bytes"),
+                    ));
+                }
+                buf.extend_from_slice(&chunk);
             }
-            buf.extend_from_slice(&chunk);
         }
+        Ok(())
+    };
+    match tokio::time::timeout(timeout, read_fut).await {
+        Ok(Ok(())) => {}
+        Ok(Err(resp)) => return Err(resp),
+        Err(_) => {
+            return Err(error_response(
+                StatusCode::REQUEST_TIMEOUT,
+                "body_read_timeout",
+                "timed out while reading request body",
+            ));
+        }
+    }
+    if !buf.is_empty() && (!has_content_type || !content_type_is_json) {
+        return Err(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type must be application/json",
+        ));
     }
     if buf.is_empty() {
         buf.extend_from_slice(b"{}");
@@ -411,12 +610,24 @@ pub(crate) async fn read_json_body<T: for<'de> Deserialize<'de>>(
     })
 }
 
-async fn run_blocking<F, R>(f: F) -> Result<R, Response<ServerBody>>
+async fn run_blocking<F, R>(state: &ServerState, f: F) -> Result<R, Response<ServerBody>>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    tokio::task::spawn_blocking(f).await.map_err(|err| {
+    let Ok(permit) = Arc::clone(&state.blocking_semaphore).try_acquire_owned() else {
+        return Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_busy",
+            "server reached maximum concurrent blocking operations",
+        ));
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await
+    .map_err(|err| {
         error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "blocking_task_failed",
@@ -425,13 +636,33 @@ where
     })
 }
 
-pub(crate) fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
-    let q = query?;
-    for pair in q.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == key {
-                return Some(v);
+fn percent_decode_segment(raw: &str) -> Result<String, ()> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
             }
+            let hi = char::from(bytes[i + 1]).to_digit(16).ok_or(())?;
+            let lo = char::from(bytes[i + 2]).to_digit(16).ok_or(())?;
+            let decoded = u8::try_from((hi << 4) | lo).map_err(|_| ())?;
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+pub(crate) fn query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        if k == key {
+            return Some(v.into_owned());
         }
     }
     None
@@ -446,7 +677,11 @@ fn now_unix_ms() -> u64 {
 fn is_valid_identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
-        && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        && id != "."
+        && id != ".."
+        && !id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
 }
 
 async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Response<ServerBody> {
@@ -454,26 +689,49 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(ToString::to_string);
 
-    if method == Method::GET && path == "/health" {
-        return json_response(
-            StatusCode::OK,
-            &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
+    if path == "/health" {
+        return match method {
+            Method::GET => json_response(
+                StatusCode::OK,
+                &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
+            ),
+            Method::HEAD => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-content-type-options", "nosniff")
+                .body(ServerBody::Static(None))
+                .unwrap_or_else(|_| internal_error_fallback()),
+            _ => method_not_allowed_response("GET, HEAD"),
+        };
+    }
+
+    if state.bearer_token.is_none() && !is_loopback_host_header(&req) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "invalid_host",
+            "Host header must be a loopback address when server runs without bearer token",
         );
     }
 
     if !check_auth(&req, state.bearer_token.as_deref()) {
-        return error_response(
+        let mut resp = error_response(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "missing or invalid Bearer token",
         );
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            http::HeaderValue::from_static("Bearer"),
+        );
+        return resp;
     }
 
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.first() == Some(&"v1") && segments.get(1) == Some(&"nodes") {
+    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if raw_segments.first() == Some(&"v1") && raw_segments.get(1) == Some(&"nodes") {
         return crate::node_hub_http::handle_node_request(
             method,
-            &segments,
+            &raw_segments,
             query.as_deref(),
             req,
             &state.star_hub,
@@ -481,7 +739,21 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
         )
         .await;
     }
-    match (method, segments.as_slice()) {
+    let mut decoded_segments = Vec::with_capacity(raw_segments.len());
+    for seg in &raw_segments {
+        match percent_decode_segment(seg) {
+            Ok(decoded) => decoded_segments.push(decoded),
+            Err(()) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_path_encoding",
+                    "path contains malformed percent-encoding",
+                );
+            }
+        }
+    }
+    let seg_refs: Vec<&str> = decoded_segments.iter().map(String::as_str).collect();
+    match (method, seg_refs.as_slice()) {
         (Method::GET, ["v1", "sessions"]) => handle_list_sessions(&state).await,
         (Method::POST, ["v1", "sessions"]) => handle_create_session(req, &state).await,
         (Method::GET, ["v1", "sessions", sid, "state"]) => handle_get_state(sid, &state).await,
@@ -506,13 +778,18 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
         (Method::GET, ["v1", "sessions", sid, "events"]) => {
             handle_sse_events(&req, sid, query.as_deref(), &state)
         }
+        (_, ["v1", "sessions"] | ["v1", "sessions", _, "mailbox" | "approvals"]) => {
+            method_not_allowed_response("GET, POST")
+        }
+        (_, ["v1", "sessions", _, "state" | "events"]) => method_not_allowed_response("GET"),
+        (_, ["v1", "sessions", _, "cancel" | "turns"]) => method_not_allowed_response("POST"),
         _ => error_response(StatusCode::NOT_FOUND, "not_found", "route not found"),
     }
 }
 
 async fn handle_list_sessions(state: &ServerState) -> Response<ServerBody> {
     let plane = Arc::clone(&state.control_plane);
-    match run_blocking(move || plane.list_sessions()).await {
+    match run_blocking(state, move || plane.list_sessions()).await {
         Ok(sessions) => {
             let mut items: Vec<Value> = sessions
                 .into_iter()
@@ -550,7 +827,7 @@ async fn handle_get_state(sid: &str, state: &ServerState) -> Response<ServerBody
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
-    match run_blocking(move || plane.get_agent_state(&sid_owned)).await {
+    match run_blocking(state, move || plane.get_agent_state(&sid_owned)).await {
         Ok(snapshot) => {
             json_response(StatusCode::OK, &serde_json::to_value(snapshot).unwrap_or(Value::Null))
         }
@@ -564,7 +841,7 @@ async fn handle_cancel_session(sid: &str, state: &ServerState) -> Response<Serve
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
-    match run_blocking(move || {
+    match run_blocking(state, move || {
         let cancelled_nodes = plane.cancel_session_tree(&sid_owned);
         let snapshot = plane.get_agent_state(&sid_owned);
         let evt_id = plane.event_bus().next_event_id(&format!("cancel:{sid_owned}"));
@@ -626,7 +903,7 @@ async fn handle_list_approvals(sid: &str, state: &ServerState) -> Response<Serve
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
-    match run_blocking(move || {
+    match run_blocking(state, move || {
         let approvals = plane.list_pending_approvals(&sid_owned);
         let asks = plane.list_pending_asks(Some(&sid_owned));
         (approvals, asks)
@@ -652,7 +929,7 @@ async fn handle_create_session(
     req: Request<Incoming>,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    let body: CreateSessionBody = match read_json_body(req, state.max_body_bytes).await {
+    let body: CreateSessionBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -672,7 +949,7 @@ async fn handle_create_session(
     };
     let plane = Arc::clone(&state.control_plane);
     let sid_clone = sid.clone();
-    match run_blocking(move || {
+    match run_blocking(state, move || {
         plane.ensure_session_registered(&sid_clone);
         plane.get_agent_state(&sid_clone)
     })
@@ -685,9 +962,9 @@ async fn handle_create_session(
                 .unwrap_or_else(PoisonError::into_inner);
             if !created.iter().any(|s| s == &sid) {
                 if created.len() >= 1024 {
-                    let _ = created.remove(0);
+                    let _ = created.pop_front();
                 }
-                created.push(sid.clone());
+                created.push_back(sid.clone());
             }
             drop(created);
             json_response(
@@ -721,7 +998,7 @@ async fn handle_mailbox_deliver(
     if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
-    let body: MailboxDeliverBody = match read_json_body(req, state.max_body_bytes).await {
+    let body: MailboxDeliverBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -797,10 +1074,18 @@ async fn handle_approval_decision(
     if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
-    let body: ApprovalDecisionBody = match read_json_body(req, state.max_body_bytes).await {
+    let body: ApprovalDecisionBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let req_id = body.request_id.trim().to_string();
+    if !is_valid_identifier(&req_id) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_id",
+            "requestId contains invalid characters",
+        );
+    }
     let decision = body.decision.trim().to_ascii_lowercase();
     if !matches!(decision.as_str(), "approve" | "reject" | "answer") {
         return error_response(
@@ -812,15 +1097,19 @@ async fn handle_approval_decision(
 
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
-    let req_id = body.request_id.clone();
+    let req_id_worker = req_id.clone();
     let decision_clone = decision.clone();
     let expected_version = body.expected_version;
     let answer_val = body.answer.unwrap_or(Value::Null);
 
-    let outcome = match run_blocking(move || match decision_clone.as_str() {
-        "approve" => plane.approve_control_request_in_session(&sid_owned, &req_id, expected_version),
-        "reject" => plane.cancel_approval_request_in_session(&sid_owned, &req_id, expected_version),
-        _ => plane.answer_ask_in_session(&sid_owned, &req_id, expected_version, answer_val),
+    let outcome = match run_blocking(state, move || match decision_clone.as_str() {
+        "approve" => {
+            plane.approve_control_request_in_session(&sid_owned, &req_id_worker, expected_version)
+        }
+        "reject" => {
+            plane.cancel_approval_request_in_session(&sid_owned, &req_id_worker, expected_version)
+        }
+        _ => plane.answer_ask_in_session(&sid_owned, &req_id_worker, expected_version, answer_val),
     })
     .await
     {
@@ -833,7 +1122,7 @@ async fn handle_approval_decision(
             let evt_id = state
                 .control_plane
                 .event_bus()
-                .next_event_id(&format!("approval:{}", body.request_id));
+                .next_event_id(&format!("approval:{req_id}"));
             state.control_plane.event_bus().publish_control_event(
                 sid,
                 "approval:resolved",
@@ -841,7 +1130,7 @@ async fn handle_approval_decision(
                 EventAttentionTier::Decision,
                 &json!({
                     "sessionId": sid,
-                    "requestId": body.request_id,
+                    "requestId": req_id,
                     "decision": decision,
                     "attentionTier": EventAttentionTier::Decision,
                 }),
@@ -850,7 +1139,7 @@ async fn handle_approval_decision(
                 StatusCode::OK,
                 &json!({
                     "sessionId": sid,
-                    "requestId": body.request_id,
+                    "requestId": req_id,
                     "decision": decision,
                     "result": payload,
                 }),
@@ -902,10 +1191,17 @@ async fn handle_start_turn(
     sid: &str,
     state: &ServerState,
 ) -> Response<ServerBody> {
+    if *state.shutdown_rx.borrow() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_shutting_down",
+            "server is shutting down",
+        );
+    }
     if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
-    let body: StartTurnBody = match read_json_body(req, state.max_body_bytes).await {
+    let body: StartTurnBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -931,13 +1227,13 @@ async fn handle_start_turn(
         _ => format!("turn-{}", uuid::Uuid::now_v7()),
     };
 
-    let Ok(permit) = Arc::clone(&state.turn_semaphore).try_acquire_owned() else {
+    if *state.shutdown_rx.borrow() {
         return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "turn_concurrency_limit",
-            "server reached maximum concurrent HTTP turns",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_shutting_down",
+            "server is shutting down",
         );
-    };
+    }
     {
         let mut active = state
             .active_turns
@@ -951,6 +1247,18 @@ async fn handle_start_turn(
             );
         }
     }
+    let Ok(permit) = Arc::clone(&state.turn_semaphore).try_acquire_owned() else {
+        let mut active = state
+            .active_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        active.remove(sid);
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "turn_concurrency_limit",
+            "server reached maximum concurrent HTTP turns",
+        );
+    };
 
     let turn_guard = ActiveTurnGuard {
         active_turns: Arc::clone(&state.active_turns),
@@ -1018,7 +1326,7 @@ fn handle_sse_events(
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
     let min_tier = match query_param(query, "min_tier") {
-        Some(raw) => match parse_attention_tier(raw) {
+        Some(raw) => match parse_attention_tier(&raw) {
             Some(t) => t,
             None => {
                 return error_response(
@@ -1029,6 +1337,13 @@ fn handle_sse_events(
             }
         },
         None => EventAttentionTier::Detail,
+    };
+    let Ok(sse_permit) = Arc::clone(&state.sse_semaphore).try_acquire_owned() else {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "sse_client_limit",
+            "server reached maximum concurrent SSE clients",
+        );
     };
     let last_event_id = req
         .headers()
@@ -1053,15 +1368,50 @@ fn handle_sse_events(
         min_tier,
         heartbeat_interval,
         shutdown_rx,
+        sse_permit,
     ));
 
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header("x-accel-buffering", "no")
         .body(ServerBody::Stream(body_rx))
-        .unwrap_or_else(|_| Response::new(ServerBody::Static(None)))
+        .unwrap_or_else(|_| internal_error_fallback())
+}
+
+fn record_seen_id(seen_ids: &mut HashSet<String>, seen_order: &mut VecDeque<String>, id: String) {
+    if seen_ids.contains(&id) {
+        return;
+    }
+    if seen_order.len() >= 256 {
+        if let Some(old) = seen_order.pop_front() {
+            seen_ids.remove(&old);
+        }
+    }
+    seen_ids.insert(id.clone());
+    seen_order.push_back(id);
+}
+
+async fn send_sse_chunk(
+    tx: &mpsc::Sender<Bytes>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    chunk: Bytes,
+) -> bool {
+    if *shutdown_rx.borrow() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        changed = shutdown_rx.changed() => {
+            let _ = changed;
+            false
+        }
+        res = tokio::time::timeout(DEFAULT_SSE_SEND_TIMEOUT, tx.send(chunk)) => {
+            matches!(res, Ok(Ok(())))
+        }
+    }
 }
 
 async fn run_sse_stream(
@@ -1071,6 +1421,7 @@ async fn run_sse_stream(
     min_tier: EventAttentionTier,
     heartbeat_interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
+    _sse_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     if *shutdown_rx.borrow() {
         return;
@@ -1079,7 +1430,7 @@ async fn run_sse_stream(
         let gap = Bytes::from_static(
             b"event: stream:gap\ndata: {\"reason\":\"last_event_id_evicted\"}\n\n",
         );
-        if tx.send(gap).await.is_err() {
+        if !send_sse_chunk(&tx, &mut shutdown_rx, gap).await {
             return;
         }
     }
@@ -1087,13 +1438,12 @@ async fn run_sse_stream(
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut seen_order: VecDeque<String> = VecDeque::new();
     for env in subscription.replay {
-        seen_ids.insert(env.event_id.clone());
-        seen_order.push_back(env.event_id);
-        if tx.send(Bytes::from(env.frame)).await.is_err() {
+        record_seen_id(&mut seen_ids, &mut seen_order, env.event_id);
+        if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from(env.frame)).await {
             return;
         }
     }
-    if tx.send(Bytes::from_static(b": connected\n\n")).await.is_err() {
+    if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from_static(b": connected\n\n")).await {
         return;
     }
 
@@ -1103,6 +1453,7 @@ async fn run_sse_stream(
 
     loop {
         tokio::select! {
+            biased;
             () = tx.closed() => break,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
@@ -1110,12 +1461,12 @@ async fn run_sse_stream(
                 }
             }
             _ = hb.tick() => {
-                if tx.send(Bytes::from_static(b": heartbeat\n\n")).await.is_err() {
+                if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from_static(b": heartbeat\n\n")).await {
                     break;
                 }
             }
             recv = subscription.rx.recv() => {
-                if !forward_sse_recv(recv, &tx, &target_session, min_tier, &mut seen_ids, &mut seen_order).await {
+                if !forward_sse_recv(recv, &tx, &mut shutdown_rx, &target_session, min_tier, &mut seen_ids, &mut seen_order).await {
                     break;
                 }
             }
@@ -1126,6 +1477,7 @@ async fn run_sse_stream(
 async fn forward_sse_recv(
     recv: Result<SseEventEnvelope, broadcast::error::RecvError>,
     tx: &mpsc::Sender<Bytes>,
+    shutdown_rx: &mut watch::Receiver<bool>,
     target_session: &str,
     min_tier: EventAttentionTier,
     seen_ids: &mut HashSet<String>,
@@ -1139,18 +1491,12 @@ async fn forward_sse_recv(
             {
                 return true;
             }
-            if seen_order.len() >= 256 {
-                if let Some(old) = seen_order.pop_front() {
-                    seen_ids.remove(&old);
-                }
-            }
-            seen_ids.insert(env.event_id.clone());
-            seen_order.push_back(env.event_id);
-            tx.send(Bytes::from(env.frame)).await.is_ok()
+            record_seen_id(seen_ids, seen_order, env.event_id);
+            send_sse_chunk(tx, shutdown_rx, Bytes::from(env.frame)).await
         }
         Err(broadcast::error::RecvError::Lagged(skipped)) => {
             let frame = format!("event: stream:lagged\ndata: {{\"skipped\":{skipped}}}\n\n");
-            tx.send(Bytes::from(frame)).await.is_ok()
+            send_sse_chunk(tx, shutdown_rx, Bytes::from(frame)).await
         }
         Err(broadcast::error::RecvError::Closed) => false,
     }

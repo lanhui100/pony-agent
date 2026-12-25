@@ -359,13 +359,24 @@ fn settlement_signal_listeners() -> &'static std::sync::Mutex<Vec<SignalListener
 }
 
 /// 注册后台结算就绪推送监听器（只传 `parent_session_id`，实际数据仍留在 `TEAM_STATE.subagent_settlements`）。
-pub fn register_settlement_signal_listener(listener: SettlementSignalListener) {
+///
+/// 返回唯一监听器 ID，供调用方在停机时通过 [`unregister_settlement_signal_listener`] 显式注销。
+pub fn register_settlement_signal_listener(listener: SettlementSignalListener) -> u64 {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = settlement_signal_listeners()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.push((id, listener));
+    id
+}
+
+/// 按 ID 显式注销后台结算就绪推送监听器，避免无结算事件时已停机服务在全局表中残留闭包。
+pub fn unregister_settlement_signal_listener(listener_id: u64) {
+    let mut guard = settlement_signal_listeners()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|(id, _)| *id != listener_id);
 }
 
 fn notify_settlement_signal_listeners(parent_session_id: &str) {

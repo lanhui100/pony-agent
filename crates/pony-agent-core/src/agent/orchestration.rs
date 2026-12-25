@@ -2938,6 +2938,7 @@ pub use settlement::{
     format_settlement_timeline_label, format_subagent_settlement_message,
     has_pending_settlements_for_session, record_subagent_settlement,
     register_settlement_signal_listener, settlement_notices_need_lead_wakeup,
+    unregister_settlement_signal_listener,
     SettlementActorKind, SettlementSignalListener, SubagentSettlementNotice,
     is_settlement_notification_text, settlement_notification_block,
     LEGACY_SETTLEMENT_NOTICE_TEXT, SUBAGENT_SETTLEMENT_BODY_SIGNATURE, SUBAGENT_SETTLEMENT_HEADER,

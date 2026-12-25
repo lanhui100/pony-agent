@@ -41,61 +41,79 @@ pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
     parse_serve_cli_args_with_program(args, crate::program_name::program_label(""))
 }
 
+fn take_flag_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    flag: &str,
+    inline_val: Option<&'a str>,
+) -> Result<&'a str, String> {
+    if let Some(val) = inline_val {
+        *idx += 1;
+        return Ok(val);
+    }
+    let raw = args
+        .get(*idx + 1)
+        .ok_or_else(|| format!("missing value for {flag}"))?;
+    if raw.starts_with('-') {
+        return Err(format!("missing value for {flag} (got flag `{raw}`)"));
+    }
+    *idx += 2;
+    Ok(raw.as_str())
+}
+
 /// 同 [`parse_serve_cli_args`]，但错误文案中的程序名标签按入口渲染（契约 C4）。
 fn parse_serve_cli_args_with_program(
     args: &[String],
     program_name: &str,
 ) -> Result<ServeCliArgs, String> {
     let mut parsed = ServeCliArgs::default();
+    let mut token_from_argv = false;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
+        let token = args[i].as_str();
+        let (flag, inline_val) = match token.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (token, None),
+        };
+        match flag {
+            "-h" | "--help" if inline_val.is_none() => {
                 parsed.help_requested = true;
                 return Ok(parsed);
             }
             "--host" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value for --host".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--host", inline_val)?;
                 parsed.host = raw
                     .parse::<IpAddr>()
                     .map_err(|err| format!("invalid --host `{raw}`: {err}"))?;
-                i += 2;
             }
             "--port" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value for --port".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--port", inline_val)?;
                 parsed.port = raw
                     .parse::<u16>()
                     .map_err(|err| format!("invalid --port `{raw}`: {err}"))?;
-                i += 2;
             }
             "--token" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value for --token".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--token", inline_val)?;
                 let trimmed = raw.trim().to_string();
-                if trimmed.is_empty() {
-                    return Err("--token cannot be empty".to_string());
+                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                    return Err("--token cannot be empty or contain control characters".to_string());
                 }
                 parsed.bearer_token = Some(trimmed);
-                i += 2;
+                token_from_argv = true;
             }
             "--workspace" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value for --workspace".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--workspace", inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err("--workspace cannot be empty".to_string());
+                }
                 parsed.workspace = Some(PathBuf::from(raw));
-                i += 2;
             }
             "--data-dir" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value for --data-dir".to_string())?;
+                let raw = take_flag_value(args, &mut i, "--data-dir", inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err("--data-dir cannot be empty".to_string());
+                }
                 parsed.data_dir = Some(PathBuf::from(raw));
-                i += 2;
             }
             other => {
                 return Err(format!(
@@ -103,6 +121,16 @@ fn parse_serve_cli_args_with_program(
                     prog = crate::program_name::program_label(program_name)
                 ));
             }
+        }
+    }
+    if token_from_argv {
+        eprintln!(
+            "[pony-serve] warning: passing --token via CLI exposes it in process listings; prefer PONY_SERVE_TOKEN"
+        );
+    } else if let Ok(env_val) = std::env::var("PONY_SERVE_TOKEN") {
+        let trimmed = env_val.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return Err("PONY_SERVE_TOKEN is set but empty or contains control characters".to_string());
         }
     }
     Ok(parsed)
@@ -136,6 +164,22 @@ pub fn resolve_session_store(parsed: &ServeCliArgs) -> SessionStore {
         Some(dir) => SessionStore::open_lazy_at(&dir.join("serve-sessions.db")),
         None => SessionStore::open_lazy(),
     }
+}
+
+/// 校验 `--data-dir` 可创建且可写（而非普通文件或只读目录），避免静默降级为无持久化模式。
+pub fn validate_writable_data_dir(dir: &std::path::Path) -> Result<(), String> {
+    if dir.exists() && !dir.is_dir() {
+        return Err("path exists and is not a directory".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|err| format!("failed to create directory: {err}"))?;
+    let probe = dir.join(format!(".pony-serve-write-probe-{}", uuid::Uuid::now_v7()));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+        .map_err(|err| format!("directory is not writable: {err}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
 }
 
 async fn wait_for_shutdown_signal() {
@@ -183,11 +227,23 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         return 2;
     }
 
+    if let Some(dir) = parsed.data_dir.as_ref() {
+        if let Err(err) = validate_writable_data_dir(dir) {
+            eprintln!("[pony-serve] invalid --data-dir `{}`: {err}", dir.display());
+            return 1;
+        }
+    }
     let store = resolve_session_store(&parsed);
-    let mut builder = AgentRuntimeBuilder::new()
+    let mut builder = match AgentRuntimeBuilder::new()
         .session_store(store)
         .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
-        .expect("interactive_full recipe assembly must succeed");
+    {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("[pony-serve] failed to assemble runtime recipe: {err}");
+            return 1;
+        }
+    };
     if let Some(ws) = parsed.workspace {
         builder = builder.workspace_root(ws);
     }
