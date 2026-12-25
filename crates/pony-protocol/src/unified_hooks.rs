@@ -270,7 +270,7 @@ const PROTECTED_PAYLOAD_KEYS: &[&str] = &["system_prompt", "systemPrompt"];
 /// 校验单个 `HookPatch` 是否符合当前 `HookPoint` 的安全与不可变约束。
 fn contains_protected_key_recursive(value: &Value, depth: usize) -> Option<&'static str> {
     if depth > 32 {
-        return None;
+        return Some("max_depth_exceeded");
     }
     match value {
         Value::Object(map) => {
@@ -342,11 +342,17 @@ pub fn validate_hook_patch(point: HookPoint, patch: &HookPatch) -> Result<(), Ho
             }
             Ok(())
         }
-        HookPatch::UpdateWorkflowState { .. } => {
+        HookPatch::UpdateWorkflowState { patch } => {
             if !point.is_macro() {
                 return Err(HookError::non_retryable(
                     "hook_patch_point_mismatch",
                     format!("UpdateWorkflowState is only allowed at macro workflow points, got {point:?}"),
+                ));
+            }
+            if let Some(key) = contains_protected_key_recursive(patch, 0) {
+                return Err(HookError::non_retryable(
+                    "immutable_system_prompt_violation",
+                    format!("UpdateWorkflowState cannot overwrite protected key `{key}`"),
                 ));
             }
             Ok(())

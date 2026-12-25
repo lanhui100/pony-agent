@@ -4011,6 +4011,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pony-workflow"
+version = "0.1.189"
+dependencies = [
+ "pony-agent-core",
+ "pony-protocol",
+ "pony-provider",
+ "pony-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
