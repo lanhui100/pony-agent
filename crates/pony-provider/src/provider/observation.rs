@@ -220,6 +220,7 @@ pub(super) fn derive_input_request_observation(messages: &[ProviderMessage]) -> 
         instruction_scope_sources: Vec::new(),
         conversation_carry_mode: None,
         prompt_cache_key: None,
+        structured_output: None,
     }
 }
 
@@ -255,6 +256,7 @@ pub(super) fn derive_native_request_observation(messages: &[Value]) -> ProviderR
         instruction_scope_sources: Vec::new(),
         conversation_carry_mode: None,
         prompt_cache_key: None,
+        structured_output: None,
     }
 }
 

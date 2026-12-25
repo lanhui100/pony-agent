@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::{
     is_driving, normalize_target, now_unix_ms, teammate_host_session, teammate_target_for_session,
-    TeammateStatus, LEAD_TARGET, TEAM_STATE,
+    TeammateStatus, LEAD_TARGET,
 };
 
 pub(super) fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) {
@@ -17,7 +17,8 @@ pub(super) fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>
     if target.is_empty() {
         return;
     }
-    let mut g = TEAM_STATE.teammate_write_scopes();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = _team_reg.teammate_write_scopes();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(l) = scopes {
         m.insert(target, l);
@@ -31,7 +32,7 @@ pub(super) fn teammate_write_scopes(target: &str) -> Option<Vec<String>> {
     if target.is_empty() {
         return None;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_write_scopes()
         .as_ref()
         .and_then(|m| m.get(&target).cloned())
@@ -42,7 +43,8 @@ pub(super) fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>
     if target.is_empty() {
         return;
     }
-    let mut g = TEAM_STATE.teammate_allowed_tools();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = _team_reg.teammate_allowed_tools();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(l) = tools {
         m.insert(target, l);
@@ -57,7 +59,8 @@ pub(super) fn set_teammate_use_worktree(target: &str, use_worktree: Option<bool>
     if target.is_empty() {
         return;
     }
-    let mut g = TEAM_STATE.teammate_use_worktree();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = _team_reg.teammate_use_worktree();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(flag) = use_worktree {
         m.insert(target, flag);
@@ -72,7 +75,7 @@ pub(super) fn teammate_use_worktree(target: &str) -> bool {
     if target.is_empty() {
         return false;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_use_worktree()
         .as_ref()
         .and_then(|m| m.get(&target).copied())
@@ -84,7 +87,7 @@ pub(super) fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> {
     if target.is_empty() {
         return None;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_allowed_tools()
         .as_ref()
         .and_then(|m| m.get(&target).cloned())
@@ -98,7 +101,8 @@ pub(super) fn set_teammate_parent_policy(
     if target.is_empty() {
         return;
     }
-    let mut g = TEAM_STATE.teammate_parent_policies();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = _team_reg.teammate_parent_policies();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(p) = policy {
         m.insert(target, p);
@@ -114,7 +118,7 @@ pub(super) fn teammate_parent_policy(
     if target.is_empty() {
         return None;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_parent_policies()
         .as_ref()
         .and_then(|m| m.get(&target).cloned())
@@ -127,20 +131,21 @@ pub(super) fn touch_teammate_activity(target: &str) {
         return;
     }
     let now = now_unix_ms();
-    let mut g = TEAM_STATE.teammate_last_active_ms();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = _team_reg.teammate_last_active_ms();
     g.get_or_insert_with(HashMap::new).insert(target, now);
 }
 
 fn teammate_last_active_ms(target: &str) -> Option<u64> {
     let target = normalize_target(target);
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_last_active_ms()
         .as_ref()
         .and_then(|m| m.get(&target).copied())
 }
 
 fn teammate_is_running(target: &str) -> bool {
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammates()
         .as_ref()
         .and_then(|m| m.get(target))
@@ -162,7 +167,8 @@ pub(crate) fn peer_write_scopes_for_session(
     };
     let self_host = teammate_host_session(&self_target);
     let entries: Vec<(String, Vec<String>)> = {
-        let g = TEAM_STATE.teammate_write_scopes();
+        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let g = _team_reg.teammate_write_scopes();
         g.as_ref()
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default()

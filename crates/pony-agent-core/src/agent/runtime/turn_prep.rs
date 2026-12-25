@@ -418,6 +418,8 @@ impl AgentRuntime {
             skill_miss = gesture.miss;
         }
 
+        self.apply_unified_before_model_call_hooks(input, &mut planning_request)?;
+
         Ok(PreparedTurn {
             user_message,
             display_message,
@@ -435,6 +437,113 @@ impl AgentRuntime {
             surface_replace_generation: session.replace_generation,
             post_user_native_tail,
         })
+    }
+
+    /// 触发统一 Hook `BeforeModelCall` 调度并应用 append-only `AppendMessage` 补丁。
+    fn apply_unified_before_model_call_hooks(
+        &self,
+        input: &TurnInput,
+        planning_request: &mut ProviderRequest,
+    ) -> Result<(), String> {
+        if !self.unified_hooks.is_empty() {
+            let hook_ctx = crate::agent::unified_hooks::HookContext {
+                session_id: input.session_id.clone().unwrap_or_default(),
+                turn_id: String::new(),
+                ..crate::agent::unified_hooks::HookContext::default()
+            };
+            let hook_event = crate::agent::unified_hooks::HookEvent::new(
+                crate::agent::unified_hooks::HookPoint::BeforeModelCall,
+                hook_ctx,
+                json!({
+                    "model": planning_request.model,
+                    "messageCount": planning_request.input.len(),
+                }),
+            );
+            let dispatcher = Arc::clone(&self.unified_hooks);
+            let dispatch_result = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    if matches!(
+                        handle.runtime_flavor(),
+                        tokio::runtime::RuntimeFlavor::MultiThread
+                    ) {
+                        tokio::task::block_in_place(|| handle.block_on(dispatcher.dispatch(&hook_event)))
+                    } else {
+                        std::thread::spawn(move || {
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(|err| {
+                                    crate::agent::unified_hooks::HookError::non_retryable(
+                                        "hook_runtime_init_failed",
+                                        err.to_string(),
+                                    )
+                                })
+                                .and_then(|rt| rt.block_on(dispatcher.dispatch(&hook_event)))
+                        })
+                        .join()
+                        .unwrap_or_else(|_| {
+                            Err(crate::agent::unified_hooks::HookError::non_retryable(
+                                "hook_dispatch_panicked",
+                                "unified hook dispatch thread panicked",
+                            ))
+                        })
+                    }
+                }
+                Err(_) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|err| {
+                        crate::agent::unified_hooks::HookError::non_retryable(
+                            "hook_runtime_init_failed",
+                            err.to_string(),
+                        )
+                    })
+                    .and_then(|rt| rt.block_on(dispatcher.dispatch(&hook_event))),
+            };
+            match dispatch_result.map_err(|err| format!("hook_error:{}:{}", err.code, err.message))? {
+                crate::agent::hook_executors::HookDispatchOutcome::Allowed { patches, .. } => {
+                    for patch in patches {
+                        if let crate::agent::unified_hooks::HookPatch::AppendMessage {
+                            role,
+                            content,
+                            ..
+                        } = patch
+                        {
+                            let provider_role = match role {
+                                crate::agent::unified_hooks::HookMessageRole::System
+                                | crate::agent::unified_hooks::HookMessageRole::Developer
+                                | crate::agent::unified_hooks::HookMessageRole::Tool => {
+                                    crate::agent::provider::ProviderRole::Developer
+                                }
+                                crate::agent::unified_hooks::HookMessageRole::User
+                                | crate::agent::unified_hooks::HookMessageRole::Assistant => {
+                                    crate::agent::provider::ProviderRole::User
+                                }
+                            };
+                            planning_request.input.push(ProviderMessage {
+                                role: provider_role,
+                                content,
+                            });
+                        }
+                    }
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Denied { reason, .. } => {
+                    return Err(format!("hook_denied: {reason}"));
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Terminated { reason, .. } => {
+                    return Err(format!("hook_terminated: {reason}"));
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Suspended {
+                    request_id,
+                    prompt,
+                    ..
+                } => {
+                    return Err(format!("hook_suspended:{request_id}:{prompt}"));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     // ── W-B（L2）：hop 边界重解析 ─────────────────────────────────────────────
@@ -991,13 +1100,24 @@ impl AgentRuntime {
                 (tools, active_primitives, is_dynamic, rendered_base, rendered_team)
             };
 
+        let (rendered_base_prompt, rendered_team_policy, rendered_preset_persona) =
+            if let Some(immutable) = self.immutable_system_prompt.as_ref() {
+                (Arc::clone(immutable), None, None)
+            } else {
+                (
+                    rendered_base_prompt,
+                    rendered_team_policy,
+                    self.preset_persona_prompt.clone(),
+                )
+            };
+
         let snapshot = crate::agent::capabilities::TurnCapabilitySnapshot {
             model_tools: tools,
             active_primitives,
             tool_surface_is_dynamic,
             rendered_base_prompt,
             rendered_team_policy,
-            rendered_preset_persona: self.preset_persona_prompt.clone(),
+            rendered_preset_persona,
             execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 

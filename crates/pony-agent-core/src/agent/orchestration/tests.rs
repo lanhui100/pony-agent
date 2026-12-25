@@ -430,6 +430,7 @@ pub(super) mod team_state_holder_tests {
     #[test]
     fn reset_fields_clears_every_team_state_field() {
         // Arrange：把全部表写成非空（用字段访问器直写，避免依赖其他公开 API 的副作用）。
+        use std::collections::HashSet;
         let mut state = TeamState::new();
         state
             .driving()

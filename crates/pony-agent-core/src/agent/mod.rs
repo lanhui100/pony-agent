@@ -149,7 +149,9 @@ pub mod governed_executor {
 }
 pub mod headless;
 pub use pony_tools::hook_commands;
+pub mod hook_executors;
 pub use pony_protocol::hooks;
+pub use pony_protocol::unified_hooks;
 pub use pony_tools::image_artifact;
 pub use pony_protocol::input;
 pub use pony_tools::instruction_touch;
@@ -183,6 +185,7 @@ pub mod model_selection;
 pub use model_selection::{ModelSelection, ModelSelectionState, SessionModelSelectionRegistry};
 pub use pony_provider::model_window;
 pub mod orchestration;
+pub mod orchestration_registry;
 pub mod history_agents;
 pub use pony_observability::otel;
 pub mod planner;

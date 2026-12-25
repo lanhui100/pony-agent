@@ -866,7 +866,11 @@ pub fn build_responses_request_body(
         body,
         request.observation.prompt_cache_key.as_deref(),
     );
-    apply_openai_tool_capability(body, tools, config)
+    let body = apply_openai_tool_capability(body, tools, config);
+    match request.structured_output() {
+        Some(spec) => super::structured_output_wire::apply_structured_output_openai_responses(body, spec),
+        None => body,
+    }
 }
 
 #[derive(Debug, Clone)]

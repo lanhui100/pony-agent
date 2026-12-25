@@ -142,6 +142,9 @@ const BACKGROUND_WORKER_MODULES: &[ModuleId] = &[
     ModuleId::McpOverlay,
 ];
 
+/// 无头业务服务零工具配方：不挂载任何 coding/fs/git/shell/team 内建模块，仅保留纯微内核。
+const HEADLESS_SERVICE_MODULES: &[ModuleId] = &[];
+
 const READONLY_AUDITOR_MODULES: &[ModuleId] = &[
     ModuleId::FsRead,
     ModuleId::GitRead,
@@ -208,6 +211,18 @@ impl Recipe {
             id: "background_worker",
             modules: BACKGROUND_WORKER_MODULES,
             base_policy: ExecutionPolicy::non_interactive(PermissionProfile::WorkspaceWrite),
+        }
+    }
+
+    /// 纯微内核无头服务配方（零内建 coding/fs/git/shell 工具，不要求 `workspace_root`）。
+    ///
+    /// 面向宿主直连挂载或 `pony-workflow` 业务节点场景：业务工具与提示词增量由外部 MCP / Hook 注入。
+    #[must_use]
+    pub fn headless_service() -> Self {
+        Self {
+            id: "headless_service",
+            modules: HEADLESS_SERVICE_MODULES,
+            base_policy: ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly),
         }
     }
 

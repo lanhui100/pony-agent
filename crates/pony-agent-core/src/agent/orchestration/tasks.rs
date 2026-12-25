@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     bump_team_activity, ensure_target_in_caller_host, normalize_target, now_unix_ms,
-    HostEnforcement, TeamCaller, LEAD_TARGET, TEAM_STATE,
+    HostEnforcement, TeamCaller, LEAD_TARGET,
 };
 
 pub(super) const MAX_TEAM_TASKS: usize = 256;
@@ -96,7 +96,8 @@ pub fn set_team_task_host_session(task_id: &str, host_session_id: &str) {
     if task_id.is_empty() || host_session_id.is_empty() {
         return;
     }
-    let mut lock = TEAM_STATE.team_task_host_sessions();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = _team_reg.team_task_host_sessions();
     let map = lock.get_or_insert_with(HashMap::new);
     map.insert(task_id.to_string(), host_session_id.to_string());
 }
@@ -110,7 +111,8 @@ pub fn team_task_list_for_session(host_session_id: &str) -> Result<TeamTaskListR
         return team_task_list();
     }
     let mut list = team_task_list()?;
-    let lock = TEAM_STATE.team_task_host_sessions();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.team_task_host_sessions();
     if let Some(map) = lock.as_ref() {
         list.tasks
             .retain(|task| map.get(&task.task_id).map(String::as_str) == Some(host_session_id));
@@ -142,7 +144,8 @@ pub fn team_task_get_for_session(
     if task.status == "deleted" {
         return Err(format!("Task not found: {}", task.task_id));
     }
-    let lock = TEAM_STATE.team_task_host_sessions();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.team_task_host_sessions();
     let owned = lock
         .as_ref()
         .and_then(|map| map.get(&task.task_id))
@@ -220,7 +223,8 @@ fn ensure_dependencies_in_caller_host(deps: &[String], caller_host: &str) -> Res
     if deps.is_empty() {
         return Ok(());
     }
-    let lock = TEAM_STATE.team_task_host_sessions();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.team_task_host_sessions();
     for dep in deps {
         let owned = lock
             .as_ref()
@@ -345,7 +349,9 @@ fn team_task_create_inner(
         ensure_dependencies_in_caller_host(&blocked_by, host)?;
     }
 
-    let mut lock = TEAM_STATE.tasks();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+
+    let mut lock = _team_reg.tasks();
     let map = lock.get_or_insert_with(HashMap::new);
 
     let active = map.values().filter(|task| task.status != "deleted").count();
@@ -432,7 +438,8 @@ fn task_write_scope_overlap_warnings_inner(
     // 锁序：先取归属表再释放，绝不与 `tasks` 锁嵌套。
     let owned_task_ids: Option<HashSet<String>> = match (host_session_id, overlap_scope) {
         (Some(host), _) => {
-            let host_lock = TEAM_STATE.team_task_host_sessions();
+            let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let host_lock = _team_reg.team_task_host_sessions();
             let ids = if let Some(map) = host_lock.as_ref() {
                 map.iter()
                     .filter(|(_, owner)| owner.as_str() == host)
@@ -446,7 +453,8 @@ fn task_write_scope_overlap_warnings_inner(
         (None, OverlapScope::AllTasks) => None,
         (None, OverlapScope::HostOnly) => return Vec::new(),
     };
-    let lock = TEAM_STATE.tasks();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.tasks();
     let Some(map) = lock.as_ref() else {
         return Vec::new();
     };
@@ -479,7 +487,8 @@ fn task_write_scope_overlap_warnings_inner(
     reason = "保持既有公开 API 签名，供 JSON/serde 入口与现有调用方直接传值"
 )]
 pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
-    let lock = TEAM_STATE.tasks();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.tasks();
     let map = lock.as_ref().ok_or_else(|| "No tasks exist".to_string())?;
     let task = map
         .get(&args.task_id)
@@ -488,7 +497,7 @@ pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
 }
 
 fn ensure_task_in_caller_host(task_id: &str, caller_host: &str) -> Result<(), String> {
-    let owned = TEAM_STATE
+    let owned = crate::agent::orchestration_registry::active_team_registry()
         .team_task_host_sessions()
         .as_ref()
         .and_then(|map| map.get(task_id))
@@ -553,7 +562,8 @@ fn team_task_update_inner(
             }
         }
     }
-    let mut lock = TEAM_STATE.tasks();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = _team_reg.tasks();
     let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
     let snapshot = map
         .get(&args.task_id)
@@ -774,14 +784,15 @@ fn map_is_registered_member(name: &str) -> bool {
     if name == LEAD_TARGET {
         return true;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammates()
         .as_ref()
         .is_some_and(|members| members.contains_key(&normalize_target(name)))
 }
 
 pub fn team_task_list() -> Result<TeamTaskListResult, String> {
-    let lock = TEAM_STATE.tasks();
+    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = _team_reg.tasks();
     // D3 修复：软删除（delete ⇒ status="deleted"）任务不得再出现在看板 ——
     // TUI 投影对未知状态一律降级 Pending，泄漏的 deleted 任务会伪装成待办
     //（2026-11-08 live 实证：两条已删除探针任务仍列在 /tasks）。
