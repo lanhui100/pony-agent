@@ -913,11 +913,11 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "队友名称（唯一标识）"
+                        "description": "队友名称（唯一标识）：使用简短、小写、不重名的英文人名（自由选取，勿固定照搬；不得为保留名 lead）"
                     },
                     "role": {
                         "type": "string",
-                        "description": "队友角色，如 tester, reviewer, executor"
+                        "description": "队友简短分工标签，跟随会话语言（中文 2-4 字 / 英文 1-2 词），优先体现模块或任务切片（如 协议、存储、测试、审计、调研）；请显式填写，勿留空"
                     },
                     "description": {
                         "type": "string",
