@@ -472,10 +472,10 @@ mod tests {
                 actor_kind: None,
             }
         };
-        // 部分截断分支：5 * 550 = 2750，第 6 条剩 250 字触发部分截断
-        let p550 = "汉".repeat(550);
+        // 部分截断分支：5 * 2200 = 11000，第 6 条剩 1000 字触发 12000 批次上限部分截断
+        let p2200 = "汉".repeat(2_200);
         let partial_batch: Vec<_> = (0..6)
-            .map(|i| mk(&format!("p-{i}"), &format!("任务{i}"), "completed", Some(p550.clone())))
+            .map(|i| mk(&format!("p-{i}"), &format!("任务{i}"), "completed", Some(p2200.clone())))
             .collect();
         let msg = format_subagent_settlement_message(&partial_batch);
         assert!(msg.contains("…（已按本批上限截断）"));
@@ -580,7 +580,7 @@ mod tests {
             mk("b", "单测验证", "completed", None),
         ]));
 
-        let big_preview = "测".repeat(600);
+        let big_preview = "测".repeat(2_400);
         let batch: Vec<_> = (0..8)
             .map(|i| mk(&format!("sub-{i}"), &format!("任务{i}"), "completed", Some(big_preview.clone())))
             .collect();
