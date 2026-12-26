@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { addBreadcrumb, reportError, sanitizeString, shouldIgnoreTelemetryError } from "./telemetry";
+import {
+  isWebBackendAvailable,
+  webInvoke,
+  webListen,
+  WebRpcError,
+} from "./webTransport";
 
 declare global {
   interface Window {
@@ -29,12 +35,28 @@ export function configureTauriRuntimeContext(context: TauriRuntimeContext) {
   runtimeContext = context;
 }
 
-export function isTauriAvailable() {
+/** 是否运行在原生 Tauri 桌面容器内（窗口控制、原生弹窗、自动更新等桌面特性仅在此为 true 时启用）。 */
+export function isNativeDesktop(): boolean {
   if (typeof window === "undefined") {
     return false;
   }
 
   return Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+}
+
+export { isWebBackendAvailable };
+
+/** 是否存在可用后端（原生 Tauri 桌面 或 已连接的 `pony web` HTTP/SSE 服务）。 */
+export function isBackendAvailable(): boolean {
+  return isNativeDesktop() || isWebBackendAvailable();
+}
+
+/**
+ * 历史兼容别名：当运行在原生 Tauri 桌面或已认证的 `pony web` 后端时返回 `true`。
+ * 桌面专属特性（窗口控制、原生对话框、Updater）请使用 `isNativeDesktop()`。
+ */
+export function isTauriAvailable(): boolean {
+  return isBackendAvailable();
 }
 
 const SENSITIVE_IPC_KEYS =
@@ -103,17 +125,21 @@ function readActiveTraceId(): string | undefined {
 }
 
 export async function safeInvoke<T>(command: string, args?: Record<string, unknown>) {
-  if (!isTauriAvailable()) {
+  if (!isBackendAvailable()) {
     throw new Error("当前运行在浏览器预览模式，Tauri 后端不可用。");
   }
 
+  const native = isNativeDesktop();
   if (command !== "ponysentry_capture") {
     addBreadcrumb("ipc", `safeInvoke:${command}`);
   }
 
   try {
-    return await invoke<T>(command, args);
+    return native ? await invoke<T>(command, args) : await webInvoke<T>(command, args);
   } catch (err) {
+    if (err instanceof WebRpcError && err.status === 401) {
+      throw err;
+    }
     if (command !== "ponysentry_capture") {
       const errStr = String(err);
       addBreadcrumb("ipc", `safeInvoke:${command} failed`, { error: errStr });
@@ -137,7 +163,7 @@ export async function safeInvoke<T>(command: string, args?: Record<string, unkno
         },
         tags: {
           project: "pony-agent",
-          source: "tauri_safe_invoke",
+          source: native ? "tauri_safe_invoke" : "web_safe_invoke",
           command,
         },
       });
@@ -150,9 +176,15 @@ export async function safeListen<T>(
   event: string,
   handler: Parameters<typeof listen<T>>[1]
 ) {
-  if (!isTauriAvailable()) {
+  if (!isBackendAvailable()) {
     return () => {};
   }
 
-  return listen<T>(event, handler);
+  if (isNativeDesktop()) {
+    return listen<T>(event, handler);
+  }
+
+  return webListen<T>(event, (evt) => {
+    handler(evt as Parameters<Parameters<typeof listen<T>>[1]>[0]);
+  });
 }

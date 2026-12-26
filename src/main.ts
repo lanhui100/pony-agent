@@ -5,19 +5,20 @@ import App from "./App.vue";
 import "./styles.css";
 import { reportError, addBreadcrumb, isNetworkNoise } from "./lib/telemetry";
 import { configureTauriRuntimeContext } from "./lib/tauri";
+import { configureWebTransport } from "./lib/webTransport";
 import { useRuntimeStore } from "@/stores/runtime";
 
 const mountCount = Number(window.sessionStorage.getItem("pony-agent.mount-count") || "0") + 1;
 window.sessionStorage.setItem("pony-agent.mount-count", String(mountCount));
 console.info("[pony-agent][boot] mount app", {
   mountCount,
-  href: window.location.href,
+  href: `${window.location.origin}${window.location.pathname}`,
   ts: new Date().toISOString()
 });
 
 addBreadcrumb("app", "App boot start", {
   mountCount,
-  href: window.location.href,
+  href: `${window.location.origin}${window.location.pathname}`,
 });
 
 const app = createApp(App);
@@ -36,6 +37,15 @@ function getActiveTraceId(): string | undefined {
 
 // lib 层不得反向依赖 stores：由装配层（本文件）把 trace id 能力注入给 IPC 遥测。
 configureTauriRuntimeContext({ getActiveTraceId });
+configureWebTransport({
+  getActiveSessionId: () => {
+    try {
+      return useRuntimeStore().sessionId || undefined;
+    } catch {
+      return undefined;
+    }
+  },
+});
 
 // 全局 Vue 组件渲染及生命周期错误捕获 (PonySentry A1)
 app.config.errorHandler = (err: unknown, instance, info: string) => {

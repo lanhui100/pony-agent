@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import { Minus, Square, X } from "lucide-vue-next";
 import { isTauriAvailable } from "@/lib/tauri";
+import { isWebBackendAvailable } from "@/lib/webTransport";
 
 async function minimize() {
-  if (!isTauriAvailable()) return;
+  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().minimize();
 }
 
 async function toggleMaximize() {
-  if (!isTauriAvailable()) return;
+  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().toggleMaximize();
 }
 
 async function closeWindow() {
-  if (!isTauriAvailable()) return;
+  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().close();
 }
@@ -23,7 +24,7 @@ async function closeWindow() {
 
 <template>
   <div
-    v-if="isTauriAvailable()"
+    v-if="isTauriAvailable() && !isWebBackendAvailable()"
     class="flex items-center gap-1.5 select-none"
     data-testid="window-controls"
     @mousedown.stop

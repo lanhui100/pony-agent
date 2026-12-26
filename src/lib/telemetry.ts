@@ -233,6 +233,7 @@ export function sanitizeString(value: string): string {
     "[REDACTED_SECRET]"
   );
   s = s.replace(/(sk-[a-zA-Z0-9_-]{16,})/gi, "[REDACTED_SECRET]");
+  s = s.replace(/([#?&](?:token|ticket)=)[^&\s#"']+/gi, "$1[REDACTED_SECRET]");
 
   return s;
 }

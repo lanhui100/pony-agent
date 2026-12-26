@@ -9,6 +9,14 @@ import WindowControls from "@/components/WindowControls.vue";
 import TelemetryPage from "@/components/telemetry/TelemetryPage.vue";
 import ConfigPage from "@/components/config/ConfigPage.vue";
 import AppStartupScreen from "@/components/AppStartupScreen.vue";
+import WebAuthPrompt from "@/components/WebAuthPrompt.vue";
+import { isNativeDesktop } from "@/lib/tauri";
+import {
+  bootstrapWebAuth,
+  getWebAuthState,
+  subscribeWebAuthState,
+  type WebAuthState,
+} from "@/lib/webTransport";
 import Tooltip from "@/components/ui/Tooltip.vue";
 import ErrorBoundary from "@/components/common/ErrorBoundary.vue";
 import { addBreadcrumb } from "@/lib/telemetry";
@@ -136,6 +144,29 @@ function setupLongTaskObserver() {
   }
 }
 
+const webAuthState = ref<WebAuthState>(getWebAuthState());
+const showWebAuthPrompt = computed(
+  () => !isNativeDesktop() && webAuthState.value.status === "unauthenticated"
+);
+let unsubscribeWebAuth: (() => void) | null = null;
+
+async function startWorkspaceBackend() {
+  isInitializing.value = true;
+  await Promise.all([
+    runStartupTask("providerRegistry", () => providerStore.loadRegistry()),
+    runStartupTask("appSettings", () => settingsStore.loadSettings()),
+    runStartupTask("health", () => runtimeStore.fetchHealth()),
+    runStartupTask("availableTools", () => runtimeStore.fetchAvailableTools()),
+    runStartupTask("turnEvents", () => runtimeStore.initializeTurnEvents()),
+    runStartupTask("workspaces", () => runtimeStore.loadWorkspaces()),
+    // PA-099：更新角标水合（缓存恢复零网络；过期时后台补查不阻塞本链）。
+    runStartupTask("updateCheck", () => updateStore.initialize())
+  ]);
+  startupStageText.value = "正在恢复会话状态...";
+  await runStartupTask("sessions", () => runtimeStore.initializeSessions());
+  isInitializing.value = false;
+}
+
 onMounted(async () => {
   logLifecycle("mounted");
   if (typeof window !== "undefined") {
@@ -158,19 +189,20 @@ onMounted(async () => {
   window.addEventListener("resize", handleWindowResize, { passive: true });
   setupLongTaskObserver();
 
-  await Promise.all([
-    runStartupTask("providerRegistry", () => providerStore.loadRegistry()),
-    runStartupTask("appSettings", () => settingsStore.loadSettings()),
-    runStartupTask("health", () => runtimeStore.fetchHealth()),
-    runStartupTask("availableTools", () => runtimeStore.fetchAvailableTools()),
-    runStartupTask("turnEvents", () => runtimeStore.initializeTurnEvents()),
-    runStartupTask("workspaces", () => runtimeStore.loadWorkspaces()),
-    // PA-099：更新角标水合（缓存恢复零网络；过期时后台补查不阻塞本链）。
-    runStartupTask("updateCheck", () => updateStore.initialize())
-  ]);
-  startupStageText.value = "正在恢复会话状态...";
-  await runStartupTask("sessions", () => runtimeStore.initializeSessions());
-  isInitializing.value = false;
+  unsubscribeWebAuth?.();
+  unsubscribeWebAuth = subscribeWebAuthState((state) => {
+    webAuthState.value = state;
+  });
+
+  if (!isNativeDesktop()) {
+    const auth = await bootstrapWebAuth();
+    webAuthState.value = auth;
+    if (auth.status !== "authenticated") {
+      isInitializing.value = false;
+      return;
+    }
+  }
+  await startWorkspaceBackend();
 });
 
 onBeforeUnmount(() => {
@@ -188,6 +220,8 @@ onBeforeUnmount(() => {
     clearTimeout(resizeTimer);
     resizeTimer = null;
   }
+  unsubscribeWebAuth?.();
+  unsubscribeWebAuth = null;
   longTaskObserver?.disconnect();
   longTaskObserver = null;
   logLifecycle("beforeUnmount");
@@ -302,6 +336,11 @@ watch(rightSidebarPreferredOpen, (value) => {
       <AppStartupScreen
         :is-initializing="isInitializing"
         :stage-text="startupStageText"
+      />
+      <WebAuthPrompt
+        v-if="showWebAuthPrompt"
+        :error="webAuthState.lastError"
+        @authenticated="startWorkspaceBackend"
       />
     </main>
   </TooltipProvider>

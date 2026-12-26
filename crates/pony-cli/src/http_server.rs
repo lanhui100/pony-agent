@@ -168,7 +168,7 @@ impl HttpServerConfig {
 pub struct HttpServerHandle {
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
-    control_plane: Arc<HostControlPlane>,
+    pub(crate) control_plane: Arc<HostControlPlane>,
     star_hub: Arc<StarNodeHub>,
     active_turns: Arc<Mutex<HashSet<String>>>,
     settlement_listener_id: u64,
@@ -267,14 +267,14 @@ impl Body for ServerBody {
     }
 }
 
-struct ServerState {
-    control_plane: Arc<HostControlPlane>,
+pub(crate) struct ServerState {
+    pub(crate) control_plane: Arc<HostControlPlane>,
     star_hub: Arc<StarNodeHub>,
     bearer_token: Option<String>,
     heartbeat_interval: Duration,
-    max_body_bytes: usize,
+    pub(crate) max_body_bytes: usize,
     header_read_timeout: Duration,
-    body_read_timeout: Duration,
+    pub(crate) body_read_timeout: Duration,
     shutdown_rx: watch::Receiver<bool>,
     connection_semaphore: Arc<Semaphore>,
     sse_semaphore: Arc<Semaphore>,
@@ -633,7 +633,7 @@ pub(crate) async fn read_json_body_with_timeout<T: for<'de> Deserialize<'de>>(
     })
 }
 
-async fn run_blocking<F, R>(state: &ServerState, f: F) -> Result<R, Response<ServerBody>>
+pub(crate) async fn run_blocking<F, R>(state: &ServerState, f: F) -> Result<R, Response<ServerBody>>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
@@ -900,6 +900,10 @@ async fn dispatch_request(
     }
     let seg_refs: Vec<&str> = decoded_segments.iter().map(String::as_str).collect();
     match (method, seg_refs.as_slice()) {
+        (Method::POST, ["v1", "rpc", command]) => {
+            crate::web_rpc::handle_rpc(&principal, req, command, state).await
+        }
+        (_, ["v1", "rpc", _]) => method_not_allowed_response("POST"),
         (Method::POST, ["v1", "auth", "logout"]) => {
             crate::web_auth::handle_logout(&principal, is_https, &state.web_auth)
         }

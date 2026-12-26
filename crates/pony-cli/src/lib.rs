@@ -19,6 +19,7 @@ pub mod provider_preflight;
 pub mod serve_cli;
 pub mod web_auth;
 pub mod web_cli;
+pub mod web_rpc;
 pub mod web_static;
 
 use pony_agent_core::agent::config::ProviderRegistryStore;
