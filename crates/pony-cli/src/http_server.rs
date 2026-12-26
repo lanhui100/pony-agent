@@ -725,6 +725,26 @@ async fn handle_request(
     resp
 }
 
+fn handle_probe_response(
+    method: &Method,
+    status: StatusCode,
+    body: &Value,
+) -> Response<ServerBody> {
+    match *method {
+        Method::GET => json_response(status, body),
+        Method::HEAD => Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("x-content-type-options", "nosniff")
+            .header("x-frame-options", "DENY")
+            .header("referrer-policy", "no-referrer")
+            .body(ServerBody::Static(None))
+            .unwrap_or_else(|_| internal_error_fallback()),
+        _ => method_not_allowed_response("GET, HEAD"),
+    }
+}
+
 async fn try_handle_public_or_static(
     req: &Request<Incoming>,
     method: &Method,
@@ -741,22 +761,33 @@ async fn try_handle_public_or_static(
     }
 
     if path == "/health" {
-        return Some(match *method {
-            Method::GET => json_response(
-                StatusCode::OK,
-                &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
-            ),
-            Method::HEAD => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("x-content-type-options", "nosniff")
-                .header("x-frame-options", "DENY")
-                .header("referrer-policy", "no-referrer")
-                .body(ServerBody::Static(None))
-                .unwrap_or_else(|_| internal_error_fallback()),
-            _ => method_not_allowed_response("GET, HEAD"),
-        });
+        return Some(handle_probe_response(
+            method,
+            StatusCode::OK,
+            &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
+        ));
+    }
+
+    if path == "/livez" {
+        return Some(handle_probe_response(
+            method,
+            StatusCode::OK,
+            &json!({ "status": "ok" }),
+        ));
+    }
+
+    if path == "/readyz" {
+        let shutting_down = *state.shutdown_rx.borrow();
+        let (status, label) = if shutting_down {
+            (StatusCode::SERVICE_UNAVAILABLE, "shutting_down")
+        } else {
+            (StatusCode::OK, "ready")
+        };
+        return Some(handle_probe_response(
+            method,
+            status,
+            &json!({ "status": label }),
+        ));
     }
 
     if let Some(preflight) = state.web_auth.handle_preflight(req, peer_addr) {
@@ -904,6 +935,10 @@ async fn dispatch_request(
             crate::web_rpc::handle_rpc(&principal, req, command, state).await
         }
         (_, ["v1", "rpc", _]) => method_not_allowed_response("POST"),
+        (Method::GET, ["v1", "fs", "list"]) => {
+            crate::web_fs::handle_fs_list(&principal, query.as_deref(), state).await
+        }
+        (_, ["v1", "fs", "list"]) => method_not_allowed_response("GET"),
         (Method::POST, ["v1", "auth", "logout"]) => {
             crate::web_auth::handle_logout(&principal, is_https, &state.web_auth)
         }
@@ -1579,6 +1614,13 @@ async fn send_sse_chunk(
     }
 }
 
+async fn send_sse_shutdown_frame(tx: &mpsc::Sender<Bytes>) {
+    let frame = Bytes::from_static(
+        b"event: stream:shutdown\ndata: {\"reason\":\"server_shutdown\"}\n\n",
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(1), tx.send(frame)).await;
+}
+
 async fn run_sse_stream(
     mut subscription: SseSubscription,
     tx: mpsc::Sender<Bytes>,
@@ -1589,6 +1631,13 @@ async fn run_sse_stream(
     _sse_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     if *shutdown_rx.borrow() {
+        send_sse_shutdown_frame(&tx).await;
+        return;
+    }
+    if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from_static(b"retry: 3000\n\n")).await {
+        if *shutdown_rx.borrow() {
+            send_sse_shutdown_frame(&tx).await;
+        }
         return;
     }
     if subscription.replay_gap {
@@ -1622,6 +1671,7 @@ async fn run_sse_stream(
             () = tx.closed() => break,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
+                    send_sse_shutdown_frame(&tx).await;
                     break;
                 }
             }

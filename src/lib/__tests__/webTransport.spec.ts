@@ -10,7 +10,9 @@ import {
   isWebBackendAvailable,
   logoutWebSession,
   subscribeWebAuthState,
+  webFetchJson,
   webInvoke,
+  webListen,
   WebRpcError,
 } from "../webTransport";
 import { isBackendAvailable, isNativeDesktop, safeInvoke, safeListen } from "../tauri";
@@ -228,5 +230,94 @@ describe("telemetry URL secret redaction", () => {
     expect(
       sanitizeString("GET /v1/sessions/s1/events?ticket=sse_tkt_abc&foo=1")
     ).toBe("GET /v1/sessions/s1/events?ticket=[REDACTED_SECRET]&foo=1");
+  });
+});
+
+describe("webFetchJson & stream:shutdown", () => {
+  beforeEach(() => {
+    __resetWebTransportForTests();
+    configureWebTransport({ baseUrl: "" });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("webFetchJson sends Bearer header and flips authState to unauthenticated on 401", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/v1/auth/exchange") {
+        return new Response(
+          JSON.stringify({ mode: "memory_token", sessionToken: "tok_m3", expires_in_secs: 600 }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ error: { code: "unauthorized", message: "expired" } }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await exchangeLaunchToken("launch_m3_12345");
+    await expect(webFetchJson("/v1/fs/list")).rejects.toThrow("expired");
+    expect(getWebAuthState().status).toBe("unauthenticated");
+  });
+
+  it("handles stream:shutdown by closing EventSource and scheduling >=3000ms reconnect without crashing", async () => {
+    vi.useFakeTimers();
+    try {
+      const created: FakeEventSource[] = [];
+      class TrackingES extends FakeEventSource {
+        constructor(url: string, init?: { withCredentials?: boolean }) {
+          super(url, init);
+          created.push(this);
+        }
+      }
+      vi.stubGlobal("EventSource", TrackingES);
+
+      let ticketCount = 0;
+      const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/v1/auth/exchange") {
+          return new Response(
+            JSON.stringify({ mode: "memory_token", sessionToken: "tok_sd", expiresInSecs: 600 }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url === "/v1/auth/sse-ticket") {
+          ticketCount += 1;
+          return new Response(
+            JSON.stringify({ ticket: `tkt_${ticketCount}`, expiresInSecs: 30 }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("{}", { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await exchangeLaunchToken("launch_sd_12345");
+      const unsub = await webListen("turn:delta", () => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(created).toHaveLength(1);
+      const es1 = created[0];
+      expect(es1.closed).toBe(false);
+
+      // Emit stream:shutdown without any explicit listener registered for it
+      es1.emitNamed("stream:shutdown", { reason: "server_shutdown" });
+      expect(es1.closed).toBe(true);
+
+      // Should NOT reconnect before 3000ms
+      await vi.advanceTimersByTimeAsync(2_900);
+      expect(created).toHaveLength(1);
+
+      // Reconnects at >=3000ms with a fresh single-use ticket
+      await vi.advanceTimersByTimeAsync(200);
+      expect(created).toHaveLength(2);
+      expect(ticketCount).toBe(2);
+
+      unsub();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

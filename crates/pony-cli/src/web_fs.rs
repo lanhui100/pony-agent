@@ -1,0 +1,232 @@
+//! Milestone 3 (`GET /v1/fs/list`) 远程安全目录浏览模块。
+//!
+//! 供 `pony web` 浏览器端目录选择器浏览宿主机的目录树，替代在远程访问场景下
+//! 无法使用的原生 OS 文件选择弹窗（避免在远端主机弹出本地对话框）。
+
+use crate::http_server::{
+    error_response, json_response, query_param, run_blocking, ServerBody, ServerState,
+};
+use crate::web_auth::AuthPrincipal;
+use http::{Response, StatusCode};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// 单次目录列举返回的最大条目数，防止超大目录拖垮浏览器或响应体。
+pub const MAX_FS_LIST_ENTRIES: usize = 500;
+
+/// 禁止远程浏览或授权的敏感凭证目录名（ASCII 大小写不敏感）。
+pub(crate) const SENSITIVE_DIR_SEGMENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
+
+/// 目录列举单条记录。
+#[derive(Debug, Clone, Serialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+}
+
+/// `GET /v1/fs/list` JSON 响应体。
+#[derive(Debug, Clone, Serialize)]
+pub struct FsListResponse {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub home_path: String,
+    pub entries: Vec<FsEntry>,
+    pub truncated: bool,
+}
+
+/// 判断路径中是否包含敏感凭证目录段（`.ssh` / `.gnupg` / `.aws` / `.kube`）。
+pub(crate) fn has_sensitive_segment(path: &Path) -> bool {
+    path.components().any(|c| {
+        c.as_os_str().to_str().is_some_and(|s| {
+            SENSITIVE_DIR_SEGMENTS
+                .iter()
+                .any(|bad| s.eq_ignore_ascii_case(bad))
+        })
+    })
+}
+
+/// 处理 `GET /v1/fs/list?path=...&show_hidden=true|false&dirs_only=true|false`。
+pub(crate) async fn handle_fs_list(
+    principal: &AuthPrincipal,
+    query: Option<&str>,
+    state: &Arc<ServerState>,
+) -> Response<ServerBody> {
+    if !principal.can_manage_devices() {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_principal",
+            "device tokens cannot browse host filesystem",
+        );
+    }
+
+    let raw_path = query_param(query, "path")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let show_hidden = parse_bool_param(query, "show_hidden", false);
+    let dirs_only = parse_bool_param(query, "dirs_only", true);
+
+    let outcome = run_blocking(state, move || {
+        list_directory_blocking(raw_path, show_hidden, dirs_only)
+    })
+    .await;
+
+    match outcome {
+        Ok(Ok(resp)) => match serde_json::to_value(&resp) {
+            Ok(val) => json_response(StatusCode::OK, &val),
+            Err(_) => error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "serialize_error",
+                "failed to serialize directory listing",
+            ),
+        },
+        Ok(Err((status, code, msg))) => error_response(status, code, &msg),
+        Err(resp) => resp,
+    }
+}
+
+fn resolve_home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+}
+
+fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> bool {
+    match query_param(query, key).as_deref() {
+        Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => true,
+        Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => false,
+        _ => default,
+    }
+}
+
+fn list_directory_blocking(
+    raw_path: Option<String>,
+    show_hidden: bool,
+    dirs_only: bool,
+) -> Result<FsListResponse, (StatusCode, &'static str, String)> {
+    let raw_home = resolve_home_dir();
+    let home_dir = std::fs::canonicalize(&raw_home).unwrap_or(raw_home);
+    let target = raw_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir.clone());
+
+    if has_sensitive_segment(&target) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "forbidden_path",
+            "browsing sensitive credential directories is not allowed".to_string(),
+        ));
+    }
+
+    let canonical = std::fs::canonicalize(&target).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "directory not found".to_string(),
+        ),
+        std::io::ErrorKind::PermissionDenied => (
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "permission denied".to_string(),
+        ),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            "invalid_path",
+            "invalid directory path".to_string(),
+        ),
+    })?;
+
+    if has_sensitive_segment(&canonical) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "forbidden_path",
+            "browsing sensitive credential directories is not allowed".to_string(),
+        ));
+    }
+
+    if !canonical.is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "not_a_directory",
+            "target path is not a directory".to_string(),
+        ));
+    }
+
+    let read_dir = std::fs::read_dir(&canonical).map_err(|err| match err.kind() {
+        std::io::ErrorKind::PermissionDenied => (
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "permission denied reading directory".to_string(),
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "io_error",
+            "failed to read directory".to_string(),
+        ),
+    })?;
+
+    let mut entries = Vec::new();
+    for entry_res in read_dir {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        let entry_path = entry.path();
+        let is_symlink = std::fs::symlink_metadata(&entry_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let is_dir = std::fs::metadata(&entry_path)
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if dirs_only && !is_dir {
+            continue;
+        }
+        entries.push(FsEntry {
+            name,
+            path: entry_path.to_string_lossy().into_owned(),
+            is_dir,
+            is_symlink,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let truncated = entries.len() > MAX_FS_LIST_ENTRIES;
+    if truncated {
+        entries.truncate(MAX_FS_LIST_ENTRIES);
+    }
+
+    let parent_path = canonical.parent().map(|p| p.to_string_lossy().into_owned());
+
+    Ok(FsListResponse {
+        current_path: canonical.to_string_lossy().into_owned(),
+        parent_path,
+        home_path: home_dir.to_string_lossy().into_owned(),
+        entries,
+        truncated,
+    })
+}

@@ -320,6 +320,67 @@ export async function logoutWebSession(): Promise<void> {
   }
 }
 
+async function handleUnauthorizedResponse(resp: Response, command: string): Promise<never> {
+  const payload = await safeReadJson(resp);
+  const msg = extractErrorMessage(payload, "Session expired or unauthorized");
+  sessionToken = null;
+  closeSseConnection();
+  setAuthState({
+    status: "unauthenticated",
+    mode: null,
+    expiresAtMs: null,
+    lastError: msg,
+  });
+  throw new WebRpcError(msg, { status: 401, code: "unauthorized", command });
+}
+
+/** 通过已鉴权的 HTTP 请求调用后端 REST JSON 接口（自动附加 Cookie / Bearer 与 401 失效处理）。 */
+export async function webFetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = `${baseUrl()}${normalizedPath}`;
+  const method = (init?.method ?? "GET").toUpperCase();
+
+  const callerHeaders: Record<string, string> = {};
+  if (init?.headers) {
+    new Headers(init.headers).forEach((v, k) => {
+      callerHeaders[k] = v;
+    });
+  }
+  if (
+    init?.body !== undefined &&
+    !Object.keys(callerHeaders).some((k) => k.toLowerCase() === "content-type")
+  ) {
+    callerHeaders["Content-Type"] = "application/json";
+  }
+
+  const resp = await fetch(url, {
+    ...init,
+    method,
+    headers: buildAuthHeaders(callerHeaders),
+    credentials: "same-origin",
+  });
+
+  if (resp.status === 401) {
+    await handleUnauthorizedResponse(resp, normalizedPath);
+  }
+
+  if (!resp.ok) {
+    const payload = await safeReadJson(resp);
+    const msg = extractErrorMessage(
+      payload,
+      `HTTP ${method} "${normalizedPath}" failed (${resp.status})`,
+    );
+    const code = extractErrorCode(payload, "http_error");
+    throw new WebRpcError(msg, { status: resp.status, code, command: normalizedPath });
+  }
+
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+
+  return (await safeReadJson(resp)) as T;
+}
+
 /** 通过 `POST /v1/rpc/:command` 调用后端命令。 */
 export async function webInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const url = `${baseUrl()}/v1/rpc/${encodeURIComponent(command)}`;
@@ -331,17 +392,7 @@ export async function webInvoke<T>(command: string, args?: Record<string, unknow
   });
 
   if (resp.status === 401) {
-    const payload = await safeReadJson(resp);
-    const msg = extractErrorMessage(payload, "Session expired or unauthorized");
-    sessionToken = null;
-    closeSseConnection();
-    setAuthState({
-      status: "unauthenticated",
-      mode: null,
-      expiresAtMs: null,
-      lastError: msg,
-    });
-    throw new WebRpcError(msg, { status: 401, code: "unauthorized", command });
+    await handleUnauthorizedResponse(resp, command);
   }
 
   if (!resp.ok) {
@@ -498,21 +549,25 @@ async function openSseConnection(sessionId: string): Promise<void> {
     for (const eventName of eventListeners.keys()) {
       attachNamedSseListener(es, eventName);
     }
+    attachNamedSseListener(es, "stream:shutdown");
 
     es.onerror = () => {
       // 严禁复用已失效的单次票据自动重连：立即关闭并退避申请新票据
-      es.close();
-      if (activeEventSource === es) {
+      const wasActive = activeEventSource === es;
+      if (wasActive) {
         activeEventSource = null;
         activeSseSessionId = null;
         attachedEventTypes.clear();
       }
-      if (eventListeners.size > 0 && authState.status === "authenticated") {
+      es.close();
+      if (wasActive && eventListeners.size > 0 && authState.status === "authenticated") {
         scheduleSseReconnect(resolveCurrentSessionId());
       }
     };
   } catch {
-    scheduleSseReconnect(sessionId);
+    if (gen === sseConnectionGen && authState.status === "authenticated") {
+      scheduleSseReconnect(sessionId);
+    }
   } finally {
     if (gen === sseConnectionGen) {
       sseConnecting = false;
@@ -527,6 +582,15 @@ function attachNamedSseListener(es: EventSource, eventName: string): void {
     const data = (raw as MessageEvent).data;
     const payload = parseSsePayload(data);
     dispatchToEventHandlers(eventName, payload);
+    if (eventName === "stream:shutdown" && activeEventSource === es) {
+      activeEventSource = null;
+      activeSseSessionId = null;
+      attachedEventTypes.clear();
+      es.close();
+      if (eventListeners.size > 0 && authState.status === "authenticated") {
+        scheduleSseReconnect(resolveCurrentSessionId(), 3_000);
+      }
+    }
   });
 }
 
@@ -553,9 +617,9 @@ function dispatchToEventHandlers(eventName: string, payload: unknown): void {
   }
 }
 
-function scheduleSseReconnect(sessionId: string): void {
+function scheduleSseReconnect(sessionId: string, minDelayMs = 0): void {
   if (sseReconnectTimer !== null || eventListeners.size === 0) return;
-  const delayMs = Math.min(15_000, 500 * Math.pow(2, sseReconnectAttempt));
+  const delayMs = Math.max(minDelayMs, Math.min(15_000, 500 * Math.pow(2, sseReconnectAttempt)));
   sseReconnectAttempt += 1;
   sseReconnectTimer = setTimeout(() => {
     sseReconnectTimer = null;

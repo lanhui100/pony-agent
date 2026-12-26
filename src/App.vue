@@ -10,6 +10,7 @@ import TelemetryPage from "@/components/telemetry/TelemetryPage.vue";
 import ConfigPage from "@/components/config/ConfigPage.vue";
 import AppStartupScreen from "@/components/AppStartupScreen.vue";
 import WebAuthPrompt from "@/components/WebAuthPrompt.vue";
+import WebDirectoryPickerModal from "@/components/WebDirectoryPickerModal.vue";
 import { isNativeDesktop } from "@/lib/tauri";
 import {
   bootstrapWebAuth,
@@ -342,6 +343,7 @@ watch(rightSidebarPreferredOpen, (value) => {
         :error="webAuthState.lastError"
         @authenticated="startWorkspaceBackend"
       />
+      <WebDirectoryPickerModal />
     </main>
   </TooltipProvider>
 </template>
