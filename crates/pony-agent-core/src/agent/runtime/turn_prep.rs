@@ -1913,6 +1913,7 @@ fn execution_policy_allows_tool(
     }
     if policy.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly
         && builtin_write_or_exec.contains(primitive)
+        && primitive != pony_protocol::tool_contract::tool_ids::TOOL_TEAM_TASK_UPDATE
     {
         return false;
     }
@@ -1922,6 +1923,37 @@ fn execution_policy_allows_tool(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod execution_policy_readonly_tests {
+    use super::execution_policy_allows_tool;
+    use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+    #[test]
+    fn readonly_profile_allows_team_task_update_while_blocking_workspace_writes() {
+        let ro = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+        assert!(
+            execution_policy_allows_tool("team_task_update", Some(&ro)),
+            "只读队友必须可见 team_task_update 以认领/办结自身看板任务"
+        );
+        assert!(
+            execution_policy_allows_tool("send_message", Some(&ro)),
+            "只读队友必须可见 send_message 以向 lead 汇报"
+        );
+        assert!(
+            !execution_policy_allows_tool("workspace_write_file", Some(&ro)),
+            "只读队友仍必须禁止工作区写文件工具 workspace_write_file"
+        );
+        assert!(
+            !execution_policy_allows_tool("Write", Some(&ro)),
+            "只读队友仍必须禁止模型面写文件工具 Write"
+        );
+        assert!(
+            !execution_policy_allows_tool("Run", Some(&ro)),
+            "只读队友仍必须禁止执行类工具 Run"
+        );
+    }
 }
 
 #[cfg(test)]

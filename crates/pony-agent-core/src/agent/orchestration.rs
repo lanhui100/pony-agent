@@ -2755,7 +2755,7 @@ pub fn drive_teammate_turn_in(
             emit_teammate_settlement(
                 target,
                 "completed",
-                truncate_preview(&final_reply, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS),
+                truncate_output_preview(&final_reply, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS),
                 None,
             );
         }
@@ -2783,7 +2783,7 @@ pub use settlement::{
 };
 use settlement::{
     classify_subagent_stop_reason, format_panic_error, record_teammate_settlement,
-    truncate_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
+    truncate_output_preview, truncate_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
 };
 #[cfg(test)]
 use settlement::format_single_settlement_line;

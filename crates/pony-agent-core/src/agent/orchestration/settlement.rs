@@ -32,10 +32,10 @@ pub struct SubagentSettlementNotice {
 }
 
 pub(super) const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
-pub(super) const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
+pub(super) const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 2_400;
 const SUBAGENT_ERROR_PREVIEW_MAX_CHARS: usize = 400;
 const SUBAGENT_DESC_MAX_CHARS: usize = 120;
-const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 3_000;
+const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 12_000;
 const TIMELINE_DESC_MAX_CHARS: usize = 28;
 
 pub(super) fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
@@ -49,6 +49,27 @@ pub(super) fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
     } else {
         let mut s: String = trimmed.chars().take(max_chars).collect();
         s.push('…');
+        Some(s)
+    }
+}
+
+/// 截断队友/子智能体结算输出摘要，超长时附带显式截断字符计数与 `drain_inbox` 完整读取提示，
+/// 避免调用方误以为已收到全文或被迫二次唤醒队友重发。
+pub(super) fn truncate_output_preview(text: &str, max_chars: usize) -> Option<String> {
+    use std::fmt::Write as _;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        let _ = write!(
+            s,
+            "…（已截断：显示 {max_chars}/{count} 字符，完整正文请通过 drain_inbox 读取）"
+        );
         Some(s)
     }
 }
@@ -627,4 +648,31 @@ pub fn ensure_job_settlement_bridge_installed() {
             });
         }));
     });
+}
+
+#[cfg(test)]
+mod settlement_output_preview_tests {
+    use super::{truncate_output_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS};
+
+    #[test]
+    fn output_preview_keeps_medium_report_and_marks_truncation_explicitly() {
+        let medium = "a".repeat(1_500);
+        assert_eq!(
+            truncate_output_preview(&medium, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS).as_deref(),
+            Some(medium.as_str()),
+            "1500-char teammate report must fit within raised preview budget without truncation"
+        );
+
+        let long = "b".repeat(SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS + 500);
+        let truncated =
+            truncate_output_preview(&long, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS).expect("non-empty");
+        assert!(
+            truncated.contains("已截断：显示"),
+            "oversized teammate report must carry explicit truncation notice"
+        );
+        assert!(
+            truncated.contains("drain_inbox"),
+            "oversized teammate report must point caller to drain_inbox for full body"
+        );
+    }
 }

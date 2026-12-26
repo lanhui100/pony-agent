@@ -1159,6 +1159,7 @@ fn build_turn_trace_guard(
     slot: Option<ActiveTurnSlot>,
     trace_id: Option<String>,
     turn_started_at: Option<std::time::Instant>,
+    trace_scope: TurnTraceScope,
 ) -> TurnTraceGuard {
     TurnTraceGuard {
         span,
@@ -1174,6 +1175,7 @@ fn build_turn_trace_guard(
         turn_started_at,
         turn_speed_recorded: false,
         turn_timing_recorded: false,
+        trace_scope,
         input_preview: None,
         output_preview: None,
     }
@@ -1188,7 +1190,7 @@ pub fn begin_turn_trace_with_parent(
     // 契约：session_id / turn_id 缺失（空串）⇒ **不创建** turn span。
     // 绝不用占位值伪造会话——那会在 Langfuse 侧造出不存在的 session，污染数据。
     if session_id.trim().is_empty() || turn_id.trim().is_empty() {
-        return build_turn_trace_guard(None, None, None, None);
+        return build_turn_trace_guard(None, None, None, None, TurnTraceScope::Child);
     }
     // W3 trace：合法父 traceparent ⇒ 该 turn 的 root span 挂到宿主 turn span 之下（同一 trace）；
     // 非法/缺失 ⇒ 空 Context（root trace，行为逐字不变）。
@@ -1245,6 +1247,7 @@ pub fn begin_turn_trace_with_parent(
                     slot,
                     trace_id,
                     Some(std::time::Instant::now()),
+                    if parent_span_context.is_some() { TurnTraceScope::Child } else { TurnTraceScope::Root },
                 );
             }
             drop(span);
@@ -1262,7 +1265,7 @@ pub fn begin_turn_trace_with_parent(
     };
     let trace_id = span_context.trace_id().to_string();
     let slot = register_active_turn(turn_id, session_id, sequence, is_root, span_context, false);
-    build_turn_trace_guard(None, slot, Some(trace_id), Some(std::time::Instant::now()))
+    build_turn_trace_guard(None, slot, Some(trace_id), Some(std::time::Instant::now()), if is_root { TurnTraceScope::Root } else { TurnTraceScope::Child })
 }
 
 /// turn trace 守卫（`Drop` 时补 phase 属性并结束 span）。
@@ -1286,7 +1289,10 @@ pub struct TurnTraceGuard {
     /// 是否由调用方**显式**记录过速度 / timing（显式优先，不因派生覆盖）。
     turn_speed_recorded: bool,
     turn_timing_recorded: bool,
-    /// P0-1：整轮用户输入预览（Drop 时双轨写入 span + `langfuse.trace.input`）。
+    /// 是否为根 turn（无父 traceparent）：仅根 turn 写入 `langfuse.trace.input/output`，
+    /// 避免嵌套子代理/队友 turn 结束时覆盖宿主 trace 的顶层摘要。
+    trace_scope: TurnTraceScope,
+    /// P0-1：整轮用户输入预览（根 turn 写入 span + `langfuse.trace.input`，子 turn 仅写 observation）。
     input_preview: Option<String>,
     /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
     output_preview: Option<String>,
@@ -1378,12 +1384,17 @@ impl TurnTraceGuard {
         self.turn_timing_recorded = true;
     }
 
-    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储）。
+    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储；立即可写到 span 防早退丢失）。
     pub fn record_input_preview(&mut self, prompt: &str) {
         if self.span.is_some()
             && capture_llm_payloads_enabled()
             && !prompt.trim().is_empty()
         {
+            if let Some(span) = self.span.as_mut() {
+                for attr in build_turn_payload_attributes(self.trace_scope, Some(prompt), None) {
+                    span.set_attribute(attr);
+                }
+            }
             self.input_preview = Some(prompt.to_string());
         }
     }
@@ -1589,6 +1600,7 @@ impl Drop for TurnTraceGuard {
             }
             write_turn_payload_attributes(
                 span,
+                self.trace_scope,
                 self.input_preview.as_deref(),
                 output_preview.as_deref(),
             );
@@ -1600,24 +1612,50 @@ impl Drop for TurnTraceGuard {
     }
 }
 
-/// 将 turn 级输入/输出预览统一脱敏截断并写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`。
+/// 构造 turn 级输入/输出预览属性：
+/// - 根 turn（`is_root_turn == true`）：同时写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`；
+/// - 子 turn（`is_root_turn == false`）：仅写入 `gen_ai.*` 与 `langfuse.observation.*`，绝不覆盖宿主 trace 顶层摘要。
+fn build_turn_payload_attributes(
+    trace_scope: TurnTraceScope,
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
+) -> Vec<KeyValue> {
+    let mut attrs = Vec::new();
+    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
+        attrs.push(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
+        attrs.push(KeyValue::new(
+            ATTR_LANGFUSE_OBSERVATION_INPUT,
+            prompt.clone(),
+        ));
+        if trace_scope.is_root() {
+            attrs.push(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
+        }
+    }
+    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
+        attrs.push(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
+        attrs.push(KeyValue::new(
+            ATTR_LANGFUSE_OBSERVATION_OUTPUT,
+            response.clone(),
+        ));
+        if trace_scope.is_root() {
+            attrs.push(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
+        }
+    }
+    attrs
+}
+
+/// 将 turn 级输入/输出预览统一脱敏截断并写入 span。
 fn write_turn_payload_attributes(
     span: &mut opentelemetry_sdk::trace::Span,
+    trace_scope: TurnTraceScope,
     input_preview: Option<&str>,
     output_preview: Option<&str>,
 ) {
     if !capture_llm_payloads_enabled() {
         return;
     }
-    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
-        span.set_attribute(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_INPUT, prompt.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
-    }
-    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
-        span.set_attribute(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_OUTPUT, response.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
+    for attr in build_turn_payload_attributes(trace_scope, input_preview, output_preview) {
+        span.set_attribute(attr);
     }
 }
 
