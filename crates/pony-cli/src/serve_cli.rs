@@ -41,7 +41,7 @@ pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
     parse_serve_cli_args_with_program(args, crate::program_name::program_label(""))
 }
 
-fn take_flag_value<'a>(
+pub(crate) fn take_flag_value<'a>(
     args: &'a [String],
     idx: &mut usize,
     flag: &str,
@@ -182,7 +182,7 @@ pub fn validate_writable_data_dir(dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn wait_for_shutdown_signal() {
+pub(crate) async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {

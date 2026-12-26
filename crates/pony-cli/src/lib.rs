@@ -17,6 +17,13 @@ pub mod pony_http_adapter;
 pub mod program_name;
 pub mod provider_preflight;
 pub mod serve_cli;
+pub mod web_auth;
+pub mod web_cli;
+pub mod web_fs;
+pub mod web_hardening;
+pub mod web_rpc;
+pub mod web_static;
+pub mod web_ws;
 
 use pony_agent_core::agent::config::ProviderRegistryStore;
 use pony_agent_core::agent::headless::{HeadlessOptions, OutputFormat, PermissionMode};
@@ -68,7 +75,10 @@ pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 pub const MAX_CLI_TOOL_HOPS: usize = 1_000;
 
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "CLI 参数结构体承载多个独立布尔开关与显式传参标记")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI 参数结构体承载多个独立布尔开关与显式传参标记"
+)]
 pub struct CliArgs {
     pub subcommand: SubCommand,
     pub prompt: Option<String>,
@@ -153,9 +163,12 @@ impl Default for CliArgs {
             disallowed_tools: Vec::new(),
             max_tool_hops: None,
             harness_mode: None,
-            verbose: std::env::var("PONY_CLI_VERBOSE")
-                .ok()
-                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+            verbose: std::env::var("PONY_CLI_VERBOSE").ok().is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            }),
             quiet: false,
             no_persist: false,
             help_requested: false,
@@ -238,7 +251,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             "--output-format" => {
                 idx += 1;
                 if idx >= args.len() {
-                    return Err("--output-format requires a value (text|json|jsonl|sse)".to_string());
+                    return Err(
+                        "--output-format requires a value (text|json|jsonl|sse)".to_string()
+                    );
                 }
                 config.output_format = OutputFormat::from_str(&args[idx]).map_err(|err| {
                     format!("{err}（非法 --output-format 必须被拒绝，不得静默退化为 text）")
@@ -251,12 +266,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 config.result_json_path = Some(PathBuf::from(&args[idx]));
             }
-            "--permission-mode"
-            | "--timeout-secs"
-            | "--non-interactive"
-            | "--allowed-tools"
-            | "--disallowed-tools"
-            | "--max-tool-hops" => {
+            "--permission-mode" | "--timeout-secs" | "--non-interactive" | "--allowed-tools"
+            | "--disallowed-tools" | "--max-tool-hops" => {
                 parse_policy_and_budget_flag(args, &mut idx, &mut config)?;
             }
             "--harness-mode" => {
@@ -420,8 +431,6 @@ pub fn execute_models_command(
     }
 }
 
-
-
 fn parse_policy_and_budget_flag(
     args: &[String],
     idx: &mut usize,
@@ -487,9 +496,7 @@ fn parse_policy_and_budget_flag(
         "--max-tool-hops" => {
             *idx += 1;
             if *idx >= args.len() {
-                return Err(
-                    "--max-tool-hops requires a positive integer (1..=1000)".to_string(),
-                );
+                return Err("--max-tool-hops requires a positive integer (1..=1000)".to_string());
             }
             let raw = &args[*idx];
             let hops = raw.parse::<usize>().map_err(|_| {
@@ -564,7 +571,10 @@ mod provider_flag_tests {
 
     #[test]
     fn parse_cli_args_rejects_missing_provider_value() {
-        let args: Vec<String> = ["pony", "--provider"].into_iter().map(String::from).collect();
+        let args: Vec<String> = ["pony", "--provider"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let err = parse_cli_args(&args).expect_err("missing value must fail");
         assert!(err.contains("--provider"));
     }
@@ -596,16 +606,10 @@ mod provider_flag_tests {
         let err_gw = parse_cli_args(&args_gw).expect_err("--provider + --gateway must conflict");
         assert!(err_gw.contains("cannot be combined"));
 
-        let args_key: Vec<String> = [
-            "pony",
-            "--provider",
-            "anthropic",
-            "--api-key",
-            "sk-temp",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
+        let args_key: Vec<String> = ["pony", "--provider", "anthropic", "--api-key", "sk-temp"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let err_key = parse_cli_args(&args_key).expect_err("--provider + --api-key must conflict");
         assert!(err_key.contains("cannot be combined"));
     }
@@ -642,7 +646,10 @@ mod harness_mode_cli_tests {
 
     #[test]
     fn slash_command_parses_mode_variants() {
-        assert_eq!(SlashCommand::parse("/mode"), Some(SlashCommand::Mode(String::new())));
+        assert_eq!(
+            SlashCommand::parse("/mode"),
+            Some(SlashCommand::Mode(String::new()))
+        );
         assert_eq!(
             SlashCommand::parse("/mode minimal"),
             Some(SlashCommand::Mode("minimal".to_string()))

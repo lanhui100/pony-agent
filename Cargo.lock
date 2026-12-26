@@ -3901,8 +3901,10 @@ dependencies = [
 name = "pony-cli"
 version = "0.1.189"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "dirs 6.0.0",
+ "flate2",
  "http",
  "http-body",
  "http-body-util",
@@ -3913,9 +3915,13 @@ dependencies = [
  "pony-protocol",
  "pony-test-support",
  "pony-workflow",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha1",
  "tokio",
+ "tokio-rustls",
  "url",
  "uuid",
 ]

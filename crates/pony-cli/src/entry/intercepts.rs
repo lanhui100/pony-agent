@@ -69,6 +69,11 @@ fn print_usage_host_services_section(format: OutputFormat, program_name: &str) {
     human!(
         format,
         "{}",
+        pl!(program_name, "  {prog} web [--host <ip>] [--port <port>] [--token <secret>] [--web-dir <dir>] [--workspace <dir>] [--data-dir <dir>] [--no-open]")
+    );
+    human!(
+        format,
+        "{}",
         pl!(program_name, "  {prog} acp-server [--workspace <dir>] [--data-dir <dir>]")
     );
     human!(

@@ -11,6 +11,7 @@
  */
 
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isWebBackendAvailable } from "@/lib/webTransport";
 
 export type OpenExternalUrlOutcome = "tauri" | "browser-fallback" | "blocked";
 
@@ -50,7 +51,7 @@ function openViaBrowser(url: string): boolean {
  * - Tauri 其他错误（旧二进制缺命令等）：`window.open` 回退（判空 warn），返回 browser-fallback。
  */
 export async function openExternalUrl(url: string): Promise<OpenExternalUrlResult> {
-  if (!isTauriAvailable()) {
+  if ((!isTauriAvailable() || isWebBackendAvailable())) {
     openViaBrowser(url);
     return { opened: "browser-fallback" };
   }
