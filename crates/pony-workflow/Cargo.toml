@@ -1,0 +1,27 @@
+[package]
+name = "pony-workflow"
+version = "0.1.189"
+edition = "2021"
+description = "Minimal generic workflow engine (Node + Route + Macro Hooks + SessionLog persistence) for pony-agent."
+
+[lib]
+name = "pony_workflow"
+
+[features]
+default = []
+llm-node = ["dep:pony-provider"]
+agent-node = ["dep:pony-agent-core"]
+
+[dependencies]
+pony-protocol = { path = "../pony-protocol" }
+pony-storage = { path = "../pony-storage" }
+pony-provider = { path = "../pony-provider", optional = true }
+pony-agent-core = { path = "../pony-agent-core", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros"] }
+tempfile = "3"

@@ -90,9 +90,11 @@ fn test_ac02_workflow_dag_execution() {
             },
         ],
     };
-    let res = workflow(args).expect("workflow should succeed");
-    assert_eq!(res.status, "success");
-    assert_eq!(res.executed_steps, vec!["step1", "step2"]);
+    let err = workflow(args).expect_err("legacy workflow stub must be disabled");
+    assert!(
+        err.contains("workflow_unimplemented"),
+        "expected workflow_unimplemented error, got: {err}"
+    );
 }
 
 #[test]

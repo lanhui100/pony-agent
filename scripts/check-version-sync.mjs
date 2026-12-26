@@ -15,6 +15,8 @@ const coreCargoFiles = [
   "crates/pony-storage/Cargo.toml",
   "crates/pony-tools/Cargo.toml",
   "crates/pony-acp/Cargo.toml",
+  "crates/pony-workflow/Cargo.toml",
+  "crates/pony-http/Cargo.toml",
   "crates/pony-test-support/Cargo.toml",
 ];
 

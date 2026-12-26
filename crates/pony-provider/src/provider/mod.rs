@@ -27,7 +27,10 @@ use self::responses_api::{
     build_responses_request_body, collect_responses_sse_message_from_response,
     parse_responses_output,
 };
+pub mod json_schema_validator;
 pub mod model_catalog;
+pub mod structured_output;
+pub mod structured_output_wire;
 pub use self::model_catalog::fetch_model_ids;
 
 mod fallback_body;
@@ -1355,6 +1358,10 @@ impl ProviderManager {
             &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
+        let body = match request.structured_output() {
+            Some(spec) => structured_output_wire::apply_structured_output_openai_completions(body, spec),
+            None => body,
+        };
         provider_log(format!(
             "request:openai followup-sync-batch body_preview={}",
             preview_json(&body, 1600)
@@ -1469,6 +1476,10 @@ impl ProviderManager {
             &self.config,
         );
         let body = apply_anthropic_tool_capability(body, tools, &self.config);
+        let body = match request.structured_output() {
+            Some(spec) => structured_output_wire::apply_structured_output_anthropic(body, spec),
+            None => body,
+        };
         provider_log(format!(
             "request:anthropic followup-sync-batch messages={} body_preview={}",
             body.get("messages")
@@ -2355,6 +2366,7 @@ impl ProviderManager {
             &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
+        let body = structured_output_wire::apply_if_requested_openai(body, request);
         provider_log(format!(
             "request:openai decision messages={} body_chars={} body_preview={}",
             request
@@ -2412,6 +2424,7 @@ impl ProviderManager {
             &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
+        let body = structured_output_wire::apply_if_requested_openai(body, request);
         provider_log(format!(
             "request:openai decision-stream messages={} body_chars={} body_preview={}",
             request
@@ -2507,6 +2520,7 @@ impl ProviderManager {
             &self.config,
         );
         let body = apply_anthropic_tool_capability(body, tools, &self.config);
+        let body = structured_output_wire::apply_if_requested_anthropic(body, request);
         provider_log(format!(
             "request:anthropic decision messages={} body_chars={} body_preview={}",
             request

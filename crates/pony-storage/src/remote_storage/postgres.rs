@@ -97,7 +97,7 @@ impl PostgresConnectionConfig {
     }
 }
 
-fn validate_pg_identifier(raw: &str, field: &str) -> Result<(), String> {
+pub(crate) fn validate_pg_identifier(raw: &str, field: &str) -> Result<(), String> {
     if raw.is_empty() || raw.len() > 63 {
         return Err(format!("{field} must be 1..=63 characters"));
     }
@@ -116,7 +116,7 @@ fn validate_pg_identifier(raw: &str, field: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn redact_dsn(dsn: &str) -> String {
+pub(crate) fn redact_dsn(dsn: &str) -> String {
     let Ok(mut parsed) = Url::parse(dsn.trim()) else {
         return "[INVALID_DSN]".to_string();
     };

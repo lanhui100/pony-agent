@@ -27,6 +27,9 @@ pub struct AgentRuntimeBuilder {
     execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
     preset_persona_prompt: Option<Arc<str>>,
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
+    team_registry: Option<Arc<crate::agent::orchestration_registry::TeamRegistry>>,
+    immutable_system_prompt: Option<Arc<str>>,
+    unified_hooks: Option<Arc<crate::agent::hook_executors::UnifiedHookDispatcher>>,
 }
 
 
@@ -56,6 +59,9 @@ impl AgentRuntimeBuilder {
             execution_policy: None,
             preset_persona_prompt: None,
             assembled_capabilities: None,
+            team_registry: None,
+            immutable_system_prompt: None,
+            unified_hooks: None,
         }
     }
 
@@ -238,6 +244,34 @@ impl AgentRuntimeBuilder {
         Ok(self)
     }
 
+    /// 注入实例级 `TeamRegistry`（多个 `AgentRuntime` 可按需隔离或显式共享）。
+    #[must_use]
+    pub fn team_registry(
+        mut self,
+        registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
+    ) -> Self {
+        self.team_registry = Some(registry);
+        self
+    }
+
+    /// 注入不可变系统提示词（锁定 KV Cache 首段 prefix；动态上下文一律经 `BeforeModelCall` Hook append-only 注入）。
+    #[must_use]
+    pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
+        let text = prompt.into();
+        self.immutable_system_prompt = Some(Arc::<str>::from(text));
+        self
+    }
+
+    /// 注入统一 Hook 调度器（支持 `InProcess` / `RemoteHttp` / `Subprocess`）。
+    #[must_use]
+    pub fn unified_hooks(
+        mut self,
+        dispatcher: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
+    ) -> Self {
+        self.unified_hooks = Some(dispatcher);
+        self
+    }
+
     #[must_use]
     pub fn enable_env_sanitization(mut self) -> Self {
         self.sanitize_env = true;
@@ -344,6 +378,13 @@ impl AgentRuntimeBuilder {
         runtime.execution_policy = self.execution_policy;
         runtime.preset_persona_prompt = self.preset_persona_prompt;
         runtime.assembled_capabilities = self.assembled_capabilities;
+        if let Some(team_registry) = self.team_registry {
+            runtime.team_registry = team_registry;
+        }
+        runtime.immutable_system_prompt = self.immutable_system_prompt;
+        if let Some(unified_hooks) = self.unified_hooks {
+            runtime.unified_hooks = unified_hooks;
+        }
         runtime
     }
 }

@@ -9,7 +9,9 @@ path = "src/lib.rs"
 
 [dependencies]
 pony-agent-core = { path = "../pony-agent-core" }
+pony-http = { path = "../pony-http" }
 pony-protocol = { path = "../pony-protocol" }
+pony-workflow = { path = "../pony-workflow" }
 bytes = "1"
 dirs = "6"
 http = "1"

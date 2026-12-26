@@ -79,10 +79,7 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
     let Some(first_system_index) = messages.iter().position(is_system) else {
         return false;
     };
-    if !messages[first_system_index]
-        .content
-        .starts_with("You are Pony Agent")
-    {
+    if messages[first_system_index].content.trim().is_empty() {
         return false;
     }
     let last_system_index = messages
