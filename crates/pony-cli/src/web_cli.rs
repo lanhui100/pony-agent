@@ -8,7 +8,7 @@
 
 use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
 use crate::serve_cli::{
-    ServeCliArgs, resolve_session_store, validate_writable_data_dir, wait_for_shutdown_signal,
+    resolve_session_store, validate_writable_data_dir, wait_for_shutdown_signal, ServeCliArgs,
 };
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
@@ -33,6 +33,8 @@ pub struct WebCliArgs {
     pub cors_origins: Vec<String>,
     pub trust_proxy_proto: bool,
     pub workspace_dir: Option<PathBuf>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
     pub help_requested: bool,
 }
 
@@ -48,6 +50,8 @@ impl Default for WebCliArgs {
             cors_origins: Vec::new(),
             trust_proxy_proto: false,
             workspace_dir: None,
+            tls_cert: None,
+            tls_key: None,
             help_requested: false,
         }
     }
@@ -126,6 +130,20 @@ pub fn parse_web_cli_args_with_program(
                 let origin = validate_cors_origin(val.trim())?;
                 parsed.cors_origins.push(origin);
             }
+            "--tls-cert" => {
+                let val = take_value(args, &mut i, inline_val, "--tls-cert")?;
+                if val.trim().is_empty() {
+                    return Err("--tls-cert requires a non-empty file path".to_string());
+                }
+                parsed.tls_cert = Some(PathBuf::from(val.trim()));
+            }
+            "--tls-key" => {
+                let val = take_value(args, &mut i, inline_val, "--tls-key")?;
+                if val.trim().is_empty() {
+                    return Err("--tls-key requires a non-empty file path".to_string());
+                }
+                parsed.tls_key = Some(PathBuf::from(val.trim()));
+            }
             other => {
                 return Err(format!(
                     "unknown argument for `{program} web`: {other} (run `{program} web --help` for usage)"
@@ -149,6 +167,11 @@ pub fn parse_web_cli_args_with_program(
         );
     }
 
+    match (&parsed.tls_cert, &parsed.tls_key) {
+        (Some(_), None) => return Err("--tls-cert requires --tls-key".to_string()),
+        (None, Some(_)) => return Err("--tls-key requires --tls-cert".to_string()),
+        _ => {}
+    }
     Ok(parsed)
 }
 
@@ -210,13 +233,27 @@ pub fn is_ssh_session() -> bool {
 /// 生成启动访问 URL（使用 `#token=` fragment，避免经 HTTP 请求头或代理日志泄露）。
 #[must_use]
 pub fn format_startup_url(addr: SocketAddr, launch_token: &str) -> String {
+    format_startup_url_with_scheme(addr, launch_token, false)
+}
+
+/// 生成带协议方案（`http` / `https`）的启动访问 URL。
+#[must_use]
+pub fn format_startup_url_with_scheme(
+    addr: SocketAddr,
+    launch_token: &str,
+    is_tls: bool,
+) -> String {
+    let scheme = if is_tls { "https" } else { "http" };
     let host_str = match addr.ip() {
         std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
         std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
         std::net::IpAddr::V6(ip) => format!("[{ip}]"),
         std::net::IpAddr::V4(ip) => ip.to_string(),
     };
-    format!("http://{host_str}:{}/#token={launch_token}", addr.port())
+    format!(
+        "{scheme}://{host_str}:{}/#token={launch_token}",
+        addr.port()
+    )
 }
 
 /// 跨平台尽力打开默认浏览器（失败时仅打印提示，不中断服务）。
@@ -359,7 +396,8 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         .with_bearer_token(Some(launch_token.clone()))
         .with_web_dir(Some(web_dir.clone()))
         .with_cors_origins(parsed.cors_origins)
-        .with_trust_proxy_proto(parsed.trust_proxy_proto);
+        .with_trust_proxy_proto(parsed.trust_proxy_proto)
+        .with_tls_paths(parsed.tls_cert.clone(), parsed.tls_key.clone());
 
         let handle = match HttpControlPlaneServer::bind(control_plane, cfg).await {
             Ok(h) => h,
@@ -370,9 +408,11 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         };
 
         let local = handle.local_addr();
-        let startup_url = format_startup_url(local, &launch_token);
-        eprintln!("[{program}-web] listening on http://{local} (static={})", web_dir.display());
-        if !local.ip().is_loopback() {
+        let is_tls = parsed.tls_cert.is_some() && parsed.tls_key.is_some();
+        let scheme = if is_tls { "https" } else { "http" };
+        let startup_url = format_startup_url_with_scheme(local, &launch_token, is_tls);
+        eprintln!("[{program}-web] listening on {scheme}://{local} (static={})", web_dir.display());
+        if !local.ip().is_loopback() && !is_tls {
             eprintln!(
                 "[{program}-web] warning: bound to non-loopback address over plain HTTP; place behind HTTPS/TLS reverse proxy or Tailscale/SSH tunnel"
             );
@@ -410,6 +450,8 @@ OPTIONS:
     --no-open                Do not automatically open the browser on startup
     --cors-origin <ORIGIN>   Allow an explicit CORS origin (repeatable; wildcards rejected)
     --trust-proxy-proto      Trust X-Forwarded-Proto: https from loopback reverse proxy
+  --tls-cert <PATH>          PEM certificate chain for native HTTPS/TLS (requires --tls-key)
+  --tls-key <PATH>           PEM private key for native HTTPS/TLS (requires --tls-cert)
     -h, --help               Print this help message"
     );
 }
@@ -475,5 +517,27 @@ mod tests {
         let addr: SocketAddr = "0.0.0.0:8787".parse().unwrap();
         let url = format_startup_url(addr, "deadbeef");
         assert_eq!(url, "http://127.0.0.1:8787/#token=deadbeef");
+    }
+
+    #[test]
+    fn parse_web_cli_args_handles_tls_flags_xor_and_https_url() {
+        let ok = parse_web_cli_args(&[
+            "--tls-cert".to_string(),
+            "/tmp/cert.pem".to_string(),
+            "--tls-key=/tmp/key.pem".to_string(),
+        ])
+        .expect("paired tls flags should succeed");
+        assert_eq!(ok.tls_cert, Some(PathBuf::from("/tmp/cert.pem")));
+        assert_eq!(ok.tls_key, Some(PathBuf::from("/tmp/key.pem")));
+
+        assert!(parse_web_cli_args(&["--tls-cert".to_string(), "/tmp/c.pem".to_string()]).is_err());
+        assert!(parse_web_cli_args(&["--tls-key".to_string(), "/tmp/k.pem".to_string()]).is_err());
+        assert!(parse_web_cli_args(&["--tls-cert=".to_string()]).is_err());
+
+        let addr: SocketAddr = "0.0.0.0:8443".parse().unwrap();
+        assert_eq!(
+            format_startup_url_with_scheme(addr, "tok", true),
+            "https://127.0.0.1:8443/#token=tok"
+        );
     }
 }

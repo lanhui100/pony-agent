@@ -61,6 +61,8 @@ pub const DEFAULT_HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_HTTP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// 默认 SSE 单帧发送背压超时（慢消费者超时即断开，防止卡死心跳与停机）。
 pub const DEFAULT_SSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// 默认 TLS 握手超时（防慢速客户端占满连接信号量）。
+pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// HTTP/SSE 控制面服务配置。
 #[derive(Debug, Clone)]
@@ -79,6 +81,10 @@ pub struct HttpServerConfig {
     pub cors_origins: Vec<String>,
     pub trust_proxy_proto: bool,
     pub is_tls: bool,
+    pub tls_cert_path: Option<std::path::PathBuf>,
+    pub tls_key_path: Option<std::path::PathBuf>,
+    pub auth_rate_limit_max_failures: u32,
+    pub auth_rate_limit_window: Duration,
 }
 
 impl HttpServerConfig {
@@ -99,6 +105,11 @@ impl HttpServerConfig {
             cors_origins: Vec::new(),
             trust_proxy_proto: false,
             is_tls: false,
+            tls_cert_path: None,
+            tls_key_path: None,
+            auth_rate_limit_max_failures:
+                crate::web_hardening::DEFAULT_AUTH_RATE_LIMIT_MAX_FAILURES,
+            auth_rate_limit_window: crate::web_hardening::DEFAULT_AUTH_RATE_LIMIT_WINDOW,
         }
     }
 
@@ -121,8 +132,29 @@ impl HttpServerConfig {
     }
 
     #[must_use]
+    pub fn with_tls_paths(
+        mut self,
+        cert_path: Option<std::path::PathBuf>,
+        key_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.is_tls = cert_path.is_some() && key_path.is_some();
+        self.tls_cert_path = cert_path;
+        self.tls_key_path = key_path;
+        self
+    }
+
+    #[must_use]
+    pub fn with_auth_rate_limit(mut self, max_failures: u32, window: Duration) -> Self {
+        self.auth_rate_limit_max_failures = max_failures;
+        self.auth_rate_limit_window = window;
+        self
+    }
+
+    #[must_use]
     pub fn with_bearer_token(mut self, token: Option<String>) -> Self {
-        self.bearer_token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        self.bearer_token = token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
         self
     }
 
@@ -152,13 +184,19 @@ impl HttpServerConfig {
             .map(ToString::to_string)
     }
 
-    /// 安全校验：非 loopback 地址必须提供非空 Bearer Token（fail-closed）。
+    /// 安全校验：非 loopback 地址必须提供非空 Bearer Token，且 TLS 证书与私钥必须成对配置（fail-closed）。
     pub fn validate(&self) -> Result<(), String> {
         if !self.bind_addr.ip().is_loopback() && self.normalized_token().is_none() {
             return Err(format!(
                 "refusing to bind non-loopback address {} without bearer token (set --token or PONY_SERVE_TOKEN)",
                 self.bind_addr
             ));
+        }
+        if self.tls_cert_path.is_some() != self.tls_key_path.is_some() {
+            return Err(
+                "TLS configuration requires both tls_cert_path and tls_key_path to be set"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -201,7 +239,10 @@ impl HttpServerHandle {
         );
         let _ = self.shutdown_tx.send(true);
         let active: Vec<String> = {
-            let guard = self.active_turns.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = self
+                .active_turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             guard.iter().cloned().collect()
         };
         if !active.is_empty() {
@@ -284,6 +325,8 @@ pub(crate) struct ServerState {
     created_sessions: Arc<Mutex<VecDeque<String>>>,
     web_static: Option<Arc<crate::web_static::WebStaticRoot>>,
     web_auth: Arc<crate::web_auth::WebAuthState>,
+    auth_rate_limiter: Arc<crate::web_hardening::AuthRateLimiter>,
+    tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
 }
 
 /// 生产级 HTTP/SSE 控制面服务入口。
@@ -301,10 +344,19 @@ impl HttpControlPlaneServer {
             Some(dir) => Some(Arc::new(crate::web_static::WebStaticRoot::resolve(dir)?)),
             None => None,
         };
+        let tls_acceptor = match (&config.tls_cert_path, &config.tls_key_path) {
+            (Some(cert), Some(key)) => Some(crate::web_hardening::load_tls_acceptor(cert, key)?),
+            _ => None,
+        };
+        let effective_is_tls = config.is_tls || tls_acceptor.is_some();
         let web_auth = Arc::new(crate::web_auth::WebAuthState::new(
             config.cors_origins.clone(),
             config.trust_proxy_proto,
-            config.is_tls,
+            effective_is_tls,
+        ));
+        let auth_rate_limiter = Arc::new(crate::web_hardening::AuthRateLimiter::new(
+            config.auth_rate_limit_max_failures,
+            config.auth_rate_limit_window,
         ));
         let normalized_token = config.normalized_token();
         let listener = TcpListener::bind(config.bind_addr)
@@ -361,6 +413,8 @@ impl HttpControlPlaneServer {
             created_sessions: Arc::new(Mutex::new(VecDeque::new())),
             web_static,
             web_auth,
+            auth_rate_limiter,
+            tls_acceptor,
         });
 
         let join_handle = tokio::spawn(run_accept_loop(listener, state, shutdown_rx));
@@ -427,35 +481,63 @@ fn spawn_http_connection(
     state: Arc<ServerState>,
     conn_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
+    let _ = stream.set_nodelay(true);
     let mut shutdown_rx = state.shutdown_rx.clone();
     conn_tasks.spawn(async move {
         let _permit = conn_permit;
         if *shutdown_rx.borrow() {
             return;
         }
-        let header_timeout = state.header_read_timeout;
-        let io = TokioIo::new(stream);
-        let svc = service_fn(move |req| {
-            let req_state = Arc::clone(&state);
-            async move { Ok::<_, Infallible>(handle_request(req, req_state, peer_addr).await) }
-        });
-        let mut builder = http1::Builder::new();
-        builder
-            .timer(TokioTimer::new())
-            .header_read_timeout(header_timeout);
-        let conn = builder.serve_connection(io, svc);
-        tokio::pin!(conn);
-        tokio::select! {
-            biased;
-            changed = shutdown_rx.changed() => {
-                if changed.is_ok() && *shutdown_rx.borrow() {
-                    conn.as_mut().graceful_shutdown();
-                    let _ = tokio::time::timeout(Duration::from_secs(5), &mut conn).await;
+        if let Some(acceptor) = state.tls_acceptor.clone() {
+            let handshake = tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        return;
+                    }
+                    return;
                 }
+                res = tokio::time::timeout(DEFAULT_TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+            };
+            if let Ok(Ok(tls_stream)) = handshake {
+                serve_http1_stream(TokioIo::new(tls_stream), peer_addr, state, shutdown_rx).await;
             }
-            _ = &mut conn => {}
+        } else {
+            serve_http1_stream(TokioIo::new(stream), peer_addr, state, shutdown_rx).await;
         }
     });
+}
+
+async fn serve_http1_stream<I>(
+    io: TokioIo<I>,
+    peer_addr: SocketAddr,
+    state: Arc<ServerState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let header_timeout = state.header_read_timeout;
+    let svc = service_fn(move |req| {
+        let req_state = Arc::clone(&state);
+        async move { Ok::<_, Infallible>(handle_request(req, req_state, peer_addr).await) }
+    });
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout)
+        .keep_alive(true);
+    let conn = builder.serve_connection(io, svc);
+    tokio::pin!(conn);
+    tokio::select! {
+        biased;
+        changed = shutdown_rx.changed() => {
+            if changed.is_err() || *shutdown_rx.borrow() {
+                conn.as_mut().graceful_shutdown();
+                let _ = tokio::time::timeout(Duration::from_secs(5), &mut conn).await;
+            }
+        }
+        _ = &mut conn => {}
+    }
 }
 
 pub(crate) fn internal_error_fallback() -> Response<ServerBody> {
@@ -490,7 +572,11 @@ pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response<Server
         .unwrap_or_else(|_| internal_error_fallback())
 }
 
-pub(crate) fn error_response(status: StatusCode, code: &str, message: impl Into<String>) -> Response<ServerBody> {
+pub(crate) fn error_response(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> Response<ServerBody> {
     json_response(
         status,
         &json!({
@@ -712,6 +798,13 @@ async fn handle_request(
     state: Arc<ServerState>,
     peer_addr: SocketAddr,
 ) -> Response<ServerBody> {
+    let request_id = crate::web_hardening::resolve_request_id(req.headers());
+    let req_method = req.method().clone();
+    let accept_encoding = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let req_origin = req
         .headers()
         .get(header::ORIGIN)
@@ -722,6 +815,12 @@ async fn handle_request(
     state
         .web_auth
         .attach_cors_headers(req_origin.as_deref(), is_https, &mut resp);
+    let mut resp = crate::web_hardening::maybe_compress_response(
+        accept_encoding.as_deref(),
+        &req_method,
+        resp,
+    );
+    crate::web_hardening::attach_request_id(&mut resp, &request_id);
     resp
 }
 
@@ -815,6 +914,94 @@ async fn try_handle_public_or_static(
     None
 }
 
+async fn try_handle_pre_auth_routes(
+    req: Request<Incoming>,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+    state: &Arc<ServerState>,
+    peer_addr: SocketAddr,
+) -> Result<Response<ServerBody>, Request<Incoming>> {
+    let peer_ip = peer_addr.ip();
+    if path == "/v1/auth/exchange" {
+        return Ok(match *method {
+            Method::POST => {
+                if let Err(retry_after) = state.auth_rate_limiter.check_allowed(peer_ip) {
+                    return Ok(crate::web_hardening::rate_limited_response(retry_after));
+                }
+                let resp = crate::web_auth::handle_exchange(
+                    req,
+                    state.bearer_token.as_deref(),
+                    &state.web_auth,
+                    state.body_read_timeout,
+                    peer_addr,
+                )
+                .await;
+                if resp.status() == StatusCode::UNAUTHORIZED {
+                    state.auth_rate_limiter.record_failure(peer_ip);
+                }
+                resp
+            }
+            _ => method_not_allowed_response("POST"),
+        });
+    }
+    if path == "/v1/auth/connect" {
+        return Ok(match *method {
+            Method::POST => {
+                if let Err(retry_after) = state.auth_rate_limiter.check_allowed(peer_ip) {
+                    return Ok(crate::web_hardening::rate_limited_response(retry_after));
+                }
+                let resp = crate::web_auth::handle_connect(
+                    req,
+                    state.bearer_token.as_deref(),
+                    &state.web_auth,
+                    state.body_read_timeout,
+                )
+                .await;
+                if resp.status() == StatusCode::UNAUTHORIZED {
+                    state.auth_rate_limiter.record_failure(peer_ip);
+                }
+                resp
+            }
+            _ => method_not_allowed_response("POST"),
+        });
+    }
+
+    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if *method == Method::GET
+        && raw_segments.len() == 4
+        && raw_segments[0] == "v1"
+        && raw_segments[1] == "sessions"
+        && raw_segments[3] == "events"
+        && query_param(query, "ticket").is_some()
+    {
+        if let Err(retry_after) = state.auth_rate_limiter.check_allowed(peer_ip) {
+            return Ok(crate::web_hardening::rate_limited_response(retry_after));
+        }
+        let Ok(decoded_sid) = percent_decode_segment(raw_segments[2]) else {
+            return Ok(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_path_encoding",
+                "path contains malformed percent-encoding",
+            ));
+        };
+        let ticket = query_param(query, "ticket").unwrap_or_default();
+        if !is_valid_identifier(&decoded_sid)
+            || !state.web_auth.consume_sse_ticket(&ticket, &decoded_sid)
+        {
+            state.auth_rate_limiter.record_failure(peer_ip);
+            return Ok(error_response(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "invalid or expired SSE ticket",
+            ));
+        }
+        return Ok(handle_sse_events(&req, &decoded_sid, query, state));
+    }
+
+    Err(req)
+}
+
 async fn dispatch_request(
     req: Request<Incoming>,
     state: &Arc<ServerState>,
@@ -829,69 +1016,27 @@ async fn dispatch_request(
         return resp;
     }
 
-    if path == "/v1/auth/exchange" {
-        return match method {
-            Method::POST => {
-                crate::web_auth::handle_exchange(
-                    req,
-                    state.bearer_token.as_deref(),
-                    &state.web_auth,
-                    state.body_read_timeout,
-                    peer_addr,
-                )
-                .await
-            }
-            _ => method_not_allowed_response("POST"),
-        };
-    }
-    if path == "/v1/auth/connect" {
-        return match method {
-            Method::POST => {
-                crate::web_auth::handle_connect(
-                    req,
-                    state.bearer_token.as_deref(),
-                    &state.web_auth,
-                    state.body_read_timeout,
-                )
-                .await
-            }
-            _ => method_not_allowed_response("POST"),
-        };
-    }
-
-    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    if method == Method::GET
-        && raw_segments.len() == 4
-        && raw_segments[0] == "v1"
-        && raw_segments[1] == "sessions"
-        && raw_segments[3] == "events"
-        && query_param(query.as_deref(), "ticket").is_some()
-    {
-        let Ok(decoded_sid) = percent_decode_segment(raw_segments[2]) else {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_path_encoding",
-                "path contains malformed percent-encoding",
-            );
-        };
-        let ticket = query_param(query.as_deref(), "ticket").unwrap_or_default();
-        if !is_valid_identifier(&decoded_sid)
-            || !state.web_auth.consume_sse_ticket(&ticket, &decoded_sid)
+    let peer_ip = peer_addr.ip();
+    let req =
+        match try_handle_pre_auth_routes(req, &method, &path, query.as_deref(), state, peer_addr)
+            .await
         {
-            return error_response(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "invalid or expired SSE ticket",
-            );
-        }
-        return handle_sse_events(&req, &decoded_sid, query.as_deref(), state);
-    }
+            Ok(resp) => return resp,
+            Err(req) => req,
+        };
+    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
-    let Some(principal) =
-        state
-            .web_auth
-            .authenticate_request(&req, state.bearer_token.as_deref(), peer_addr)
-    else {
+    if state.bearer_token.is_some() {
+        if let Err(retry_after) = state.auth_rate_limiter.check_allowed(peer_ip) {
+            return crate::web_hardening::rate_limited_response(retry_after);
+        }
+    }
+    let Some((principal, auth_source)) = state.web_auth.authenticate_request_with_source(
+        &req,
+        state.bearer_token.as_deref(),
+        peer_addr,
+    ) else {
+        state.auth_rate_limiter.record_failure(peer_ip);
         let mut resp = error_response(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -903,6 +1048,17 @@ async fn dispatch_request(
         );
         return resp;
     };
+
+    if auth_source == crate::web_auth::AuthSource::Cookie {
+        if let Err(resp) = crate::web_hardening::check_csrf_for_cookie_request(
+            req.headers(),
+            &method,
+            is_https,
+            &state.web_auth,
+        ) {
+            return resp;
+        }
+    }
 
     if raw_segments.first() == Some(&"v1") && raw_segments.get(1) == Some(&"nodes") {
         return crate::node_hub_http::handle_node_request(
@@ -1023,28 +1179,39 @@ async fn handle_list_sessions(state: &ServerState) -> Response<ServerBody> {
 
 async fn handle_get_state(sid: &str, state: &ServerState) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
     match run_blocking(state, move || plane.get_agent_state(&sid_owned)).await {
-        Ok(snapshot) => {
-            json_response(StatusCode::OK, &serde_json::to_value(snapshot).unwrap_or(Value::Null))
-        }
+        Ok(snapshot) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(snapshot).unwrap_or(Value::Null),
+        ),
         Err(resp) => resp,
     }
 }
 
 async fn handle_cancel_session(sid: &str, state: &ServerState) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
     match run_blocking(state, move || {
         let cancelled_nodes = plane.cancel_session_tree(&sid_owned);
         let snapshot = plane.get_agent_state(&sid_owned);
-        let evt_id = plane.event_bus().next_event_id(&format!("cancel:{sid_owned}"));
+        let evt_id = plane
+            .event_bus()
+            .next_event_id(&format!("cancel:{sid_owned}"));
         plane.event_bus().publish_control_event(
             &sid_owned,
             "session:cancelled",
@@ -1078,10 +1245,14 @@ fn handle_mailbox_read(
     state: &ServerState,
 ) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
-    let drain = query_param(query, "drain")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let drain =
+        query_param(query, "drain").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
     if drain {
         let messages = state.control_plane.mailbox().drain(sid);
         json_response(
@@ -1099,7 +1270,11 @@ fn handle_mailbox_read(
 
 async fn handle_list_approvals(sid: &str, state: &ServerState) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
     let plane = Arc::clone(&state.control_plane);
     let sid_owned = sid.to_string();
@@ -1129,10 +1304,12 @@ async fn handle_create_session(
     req: Request<Incoming>,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    let body: CreateSessionBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let body: CreateSessionBody =
+        match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await
+        {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let sid = match body.session_id {
         Some(explicit) if !explicit.trim().is_empty() => {
             let trimmed = explicit.trim().to_string();
@@ -1196,12 +1373,18 @@ async fn handle_mailbox_deliver(
     state: &ServerState,
 ) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
-    let body: MailboxDeliverBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let body: MailboxDeliverBody =
+        match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await
+        {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     if body.content.trim().is_empty() {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1217,7 +1400,11 @@ async fn handle_mailbox_deliver(
         mode: body.mode,
         steer: body.steer,
     };
-    match state.control_plane.mailbox().deliver(deliver_req, now_unix_ms()) {
+    match state
+        .control_plane
+        .mailbox()
+        .deliver(deliver_req, now_unix_ms())
+    {
         Ok(outcome) => {
             if !outcome.deduplicated {
                 let tier = match outcome.mode {
@@ -1272,12 +1459,18 @@ async fn handle_approval_decision(
     state: &ServerState,
 ) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
-    let body: ApprovalDecisionBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let body: ApprovalDecisionBody =
+        match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await
+        {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let req_id = body.request_id.trim().to_string();
     if !is_valid_identifier(&req_id) {
         return error_response(
@@ -1399,12 +1592,18 @@ async fn handle_start_turn(
         );
     }
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
-    let body: StartTurnBody = match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let body: StartTurnBody =
+        match read_json_body_with_timeout(req, state.max_body_bytes, state.body_read_timeout).await
+        {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     if body.message.trim().is_empty() {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1523,7 +1722,11 @@ fn handle_sse_events(
     state: &ServerState,
 ) -> Response<ServerBody> {
     if !is_valid_identifier(sid) {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "invalid session id",
+        );
     }
     let min_tier = match query_param(query, "min_tier") {
         Some(raw) => match parse_attention_tier(&raw) {
@@ -1615,9 +1818,8 @@ async fn send_sse_chunk(
 }
 
 async fn send_sse_shutdown_frame(tx: &mpsc::Sender<Bytes>) {
-    let frame = Bytes::from_static(
-        b"event: stream:shutdown\ndata: {\"reason\":\"server_shutdown\"}\n\n",
-    );
+    let frame =
+        Bytes::from_static(b"event: stream:shutdown\ndata: {\"reason\":\"server_shutdown\"}\n\n");
     let _ = tokio::time::timeout(Duration::from_secs(1), tx.send(frame)).await;
 }
 
@@ -1634,7 +1836,13 @@ async fn run_sse_stream(
         send_sse_shutdown_frame(&tx).await;
         return;
     }
-    if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from_static(b"retry: 3000\n\n")).await {
+    if !send_sse_chunk(
+        &tx,
+        &mut shutdown_rx,
+        Bytes::from_static(b"retry: 3000\n\n"),
+    )
+    .await
+    {
         if *shutdown_rx.borrow() {
             send_sse_shutdown_frame(&tx).await;
         }
@@ -1657,7 +1865,13 @@ async fn run_sse_stream(
             return;
         }
     }
-    if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from_static(b": connected\n\n")).await {
+    if !send_sse_chunk(
+        &tx,
+        &mut shutdown_rx,
+        Bytes::from_static(b": connected\n\n"),
+    )
+    .await
+    {
         return;
     }
 

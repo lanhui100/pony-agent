@@ -3903,6 +3903,7 @@ version = "0.1.189"
 dependencies = [
  "bytes",
  "dirs 6.0.0",
+ "flate2",
  "http",
  "http-body",
  "http-body-util",
@@ -3913,9 +3914,12 @@ dependencies = [
  "pony-protocol",
  "pony-test-support",
  "pony-workflow",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "url",
  "uuid",
 ]

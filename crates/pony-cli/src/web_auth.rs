@@ -11,10 +11,10 @@
 //! - CORS：拒绝通配符 `*`，仅匹配精确白名单 Origin，并在启用 CORS 时始终输出 `Vary: Origin`。
 
 use crate::http_server::{
-    ServerBody, constant_time_eq, error_response, internal_error_fallback, is_valid_identifier,
-    json_response, read_json_body_with_timeout,
+    constant_time_eq, error_response, internal_error_fallback, is_valid_identifier, json_response,
+    read_json_body_with_timeout, ServerBody,
 };
-use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
+use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,7 +41,13 @@ const AUTH_BODY_MAX_BYTES: usize = 8 * 1024;
 const MAX_DEVICE_NAME_LEN: usize = 64;
 
 /// 鉴权通过后的调用方身份（用于路由级权限隔离）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSource {
+    None,
+    Bearer,
+    Cookie,
+}
+
 pub enum AuthPrincipal {
     LoopbackAnonymous,
     LaunchBearer,
@@ -303,6 +309,10 @@ impl WebAuthState {
             resp.headers_mut()
                 .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
         }
+        resp.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("X-Request-Id"),
+        );
         if is_https {
             resp.headers_mut().insert(
                 header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
@@ -313,37 +323,54 @@ impl WebAuthState {
 
     /// 对 API 请求执行统一鉴权：支持 Launch Token、浏览器 Session Token（Bearer 或 HTTPS `__Host-` Cookie）、Device Token。
     #[must_use]
-    pub fn authenticate_request(
+    pub fn authenticate_request_with_source(
         &self,
         req: &Request<Incoming>,
         expected_bearer: Option<&str>,
         peer_addr: SocketAddr,
-    ) -> Option<AuthPrincipal> {
+    ) -> Option<(AuthPrincipal, AuthSource)> {
         let Some(expected) = expected_bearer else {
-            return Some(AuthPrincipal::LoopbackAnonymous);
+            return Some((AuthPrincipal::LoopbackAnonymous, AuthSource::None));
         };
 
         if let Some(token) = extract_bearer_token(req.headers()) {
             if constant_time_eq(token.as_bytes(), expected.as_bytes()) {
-                return Some(AuthPrincipal::LaunchBearer);
+                return Some((AuthPrincipal::LaunchBearer, AuthSource::Bearer));
             }
             if self.validate_browser_session(token) {
-                return Some(AuthPrincipal::BrowserSession(token.to_string()));
+                return Some((
+                    AuthPrincipal::BrowserSession(token.to_string()),
+                    AuthSource::Bearer,
+                ));
             }
             if let Some(device_id) = self.validate_device_token(token) {
-                return Some(AuthPrincipal::Device { device_id });
+                return Some((AuthPrincipal::Device { device_id }, AuthSource::Bearer));
             }
         }
 
         if self.is_https_request(req.headers(), peer_addr) {
             if let Some(cookie_tok) = extract_session_cookie(req.headers()) {
                 if self.validate_browser_session(&cookie_tok) {
-                    return Some(AuthPrincipal::BrowserSession(cookie_tok));
+                    return Some((
+                        AuthPrincipal::BrowserSession(cookie_tok),
+                        AuthSource::Cookie,
+                    ));
                 }
             }
         }
 
         None
+    }
+
+    #[must_use]
+    pub fn authenticate_request(
+        &self,
+        req: &Request<Incoming>,
+        expected_bearer: Option<&str>,
+        peer_addr: SocketAddr,
+    ) -> Option<AuthPrincipal> {
+        self.authenticate_request_with_source(req, expected_bearer, peer_addr)
+            .map(|(p, _)| p)
     }
 
     /// 签发浏览器会话令牌。

@@ -8,11 +8,11 @@
 //!   并在真实 `<head>` 标签后幂等注入 `<base href="./">`（跳过注释与 `<header>`）。
 
 use crate::http_server::{
-    ServerBody, error_response, internal_error_fallback, method_not_allowed_response,
-    percent_decode_segment,
+    error_response, internal_error_fallback, method_not_allowed_response, percent_decode_segment,
+    ServerBody,
 };
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use http::{header, HeaderValue, Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -348,8 +348,14 @@ pub fn if_none_match_matches(header_val: &str, current_etag: &str) -> bool {
     false
 }
 
-fn strip_weak_prefix(etag: &str) -> &str {
-    etag.strip_prefix("W/").unwrap_or(etag)
+fn strip_weak_prefix(etag: &str) -> String {
+    let raw = etag.strip_prefix("W/").unwrap_or(etag);
+    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        if let Some(base) = inner.strip_suffix("-gzip") {
+            return format!("\"{base}\"");
+        }
+    }
+    raw.to_string()
 }
 
 #[must_use]
