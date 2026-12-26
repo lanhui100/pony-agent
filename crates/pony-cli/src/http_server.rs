@@ -75,6 +75,10 @@ pub struct HttpServerConfig {
     pub max_blocking_ops: usize,
     pub header_read_timeout: Duration,
     pub body_read_timeout: Duration,
+    pub web_dir: Option<std::path::PathBuf>,
+    pub cors_origins: Vec<String>,
+    pub trust_proxy_proto: bool,
+    pub is_tls: bool,
 }
 
 impl HttpServerConfig {
@@ -91,7 +95,29 @@ impl HttpServerConfig {
             max_blocking_ops: DEFAULT_MAX_BLOCKING_OPS,
             header_read_timeout: DEFAULT_HTTP_HEADER_READ_TIMEOUT,
             body_read_timeout: DEFAULT_HTTP_BODY_READ_TIMEOUT,
+            web_dir: None,
+            cors_origins: Vec::new(),
+            trust_proxy_proto: false,
+            is_tls: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_web_dir(mut self, web_dir: Option<std::path::PathBuf>) -> Self {
+        self.web_dir = web_dir;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.cors_origins = origins;
+        self
+    }
+
+    #[must_use]
+    pub fn with_trust_proxy_proto(mut self, trust: bool) -> Self {
+        self.trust_proxy_proto = trust;
+        self
     }
 
     #[must_use]
@@ -256,6 +282,8 @@ struct ServerState {
     turn_semaphore: Arc<Semaphore>,
     active_turns: Arc<Mutex<HashSet<String>>>,
     created_sessions: Arc<Mutex<VecDeque<String>>>,
+    web_static: Option<Arc<crate::web_static::WebStaticRoot>>,
+    web_auth: Arc<crate::web_auth::WebAuthState>,
 }
 
 /// 生产级 HTTP/SSE 控制面服务入口。
@@ -269,6 +297,15 @@ impl HttpControlPlaneServer {
         config: HttpServerConfig,
     ) -> Result<HttpServerHandle, String> {
         config.validate()?;
+        let web_static = match config.web_dir.as_deref() {
+            Some(dir) => Some(Arc::new(crate::web_static::WebStaticRoot::resolve(dir)?)),
+            None => None,
+        };
+        let web_auth = Arc::new(crate::web_auth::WebAuthState::new(
+            config.cors_origins.clone(),
+            config.trust_proxy_proto,
+            config.is_tls,
+        ));
         let normalized_token = config.normalized_token();
         let listener = TcpListener::bind(config.bind_addr)
             .await
@@ -322,6 +359,8 @@ impl HttpControlPlaneServer {
             turn_semaphore: Arc::new(Semaphore::new(config.max_concurrent_turns.max(1))),
             active_turns: Arc::clone(&active_turns),
             created_sessions: Arc::new(Mutex::new(VecDeque::new())),
+            web_static,
+            web_auth,
         });
 
         let join_handle = tokio::spawn(run_accept_loop(listener, state, shutdown_rx));
@@ -358,9 +397,9 @@ async fn run_accept_loop(
             }
             accept_res = listener.accept() => {
                 match accept_res {
-                    Ok((stream, _peer)) => {
+                    Ok((stream, peer)) => {
                         if let Ok(permit) = Arc::clone(&state.connection_semaphore).try_acquire_owned() {
-                            spawn_http_connection(&mut conn_tasks, stream, Arc::clone(&state), permit);
+                            spawn_http_connection(&mut conn_tasks, stream, peer, Arc::clone(&state), permit);
                         } else {
                             drop(stream);
                         }
@@ -384,6 +423,7 @@ async fn run_accept_loop(
 fn spawn_http_connection(
     conn_tasks: &mut tokio::task::JoinSet<()>,
     stream: tokio::net::TcpStream,
+    peer_addr: SocketAddr,
     state: Arc<ServerState>,
     conn_permit: tokio::sync::OwnedSemaphorePermit,
 ) {
@@ -397,7 +437,7 @@ fn spawn_http_connection(
         let io = TokioIo::new(stream);
         let svc = service_fn(move |req| {
             let req_state = Arc::clone(&state);
-            async move { Ok::<_, Infallible>(handle_request(req, req_state).await) }
+            async move { Ok::<_, Infallible>(handle_request(req, req_state, peer_addr).await) }
         });
         let mut builder = http1::Builder::new();
         builder
@@ -418,7 +458,7 @@ fn spawn_http_connection(
     });
 }
 
-fn internal_error_fallback() -> Response<ServerBody> {
+pub(crate) fn internal_error_fallback() -> Response<ServerBody> {
     let mut resp = Response::new(ServerBody::Static(Some(Bytes::from_static(
         br#"{"error":{"code":"internal_error","message":"failed to encode HTTP response"}}"#,
     ))));
@@ -444,6 +484,8 @@ pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response<Server
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
         .header("x-content-type-options", "nosniff")
+        .header("x-frame-options", "DENY")
+        .header("referrer-policy", "no-referrer")
         .body(ServerBody::Static(Some(Bytes::from(encoded))))
         .unwrap_or_else(|_| internal_error_fallback())
 }
@@ -460,7 +502,7 @@ pub(crate) fn error_response(status: StatusCode, code: &str, message: impl Into<
     )
 }
 
-fn method_not_allowed_response(allow: &'static str) -> Response<ServerBody> {
+pub(crate) fn method_not_allowed_response(allow: &'static str) -> Response<ServerBody> {
     let mut resp = error_response(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
@@ -472,7 +514,7 @@ fn method_not_allowed_response(allow: &'static str) -> Response<ServerBody> {
     resp
 }
 
-fn constant_time_eq(provided: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(provided: &[u8], expected: &[u8]) -> bool {
     let mut diff = usize::from(provided.len() != expected.len());
     for (i, &e) in expected.iter().enumerate() {
         let p = provided.get(i).copied().unwrap_or(0);
@@ -481,29 +523,10 @@ fn constant_time_eq(provided: &[u8], expected: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn check_auth(req: &Request<Incoming>, expected_token: Option<&str>) -> bool {
-    let Some(expected) = expected_token else {
-        return true;
-    };
-    let Some(raw) = req.headers().get(header::AUTHORIZATION) else {
-        return false;
-    };
-    let Ok(header_str) = raw.to_str() else {
-        return false;
-    };
-    let Some((scheme, provided)) = header_str.split_once(' ') else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return false;
-    }
-    constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
-}
-
 /// 无认证本机模式下校验 `Host` 头为回环主机，阻断浏览器 DNS Rebinding 攻击。
 fn is_loopback_host_header(req: &Request<Incoming>) -> bool {
     let Some(raw) = req.headers().get(header::HOST) else {
-        return true;
+        return false;
     };
     let Ok(host_val) = raw.to_str() else {
         return false;
@@ -549,7 +572,7 @@ pub(crate) async fn read_json_body<T: for<'de> Deserialize<'de>>(
     read_json_body_with_timeout(req, max_bytes, DEFAULT_HTTP_BODY_READ_TIMEOUT).await
 }
 
-async fn read_json_body_with_timeout<T: for<'de> Deserialize<'de>>(
+pub(crate) async fn read_json_body_with_timeout<T: for<'de> Deserialize<'de>>(
     req: Request<Incoming>,
     max_bytes: usize,
     timeout: Duration,
@@ -636,7 +659,7 @@ where
     })
 }
 
-fn percent_decode_segment(raw: &str) -> Result<String, ()> {
+pub(crate) fn percent_decode_segment(raw: &str) -> Result<String, ()> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -668,13 +691,13 @@ pub(crate) fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     None
 }
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn is_valid_identifier(id: &str) -> bool {
+pub(crate) fn is_valid_identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id != "."
@@ -684,13 +707,41 @@ fn is_valid_identifier(id: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
 }
 
-async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Response<ServerBody> {
-    let method = req.method().clone();
-    let path = req.uri().path().to_string();
-    let query = req.uri().query().map(ToString::to_string);
+async fn handle_request(
+    req: Request<Incoming>,
+    state: Arc<ServerState>,
+    peer_addr: SocketAddr,
+) -> Response<ServerBody> {
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let is_https = state.web_auth.is_https_request(req.headers(), peer_addr);
+    let mut resp = dispatch_request(req, &state, peer_addr, is_https).await;
+    state
+        .web_auth
+        .attach_cors_headers(req_origin.as_deref(), is_https, &mut resp);
+    resp
+}
+
+async fn try_handle_public_or_static(
+    req: &Request<Incoming>,
+    method: &Method,
+    path: &str,
+    state: &Arc<ServerState>,
+    peer_addr: SocketAddr,
+) -> Option<Response<ServerBody>> {
+    if state.bearer_token.is_none() && !is_loopback_host_header(req) {
+        return Some(error_response(
+            StatusCode::FORBIDDEN,
+            "invalid_host",
+            "Host header must be a loopback address when server runs without bearer token",
+        ));
+    }
 
     if path == "/health" {
-        return match method {
+        return Some(match *method {
             Method::GET => json_response(
                 StatusCode::OK,
                 &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
@@ -700,21 +751,116 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
                 .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
                 .header(header::CACHE_CONTROL, "no-store")
                 .header("x-content-type-options", "nosniff")
+                .header("x-frame-options", "DENY")
+                .header("referrer-policy", "no-referrer")
                 .body(ServerBody::Static(None))
                 .unwrap_or_else(|_| internal_error_fallback()),
             _ => method_not_allowed_response("GET, HEAD"),
+        });
+    }
+
+    if let Some(preflight) = state.web_auth.handle_preflight(req, peer_addr) {
+        return Some(preflight);
+    }
+
+    let is_api_path = path == "/v1" || path.starts_with("/v1/");
+    if !is_api_path {
+        if let Some(static_root) = state.web_static.clone() {
+            let inm = crate::web_static::extract_if_none_match(req);
+            let m = method.clone();
+            let p = path.to_string();
+            return Some(
+                match run_blocking(state, move || {
+                    static_root.serve_blocking(&m, inm.as_deref(), &p)
+                })
+                .await
+                {
+                    Ok(resp) => resp,
+                    Err(resp) => resp,
+                },
+            );
+        }
+    }
+    None
+}
+
+async fn dispatch_request(
+    req: Request<Incoming>,
+    state: &Arc<ServerState>,
+    peer_addr: SocketAddr,
+    is_https: bool,
+) -> Response<ServerBody> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().map(ToString::to_string);
+
+    if let Some(resp) = try_handle_public_or_static(&req, &method, &path, state, peer_addr).await {
+        return resp;
+    }
+
+    if path == "/v1/auth/exchange" {
+        return match method {
+            Method::POST => {
+                crate::web_auth::handle_exchange(
+                    req,
+                    state.bearer_token.as_deref(),
+                    &state.web_auth,
+                    state.body_read_timeout,
+                    peer_addr,
+                )
+                .await
+            }
+            _ => method_not_allowed_response("POST"),
+        };
+    }
+    if path == "/v1/auth/connect" {
+        return match method {
+            Method::POST => {
+                crate::web_auth::handle_connect(
+                    req,
+                    state.bearer_token.as_deref(),
+                    &state.web_auth,
+                    state.body_read_timeout,
+                )
+                .await
+            }
+            _ => method_not_allowed_response("POST"),
         };
     }
 
-    if state.bearer_token.is_none() && !is_loopback_host_header(&req) {
-        return error_response(
-            StatusCode::FORBIDDEN,
-            "invalid_host",
-            "Host header must be a loopback address when server runs without bearer token",
-        );
+    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if method == Method::GET
+        && raw_segments.len() == 4
+        && raw_segments[0] == "v1"
+        && raw_segments[1] == "sessions"
+        && raw_segments[3] == "events"
+        && query_param(query.as_deref(), "ticket").is_some()
+    {
+        let Ok(decoded_sid) = percent_decode_segment(raw_segments[2]) else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_path_encoding",
+                "path contains malformed percent-encoding",
+            );
+        };
+        let ticket = query_param(query.as_deref(), "ticket").unwrap_or_default();
+        if !is_valid_identifier(&decoded_sid)
+            || !state.web_auth.consume_sse_ticket(&ticket, &decoded_sid)
+        {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "invalid or expired SSE ticket",
+            );
+        }
+        return handle_sse_events(&req, &decoded_sid, query.as_deref(), state);
     }
 
-    if !check_auth(&req, state.bearer_token.as_deref()) {
+    let Some(principal) =
+        state
+            .web_auth
+            .authenticate_request(&req, state.bearer_token.as_deref(), peer_addr)
+    else {
         let mut resp = error_response(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -725,9 +871,8 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
             http::HeaderValue::from_static("Bearer"),
         );
         return resp;
-    }
+    };
 
-    let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if raw_segments.first() == Some(&"v1") && raw_segments.get(1) == Some(&"nodes") {
         return crate::node_hub_http::handle_node_request(
             method,
@@ -739,6 +884,7 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
         )
         .await;
     }
+
     let mut decoded_segments = Vec::with_capacity(raw_segments.len());
     for seg in &raw_segments {
         match percent_decode_segment(seg) {
@@ -754,29 +900,44 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
     }
     let seg_refs: Vec<&str> = decoded_segments.iter().map(String::as_str).collect();
     match (method, seg_refs.as_slice()) {
-        (Method::GET, ["v1", "sessions"]) => handle_list_sessions(&state).await,
-        (Method::POST, ["v1", "sessions"]) => handle_create_session(req, &state).await,
-        (Method::GET, ["v1", "sessions", sid, "state"]) => handle_get_state(sid, &state).await,
+        (Method::POST, ["v1", "auth", "logout"]) => {
+            crate::web_auth::handle_logout(&principal, is_https, &state.web_auth)
+        }
+        (Method::POST, ["v1", "auth", "sse-ticket"]) => {
+            crate::web_auth::handle_sse_ticket(req, &state.web_auth, state.body_read_timeout).await
+        }
+        (Method::GET, ["v1", "auth", "devices"]) => {
+            crate::web_auth::handle_list_devices(&principal, &state.web_auth)
+        }
+        (Method::DELETE, ["v1", "auth", "devices", did]) => {
+            crate::web_auth::handle_revoke_device(&principal, did, &state.web_auth)
+        }
+        (_, ["v1", "auth", "logout" | "sse-ticket"]) => method_not_allowed_response("POST"),
+        (_, ["v1", "auth", "devices"]) => method_not_allowed_response("GET"),
+        (_, ["v1", "auth", "devices", _]) => method_not_allowed_response("DELETE"),
+        (Method::GET, ["v1", "sessions"]) => handle_list_sessions(state).await,
+        (Method::POST, ["v1", "sessions"]) => handle_create_session(req, state).await,
+        (Method::GET, ["v1", "sessions", sid, "state"]) => handle_get_state(sid, state).await,
         (Method::POST, ["v1", "sessions", sid, "cancel"]) => {
-            handle_cancel_session(sid, &state).await
+            handle_cancel_session(sid, state).await
         }
         (Method::POST, ["v1", "sessions", sid, "mailbox"]) => {
-            handle_mailbox_deliver(req, sid, &state).await
+            handle_mailbox_deliver(req, sid, state).await
         }
         (Method::GET, ["v1", "sessions", sid, "mailbox"]) => {
-            handle_mailbox_read(sid, query.as_deref(), &state)
+            handle_mailbox_read(sid, query.as_deref(), state)
         }
         (Method::GET, ["v1", "sessions", sid, "approvals"]) => {
-            handle_list_approvals(sid, &state).await
+            handle_list_approvals(sid, state).await
         }
         (Method::POST, ["v1", "sessions", sid, "approvals"]) => {
-            handle_approval_decision(req, sid, &state).await
+            handle_approval_decision(req, sid, state).await
         }
         (Method::POST, ["v1", "sessions", sid, "turns"]) => {
-            handle_start_turn(req, sid, &state).await
+            handle_start_turn(req, sid, state).await
         }
         (Method::GET, ["v1", "sessions", sid, "events"]) => {
-            handle_sse_events(&req, sid, query.as_deref(), &state)
+            handle_sse_events(&req, sid, query.as_deref(), state)
         }
         (_, ["v1", "sessions"] | ["v1", "sessions", _, "mailbox" | "approvals"]) => {
             method_not_allowed_response("GET, POST")

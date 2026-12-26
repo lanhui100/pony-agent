@@ -1,0 +1,479 @@
+//! `pony web` 命令行入口与浏览器自动打开辅助。
+//!
+//! 相比 `pony serve`（纯 headless JSON/SSE 控制面守护进程），`pony web` 面向交互式本地/远程桌面使用：
+//! - 默认绑定 `127.0.0.1:8787`；
+//! - 自动托管构建好的前端静态目录（`dist/`，可通过 `--web-dir` 覆写）；
+//! - 自动生成 256-bit Launch Token（或读取 `--token` / `PONY_SERVE_TOKEN`）；
+//! - 打印带 `#token=<launch_token>` 的可点击访问 URL，并在非 SSH 环境下自动拉起默认浏览器（`--no-open` 可关闭）。
+
+use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
+use crate::serve_cli::{
+    ServeCliArgs, resolve_session_store, validate_writable_data_dir, wait_for_shutdown_signal,
+};
+use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
+use std::net::IpAddr;
+
+const DEFAULT_SERVE_HOST: &str = "127.0.0.1";
+const DEFAULT_SERVE_PORT: u16 = 8787;
+use crate::web_auth::generate_launch_token;
+use crate::web_static::WebStaticRoot;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+/// `pony web` 解析后的配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebCliArgs {
+    pub host: String,
+    pub port: u16,
+    pub token: Option<String>,
+    pub token_from_cli: bool,
+    pub web_dir: Option<PathBuf>,
+    pub no_open: bool,
+    pub cors_origins: Vec<String>,
+    pub trust_proxy_proto: bool,
+    pub workspace_dir: Option<PathBuf>,
+    pub help_requested: bool,
+}
+
+impl Default for WebCliArgs {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_SERVE_HOST.to_string(),
+            port: DEFAULT_SERVE_PORT,
+            token: None,
+            token_from_cli: false,
+            web_dir: None,
+            no_open: false,
+            cors_origins: Vec::new(),
+            trust_proxy_proto: false,
+            workspace_dir: None,
+            help_requested: false,
+        }
+    }
+}
+
+/// 解析 `pony web` 参数。
+pub fn parse_web_cli_args(args: &[String]) -> Result<WebCliArgs, String> {
+    parse_web_cli_args_with_program(args, "pony")
+}
+
+/// 解析 `pony web` 参数（支持自定义程序名）。
+pub fn parse_web_cli_args_with_program(
+    args: &[String],
+    program: &str,
+) -> Result<WebCliArgs, String> {
+    let mut parsed = WebCliArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline_val) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k, Some(v)),
+            _ => (arg, None),
+        };
+        match flag {
+            "-h" | "--help" => {
+                parsed.help_requested = true;
+                return Ok(parsed);
+            }
+            "--no-open" => {
+                parsed.no_open = true;
+                i += 1;
+            }
+            "--trust-proxy-proto" => {
+                parsed.trust_proxy_proto = true;
+                i += 1;
+            }
+            "--host" => {
+                let val = take_value(args, &mut i, inline_val, "--host")?;
+                if val.trim().is_empty() {
+                    return Err("--host requires a non-empty IP address".to_string());
+                }
+                parsed.host = val.trim().to_string();
+            }
+            "--port" => {
+                let val = take_value(args, &mut i, inline_val, "--port")?;
+                let port: u16 = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid --port value: '{val}' (expected 0..=65535)"))?;
+                parsed.port = port;
+            }
+            "--token" => {
+                let val = take_value(args, &mut i, inline_val, "--token")?;
+                if val.trim().is_empty() {
+                    return Err("--token requires a non-empty value".to_string());
+                }
+                parsed.token = Some(val.trim().to_string());
+                parsed.token_from_cli = true;
+            }
+            "--web-dir" => {
+                let val = take_value(args, &mut i, inline_val, "--web-dir")?;
+                if val.trim().is_empty() {
+                    return Err("--web-dir requires a non-empty path".to_string());
+                }
+                parsed.web_dir = Some(PathBuf::from(val.trim()));
+            }
+            "--workspace" | "-C" => {
+                let val = take_value(args, &mut i, inline_val, flag)?;
+                if val.trim().is_empty() {
+                    return Err(format!("{flag} requires a non-empty directory path"));
+                }
+                parsed.workspace_dir = Some(PathBuf::from(val.trim()));
+            }
+            "--cors-origin" => {
+                let val = take_value(args, &mut i, inline_val, "--cors-origin")?;
+                let origin = validate_cors_origin(val.trim())?;
+                parsed.cors_origins.push(origin);
+            }
+            other => {
+                return Err(format!(
+                    "unknown argument for `{program} web`: {other} (run `{program} web --help` for usage)"
+                ));
+            }
+        }
+    }
+
+    if parsed.token.is_none() {
+        if let Ok(env_token) = std::env::var("PONY_SERVE_TOKEN") {
+            let trimmed = env_token.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("PONY_SERVE_TOKEN is set but empty".to_string());
+            }
+            parsed.token = Some(trimmed);
+        }
+    }
+    if parsed.token_from_cli {
+        eprintln!(
+            "[{program}-web] warning: --token on command line may be visible in process list; prefer PONY_SERVE_TOKEN or auto-generated token"
+        );
+    }
+
+    Ok(parsed)
+}
+
+fn validate_cors_origin(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.contains('*') || raw.chars().any(char::is_control) {
+        return Err(format!(
+            "invalid --cors-origin '{raw}': must be an explicit http(s):// origin without wildcards"
+        ));
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| {
+        format!("invalid --cors-origin '{raw}': must be a valid http(s):// origin URL")
+    })?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(format!(
+            "invalid --cors-origin '{raw}': scheme must be http or https"
+        ));
+    }
+    if parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+    {
+        return Err(format!(
+            "invalid --cors-origin '{raw}': origin must not contain userinfo, path, query, or fragment"
+        ));
+    }
+    Ok(raw.trim_end_matches('/').to_string())
+}
+
+fn take_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    inline: Option<&'a str>,
+    flag: &str,
+) -> Result<&'a str, String> {
+    if let Some(val) = inline {
+        *idx += 1;
+        Ok(val)
+    } else {
+        *idx += 1;
+        let val = args
+            .get(*idx)
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        *idx += 1;
+        Ok(val.as_str())
+    }
+}
+
+/// 探测是否处于 SSH 远程会话（SSH 下默认跳过本机弹窗打开浏览器）。
+#[must_use]
+pub fn is_ssh_session() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some()
+        || std::env::var_os("SSH_TTY").is_some()
+        || std::env::var_os("SSH_CLIENT").is_some()
+}
+
+/// 生成启动访问 URL（使用 `#token=` fragment，避免经 HTTP 请求头或代理日志泄露）。
+#[must_use]
+pub fn format_startup_url(addr: SocketAddr, launch_token: &str) -> String {
+    let host_str = match addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+    };
+    format!("http://{host_str}:{}/#token={launch_token}", addr.port())
+}
+
+/// 跨平台尽力打开默认浏览器（失败时仅打印提示，不中断服务）。
+pub fn open_browser_best_effort(url: &str, program: &str) {
+    #[cfg(target_os = "macos")]
+    let spawn_res = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let spawn_res = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawn_res = std::process::Command::new("xdg-open").arg(url).spawn();
+
+    if let Err(err) = spawn_res {
+        eprintln!(
+            "[{program}-web] could not launch browser automatically ({err}); open the URL manually."
+        );
+    }
+}
+
+/// 解析默认前端构建产物目录（依次检查 `--web-dir`、`PONY_WEB_DIR`、当前目录 `./dist`、可执行文件旁 `dist`）。
+pub fn resolve_web_static_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(dir) = explicit {
+        return Ok(dir.to_path_buf());
+    }
+    if let Ok(env_dir) = std::env::var("PONY_WEB_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    let cwd_dist = PathBuf::from("dist");
+    if cwd_dist.join("index.html").is_file() {
+        return Ok(cwd_dist);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join("dist");
+            if sibling.join("index.html").is_file() {
+                return Ok(sibling);
+            }
+        }
+    }
+    Err(
+        "could not locate frontend dist/ directory (missing index.html); run `npm run build` or pass --web-dir <path>"
+            .to_string(),
+    )
+}
+
+/// 若命令为 `pony web ...`，直接执行并返回退出码；否则返回 `None`。
+#[must_use]
+pub fn run_web_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
+    if argv.get(1).map(String::as_str) != Some("web") {
+        return None;
+    }
+    Some(run_web_mode(&argv[2..], program_name))
+}
+
+/// 启动 `pony web` 同源 HTTP + SPA 服务，阻塞直到收到 `SIGINT`/`SIGTERM`。
+pub fn run_web_mode(args: &[String], program: &str) -> i32 {
+    let parsed = match parse_web_cli_args_with_program(args, program) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("[{program}-web] error: {err}");
+            return 2;
+        }
+    };
+    if parsed.help_requested {
+        print_web_help(program);
+        return 0;
+    }
+
+    let host_ip: IpAddr = match parsed.host.parse() {
+        Ok(ip) => ip,
+        Err(_) => {
+            eprintln!(
+                "[{program}-web] error: invalid --host IP address '{}'",
+                parsed.host
+            );
+            return 2;
+        }
+    };
+    let bind_addr = SocketAddr::new(host_ip, parsed.port);
+    let launch_token = parsed.token.unwrap_or_else(generate_launch_token);
+
+    let web_dir = match resolve_web_static_dir(parsed.web_dir.as_deref()) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("[{program}-web] error: {err}");
+            return 2;
+        }
+    };
+    if let Err(err) = WebStaticRoot::resolve(&web_dir) {
+        eprintln!("[{program}-web] error: {err}");
+        return 2;
+    }
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("[{program}-web] failed to start tokio runtime: {err}");
+            return 1;
+        }
+    };
+
+    runtime.block_on(async move {
+        if let Some(dir) = parsed.workspace_dir.as_ref() {
+            if let Err(err) = validate_writable_data_dir(dir) {
+                eprintln!("[{program}-web] invalid --workspace `{}`: {err}", dir.display());
+                return 1;
+            }
+        }
+        let serve_shim = ServeCliArgs {
+            data_dir: parsed.workspace_dir.clone(),
+            ..ServeCliArgs::default()
+        };
+        let store = resolve_session_store(&serve_shim);
+        let builder = match AgentRuntimeBuilder::new()
+            .session_store(store)
+            .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
+        {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("[{program}-web] failed to initialize runtime recipe: {err}");
+                return 1;
+            }
+        };
+        let control_plane = std::sync::Arc::new(
+            HostControlPlaneBuilder::new()
+                .runtime(builder.build())
+                .build(),
+        );
+        let cfg = HttpServerConfig {
+            bind_addr,
+            ..HttpServerConfig::loopback(parsed.port)
+        }
+        .with_bearer_token(Some(launch_token.clone()))
+        .with_web_dir(Some(web_dir.clone()))
+        .with_cors_origins(parsed.cors_origins)
+        .with_trust_proxy_proto(parsed.trust_proxy_proto);
+
+        let handle = match HttpControlPlaneServer::bind(control_plane, cfg).await {
+            Ok(h) => h,
+            Err(err) => {
+                eprintln!("[{program}-web] failed to bind HTTP server: {err}");
+                return 1;
+            }
+        };
+
+        let local = handle.local_addr();
+        let startup_url = format_startup_url(local, &launch_token);
+        eprintln!("[{program}-web] listening on http://{local} (static={})", web_dir.display());
+        if !local.ip().is_loopback() {
+            eprintln!(
+                "[{program}-web] warning: bound to non-loopback address over plain HTTP; place behind HTTPS/TLS reverse proxy or Tailscale/SSH tunnel"
+            );
+        }
+        eprintln!("[{program}-web] open URL: {startup_url}");
+
+        if !parsed.no_open && !is_ssh_session() {
+            open_browser_best_effort(&startup_url, program);
+        } else if !parsed.no_open && is_ssh_session() {
+            eprintln!("[{program}-web] SSH session detected; skipping auto browser launch.");
+        }
+
+        wait_for_shutdown_signal().await;
+        eprintln!("[{program}-web] shutdown signal received, draining connections...");
+        handle.shutdown().await;
+        eprintln!("[{program}-web] stopped cleanly.");
+        0
+    })
+}
+
+fn print_web_help(program: &str) {
+    println!(
+        "\
+{program} web — Start the Pony Agent Web UI + HTTP/SSE server
+
+USAGE:
+    {program} web [OPTIONS]
+
+OPTIONS:
+    --host <IP>              Bind address (default: {DEFAULT_SERVE_HOST})
+    --port <PORT>            TCP port (default: {DEFAULT_SERVE_PORT})
+    --token <TOKEN>          Override auto-generated launch token (or set PONY_SERVE_TOKEN)
+    --web-dir <DIR>          Path to built frontend dist/ directory (or set PONY_WEB_DIR)
+    --workspace, -C <DIR>    Working directory for agent sessions (default: current directory)
+    --no-open                Do not automatically open the browser on startup
+    --cors-origin <ORIGIN>   Allow an explicit CORS origin (repeatable; wildcards rejected)
+    --trust-proxy-proto      Trust X-Forwarded-Proto: https from loopback reverse proxy
+    -h, --help               Print this help message"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_web_cli_args_accepts_all_flags() {
+        let args: Vec<String> = [
+            "--host",
+            "0.0.0.0",
+            "--port=9090",
+            "--web-dir",
+            "/tmp/dist",
+            "--no-open",
+            "--cors-origin",
+            "https://web.example.com/",
+            "--trust-proxy-proto",
+            "-C",
+            "/tmp/work",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let parsed = parse_web_cli_args(&args).unwrap();
+        assert_eq!(parsed.host, "0.0.0.0");
+        assert_eq!(parsed.port, 9090);
+        assert_eq!(parsed.web_dir, Some(PathBuf::from("/tmp/dist")));
+        assert!(parsed.no_open);
+        assert_eq!(parsed.cors_origins, vec!["https://web.example.com"]);
+        assert!(parsed.trust_proxy_proto);
+        assert_eq!(parsed.workspace_dir, Some(PathBuf::from("/tmp/work")));
+    }
+
+    #[test]
+    fn parse_web_cli_args_rejects_invalid_cors_origin() {
+        for bad in [
+            "*",
+            "https://*",
+            "https://",
+            "http://example.com/subpath",
+            "ftp://example.com",
+        ] {
+            let args = vec!["--cors-origin".to_string(), bad.to_string()];
+            assert!(
+                parse_web_cli_args(&args).is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_web_cli_args_help_returns_immediately() {
+        let args = vec!["--help".to_string()];
+        let parsed = parse_web_cli_args(&args).unwrap();
+        assert!(parsed.help_requested);
+    }
+
+    #[test]
+    fn ssh_detection_and_startup_url_work() {
+        let addr: SocketAddr = "0.0.0.0:8787".parse().unwrap();
+        let url = format_startup_url(addr, "deadbeef");
+        assert_eq!(url, "http://127.0.0.1:8787/#token=deadbeef");
+    }
+}
