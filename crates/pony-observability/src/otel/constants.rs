@@ -500,3 +500,16 @@ pub struct ToolSpanInput {
     /// P0-1：结果预览（同上）。`None` ⇒ 不输出 [`ATTR_LANGFUSE_OBSERVATION_OUTPUT`]。
     pub result_preview: Option<String>,
 }
+
+/// `agent.turn` span 在 trace 中的层级（根 turn 才写 `langfuse.trace.input/output`，子 turn 仅写 observation）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnTraceScope {
+    Root,
+    Child,
+}
+
+impl TurnTraceScope {
+    pub(crate) const fn is_root(self) -> bool {
+        matches!(self, Self::Root)
+    }
+}

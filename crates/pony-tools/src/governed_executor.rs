@@ -429,18 +429,10 @@ impl GovernedPolicyEvaluator {
             }
         }
 
-        // 4. PermissionProfile::ReadOnly 门禁（按语义分类 ToolKind + typed scopes，不看名称）
-        let is_write_or_exec = matches!(
-            descriptor.kind,
-            crate::tools::ToolKind::Write | crate::tools::ToolKind::Execute
-        ) || descriptor.permission_declaration.scopes.iter().any(|scope| {
-            matches!(
-                scope,
-                crate::tools::ToolPermissionScope::WorkspaceWrite
-                    | crate::tools::ToolPermissionScope::WorkspaceExecute
-            )
-        });
-        if effective_profile == PermissionProfile::ReadOnly && is_write_or_exec {
+        // 4. PermissionProfile::ReadOnly 门禁（豁免仅改内存看板状态的 team_task_update）
+        let is_write_or_exec = matches!(descriptor.kind, crate::tools::ToolKind::Write | crate::tools::ToolKind::Execute)
+            || descriptor.permission_declaration.scopes.iter().any(|s| matches!(s, crate::tools::ToolPermissionScope::WorkspaceWrite | crate::tools::ToolPermissionScope::WorkspaceExecute));
+        if effective_profile == PermissionProfile::ReadOnly && is_write_or_exec && primitive_name != pony_protocol::tool_contract::tool_ids::TOOL_TEAM_TASK_UPDATE {
             return PermissionDecision {
                 verdict: PermissionVerdict::Deny,
                 decision_source: "tool_authorization_mode_read_only".to_string(),

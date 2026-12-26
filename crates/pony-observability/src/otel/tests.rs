@@ -1864,3 +1864,73 @@ fn llm_cache_prefix_attributes_emit_diagnostics_without_empty_placeholders() {
     assert_eq!(minimal.len(), 1);
     assert_eq!(minimal[0].0, ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT);
 }
+
+#[test]
+fn child_turn_payload_attributes_do_not_overwrite_root_langfuse_trace_io() {
+    let root_attrs = build_turn_payload_attributes(TurnTraceScope::Root, Some("user prompt"), Some("lead reply"));
+    assert!(
+        root_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_TRACE_INPUT),
+        "root turn must emit langfuse.trace.input"
+    );
+    assert!(
+        root_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_TRACE_OUTPUT),
+        "root turn must emit langfuse.trace.output"
+    );
+    assert!(
+        root_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_OBSERVATION_INPUT),
+        "root turn must emit langfuse.observation.input"
+    );
+    assert!(
+        root_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_OBSERVATION_OUTPUT),
+        "root turn must emit langfuse.observation.output"
+    );
+
+    let child_attrs =
+        build_turn_payload_attributes(TurnTraceScope::Child, Some("You are teammate X"), Some("teammate reply"));
+    assert!(
+        child_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_OBSERVATION_INPUT),
+        "child turn must still emit langfuse.observation.input"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == ATTR_LANGFUSE_OBSERVATION_OUTPUT),
+        "child turn must still emit langfuse.observation.output"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .all(|kv| kv.key.as_str() != ATTR_LANGFUSE_TRACE_INPUT),
+        "child turn must NOT emit langfuse.trace.input (would overwrite host trace)"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .all(|kv| kv.key.as_str() != ATTR_LANGFUSE_TRACE_OUTPUT),
+        "child turn must NOT emit langfuse.trace.output (would overwrite host trace)"
+    );
+
+    let _guard = test_lock();
+    let root_turn = begin_turn_trace("sess-io-root", "turn-io-root", 0);
+    assert_eq!(root_turn.trace_scope, TurnTraceScope::Root, "begin_turn_trace must mark TurnTraceScope::Root");
+    let parent_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let child_turn =
+        begin_turn_trace_with_parent("sess-io-child", "turn-io-child", 0, Some(parent_tp));
+    assert_eq!(
+        child_turn.trace_scope,
+        TurnTraceScope::Child,
+        "begin_turn_trace_with_parent with valid parent must mark TurnTraceScope::Child"
+    );
+    drop(child_turn);
+    drop(root_turn);
+}
