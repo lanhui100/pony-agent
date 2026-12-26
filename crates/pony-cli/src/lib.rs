@@ -23,6 +23,7 @@ pub mod web_fs;
 pub mod web_hardening;
 pub mod web_rpc;
 pub mod web_static;
+pub mod web_ws;
 
 use pony_agent_core::agent::config::ProviderRegistryStore;
 use pony_agent_core::agent::headless::{HeadlessOptions, OutputFormat, PermissionMode};

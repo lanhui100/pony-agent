@@ -68,33 +68,8 @@ pub(crate) async fn handle_rpc(
     command: &str,
     state: &Arc<ServerState>,
 ) -> Response<ServerBody> {
-    if !is_valid_identifier(command) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_command",
-            "invalid rpc command name",
-        );
-    }
-
-    if ADMIN_ONLY_COMMANDS.contains(&command) && !principal.can_manage_devices() {
-        return error_response(
-            StatusCode::FORBIDDEN,
-            "forbidden_principal",
-            "device tokens cannot invoke host-administration RPC commands",
-        );
-    }
-
-    if DESKTOP_ONLY_COMMANDS.contains(&command) {
-        return json_response(
-            StatusCode::NOT_IMPLEMENTED,
-            &json!({
-                "error": {
-                    "code": "unsupported_in_web",
-                    "message": format!("command '{command}' is only supported in native desktop mode"),
-                    "command": command,
-                }
-            }),
-        );
+    if let Some(err_resp) = precheck_rpc_command(principal, command) {
+        return err_resp;
     }
 
     let raw_body: Value =
@@ -115,19 +90,89 @@ pub(crate) async fn handle_rpc(
         }
     };
 
+    dispatch_authorized_rpc(command, &args, state).await
+}
+
+/// 供 WebSocket `{"type":"rpc"}` 复用与 HTTP 完全一致的鉴权、路径隔离与命令分发逻辑。
+pub(crate) async fn execute_rpc_for_ws(
+    principal: &AuthPrincipal,
+    command: &str,
+    args: &Map<String, Value>,
+    state: &Arc<ServerState>,
+) -> Result<Value, (String, String)> {
+    let resp = match precheck_rpc_command(principal, command) {
+        Some(err_resp) => err_resp,
+        None => dispatch_authorized_rpc(command, args, state).await,
+    };
+    let status = resp.status();
+    let parsed: Value = match resp.into_body() {
+        ServerBody::Static(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    if status.is_success() {
+        return Ok(parsed);
+    }
+    let code = parsed
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .unwrap_or("rpc_error")
+        .to_string();
+    let message = parsed
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("rpc request failed")
+        .to_string();
+    Err((code, message))
+}
+
+fn precheck_rpc_command(principal: &AuthPrincipal, command: &str) -> Option<Response<ServerBody>> {
+    if !is_valid_identifier(command) {
+        return Some(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_command",
+            "invalid rpc command name",
+        ));
+    }
+    if ADMIN_ONLY_COMMANDS.contains(&command) && !principal.can_manage_devices() {
+        return Some(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_principal",
+            "device tokens cannot invoke host-administration RPC commands",
+        ));
+    }
+    if DESKTOP_ONLY_COMMANDS.contains(&command) {
+        return Some(json_response(
+            StatusCode::NOT_IMPLEMENTED,
+            &json!({
+                "error": {
+                    "code": "unsupported_in_web",
+                    "message": format!("command '{command}' is only supported in native desktop mode"),
+                    "command": command,
+                }
+            }),
+        ));
+    }
+    None
+}
+
+async fn dispatch_authorized_rpc(
+    command: &str,
+    args: &Map<String, Value>,
+    state: &Arc<ServerState>,
+) -> Response<ServerBody> {
     if let Some(resp) = try_dispatch_web_defaults(command) {
         return resp;
     }
-    if let Some(resp) = dispatch_session_rpc(command, &args, state).await {
+    if let Some(resp) = dispatch_session_rpc(command, args, state).await {
         return resp;
     }
-    if let Some(resp) = dispatch_turn_and_ask_rpc(command, &args, state).await {
+    if let Some(resp) = dispatch_turn_and_ask_rpc(command, args, state).await {
         return resp;
     }
-    if let Some(resp) = dispatch_workspace_and_settings_rpc(command, &args, state).await {
+    if let Some(resp) = dispatch_workspace_and_settings_rpc(command, args, state).await {
         return resp;
     }
-    if let Some(resp) = dispatch_team_and_meta_rpc(command, &args, state).await {
+    if let Some(resp) = dispatch_team_and_meta_rpc(command, args, state).await {
         return resp;
     }
 

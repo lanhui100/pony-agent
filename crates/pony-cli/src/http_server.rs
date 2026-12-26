@@ -312,19 +312,20 @@ pub(crate) struct ServerState {
     pub(crate) control_plane: Arc<HostControlPlane>,
     star_hub: Arc<StarNodeHub>,
     bearer_token: Option<String>,
-    heartbeat_interval: Duration,
+    pub(crate) heartbeat_interval: Duration,
     pub(crate) max_body_bytes: usize,
     header_read_timeout: Duration,
     pub(crate) body_read_timeout: Duration,
-    shutdown_rx: watch::Receiver<bool>,
+    pub(crate) shutdown_rx: watch::Receiver<bool>,
     connection_semaphore: Arc<Semaphore>,
     sse_semaphore: Arc<Semaphore>,
+    pub(crate) ws_semaphore: Arc<Semaphore>,
     blocking_semaphore: Arc<Semaphore>,
     turn_semaphore: Arc<Semaphore>,
     active_turns: Arc<Mutex<HashSet<String>>>,
     created_sessions: Arc<Mutex<VecDeque<String>>>,
     web_static: Option<Arc<crate::web_static::WebStaticRoot>>,
-    web_auth: Arc<crate::web_auth::WebAuthState>,
+    pub(crate) web_auth: Arc<crate::web_auth::WebAuthState>,
     auth_rate_limiter: Arc<crate::web_hardening::AuthRateLimiter>,
     tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
 }
@@ -407,6 +408,7 @@ impl HttpControlPlaneServer {
             shutdown_rx: shutdown_rx.clone(),
             connection_semaphore: Arc::new(Semaphore::new(config.max_connections.max(1))),
             sse_semaphore: Arc::new(Semaphore::new(config.max_sse_clients.max(1))),
+            ws_semaphore: Arc::new(Semaphore::new(crate::web_ws::DEFAULT_MAX_WS_CLIENTS)),
             blocking_semaphore: Arc::new(Semaphore::new(config.max_blocking_ops.max(1))),
             turn_semaphore: Arc::new(Semaphore::new(config.max_concurrent_turns.max(1))),
             active_turns: Arc::clone(&active_turns),
@@ -526,7 +528,7 @@ async fn serve_http1_stream<I>(
         .timer(TokioTimer::new())
         .header_read_timeout(header_timeout)
         .keep_alive(true);
-    let conn = builder.serve_connection(io, svc);
+    let conn = builder.serve_connection(io, svc).with_upgrades();
     tokio::pin!(conn);
     tokio::select! {
         biased;
@@ -999,6 +1001,35 @@ async fn try_handle_pre_auth_routes(
         return Ok(handle_sse_events(&req, &decoded_sid, query, state));
     }
 
+    if *method == Method::GET
+        && raw_segments.as_slice() == ["v1", "ws"]
+        && query_param(query, "ticket").is_some()
+    {
+        if let Err(retry_after) = state.auth_rate_limiter.check_allowed(peer_ip) {
+            return Ok(crate::web_hardening::rate_limited_response(retry_after));
+        }
+        if req.version() != hyper::Version::HTTP_11 {
+            return Ok(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_ws_upgrade",
+                "WebSocket upgrade requires HTTP/1.1",
+            ));
+        }
+        if let Err(resp) = crate::web_ws::validate_upgrade_headers(req.headers()) {
+            return Ok(resp);
+        }
+        let ticket = query_param(query, "ticket").unwrap_or_default();
+        let Some(principal) = state.web_auth.consume_ws_ticket(&ticket) else {
+            state.auth_rate_limiter.record_failure(peer_ip);
+            return Ok(error_response(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "invalid or expired WS ticket",
+            ));
+        };
+        return Ok(crate::web_ws::handle_ws_upgrade(req, principal, state));
+    }
+
     Err(req)
 }
 
@@ -1101,13 +1132,31 @@ async fn dispatch_request(
         (Method::POST, ["v1", "auth", "sse-ticket"]) => {
             crate::web_auth::handle_sse_ticket(req, &state.web_auth, state.body_read_timeout).await
         }
+        (Method::POST, ["v1", "auth", "ws-ticket"]) => {
+            crate::web_auth::handle_ws_ticket(&principal, &state.web_auth)
+        }
+        (Method::GET, ["v1", "ws"]) => {
+            if auth_source == crate::web_auth::AuthSource::Cookie {
+                if let Err(resp) = crate::web_hardening::check_cswsh_for_cookie_ws(
+                    req.headers(),
+                    is_https,
+                    &state.web_auth,
+                ) {
+                    return resp;
+                }
+            }
+            crate::web_ws::handle_ws_upgrade(req, principal, state)
+        }
+        (_, ["v1", "ws"]) => method_not_allowed_response("GET"),
         (Method::GET, ["v1", "auth", "devices"]) => {
             crate::web_auth::handle_list_devices(&principal, &state.web_auth)
         }
         (Method::DELETE, ["v1", "auth", "devices", did]) => {
             crate::web_auth::handle_revoke_device(&principal, did, &state.web_auth)
         }
-        (_, ["v1", "auth", "logout" | "sse-ticket"]) => method_not_allowed_response("POST"),
+        (_, ["v1", "auth", "logout" | "sse-ticket" | "ws-ticket"]) => {
+            method_not_allowed_response("POST")
+        }
         (_, ["v1", "auth", "devices"]) => method_not_allowed_response("GET"),
         (_, ["v1", "auth", "devices", _]) => method_not_allowed_response("DELETE"),
         (Method::GET, ["v1", "sessions"]) => handle_list_sessions(state).await,

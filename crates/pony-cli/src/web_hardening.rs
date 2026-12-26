@@ -237,6 +237,42 @@ pub(crate) fn check_csrf_for_cookie_request(
     Err(csrf_rejected_response())
 }
 
+/// 针对 Cookie 鉴权的 `GET /v1/ws` 升级请求执行严格 CSWSH 防护（fail-closed）：
+/// 必须存在唯一、非空、非 `"null"` 的 `Origin`，且精确匹配 CORS 白名单或当前 `Host` + 协议。
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_cswsh_for_cookie_ws(
+    headers: &HeaderMap,
+    is_https: bool,
+    web_auth: &WebAuthState,
+) -> Result<(), Response<ServerBody>> {
+    let origin_count = headers.get_all(header::ORIGIN).iter().count();
+    if origin_count != 1 {
+        return Err(csrf_rejected_response());
+    }
+    let Some(origin_val) = headers.get(header::ORIGIN) else {
+        return Err(csrf_rejected_response());
+    };
+    let Ok(origin_str) = origin_val.to_str() else {
+        return Err(csrf_rejected_response());
+    };
+    let trimmed = origin_str.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return Err(csrf_rejected_response());
+    }
+    if web_auth.match_cors_origin(trimmed).is_some() {
+        return Ok(());
+    }
+    let host_ok = headers.get_all(header::HOST).iter().count() == 1
+        && headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|host| origin_matches_host(trimmed, host, is_https));
+    if host_ok {
+        return Ok(());
+    }
+    Err(csrf_rejected_response())
+}
+
 fn csrf_rejected_response() -> Response<ServerBody> {
     error_response(
         StatusCode::FORBIDDEN,

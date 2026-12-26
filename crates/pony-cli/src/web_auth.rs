@@ -35,6 +35,10 @@ pub const PAIRING_CODE_TTL_SECS: u64 = 300;
 pub const MAX_BROWSER_SESSIONS: usize = 64;
 /// 同时未消费的 SSE 票据上限。
 pub const MAX_SSE_TICKETS: usize = 256;
+/// 一次性 WebSocket 票据有效期（30 秒）。
+pub const WS_TICKET_TTL_SECS: u64 = 30;
+/// 同时未消费的 WebSocket 票据上限。
+pub const MAX_WS_TICKETS: usize = 256;
 /// 已配对设备上限。
 pub const MAX_PAIRED_DEVICES: usize = 64;
 const AUTH_BODY_MAX_BYTES: usize = 8 * 1024;
@@ -48,6 +52,7 @@ pub enum AuthSource {
     Cookie,
 }
 
+#[derive(Debug, Clone)]
 pub enum AuthPrincipal {
     LoopbackAnonymous,
     LaunchBearer,
@@ -63,6 +68,17 @@ impl AuthPrincipal {
             self,
             Self::LoopbackAnonymous | Self::LaunchBearer | Self::BrowserSession(_)
         )
+    }
+
+    /// 安全的线协议身份标识（绝不泄露原始 Session Token）。
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::LoopbackAnonymous => "loopback_anonymous".to_string(),
+            Self::LaunchBearer => "launch_bearer".to_string(),
+            Self::BrowserSession(_) => "browser_session".to_string(),
+            Self::Device { device_id } => format!("device:{device_id}"),
+        }
     }
 }
 
@@ -94,10 +110,18 @@ struct PairingCodeRecord {
     expires_at: Instant,
 }
 
+#[derive(Debug, Clone)]
+struct WsTicketRecord {
+    ticket: String,
+    principal: AuthPrincipal,
+    expires_at: Instant,
+}
+
 #[derive(Debug, Default)]
 struct WebAuthInner {
     sessions: Vec<BrowserSessionRecord>,
     sse_tickets: Vec<SseTicketRecord>,
+    ws_tickets: Vec<WsTicketRecord>,
     devices: HashMap<String, PairedDeviceRecord>,
     pairing_codes: Vec<PairingCodeRecord>,
 }
@@ -506,6 +530,90 @@ impl WebAuthState {
     }
 
     /// 注册并签发可吊销的设备令牌。
+    /// 签发一次性短效 WebSocket 票据（严格保留调用方主体权限，禁止提权）。
+    pub fn issue_ws_ticket(&self, principal: AuthPrincipal) -> Result<(String, u64), &'static str> {
+        let now = Instant::now();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ws_tickets.retain(|rec| rec.expires_at > now);
+        if guard.ws_tickets.len() >= MAX_WS_TICKETS {
+            return Err("too_many_ws_tickets");
+        }
+        let ticket = generate_random_token_hex();
+        guard.ws_tickets.push(WsTicketRecord {
+            ticket: ticket.clone(),
+            principal,
+            expires_at: now + Duration::from_secs(WS_TICKET_TTL_SECS),
+        });
+        Ok((ticket, WS_TICKET_TTL_SECS))
+    }
+
+    /// 原子消费一次性 WebSocket 票据，并二次校验底层 Session / Device 未被吊销。
+    #[must_use]
+    pub fn consume_ws_ticket(&self, ticket: &str) -> Option<AuthPrincipal> {
+        if ticket.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ws_tickets.retain(|rec| rec.expires_at > now);
+        let pos = guard
+            .ws_tickets
+            .iter()
+            .position(|rec| constant_time_eq(rec.ticket.as_bytes(), ticket.as_bytes()))?;
+        let rec = guard.ws_tickets.swap_remove(pos);
+        if rec.expires_at <= now {
+            return None;
+        }
+        match &rec.principal {
+            AuthPrincipal::BrowserSession(tok) => {
+                let valid = guard.sessions.iter().any(|s| {
+                    s.expires_at > now && constant_time_eq(s.token.as_bytes(), tok.as_bytes())
+                });
+                if !valid {
+                    return None;
+                }
+            }
+            AuthPrincipal::Device { device_id } => {
+                if !guard.devices.contains_key(device_id) {
+                    return None;
+                }
+            }
+            AuthPrincipal::LaunchBearer | AuthPrincipal::LoopbackAnonymous => {}
+        }
+        Some(rec.principal)
+    }
+
+    /// 检查已鉴权主体当前是否仍处于有效状态（未被登出或吊销）。
+    #[must_use]
+    pub fn is_principal_active(&self, principal: &AuthPrincipal) -> bool {
+        match principal {
+            AuthPrincipal::LaunchBearer | AuthPrincipal::LoopbackAnonymous => true,
+            AuthPrincipal::BrowserSession(tok) => {
+                let now = Instant::now();
+                let guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.sessions.iter().any(|s| {
+                    s.expires_at > now && constant_time_eq(s.token.as_bytes(), tok.as_bytes())
+                })
+            }
+            AuthPrincipal::Device { device_id } => {
+                let guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.devices.contains_key(device_id)
+            }
+        }
+    }
+
     pub fn register_device(&self, device_name: String) -> Result<DeviceCreated, &'static str> {
         let mut guard = self
             .inner
@@ -794,6 +902,27 @@ pub(crate) async fn handle_connect(
 }
 
 /// `GET /v1/auth/devices`：列出已配对设备元数据（不含密钥，禁止 Device 令牌越权访问）。
+/// `POST /v1/auth/ws-ticket`（已鉴权）：签发 30s 一次性 WebSocket 票据，严格保留调用方主体权限。
+pub(crate) fn handle_ws_ticket(
+    principal: &AuthPrincipal,
+    web_auth: &WebAuthState,
+) -> Response<ServerBody> {
+    match web_auth.issue_ws_ticket(principal.clone()) {
+        Ok((ticket, expires_in)) => json_response(
+            StatusCode::OK,
+            &json!({
+                "ticket": ticket,
+                "expiresInSecs": expires_in,
+            }),
+        ),
+        Err(code) => error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            code,
+            "too many active WebSocket tickets",
+        ),
+    }
+}
+
 pub(crate) fn handle_list_devices(
     principal: &AuthPrincipal,
     web_auth: &WebAuthState,
