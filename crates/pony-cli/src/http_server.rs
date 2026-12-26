@@ -126,6 +126,10 @@ impl HttpServerConfig {
     }
 
     #[must_use]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "explicit boolean builder flag"
+    )]
     pub fn with_trust_proxy_proto(mut self, trust: bool) -> Self {
         self.trust_proxy_proto = trust;
         self
@@ -902,14 +906,11 @@ async fn try_handle_public_or_static(
             let m = method.clone();
             let p = path.to_string();
             return Some(
-                match run_blocking(state, move || {
+                run_blocking(state, move || {
                     static_root.serve_blocking(&m, inm.as_deref(), &p)
                 })
                 .await
-                {
-                    Ok(resp) => resp,
-                    Err(resp) => resp,
-                },
+                .unwrap_or_else(|resp| resp),
             );
         }
     }
@@ -1033,6 +1034,10 @@ async fn try_handle_pre_auth_routes(
     Err(req)
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 async fn dispatch_request(
     req: Request<Incoming>,
     state: &Arc<ServerState>,
@@ -1121,11 +1126,9 @@ async fn dispatch_request(
         (Method::POST, ["v1", "rpc", command]) => {
             crate::web_rpc::handle_rpc(&principal, req, command, state).await
         }
-        (_, ["v1", "rpc", _]) => method_not_allowed_response("POST"),
         (Method::GET, ["v1", "fs", "list"]) => {
             crate::web_fs::handle_fs_list(&principal, query.as_deref(), state).await
         }
-        (_, ["v1", "fs", "list"]) => method_not_allowed_response("GET"),
         (Method::POST, ["v1", "auth", "logout"]) => {
             crate::web_auth::handle_logout(&principal, is_https, &state.web_auth)
         }
@@ -1147,17 +1150,18 @@ async fn dispatch_request(
             }
             crate::web_ws::handle_ws_upgrade(req, principal, state)
         }
-        (_, ["v1", "ws"]) => method_not_allowed_response("GET"),
         (Method::GET, ["v1", "auth", "devices"]) => {
             crate::web_auth::handle_list_devices(&principal, &state.web_auth)
         }
         (Method::DELETE, ["v1", "auth", "devices", did]) => {
             crate::web_auth::handle_revoke_device(&principal, did, &state.web_auth)
         }
-        (_, ["v1", "auth", "logout" | "sse-ticket" | "ws-ticket"]) => {
+        (_, ["v1", "rpc", _] | ["v1", "auth", "logout" | "sse-ticket" | "ws-ticket"]) => {
             method_not_allowed_response("POST")
         }
-        (_, ["v1", "auth", "devices"]) => method_not_allowed_response("GET"),
+        (_, ["v1", "fs", "list"] | ["v1", "ws"] | ["v1", "auth", "devices"]) => {
+            method_not_allowed_response("GET")
+        }
         (_, ["v1", "auth", "devices", _]) => method_not_allowed_response("DELETE"),
         (Method::GET, ["v1", "sessions"]) => handle_list_sessions(state).await,
         (Method::POST, ["v1", "sessions"]) => handle_create_session(req, state).await,

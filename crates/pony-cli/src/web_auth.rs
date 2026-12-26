@@ -199,6 +199,10 @@ fn now_epoch_ms() -> u64 {
 
 impl WebAuthState {
     #[must_use]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "explicit transport/proxy TLS flags"
+    )]
     pub fn new(cors_origins: Vec<String>, trust_proxy_proto: bool, native_tls: bool) -> Self {
         let filtered = cors_origins
             .into_iter()
@@ -312,6 +316,10 @@ impl WebAuthState {
     }
 
     /// 将精确白名单 CORS 响应头附加到常规响应。
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "explicit transport scheme flag"
+    )]
     pub(crate) fn attach_cors_headers(
         &self,
         req_origin: Option<&str>,
@@ -785,6 +793,10 @@ pub(crate) async fn handle_exchange(
 }
 
 /// `POST /v1/auth/logout`：吊销当前浏览器会话令牌并在 HTTPS 下清除 Cookie。
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 pub(crate) fn handle_logout(
     principal: &AuthPrincipal,
     is_https: bool,

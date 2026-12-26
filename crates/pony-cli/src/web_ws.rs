@@ -82,6 +82,17 @@ impl WsOpcode {
         }
     }
 
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::Continuation => 0x0,
+            Self::Text => 0x1,
+            Self::Binary => 0x2,
+            Self::Close => 0x8,
+            Self::Ping => 0x9,
+            Self::Pong => 0xA,
+        }
+    }
+
     fn is_control(self) -> bool {
         matches!(self, Self::Close | Self::Ping | Self::Pong)
     }
@@ -218,7 +229,10 @@ pub fn compute_accept_key(sec_websocket_key: &str) -> String {
 }
 
 /// 校验 RFC 6455 §4.2.1 升级请求头（含单值约束，拒绝重复关键头）。
-#[allow(clippy::result_large_err)]
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP error Response<ServerBody> returned directly on invalid upgrade"
+)]
 pub(crate) fn validate_upgrade_headers(
     headers: &HeaderMap,
 ) -> Result<String, Response<ServerBody>> {
@@ -421,6 +435,10 @@ pub async fn read_raw_frame<R: AsyncRead + Unpin>(
     Ok(Some((fin, opcode, payload)))
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "RFC 6455 frame FIN bit flag"
+)]
 async fn read_masked_payload<R: AsyncRead + Unpin>(
     reader: &mut R,
     opcode: WsOpcode,
@@ -484,7 +502,7 @@ async fn read_payload_len<R: AsyncRead + Unpin>(
             let mut ext = [0u8; 8];
             read_exact_mapped(reader, &mut ext).await?;
             let len = u64::from_be_bytes(ext);
-            if (len & (1 << 63)) != 0 || len <= u64::from(u16::MAX) {
+            if (len & (1 << 63)) != 0 || u16::try_from(len).is_ok() {
                 return Err(WsDecodeError::ProtocolError(
                     "invalid or non-canonical 64-bit payload length",
                 ));
@@ -502,10 +520,10 @@ pub async fn write_server_frame<W: AsyncWrite + Unpin>(
 ) -> std::io::Result<()> {
     let mut close_buf = [0u8; 125];
     let (opcode, payload_slice): (u8, &[u8]) = match frame {
-        WsFrame::Text(b) => (WsOpcode::Text as u8, b.as_ref()),
-        WsFrame::Binary(b) => (WsOpcode::Binary as u8, b.as_ref()),
-        WsFrame::Ping(b) => (WsOpcode::Ping as u8, b.as_ref()),
-        WsFrame::Pong(b) => (WsOpcode::Pong as u8, b.as_ref()),
+        WsFrame::Text(b) => (WsOpcode::Text.as_u8(), b.as_ref()),
+        WsFrame::Binary(b) => (WsOpcode::Binary.as_u8(), b.as_ref()),
+        WsFrame::Ping(b) => (WsOpcode::Ping.as_u8(), b.as_ref()),
+        WsFrame::Pong(b) => (WsOpcode::Pong.as_u8(), b.as_ref()),
         WsFrame::Close { code, reason } => {
             close_buf[0..2].copy_from_slice(&code.to_be_bytes());
             let mut end = reason.len().min(123);
@@ -513,7 +531,7 @@ pub async fn write_server_frame<W: AsyncWrite + Unpin>(
                 end -= 1;
             }
             close_buf[2..2 + end].copy_from_slice(&reason.as_bytes()[..end]);
-            (WsOpcode::Close as u8, &close_buf[..2 + end])
+            (WsOpcode::Close.as_u8(), &close_buf[..2 + end])
         }
     };
 
@@ -523,15 +541,15 @@ pub async fn write_server_frame<W: AsyncWrite + Unpin>(
         head[0] = 0x80 | opcode;
         head[1] = u8::try_from(len).unwrap_or(125);
         2
-    } else if len <= usize::from(u16::MAX) {
+    } else if let Ok(len16) = u16::try_from(len) {
         head[0] = 0x80 | opcode;
         head[1] = 126;
-        head[2..4].copy_from_slice(&u16::try_from(len).unwrap_or(u16::MAX).to_be_bytes());
+        head[2..4].copy_from_slice(&len16.to_be_bytes());
         4
     } else {
         head[0] = 0x80 | opcode;
         head[1] = 127;
-        head[2..10].copy_from_slice(&(len as u64).to_be_bytes());
+        head[2..10].copy_from_slice(&u64::try_from(len).unwrap_or(u64::MAX).to_be_bytes());
         10
     };
 
@@ -549,6 +567,10 @@ pub struct WsAssembler {
 }
 
 impl WsAssembler {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "RFC 6455 frame FIN bit flag"
+    )]
     pub fn push(
         &mut self,
         fin: bool,
@@ -868,7 +890,7 @@ async fn run_ws_reader<R: AsyncRead + Unpin>(
             continue;
         }
 
-        let assembled = match assembler.push(fin, opcode, payload, MAX_WS_MESSAGE_BYTES) {
+        let frame = match assembler.push(fin, opcode, payload, MAX_WS_MESSAGE_BYTES) {
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
             Err(err) => {
@@ -889,7 +911,7 @@ async fn run_ws_reader<R: AsyncRead + Unpin>(
             }
         };
 
-        match assembled {
+        match frame {
             WsFrame::Binary(_) => {
                 if send_ws_error(
                     &ctrl_tx,
@@ -935,7 +957,6 @@ async fn handle_control_frame(
 ) -> Result<(), ()> {
     match opcode {
         WsOpcode::Ping => send_ctrl_frame(ctrl_tx, WsFrame::Pong(payload)).await,
-        WsOpcode::Pong => Ok(()),
         WsOpcode::Close => {
             let reply_code = match validate_close_payload(&payload) {
                 Ok(code) | Err(code) => code,

@@ -825,6 +825,7 @@ where
 }
 
 fn is_forbidden_authorize_path(raw: &str) -> bool {
+    const SENSITIVE_SEGMENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
     let trimmed = raw.trim();
     if trimmed == "/" || trimmed == "\\" || trimmed.ends_with(":\\") || trimmed.ends_with(":/") {
         return true;
@@ -833,7 +834,6 @@ fn is_forbidden_authorize_path(raw: &str) -> bool {
     if path.parent().is_none() {
         return true;
     }
-    const SENSITIVE_SEGMENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
     path.components().any(|c| {
         c.as_os_str().to_str().is_some_and(|s| {
             SENSITIVE_SEGMENTS

@@ -161,6 +161,10 @@ impl WebStaticRoot {
         }
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "explicit HTTP HEAD method flag"
+    )]
     fn serve_index_html(&self, is_head: bool) -> Response<ServerBody> {
         let index_path = self.canonical_root.join("index.html");
         let Ok(raw_html) = std::fs::read_to_string(&index_path) else {
@@ -201,6 +205,10 @@ pub fn extract_if_none_match(req: &Request<Incoming>) -> Option<String> {
         .map(ToString::to_string)
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit HTTP HEAD method flag"
+)]
 fn serve_asset(path: &Path, if_none_match: Option<&str>, is_head: bool) -> Response<ServerBody> {
     let Ok(meta) = std::fs::metadata(path) else {
         return error_response(StatusCode::NOT_FOUND, "not_found", "asset not readable");

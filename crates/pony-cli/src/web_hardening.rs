@@ -185,7 +185,14 @@ pub fn is_state_mutating_method(method: &Method) -> bool {
 }
 
 /// 校验基于 Cookie 的写请求（`POST`/`PUT`/`PATCH`/`DELETE`）的 `Origin` / `Sec-Fetch-Site`。
-#[allow(clippy::result_large_err)]
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP error Response<ServerBody> returned directly on rejection"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 pub(crate) fn check_csrf_for_cookie_request(
     headers: &HeaderMap,
     method: &Method,
@@ -239,7 +246,14 @@ pub(crate) fn check_csrf_for_cookie_request(
 
 /// 针对 Cookie 鉴权的 `GET /v1/ws` 升级请求执行严格 CSWSH 防护（fail-closed）：
 /// 必须存在唯一、非空、非 `"null"` 的 `Origin`，且精确匹配 CORS 白名单或当前 `Host` + 协议。
-#[allow(clippy::result_large_err)]
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP error Response<ServerBody> returned directly on rejection"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 pub(crate) fn check_cswsh_for_cookie_ws(
     headers: &HeaderMap,
     is_https: bool,
@@ -281,6 +295,10 @@ fn csrf_rejected_response() -> Response<ServerBody> {
     )
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 fn origin_matches_host(origin: &str, host_header: &str, is_https: bool) -> bool {
     let Some((scheme, orig_host, orig_port)) = parse_http_origin(origin) else {
         return false;

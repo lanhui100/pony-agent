@@ -198,7 +198,7 @@ onMounted(async () => {
   if (!isNativeDesktop()) {
     const auth = await bootstrapWebAuth();
     webAuthState.value = auth;
-    if (auth.status !== "authenticated") {
+    if (auth.status === "unauthenticated") {
       isInitializing.value = false;
       return;
     }

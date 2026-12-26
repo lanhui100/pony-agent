@@ -1070,6 +1070,14 @@
         "crates/pony-agent-core/tests/runtime_suite/wave61_team_activation.rs"
       ]
     },
+    "PONY_WEB_DIR": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-cli/src/web_cli.rs"
+      ]
+    },
     "PONY_WORKSPACE_ROOT": {
       "domain": "general",
       "in_env_example": false,

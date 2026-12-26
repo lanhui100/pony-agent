@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 
 /// `pony web` 解析后的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI flag struct mirrors independent boolean CLI flags"
+)]
 pub struct WebCliArgs {
     pub host: String,
     pub port: u16,
@@ -238,6 +242,7 @@ pub fn format_startup_url(addr: SocketAddr, launch_token: &str) -> String {
 
 /// 生成带协议方案（`http` / `https`）的启动访问 URL。
 #[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit TLS scheme flag")]
 pub fn format_startup_url_with_scheme(
     addr: SocketAddr,
     launch_token: &str,
@@ -326,15 +331,12 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         return 0;
     }
 
-    let host_ip: IpAddr = match parsed.host.parse() {
-        Ok(ip) => ip,
-        Err(_) => {
-            eprintln!(
-                "[{program}-web] error: invalid --host IP address '{}'",
-                parsed.host
-            );
-            return 2;
-        }
+    let Ok(host_ip) = parsed.host.parse::<IpAddr>() else {
+        eprintln!(
+            "[{program}-web] error: invalid --host IP address '{}'",
+            parsed.host
+        );
+        return 2;
     };
     let bind_addr = SocketAddr::new(host_ip, parsed.port);
     let launch_token = parsed.token.unwrap_or_else(generate_launch_token);

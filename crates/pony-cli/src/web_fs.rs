@@ -103,6 +103,10 @@ fn resolve_home_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit boolean fallback for query flag"
+)]
 fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> bool {
     match query_param(query, key).as_deref() {
         Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => true,
@@ -111,6 +115,10 @@ fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> bool {
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit directory listing filter flags"
+)]
 fn list_directory_blocking(
     raw_path: Option<String>,
     show_hidden: bool,
@@ -118,9 +126,7 @@ fn list_directory_blocking(
 ) -> Result<FsListResponse, (StatusCode, &'static str, String)> {
     let raw_home = resolve_home_dir();
     let home_dir = std::fs::canonicalize(&raw_home).unwrap_or(raw_home);
-    let target = raw_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir.clone());
+    let target = raw_path.map_or_else(|| home_dir.clone(), PathBuf::from);
 
     if has_sensitive_segment(&target) {
         return Err((
