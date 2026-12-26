@@ -177,9 +177,9 @@ fn check_string_constraints(
     let Some(text) = value.as_str() else {
         return;
     };
-    let len = text.chars().count();
+    let len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
     if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
-        if (len as u64) < min {
+        if len < min {
             out.push(SchemaViolation {
                 path: path.to_string(),
                 keyword: "minLength".to_string(),
@@ -188,7 +188,7 @@ fn check_string_constraints(
         }
     }
     if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
-        if (len as u64) > max {
+        if len > max {
             out.push(SchemaViolation {
                 path: path.to_string(),
                 keyword: "maxLength".to_string(),

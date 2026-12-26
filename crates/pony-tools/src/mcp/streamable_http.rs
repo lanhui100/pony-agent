@@ -267,7 +267,7 @@ impl StreamableHttpMcpClient {
             .headers(headers)
             .send()
             .await
-            .map_err(map_reqwest_error)?;
+            .map_err(|err| map_reqwest_error(&err))?;
         let status = resp.status().as_u16();
         if matches!(status, 200 | 202 | 204 | 404 | 405) {
             Ok(())
@@ -292,7 +292,7 @@ impl StreamableHttpMcpClient {
             .json(&body)
             .send()
             .await
-            .map_err(map_reqwest_error)?;
+            .map_err(|err| map_reqwest_error(&err))?;
         self.capture_session_id(resp.headers()).await;
         if resp.status().is_success() {
             Ok(())
@@ -320,7 +320,7 @@ impl StreamableHttpMcpClient {
             .json(&body)
             .send()
             .await
-            .map_err(map_reqwest_error)?;
+            .map_err(|err| map_reqwest_error(&err))?;
 
         self.capture_session_id(resp.headers()).await;
         let status = resp.status();
@@ -381,7 +381,7 @@ impl StreamableHttpMcpClient {
     }
 }
 
-fn map_reqwest_error(err: reqwest::Error) -> McpClientError {
+fn map_reqwest_error(err: &reqwest::Error) -> McpClientError {
     if err.is_timeout() {
         McpClientError::Timeout(format!("MCP HTTP request timed out: {err}"))
     } else {
@@ -394,7 +394,7 @@ async fn read_bounded_bytes(
     max_bytes: usize,
 ) -> Result<Vec<u8>, McpClientError> {
     if let Some(len) = resp.content_length() {
-        if len > max_bytes as u64 {
+        if u64::try_from(max_bytes).is_ok_and(|limit| len > limit) {
             return Err(McpClientError::Protocol(format!(
                 "MCP response content-length {len} exceeded limit {max_bytes}"
             )));
@@ -403,7 +403,7 @@ async fn read_bounded_bytes(
     let mut stream = resp.bytes_stream();
     let mut buf = Vec::new();
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(map_reqwest_error)?;
+        let chunk = chunk_res.map_err(|err| map_reqwest_error(&err))?;
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(McpClientError::Protocol(format!(
                 "MCP response body exceeded limit {max_bytes} bytes"
@@ -425,7 +425,7 @@ async fn read_bounded_sse_jsonrpc(
     let mut data_lines: Vec<String> = Vec::new();
 
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(map_reqwest_error)?;
+        let chunk = chunk_res.map_err(|err| map_reqwest_error(&err))?;
         total_bytes = total_bytes.saturating_add(chunk.len());
         if total_bytes > max_bytes {
             return Err(McpClientError::Protocol(format!(

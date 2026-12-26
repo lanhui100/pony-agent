@@ -38,12 +38,13 @@ pub fn structured_output_tool_def(spec: &StructuredOutputSpec) -> ToolDefinition
 /// 根据目标协议解析实际生效的结构化输出模式。
 pub fn resolve_effective_mode(
     mode: StructuredOutputMode,
-    protocol: ProviderProtocol,
+    protocol: &ProviderProtocol,
     provider_id: &str,
 ) -> Result<StructuredOutputMode, StructuredOutputError> {
     match mode {
-        StructuredOutputMode::FunctionCalling => Ok(StructuredOutputMode::FunctionCalling),
-        StructuredOutputMode::Auto => Ok(StructuredOutputMode::FunctionCalling),
+        StructuredOutputMode::FunctionCalling | StructuredOutputMode::Auto => {
+            Ok(StructuredOutputMode::FunctionCalling)
+        }
         StructuredOutputMode::JsonSchema => match protocol {
             ProviderProtocol::OpenAiCompletions | ProviderProtocol::OpenAiResponses => {
                 Ok(StructuredOutputMode::JsonSchema)

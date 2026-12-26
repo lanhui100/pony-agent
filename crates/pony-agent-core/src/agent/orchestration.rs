@@ -287,8 +287,8 @@ impl Drop for DrivingGuard {
     fn drop(&mut self) {
         let mut recovered_panic = false;
         if !self.disarmed {
-            let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let mut teammates = _team_reg.teammates();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut teammates = team_reg.teammates();
             if let Some(member) = teammates.as_mut().and_then(|m| m.get_mut(&self.target)) {
                 if member.status == TeammateStatus::Running {
                     apply_teammate_status_transition(member, TeammateStatus::Failed);
@@ -300,8 +300,8 @@ impl Drop for DrivingGuard {
             }
         }
         {
-            let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let mut lock = _team_reg.driving();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut lock = team_reg.driving();
             if let Some(set) = lock.as_mut() {
                 set.remove(&self.target);
             }
@@ -322,8 +322,8 @@ fn is_teammate_interrupted(target: &str) -> bool {
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
 fn begin_driving(target: &str) -> Option<DrivingGuard> {
     let inserted = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.driving();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.driving();
         let set = lock.get_or_insert_with(std::collections::HashSet::new);
         set.insert(target.to_string())
     };
@@ -363,8 +363,8 @@ pub fn is_driving(target: &str) -> bool {
 
 /// Wave-61 C10.2：把整批消息按**原顺序**放回收件箱队首（失败补偿，绝不丢消息）。
 fn requeue_messages(target: &str, messages: &[QueuedMessage]) {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut inbox_lock = _team_reg.inboxes();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut inbox_lock = team_reg.inboxes();
     let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
     let deque = inbox_map
         .entry(target.to_string())
@@ -531,8 +531,8 @@ fn set_teammate_provider(target: &str, selection: ResolvedProviderSelection) {
 
 /// W2：读取某 teammate 的 provider 选择（驱动阶段调用）；无登记 ⇒ `None`（旧行为）。
 pub(crate) fn teammate_provider_selection(target: &str) -> Option<ResolvedProviderSelection> {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.teammate_providers();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_providers();
     lock.as_ref()?.get(target).cloned()
 }
 
@@ -560,8 +560,8 @@ pub fn teammate_session_id(target: &str) -> Option<String> {
     if target == LEAD_TARGET {
         return None;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.teammate_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_sessions();
     lock.as_ref()?.get(&target).cloned()
 }
 
@@ -574,8 +574,8 @@ pub fn teammate_target_for_session(session_id: &str) -> Option<String> {
     if session_id.is_empty() {
         return None;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.teammate_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_sessions();
     let map = lock.as_ref()?;
     map.iter()
         .find(|(_, registered)| registered.as_str() == session_id)
@@ -593,8 +593,8 @@ pub fn set_teammate_host_session(target: &str, host_session_id: &str) {
     if target.is_empty() || host_session_id.is_empty() || target == LEAD_TARGET {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut lock = _team_reg.teammate_host_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.teammate_host_sessions();
     let map = lock.get_or_insert_with(HashMap::new);
     map.insert(target, host_session_id.to_string());
 }
@@ -602,8 +602,8 @@ pub fn set_teammate_host_session(target: &str, host_session_id: &str) {
 /// 读取 teammate 的宿主会话；无登记 ⇒ `None`（旧记录 / 库层直调）。
 pub fn teammate_host_session(target: &str) -> Option<String> {
     let target = normalize_target(target);
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.teammate_host_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_host_sessions();
     lock.as_ref()?.get(&target).cloned()
 }
 
@@ -658,8 +658,8 @@ pub(crate) fn teammate_traceparent(target: &str) -> Option<String> {
     if target == LEAD_TARGET {
         return None;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.teammate_traceparents();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_traceparents();
     lock.as_ref()?.get(target).cloned()
 }
 
@@ -746,8 +746,8 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         model: None, preset_id: None,
     };
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         let runs = lock.get_or_insert_with(VecDeque::new);
         if let Some(existing) = runs.iter_mut().find(|r| r.session_id == session_id) {
             let preserved_parent = existing.parent_session_id.clone().or(record.parent_session_id);
@@ -780,8 +780,8 @@ pub fn set_subagent_run_model(session_id: &str, model: Option<&str>) {
     }
     let mut changed = false;
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(record) = lock
             .as_mut()
             .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
@@ -803,8 +803,8 @@ pub fn subagent_run_status(session_id: &str) -> Option<SubagentRunStatus> {
     if target.is_empty() {
         return None;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_runs();
     lock.as_ref()
         .and_then(|runs| runs.iter().find(|run| run.session_id == target))
         .map(|run| run.status)
@@ -833,8 +833,8 @@ pub fn finish_subagent_run_with_output(
     }
     let mut updated = false;
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(runs) = lock.as_mut() {
             if let Some(record) = runs.iter_mut().find(|run| run.session_id == session_id) {
                 record.status = status;
@@ -866,8 +866,8 @@ pub fn rebind_subagent_run(from_session_id: &str, to_session_id: &str) {
     if from.is_empty() || to.is_empty() || from == to {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut lock = _team_reg.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.subagent_runs();
     let Some(runs) = lock.as_mut() else {
         return;
     };
@@ -889,8 +889,8 @@ pub(crate) fn settle_subagent_run_ok(
     let mut result = (SubagentRunStatus::Completed, "completed", None);
     let mut updated = false;
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(runs) = lock.as_mut() {
             let record = if !from.is_empty() && !to.is_empty() && from != to {
                 if let Some(rec) = runs.iter_mut().find(|run| run.session_id == from) {
@@ -945,8 +945,8 @@ pub fn list_subagent_runs_for_session(parent_session_id: &str) -> Vec<SubagentRu
     if target.is_empty() {
         return Vec::new();
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_runs();
     lock.as_ref()
         .map(|runs| {
             runs.iter()
@@ -1143,7 +1143,7 @@ pub fn subagent_in_workspace_with_cancellation(
     let plan = crate::agent::subagent_fork::plan_subagent_session_target(
         args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, args.use_worktree.unwrap_or(false),
     )?;
-    let in_mem_bound_preset = { let _team_reg = crate::agent::orchestration_registry::active_team_registry(); let lock = _team_reg.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; runs.iter().find(|r| r.session_id == plan.session_id).and_then(|r| r.preset_id.clone()) } else { None } };
+    let in_mem_bound_preset = { let team_reg = crate::agent::orchestration_registry::active_team_registry(); let lock = team_reg.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; runs.iter().find(|r| r.session_id == plan.session_id).and_then(|r| r.preset_id.clone()) } else { None } };
     let (subagent_id, fork_from_session_id, mut worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
     let resume_bound_preset = if resume_existing { in_mem_bound_preset.or_else(|| crate::agent::subagent_runtime::active_subagent_engine().and_then(|e| e.bound_preset_id(&subagent_id))) } else { None };
     let call_mode = if fork_from_session_id.is_some() { crate::agent::subagent_preset::SubagentCallMode::Fork } else if resume_existing { crate::agent::subagent_preset::SubagentCallMode::Resume { bound_preset_id: resume_bound_preset.as_deref() } } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
@@ -1624,8 +1624,8 @@ fn register_teammate(
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.get_or_insert_with(HashMap::new);
         map.entry(LEAD_TARGET.to_string()).or_insert_with(|| TeammateMember {
             target: LEAD_TARGET.to_string(),
@@ -1657,8 +1657,8 @@ fn register_teammate(
     //    Wave-61 C7：同时为 `lead` 建箱 —— 队友 turn 的回执与错误都要投递到 lead 收件箱，
     //    `lead` 是建队时必定存在的伪成员（与 `list_agents` 同源），其收件箱必须同源初始化。
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut inbox_lock = _team_reg.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         inbox_map
             .entry(LEAD_TARGET.to_string())
@@ -1667,8 +1667,8 @@ fn register_teammate(
     }
     // P1-B：同名重建队友并重置收件箱时，同步清空旧生命周期的 delivery_id 去重记录。
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut dedup_lock = _team_reg.delivery_dedups();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut dedup_lock = team_reg.delivery_dedups();
         if let Some(map) = dedup_lock.as_mut() {
             map.remove(&target);
         }
@@ -1700,8 +1700,8 @@ fn register_teammate(
 }
 
 pub fn list_agents() -> Result<ListAgentsResult, String> {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut lock = _team_reg.teammates();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.teammates();
     if lock.is_none() {
         let mut map = HashMap::new();
         map.insert(
@@ -1834,8 +1834,8 @@ where
 /// P1-B：单次持锁原子预占 `(target, delivery_id)` 幂等槽。
 /// 返回 `Err(existing_msg_id)` 表示命中历史重复投递；返回 `Ok(())` 表示已成功占位。
 fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Result<(), String> {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut guard = _team_reg.delivery_dedups();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut guard = team_reg.delivery_dedups();
     let map = guard.get_or_insert_with(HashMap::new);
     let (entries, order) = map.entry(target.to_string()).or_default();
     if let Some(existing) = entries.get(delivery_id) {
@@ -1853,8 +1853,8 @@ fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Re
 
 /// P1-B：入队失败时回滚先前占位的 `delivery_id`，避免失败调用永久污染重试。
 fn rollback_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut guard = _team_reg.delivery_dedups();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut guard = team_reg.delivery_dedups();
     if let Some(map) = guard.as_mut() {
         if let Some((entries, order)) = map.get_mut(target) {
             if entries.get(delivery_id).map(String::as_str) == Some(claimed_msg_id) {
@@ -1883,8 +1883,8 @@ pub fn send_message_with_options_in_workspace(
         ));
     }
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let lock = _team_reg.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.teammates();
         let map = lock.as_ref().ok_or_else(|| "No active team".to_string())?;
         if !map.contains_key(&normalized_target) {
             return Err(format!("Teammate target not found: {normalized_target}"));
@@ -1903,8 +1903,8 @@ pub fn send_message_with_options_in_workspace(
     if let Some(ref did) = delivery_id {
         if let Err(existing_id) = claim_team_dedup(&normalized_target, did, &msg_id) {
             let pending = {
-                let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-                let inbox_lock = _team_reg.inboxes();
+                let team_reg = crate::agent::orchestration_registry::active_team_registry();
+                let inbox_lock = team_reg.inboxes();
                 inbox_lock
                     .as_ref()
                     .and_then(|m| m.get(&normalized_target))
@@ -1923,8 +1923,8 @@ pub fn send_message_with_options_in_workspace(
 
     if opts.silent {
         let push_res: Result<usize, String> = {
-            let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let mut inbox_lock = _team_reg.inboxes();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut inbox_lock = team_reg.inboxes();
             let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
             let deque = inbox_map
                 .entry(normalized_target.clone())
@@ -1975,8 +1975,8 @@ pub fn send_message_with_options_in_workspace(
     ) {
         Ok(res) => {
             if let Some(ref did) = delivery_id {
-                let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-                let mut guard = _team_reg.delivery_dedups();
+                let team_reg = crate::agent::orchestration_registry::active_team_registry();
+                let mut guard = team_reg.delivery_dedups();
                 if let Some((entries, _)) = guard.as_mut().and_then(|m| m.get_mut(&normalized_target)) {
                     entries.insert(did.clone(), res.message_id.clone());
                 }
@@ -2060,8 +2060,8 @@ fn enqueue_message_unchecked(
 
     // 1. 检验目标并更新状态，立即释放 `TEAM_STATE.teammates` 锁
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.as_mut().ok_or_else(|| "No active team".to_string())?;
         let member = map
             .get_mut(&args.target)
@@ -2091,8 +2091,8 @@ fn enqueue_message_unchecked(
 
     // 2. 独立获取 `TEAM_STATE.inboxes` 锁并推入队列，绝不与 `TEAM_STATE.teammates` 双重嵌套
     let len = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut inbox_lock = _team_reg.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map
             .entry(args.target.clone())
@@ -2221,8 +2221,8 @@ fn update_teammate(target: &str, mutate: impl FnOnce(&mut TeammateMember) -> boo
 /// 锁序：先取 `TEAM_STATE.teammates` 克隆后**释放**，再取 `TEAM_STATE.driving` —— 与
 /// `interrupt_agent_as`「先 is_driving 再 teammates」的既有顺序一起保证永不嵌套。
 fn teammate_snapshot(target: &str) -> Option<TeammateMember> {
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut member = _team_reg.teammates().as_ref()?.get(target).cloned()?;
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut member = team_reg.teammates().as_ref()?.get(target).cloned()?;
     member.is_driving = is_driving(target);
     Some(member)
 }
@@ -2287,8 +2287,8 @@ fn interrupt_agent_inner(
     // subagent 分支与队友分支共用**同一归一化口径**（此前 subagent 用未归一化的 raw_target，
     // 同一 target 文本在两条分支匹配结果可能不一致）。
     let matched_subagent: Option<(String, bool, Option<String>)> = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.subagent_runs();
         lock.as_ref().and_then(|runs| {
             runs.iter()
                 .find(|run| {
@@ -2359,8 +2359,8 @@ fn interrupt_agent_inner(
     let inflight_drive = is_driving(&args.target);
 
     let (prev, new_status) = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.as_mut().ok_or_else(|| "No active team".to_string())?;
         let member = map
             .get_mut(&args.target)
@@ -2398,9 +2398,9 @@ pub fn drain_inbox(args: ReadInboxArgs) -> Result<ReadInboxResult, String> {
             .is_some_and(|map| map.contains_key(&args.target))
     };
 
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
 
-    let mut inbox_lock = _team_reg.inboxes();
+    let mut inbox_lock = team_reg.inboxes();
     let inbox_map = inbox_lock
         .as_mut()
         .ok_or_else(|| "No inboxes".to_string())?;
@@ -2653,8 +2653,8 @@ pub fn drive_teammate_turn_in(
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             };
-            let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let tm_preset_id = _team_reg.teammates().as_ref().and_then(|m| m.get(target)).and_then(|m| m.preset_id.clone());
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let tm_preset_id = team_reg.teammates().as_ref().and_then(|m| m.get(target)).and_then(|m| m.preset_id.clone());
             let resolved_preset = match tm_preset_id.as_deref().map(|id| crate::agent::subagent_preset::resolve_preset(workspace_root, id)).transpose() {
                 Ok(p) => p,
                 Err(err) => { set_teammate_status(target, TeammateStatus::Failed); set_teammate_error(target, Some(err.clone())); return Err(err); }

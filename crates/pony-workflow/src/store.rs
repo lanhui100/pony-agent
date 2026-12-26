@@ -62,7 +62,7 @@ impl InMemoryCheckpointStore {
 
 impl WorkflowCheckpointStore for InMemoryCheckpointStore {
     fn save_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<u64, CheckpointStoreError> {
-        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = guard.entry(snapshot.run_id.clone()).or_default();
         let seq = entry.next_seq;
         entry.next_seq = entry.next_seq.saturating_add(1);
@@ -84,7 +84,7 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
     }
 
     fn load_latest(&self, run_id: &str) -> Result<Option<WorkflowSnapshot>, CheckpointStoreError> {
-        let guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(guard.get(run_id).and_then(|run| run.latest.clone()))
     }
 
@@ -94,7 +94,7 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
         kind: WorkflowEventKind,
         payload: Value,
     ) -> Result<u64, CheckpointStoreError> {
-        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = guard.entry(run_id.to_string()).or_default();
         let seq = entry.next_seq;
         entry.next_seq = entry.next_seq.saturating_add(1);
@@ -112,7 +112,7 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
         run_id: &str,
         query: EventQuery,
     ) -> Result<Vec<WorkflowEvent>, CheckpointStoreError> {
-        let guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(run) = guard.get(run_id) else {
             return Ok(Vec::new());
         };
@@ -134,7 +134,7 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
         resume_token: &str,
         resume_payload: Value,
     ) -> Result<WorkflowSnapshot, CheckpointStoreError> {
-        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(run) = guard.get_mut(run_id) else {
             return Err(CheckpointStoreError::NotFound {
                 run_id: run_id.to_string(),
@@ -156,7 +156,7 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
         {
             return Err(CheckpointStoreError::ResumeTokenMismatch {
                 run_id: run_id.to_string(),
-                expected: latest.resume_token.clone(),
+                expected: latest.resume_token,
                 provided: resume_token.to_string(),
             });
         }

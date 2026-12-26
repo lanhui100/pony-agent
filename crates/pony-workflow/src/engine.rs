@@ -121,7 +121,7 @@ impl WorkflowEngine {
             resume_payload: None,
         };
         let mut ctx = ctx;
-        ctx.session_id = ctx.run_id.clone();
+        ctx.session_id.clone_from(&ctx.run_id);
         self.run_loop(ctx, None).await
     }
 
@@ -420,22 +420,19 @@ impl WorkflowEngine {
                 .get(&ctx.current_node)
                 .and_then(|route| route.next(&ctx.current_node, &completed_outcome, &ctx.state));
 
-            match next_node {
-                Some(next_id) => {
-                    self.save_running_snapshot(&ctx, Some(next_id.clone()))?;
-                    ctx.current_node = next_id;
-                    ctx.step_index = ctx.step_index.saturating_add(1);
-                }
-                None => {
-                    self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Completed)?;
-                    return Ok(WorkflowRunResult::Completed {
-                        run_id: ctx.run_id,
-                        final_node: ctx.current_node,
-                        output,
-                        state: ctx.state,
-                        steps_executed: ctx.step_index.saturating_add(1),
-                    });
-                }
+            if let Some(next_id) = next_node {
+                self.save_running_snapshot(&ctx, Some(next_id.clone()))?;
+                ctx.current_node = next_id;
+                ctx.step_index = ctx.step_index.saturating_add(1);
+            } else {
+                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Completed)?;
+                return Ok(WorkflowRunResult::Completed {
+                    run_id: ctx.run_id,
+                    final_node: ctx.current_node,
+                    output,
+                    state: ctx.state,
+                    steps_executed: ctx.step_index.saturating_add(1),
+                });
             }
         }
     }

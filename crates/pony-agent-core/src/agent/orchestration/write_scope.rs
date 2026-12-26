@@ -17,8 +17,8 @@ pub(super) fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>
     if target.is_empty() {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut g = _team_reg.teammate_write_scopes();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = team_reg.teammate_write_scopes();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(l) = scopes {
         m.insert(target, l);
@@ -43,8 +43,8 @@ pub(super) fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>
     if target.is_empty() {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut g = _team_reg.teammate_allowed_tools();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = team_reg.teammate_allowed_tools();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(l) = tools {
         m.insert(target, l);
@@ -59,8 +59,8 @@ pub(super) fn set_teammate_use_worktree(target: &str, use_worktree: Option<bool>
     if target.is_empty() {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut g = _team_reg.teammate_use_worktree();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = team_reg.teammate_use_worktree();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(flag) = use_worktree {
         m.insert(target, flag);
@@ -101,8 +101,8 @@ pub(super) fn set_teammate_parent_policy(
     if target.is_empty() {
         return;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut g = _team_reg.teammate_parent_policies();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = team_reg.teammate_parent_policies();
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(p) = policy {
         m.insert(target, p);
@@ -131,8 +131,8 @@ pub(super) fn touch_teammate_activity(target: &str) {
         return;
     }
     let now = now_unix_ms();
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut g = _team_reg.teammate_last_active_ms();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut g = team_reg.teammate_last_active_ms();
     g.get_or_insert_with(HashMap::new).insert(target, now);
 }
 
@@ -167,8 +167,8 @@ pub(crate) fn peer_write_scopes_for_session(
     };
     let self_host = teammate_host_session(&self_target);
     let entries: Vec<(String, Vec<String>)> = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let g = _team_reg.teammate_write_scopes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let g = team_reg.teammate_write_scopes();
         g.as_ref()
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default()

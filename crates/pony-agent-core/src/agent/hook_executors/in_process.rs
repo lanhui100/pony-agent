@@ -24,7 +24,7 @@ impl fmt::Debug for InProcessHookExecutor {
         f.debug_struct("InProcessHookExecutor")
             .field("id", &self.id)
             .field("points", &self.points)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

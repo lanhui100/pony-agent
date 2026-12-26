@@ -78,7 +78,7 @@ pub fn execute_structured_output(
         attempted_providers.push(format!("{provider_id}/{model_id}"));
 
         let effective_mode =
-            match resolve_effective_mode(spec.mode, provider.protocol(), &provider_id) {
+            match resolve_effective_mode(spec.mode, &provider.protocol(), &provider_id) {
                 Ok(mode) => mode,
                 Err(err) => {
                     if providers.len() == 1 {
@@ -90,7 +90,7 @@ pub fn execute_structured_output(
             };
 
         let mut req = base_request.clone();
-        req.model = model_id.clone();
+        req.model.clone_from(&model_id);
         let mut effective_spec = spec.clone();
         effective_spec.mode = effective_mode;
         req = req.with_structured_output(effective_spec.clone());

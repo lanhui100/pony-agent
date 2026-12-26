@@ -62,7 +62,7 @@ impl fmt::Debug for TeamRegistry {
             .field("teammates", &teammates)
             .field("tasks", &tasks)
             .field("subagent_runs", &subagent_runs)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -264,9 +264,9 @@ pub fn with_team_registry<R>(registry: Arc<TeamRegistry>, f: impl FnOnce() -> R)
 #[must_use]
 pub fn active_team_registry() -> Arc<TeamRegistry> {
     SCOPED_TEAM_REGISTRY.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(Arc::clone)
-            .unwrap_or_else(|| Arc::clone(&DEFAULT_TEAM_REGISTRY))
+        cell.borrow().as_ref().map_or_else(
+            || Arc::clone(&DEFAULT_TEAM_REGISTRY),
+            Arc::clone,
+        )
     })
 }

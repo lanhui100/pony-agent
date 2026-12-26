@@ -29,7 +29,7 @@ impl fmt::Debug for RemoteHttpHookExecutor {
             .field("id", &self.id)
             .field("endpoint", &self.endpoint)
             .field("timeout_ms", &self.timeout.as_millis())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -43,7 +43,7 @@ impl RemoteHttpHookExecutor {
     ) -> Result<Self, HookError> {
         let endpoint = endpoint.into();
         let mut headers = HeaderMap::new();
-        for (k, v) in &raw_headers {
+        for (k, v) in raw_headers {
             if k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length") {
                 return Err(HookError::non_retryable(
                     "hook_restricted_header",
@@ -56,7 +56,7 @@ impl RemoteHttpHookExecutor {
                     format!("invalid hook header name `{k}`: {err}"),
                 )
             })?;
-            let header_val = HeaderValue::from_str(v).map_err(|err| {
+            let header_val = HeaderValue::from_str(&v).map_err(|err| {
                 HookError::non_retryable(
                     "hook_invalid_header",
                     format!("invalid hook header value for `{k}`: {err}"),

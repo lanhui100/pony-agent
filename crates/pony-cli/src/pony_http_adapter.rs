@@ -45,9 +45,7 @@ impl TurnEventSink for CollectingSink {
         if let Some(text) = payload.text {
             if payload.kind == "delta" || payload.kind == "done" {
                 if let Ok(mut guard) = self.chunks.lock() {
-                    if payload.kind == "done" && guard.is_empty() {
-                        guard.push_str(&text);
-                    } else if payload.kind == "delta" {
+                    if payload.kind == "delta" || (payload.kind == "done" && guard.is_empty()) {
                         guard.push_str(&text);
                     }
                 }

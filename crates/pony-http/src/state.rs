@@ -129,7 +129,7 @@ impl PonyHttpState {
         workflow_id: impl Into<String>,
         engine: Arc<WorkflowEngine>,
     ) -> Self {
-        let mut guard = self.workflows.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.workflows.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(workflow_id.into(), engine);
         drop(guard);
         self
@@ -140,7 +140,7 @@ impl PonyHttpState {
         workflow_id: impl Into<String>,
         engine: Arc<WorkflowEngine>,
     ) {
-        let mut guard = self.workflows.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.workflows.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(workflow_id.into(), engine);
     }
 
@@ -161,13 +161,13 @@ impl PonyHttpState {
 
     #[must_use]
     pub fn workflow_engine(&self, workflow_id: &str) -> Option<Arc<WorkflowEngine>> {
-        let guard = self.workflows.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.workflows.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.get(workflow_id).cloned()
     }
 
     #[must_use]
     pub fn workflow_ids(&self) -> Vec<String> {
-        let guard = self.workflows.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.workflows.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.keys().cloned().collect()
     }
 
@@ -179,7 +179,7 @@ impl PonyHttpState {
         run_id: &str,
         tenant_id: &str,
     ) -> Result<(), String> {
-        let mut guard = self.run_owners.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.run_owners.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = (workflow_id.to_string(), run_id.to_string());
         if let Some(existing) = guard.get(&key) {
             return Err(existing.clone());
@@ -190,13 +190,13 @@ impl PonyHttpState {
 
     /// 当 `engine.start` 失败时释放预占的归属权，防止幽灵缓存污染。
     pub fn release_run_owner(&self, workflow_id: &str, run_id: &str) {
-        let mut guard = self.run_owners.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.run_owners.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(&(workflow_id.to_string(), run_id.to_string()));
     }
 
     #[must_use]
     pub fn cached_run_owner(&self, workflow_id: &str, run_id: &str) -> Option<String> {
-        let guard = self.run_owners.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.run_owners.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .get(&(workflow_id.to_string(), run_id.to_string()))
             .cloned()

@@ -443,7 +443,7 @@ impl std::fmt::Debug for PipelineMiddlewareAdapter {
         f.debug_struct("PipelineMiddlewareAdapter")
             .field("id", &self.middleware.name())
             .field("points", &self.points)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

@@ -33,7 +33,7 @@ impl fmt::Debug for SubprocessHookExecutor {
             .field("command", &self.command)
             .field("args", &self.args)
             .field("timeout_ms", &self.timeout.as_millis())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -69,7 +69,7 @@ fn read_pipe_bounded<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
     let mut chunk = [0_u8; 8192];
     loop {
         match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(n) => {
                 if buf.len() < limit {
                     let take = n.min(limit.saturating_sub(buf.len()));
@@ -77,7 +77,6 @@ fn read_pipe_bounded<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
                 }
                 // 超过上限后仍继续排空管道，避免子进程阻塞在 write()
             }
-            Err(_) => break,
         }
     }
     buf

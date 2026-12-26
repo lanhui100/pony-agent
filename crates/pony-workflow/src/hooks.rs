@@ -80,8 +80,7 @@ impl MacroHookRunner {
             }
             let decision = executor.invoke(event).await?;
             match decision {
-                HookDecision::Allow | HookDecision::Observe => {}
-                HookDecision::SideEffect { .. } => {}
+                HookDecision::Allow | HookDecision::Observe | HookDecision::SideEffect { .. } => {}
                 HookDecision::Patch { patches } => {
                     for patch in patches {
                         validate_hook_patch(event.point, &patch)?;

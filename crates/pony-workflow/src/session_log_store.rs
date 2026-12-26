@@ -100,16 +100,16 @@ impl SessionLogCheckpointStore {
 
     #[must_use]
     pub fn with_current_cwd(root: impl Into<PathBuf>) -> Self {
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| ".".to_string());
+        let cwd = std::env::current_dir().ok().map_or_else(
+            || ".".to_string(),
+            |p| p.to_string_lossy().into_owned(),
+        );
         Self::new(root, cwd)
     }
 
     /// 显式释放指定 `run_id` 持有的文件句柄与 OS 锁（终态写入后也会自动释放）。
     pub fn release_writer(&self, run_id: &str) {
-        let mut guard = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.writers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(run_id);
     }
 
@@ -148,7 +148,7 @@ impl SessionLogCheckpointStore {
 
 impl WorkflowCheckpointStore for SessionLogCheckpointStore {
     fn save_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<u64, CheckpointStoreError> {
-        let mut guard = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.writers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let writer = self.ensure_writer(&mut guard, &snapshot.run_id)?;
         let expected_seq = writer.next_seq();
         let mut stored = snapshot.clone();
@@ -192,7 +192,7 @@ impl WorkflowCheckpointStore for SessionLogCheckpointStore {
         kind: WorkflowEventKind,
         payload: Value,
     ) -> Result<u64, CheckpointStoreError> {
-        let mut guard = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.writers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let writer = self.ensure_writer(&mut guard, run_id)?;
         let event = NewSessionLogEvent::new(kind_to_wire(kind), payload);
         writer
@@ -231,7 +231,7 @@ impl WorkflowCheckpointStore for SessionLogCheckpointStore {
         resume_payload: Value,
     ) -> Result<WorkflowSnapshot, CheckpointStoreError> {
         // 先在互斥锁内确认日志文件已存在，杜绝不存在的 run_id 触发建目录/建空文件并泄漏锁与 FD。
-        let mut guard = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.writers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !guard.contains_key(run_id) && self.log_store.find_log_path(run_id).is_none() {
             return Err(CheckpointStoreError::NotFound {
                 run_id: run_id.to_string(),
@@ -271,7 +271,7 @@ impl WorkflowCheckpointStore for SessionLogCheckpointStore {
         {
             return Err(CheckpointStoreError::ResumeTokenMismatch {
                 run_id: run_id.to_string(),
-                expected: next_snapshot.resume_token.clone(),
+                expected: next_snapshot.resume_token,
                 provided: resume_token.to_string(),
             });
         }

@@ -415,8 +415,8 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
     let inbox_line =
         (delivery == LeadInboxDelivery::AlsoEnqueue).then(|| format_single_settlement_line(&notice));
     {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = _team_reg.subagent_settlements();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_settlements();
         let map = lock.get_or_insert_with(HashMap::new);
         let deque = map.entry(parent.clone()).or_default();
         while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
@@ -425,8 +425,8 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
         deque.push_back(notice);
     }
     if let Some(content) = inbox_line {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut inbox_lock = _team_reg.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map.entry(LEAD_TARGET.to_string()).or_default();
         deque.push_back(QueuedMessage {
@@ -463,8 +463,8 @@ pub fn has_pending_settlements_for_session(parent_session_id: &str) -> bool {
     if parent.is_empty() {
         return false;
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let lock = _team_reg.subagent_settlements();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_settlements();
     lock.as_ref()
         .and_then(|map| map.get(parent))
         .is_some_and(|deque| !deque.is_empty())
@@ -500,8 +500,8 @@ pub(super) fn wait_agent_for_session_impl(
     }
 
     let active_peer_targets: Vec<String> = {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let lock = _team_reg.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.teammates();
         lock.as_ref()
             .map(|map| {
                 map.iter()
@@ -523,8 +523,8 @@ pub(super) fn wait_agent_for_session_impl(
         None => !active_peer_targets.is_empty(),
     };
     let has_running_subagent = normalized_host.is_some_and(|host| {
-        let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let lock = _team_reg.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.subagent_runs();
         lock.as_ref().is_some_and(|runs| {
             runs.iter().any(|run| {
                 run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
@@ -570,8 +570,8 @@ pub fn drain_subagent_settlements_for_session(
     if parent.is_empty() {
         return Vec::new();
     }
-    let _team_reg = crate::agent::orchestration_registry::active_team_registry();
-    let mut lock = _team_reg.subagent_settlements();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.subagent_settlements();
     let Some(map) = lock.as_mut() else {
         return Vec::new();
     };
