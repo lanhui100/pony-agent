@@ -1,4 +1,7 @@
 @import "tailwindcss";
+/* 当前桌面端锁定亮色主题（color-scheme: light）；将 dark: 变体显式绑定到 .dark 类，
+   防止操作系统暗色模式下局部组件残留的 dark:* 工具类意外生效造成拼贴穿帮。 */
+@custom-variant dark (&:where(.dark, .dark *));
 @import "./assets/misans-font.css";
 /* wave-pds-3 V7-4：PDS-SM 原语层必须被真正引用，否则契约 §3 的动效与 §3.5 的降级规则全都不生效。
    tokens 必须先于 primitives（后者消费前者的 --pds-* 变量）。 */

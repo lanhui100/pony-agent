@@ -192,7 +192,14 @@ export function useWorkspaceCommandsAndShortcuts(
       runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
       return;
     }
-    const resp = await steerRuntimeTurn(turnId, trimmed);
+    let resp: { accepted?: boolean } | null = null;
+    try {
+      resp = await steerRuntimeTurn(turnId, trimmed);
+    } catch (error) {
+      console.error("[steer] steerRuntimeTurn failed:", error);
+      runtimeStore.setSessionNotice("插队发送失败，请稍后重试");
+      return;
+    }
     if (resp?.accepted) {
       draftMessage.value = "";
       // 将插队前属于本轮的既有消息迁移到独立的 pre-steer 分桶（保留原顺序与内容），
@@ -230,6 +237,23 @@ export function useWorkspaceCommandsAndShortcuts(
       return;
     }
     runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
+  }
+
+  async function deliverDuringActiveTurn(rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (
+      runtimeStore.queueDeliveryMode === "queue" &&
+      typeof runtimeStore.enqueueMessage === "function"
+    ) {
+      runtimeStore.enqueueMessage(trimmed, "queue");
+      draftMessage.value = "";
+      runtimeStore.setSessionNotice("已加入发送队列，本轮结束后自动发送");
+      return;
+    }
+    await steerActiveTurn(trimmed);
   }
 
   function canStopByDoubleEscape(): boolean {
@@ -274,7 +298,7 @@ export function useWorkspaceCommandsAndShortcuts(
       !event.shiftKey &&
       !event.altKey;
     if (isUndoShortcut) {
-      // PA-135：撤销快捷键不受 IME 组合态影响（组合态守卫只服务 Enter 提交）
+      // PA-135 冻结契约：输入框内 Ctrl/Cmd+Z 撤回上一轮对话（组合态亦可达）。
       event.preventDefault();
       void handleUndoLastTurn();
       return;
@@ -332,7 +356,7 @@ export function useWorkspaceCommandsAndShortcuts(
       }
       if (isSubmitting.value) {
         if (draftMessage.value.trim().length > 0) {
-          void steerActiveTurn(draftMessage.value);
+          void deliverDuringActiveTurn(draftMessage.value);
         }
         return;
       }
@@ -374,6 +398,11 @@ export function useWorkspaceCommandsAndShortcuts(
     if (event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
       runtimeStore.toggleQueueDeliveryMode();
+      runtimeStore.setSessionNotice(
+        runtimeStore.queueDeliveryMode === "queue"
+          ? "已切换为排队模式（运行中发送将进入队列）"
+          : "已切换为插队模式（运行中发送将立即插队）"
+      );
       return;
     }
 
@@ -508,9 +537,9 @@ export function useWorkspaceCommandsAndShortcuts(
     }
 
     if (isSubmitting.value) {
-      // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车直接插队注入当前轮次
+      // 正在运行/忙碌时，如果用户在输入框有内容，按当前投递模式排队或插队注入当前轮次
       if (draftMessage.value.trim().length > 0) {
-        await steerActiveTurn(draftMessage.value);
+        await deliverDuringActiveTurn(draftMessage.value);
         return;
       }
 

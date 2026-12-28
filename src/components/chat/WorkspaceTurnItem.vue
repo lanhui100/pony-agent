@@ -570,10 +570,6 @@ const toolIconByCanonicalName: Record<string, any> = {
         <details
           v-if="event.kind === 'reasoning'"
           :open="shouldOpenReasoningBlock(event.assistant)"
-          v-motion
-          :initial="{ opacity: 0, y: 4 }"
-          :animate="{ opacity: 1, y: 0 }"
-          :transition="{ duration: 0.16, ease: 'easeOut' }"
           class="conversation-disclosure conversation-reasoning-panel group p-0 transition-item-enter"
           style="contain: layout;"
         >
@@ -601,10 +597,6 @@ const toolIconByCanonicalName: Record<string, any> = {
 
         <div
           v-else-if="event.kind === 'tools'"
-          v-motion
-          :initial="{ opacity: 0, y: 4 }"
-          :animate="{ opacity: 1, y: 0 }"
-          :transition="{ duration: 0.16, ease: 'easeOut' }"
           class="conversation-tool-panel space-y-0.5 transition-item-enter"
         >
           <template v-for="tool in event.tools" :key="tool.id">
@@ -619,19 +611,11 @@ const toolIconByCanonicalName: Record<string, any> = {
             <AskUserToolCallCard
               v-if="isAskToolName(tool.toolName)"
               :tool="tool"
-              v-motion
-              :initial="{ opacity: 0, y: 4 }"
-              :animate="{ opacity: 1, y: 0 }"
-              :transition="{ duration: 0.16, ease: 'easeOut' }"
               data-pds-tool-row
               class="pds-tool-row-enter"
             />
             <div
               v-else
-              v-motion
-              :initial="{ opacity: 0, y: 4 }"
-              :animate="{ opacity: 1, y: 0 }"
-              :transition="{ duration: 0.16, ease: 'easeOut' }"
               class="pds-tool-row-enter flex flex-col py-0.5 text-[12px] leading-5"
               data-pds-tool-row
             >
@@ -816,22 +800,35 @@ const toolIconByCanonicalName: Record<string, any> = {
 :deep(.assistant-markdown h4),
 :deep(.assistant-markdown h5),
 :deep(.assistant-markdown h6) {
-  margin: 1rem 0 0.45rem;
-  font-size: inherit;
-  line-height: 1.5;
-  letter-spacing: 0;
+  line-height: 1.42;
+  letter-spacing: -0.005em;
   color: #241b14;
 }
 
-:deep(.assistant-markdown h1),
-:deep(.assistant-markdown h2) {
+:deep(.assistant-markdown h1) {
+  margin: 1.2rem 0 0.55rem;
+  font-size: 1.3em;
   font-weight: 600;
 }
 
-:deep(.assistant-markdown h3),
+:deep(.assistant-markdown h2) {
+  margin: 1.05rem 0 0.5rem;
+  font-size: 1.16em;
+  font-weight: 600;
+}
+
+:deep(.assistant-markdown h3) {
+  margin: 0.9rem 0 0.4rem;
+  font-size: 1.05em;
+  font-weight: 520;
+  color: #2f261d;
+}
+
 :deep(.assistant-markdown h4),
 :deep(.assistant-markdown h5),
 :deep(.assistant-markdown h6) {
+  margin: 0.75rem 0 0.35rem;
+  font-size: 1em;
   font-weight: 520;
   color: #3c3028;
 }

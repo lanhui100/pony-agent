@@ -45,7 +45,7 @@ const startupStageText = ref("正在加载工作区与模型引擎...");
 // PA-096：配置页 tab 为会话内受控状态。两个一级键（模型配置/设置）本身是
 // 显式目的地，应用启动后总从 home 开始——持久化该值只会产生只写不读的死状态。
 const configTab = ref<ConfigTab>("general");
-const rightSidebarPreferredOpen = ref(true);
+const rightSidebarPreferredOpen = ref(false);
 const windowWidth = ref(typeof window !== "undefined" ? window.innerWidth : Number.POSITIVE_INFINITY);
 const providerStore = useProviderStore();
 const runtimeStore = useRuntimeStore();
@@ -274,7 +274,9 @@ watch(rightSidebarPreferredOpen, (value) => {
                 data-testid="home-layout-shell"
               >
                 <div class="flex flex-col min-h-0 min-w-0 flex-1">
-                  <HomeWorkspace :right-sidebar-open="rightSidebarOpen" class="min-h-0 flex-1" />
+                  <ErrorBoundary component-tag="HomeWorkspaceSection">
+                    <HomeWorkspace :right-sidebar-open="rightSidebarOpen" class="min-h-0 flex-1" />
+                  </ErrorBoundary>
                 </div>
                 <div
                   :class="
@@ -287,7 +289,9 @@ watch(rightSidebarPreferredOpen, (value) => {
                   data-testid="home-right-sidebar-shell"
                 >
                   <div class="h-full min-h-0 min-w-0 lg:w-[20rem] xl:w-[21rem]">
-                    <HomeSidebar />
+                    <ErrorBoundary component-tag="HomeSidebarSection">
+                      <HomeSidebar />
+                    </ErrorBoundary>
                   </div>
                 </div>
                 <!-- ADR 0013：观测入口——右栏右上角折叠按钮左侧的纯图标浮动按钮。
