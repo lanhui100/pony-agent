@@ -912,7 +912,8 @@ fn audit_issue6_job_start_emits_execution_boundary_and_concurrent_job_warning() 
         session_id: session_id.clone(),
         job_ids: Vec::new(),
     };
-    let router = ToolRouter::new();
+    let router = ToolRouter::new()
+        .with_sandbox_backend(crate::sandbox::HostApprovedUnsandboxedBackend::new());
     let ctx = ToolExecutionContext {
         workspace_root: Some(workspace),
         session_id: Some(session_id),

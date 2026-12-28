@@ -19,6 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use pony_agent_core::agent::sandbox::HostApprovedUnsandboxedBackend;
 use pony_agent_core::agent::tools::{ToolCall, ToolExecutionContext, ToolRouter};
 use serde_json::{json, Value};
 
@@ -227,7 +228,8 @@ fn job_output_rejects_cross_session_read() {
     // Arrange
     let workspace = unique_workspace("read");
     std::fs::create_dir_all(&workspace).expect("create temp workspace");
-    let router = ToolRouter::with_workspace_root(workspace.clone());
+    let router = ToolRouter::with_workspace_root(workspace.clone())
+        .with_sandbox_backend(HostApprovedUnsandboxedBackend::new());
     let job_id = start_owned_job(&router, &workspace, "read");
     let _cleanup = JobCleanup {
         router: &router,
@@ -289,7 +291,8 @@ fn job_kill_rejects_cross_session_kill() {
     // Arrange
     let workspace = unique_workspace("kill");
     std::fs::create_dir_all(&workspace).expect("create temp workspace");
-    let router = ToolRouter::with_workspace_root(workspace.clone());
+    let router = ToolRouter::with_workspace_root(workspace.clone())
+        .with_sandbox_backend(HostApprovedUnsandboxedBackend::new());
     let job_id = start_owned_job(&router, &workspace, "kill");
     let _cleanup = JobCleanup {
         router: &router,
