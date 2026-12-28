@@ -301,6 +301,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
+      # actions/cache@v4 在显式声明 permissions 的 workflow_run job 中写入缓存需 actions: write
+      actions: write
       contents: read
       issues: write
       # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
@@ -382,12 +384,17 @@ jobs:
               'trusted-base/crates/pony-tools/**',
               'trusted-base/crates/pony-storage/**',
               'trusted-base/crates/pony-observability/**',
-              'trusted-base/crates/pony-acp/**'
+              'trusted-base/crates/pony-acp/**',
+              'trusted-base/crates/pony-workflow/**',
+              'trusted-base/crates/pony-http/**'
             ) }}
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         with:
           toolchain: "1.91.1"
+          # 根目录不放 Cargo.toml（受信代码在 trusted-base/），必须显式禁用内置 Swatinem/rust-cache 避免收尾报错
+          cache: false
+          rustflags: ""
       - name: Linux system deps (dbus / openssl / pkg-config)
         if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config

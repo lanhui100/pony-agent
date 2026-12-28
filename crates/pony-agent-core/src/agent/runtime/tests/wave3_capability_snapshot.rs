@@ -497,3 +497,158 @@ fn wave3_local_planner_blocks_batch_execute_with_disallowed_inner_tool() {
     active.insert("workspace_gather_context".to_string());
     assert!(tool_call_allowed_by_primitives(&batch_call, &active));
 }
+
+#[test]
+fn headless_readonly_and_auditor_execute_git_diff_and_git_read_extensions_end_to_end() {
+    use crate::agent::tools::ToolExecutionContext;
+    use std::fs;
+    use std::process::Command;
+
+    fn run_git(repo: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    let repo = std::env::temp_dir().join(format!(
+        "pony_headless_review_git_e2e_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&repo).expect("create temp repo");
+    run_git(&repo, &["init", "-q"]);
+    run_git(&repo, &["config", "user.email", "review@example.com"]);
+    run_git(&repo, &["config", "user.name", "Review Test"]);
+    run_git(&repo, &["config", "commit.gpgsign", "false"]);
+
+    fs::write(repo.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").expect("write base");
+    run_git(&repo, &["add", "lib.rs"]);
+    run_git(&repo, &["commit", "-q", "-m", "base commit"]);
+    let base_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    run_git(&repo, &["checkout", "-q", "-b", "feature-pr"]);
+    fs::write(repo.join("lib.rs"), "pub fn v() -> u32 { 2 }\n").expect("write head");
+    fs::write(repo.join("added.rs"), "pub const ADDED: &str = \"ok\";\n").expect("write added");
+    run_git(&repo, &["add", "lib.rs", "added.rs"]);
+    run_git(&repo, &["commit", "-q", "-m", "pr commit"]);
+    let head_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    // 工作树回退到 base（精确模拟 pr-review.yml trusted-base 环境）
+    run_git(&repo, &["checkout", "-q", &base_sha]);
+
+    let range = format!("{base_sha}...{head_sha}");
+    let log_range = format!("{base_sha}..{head_sha}");
+    let show_file = format!("{head_sha}:added.rs");
+
+    for recipe in [Recipe::headless_readonly(), Recipe::readonly_auditor()] {
+        let rt = AgentRuntimeBuilder::new()
+            .workspace_root(repo.clone())
+            .recipe(recipe)
+            .expect("recipe must assemble")
+            .build();
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(repo.clone()),
+            ..ToolExecutionContext::default()
+        };
+
+        // 1. GitDiff 使用 schema 声明的 camelCase `targetRef` 必须读到真实 diff
+        let (diff_res, _, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-diff".to_string()),
+                name: "GitDiff".to_string(),
+                arguments: json!({
+                    "description": "inspect PR diff range",
+                    "targetRef": range
+                }),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(diff_res.status, "ok", "GitDiff failed: {}", diff_res.output);
+        assert!(
+            diff_res.output.contains("pub fn v() -> u32 { 2 }"),
+            "GitDiff must return PR change: {}",
+            diff_res.output
+        );
+        assert!(
+            diff_res.output.contains("added.rs"),
+            "GitDiff must list newly added file: {}",
+            diff_res.output
+        );
+
+        // 2. GitLog / GitShow / GitStatus / GitRevParse / GitMergeBase 全部通过 capability registry 并执行成功
+        let (log_res, log_rec, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-log".to_string()),
+                name: "GitLog".to_string(),
+                arguments: json!({ "rev": log_range }),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(log_res.status, "ok", "GitLog failed: {}", log_res.output);
+        assert!(log_res.output.contains("pr commit"), "GitLog output: {}", log_res.output);
+        assert_eq!(log_rec.source_id.as_deref(), Some("recipe-extension:git-read"));
+
+        let (show_res, _, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-show".to_string()),
+                name: "GitShow".to_string(),
+                arguments: json!({ "rev": show_file }),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(show_res.status, "ok", "GitShow failed: {}", show_res.output);
+        assert!(
+            show_res.output.contains("pub const ADDED"),
+            "GitShow output: {}",
+            show_res.output
+        );
+
+        let (mb_res, _, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-mb".to_string()),
+                name: "GitMergeBase".to_string(),
+                arguments: json!({ "base": base_sha, "head": head_sha }),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(mb_res.status, "ok", "GitMergeBase failed: {}", mb_res.output);
+        assert!(mb_res.output.contains(&base_sha), "GitMergeBase output: {}", mb_res.output);
+
+        let (rp_res, _, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-rp".to_string()),
+                name: "GitRevParse".to_string(),
+                arguments: json!({ "rev": head_sha }),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(rp_res.status, "ok", "GitRevParse failed: {}", rp_res.output);
+        assert!(rp_res.output.contains(&head_sha), "GitRevParse output: {}", rp_res.output);
+
+        let (st_res, _, _) = rt.execute_registered_tool_call_with_context(
+            &ToolCall {
+                call_id: Some("c-st".to_string()),
+                name: "GitStatus".to_string(),
+                arguments: json!({}),
+                plan: None,
+            },
+            &ctx,
+        );
+        assert_eq!(st_res.status, "ok", "GitStatus failed: {}", st_res.output);
+    }
+
+    let _ = fs::remove_dir_all(&repo);
+}
