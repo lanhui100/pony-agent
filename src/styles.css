@@ -65,14 +65,7 @@ select {
 
 /* --- Window resize smoothness --- */
 
-/* GPU compositing hint: main layout containers get their own layer */
-[data-testid="app-layout-shell"] {
-  will-change: width, height;
-}
-
-[data-testid="home-layout-shell"] {
-  will-change: width, height;
-}
+/* Layout containers rely on compositor-friendly sizing without permanent will-change */
 
 /* During window resize: enable transitions on layout properties */
 main.resizing [data-testid="app-layout-shell"] {
@@ -182,12 +175,10 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
 @keyframes pds-tail-hot-reveal {
   from {
     opacity: 0.12;
-    filter: blur(2.5px);
     transform: translateY(1px);
   }
   to {
     opacity: 1;
-    filter: blur(0);
     transform: none;
   }
 }
@@ -243,6 +234,13 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
   .runtime-status-slot-inner,
   .runtime-status-row {
     transition: none !important;
+  }
+
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .rollback-progress-icon {
+    animation: none !important;
   }
 }
 
@@ -302,4 +300,11 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
 [data-pds-reduce-motion="true"] .runtime-status-shimmer {
   background: none !important;
   -webkit-text-fill-color: currentColor !important;
+}
+
+[data-pds-reduce-motion="true"] .animate-spin,
+[data-pds-reduce-motion="true"] .animate-pulse,
+[data-pds-reduce-motion="true"] .animate-ping,
+[data-pds-reduce-motion="true"] .rollback-progress-icon {
+  animation: none !important;
 }

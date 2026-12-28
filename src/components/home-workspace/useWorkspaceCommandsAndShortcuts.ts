@@ -1,4 +1,5 @@
 import { nextTick, type Ref } from "vue";
+import { isImeComposingEvent } from "@/lib/ime";
 import type { useRuntimeStore } from "@/stores/runtime";
 import { compactRuntimeSession, startGoalRound, steerRuntimeTurn } from "@/stores/runtime/orchestration";
 import { usePlanStore } from "@/stores/plan";
@@ -315,8 +316,7 @@ export function useWorkspaceCommandsAndShortcuts(
     ) {
       if (
         runtimeStore.draftMessage.length === 0 &&
-        !event.isComposing &&
-        event.keyCode !== 229
+        !isImeComposingEvent(event)
       ) {
         const recalled = runtimeStore.recallLastUserMessage();
         if (recalled !== null) {
@@ -337,8 +337,8 @@ export function useWorkspaceCommandsAndShortcuts(
 
     if (event.key === "Enter" && !event.shiftKey) {
       // IME 组合中（中文候选确认等）不提交，避免误发送；
-      // 旧式 IME 只给 keyCode=229，与 isComposing 同权拦截。
-      if (event.isComposing || event.keyCode === 229) {
+      // 统一复用 isImeComposingEvent（覆盖 isComposing 与 keyCode=229）。
+      if (isImeComposingEvent(event)) {
         return;
       }
       event.preventDefault();

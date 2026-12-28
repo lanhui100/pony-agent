@@ -1136,6 +1136,12 @@ const toolIconByCanonicalName: Record<string, any> = {
   background: rgba(0, 0, 0, 0.04);
 }
 
+.checkpoint-icon-button:focus-visible {
+  outline: 2px solid rgb(252 211 77 / 0.85);
+  outline-offset: 1px;
+  color: rgb(87 83 78);
+}
+
 .checkpoint-icon-button:active {
   transform: scale(0.82);
   color: rgb(68 64 60);
@@ -1161,7 +1167,8 @@ const toolIconByCanonicalName: Record<string, any> = {
   transition: opacity 0.2s ease;
 }
 
-.conversation-user-message:hover .message-action-bar {
+.conversation-user-message:hover .message-action-bar,
+.conversation-user-message:focus-within .message-action-bar {
   opacity: 1;
 }
 
@@ -1170,7 +1177,8 @@ const toolIconByCanonicalName: Record<string, any> = {
   transition: opacity 0.2s ease;
 }
 
-.conversation-agent-shell:hover .agent-action-bar {
+.conversation-agent-shell:hover .agent-action-bar,
+.conversation-agent-shell:focus-within .agent-action-bar {
   opacity: 1;
 }
 

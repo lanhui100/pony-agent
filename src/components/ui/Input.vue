@@ -17,7 +17,7 @@ const emit = defineEmits<{
 
 const className = computed(() =>
   cn(
-    "flex h-11 w-full rounded-[0.5rem] bg-white px-3 py-2 text-sm text-stone-900 outline-none transition-colors placeholder:text-stone-400 focus-visible:bg-white disabled:cursor-not-allowed disabled:opacity-50",
+    "flex h-11 w-full rounded-[0.5rem] border border-stone-200/90 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition-colors placeholder:text-stone-400 focus-visible:border-amber-400 focus-visible:bg-white focus-visible:ring-2 focus-visible:ring-amber-300/70 disabled:cursor-not-allowed disabled:opacity-50",
     props.class
   )
 );

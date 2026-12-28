@@ -524,6 +524,7 @@ function toggleReasoningVisibility() {
 /** IME 组合态（选词确认）回车不得切换「显示思考」，否则会误触菜单项。 */
 function toggleReasoningVisibilityOnEnter(event: KeyboardEvent) {
   if (isImeComposingEvent(event)) return;
+  event.preventDefault();
   toggleReasoningVisibility();
 }
 
@@ -546,6 +547,17 @@ function handleClickOutside(event: MouseEvent) {
   const clickedAuthMenu = authFloatingMenuRef.value?.contains(target) ?? false;
   if (!clickedAuthTrigger && !clickedAuthMenu) {
     authMenuOpen.value = false;
+  }
+}
+
+function handleMenuEscape(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  if (menuOpen.value || modelMenuOpen.value || reasoningMenuOpen.value || authMenuOpen.value) {
+    menuOpen.value = false;
+    modelMenuOpen.value = false;
+    reasoningMenuOpen.value = false;
+    authMenuOpen.value = false;
+    event.stopPropagation();
   }
 }
 
@@ -708,6 +720,7 @@ function selectOption(index: number) {
 
 async function handleOptionEnter(index: number, event?: KeyboardEvent) {
   if (isImeComposingEvent(event)) return;
+  event?.preventDefault();
   selectedOptionIndex.value = index;
   await submitAskAnswer();
 }
@@ -787,6 +800,7 @@ watch(
  */
 function submitAskAnswerOnEnter(event: KeyboardEvent) {
   if (isImeComposingEvent(event)) return;
+  event.preventDefault();
   void submitAskAnswer();
 }
 
@@ -849,6 +863,7 @@ async function ignoreActiveAsk() {
 
 onMounted(() => {
   window.addEventListener("click", handleClickOutside);
+  window.addEventListener("keydown", handleMenuEscape);
   window.addEventListener("resize", updateFloatingMenuPosition);
   window.addEventListener("scroll", updateFloatingMenuPosition, true);
   // 首屏的未决 Ask 由上面的 `runtimeStore.sessionId` watcher（immediate）经 `openSession` 拉取，
@@ -864,6 +879,7 @@ onBeforeUnmount(() => {
     clearTimeout(modelSearchDebounceTimer);
   }
   window.removeEventListener("click", handleClickOutside);
+  window.removeEventListener("keydown", handleMenuEscape);
   window.removeEventListener("resize", updateFloatingMenuPosition);
   window.removeEventListener("scroll", updateFloatingMenuPosition, true);
 });
@@ -932,7 +948,7 @@ onBeforeUnmount(() => {
             ]"
             :disabled="askIsBusy"
             @click="selectOption(index)"
-            @keydown.enter.prevent="handleOptionEnter(index, $event)"
+            @keydown.enter="handleOptionEnter(index, $event)"
           >
             <span class="mr-2.5 mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[11px] font-mono font-medium text-stone-500">
               {{ index + 1 }}
@@ -981,7 +997,7 @@ onBeforeUnmount(() => {
                 class="w-full bg-transparent text-[13px] leading-snug text-stone-800 placeholder:text-stone-400 outline-none"
                 @focus="selectedOptionIndex = askOptions.length"
                 @input="selectedOptionIndex = askOptions.length"
-                @keydown.enter.prevent="submitAskAnswerOnEnter($event)"
+                @keydown.enter="submitAskAnswerOnEnter($event)"
               />
               <div
                 data-testid="composer-ask-custom-desc"
@@ -1002,7 +1018,7 @@ onBeforeUnmount(() => {
             placeholder="输入您的回答，按 Enter 发送，Shift+Enter 换行…"
             :disabled="askIsBusy"
             class="w-full resize-none rounded-lg bg-stone-100/50 p-2.5 text-[13px] leading-[1.6] text-stone-800 placeholder:text-stone-400 outline-none transition"
-            @keydown.enter.exact.prevent="submitAskAnswerOnEnter($event)"
+            @keydown.enter.exact="submitAskAnswerOnEnter($event)"
           />
         </div>
 
@@ -1391,7 +1407,7 @@ onBeforeUnmount(() => {
                   tabindex="0"
                   data-testid="reasoning-visibility-toggle"
                   @click="toggleReasoningVisibility"
-                  @keydown.enter.prevent="toggleReasoningVisibilityOnEnter($event)"
+                  @keydown.enter="toggleReasoningVisibilityOnEnter($event)"
                 >
                   <div class="flex min-w-0 flex-col">
                     <span>显示思考</span>

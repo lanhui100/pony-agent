@@ -20,9 +20,20 @@ const emit = defineEmits<{
 }>();
 
 const isHovered = ref(false);
+const isPinnedOpen = ref(false);
+const containerRef = ref<HTMLElement | null>(null);
+const isExpanded = computed(() => isHovered.value || isPinnedOpen.value);
 
-/** 折叠态：多于 1 条且未 hover 时，仅 index 0（下一条将执行）完整可见，其余为堆叠边缘。 */
-const isCollapsed = computed(() => props.messages.length > 1 && !isHovered.value);
+/** 折叠态：多于 1 条且未 hover/focus/手动展开时，仅 index 0（下一条将执行）完整可见，其余为堆叠边缘。 */
+const isCollapsed = computed(() => props.messages.length > 1 && !isExpanded.value);
+
+function handleFocusOut(event: FocusEvent) {
+  const nextTarget = event.relatedTarget as Node | null;
+  if (!nextTarget || !containerRef.value?.contains(nextTarget)) {
+    isHovered.value = false;
+    isPinnedOpen.value = false;
+  }
+}
 
 function rowStyle(index: number): Record<string, string> {
   if (!isCollapsed.value) {
@@ -66,31 +77,38 @@ function rowStyle(index: number): Record<string, string> {
   <TooltipProvider :delay-duration="200">
     <div
       v-if="messages.length > 0"
+      ref="containerRef"
       class="queue-container mx-auto w-full max-w-[46.4rem] px-4 py-2 sm:px-5"
       data-testid="queued-messages-container"
       @mouseenter="isHovered = true"
       @mouseleave="isHovered = false"
+      @focusin="isHovered = true"
+      @focusout="handleFocusOut"
     >
       <div class="relative flex flex-col items-end">
-        <!-- 折叠态堆叠数量徽标（n > 1 时展示） -->
-        <span
-          v-if="messages.length > 1 && !isHovered"
-          class="absolute -bottom-2.5 right-0 z-50 flex h-5 min-w-5 items-center justify-center rounded-full bg-stone-700 px-1.5 text-[10px] font-semibold text-white shadow-sm"
+        <!-- 折叠态堆叠数量徽标（n > 1 时展示，可点击/键盘展开） -->
+        <button
+          v-if="messages.length > 1 && !isExpanded"
+          type="button"
+          class="absolute -bottom-2.5 right-0 z-50 flex h-5 min-w-5 cursor-pointer items-center justify-center rounded-full bg-stone-700 px-1.5 text-[10px] font-semibold text-white shadow-sm transition hover:bg-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           data-testid="queue-stack-count"
+          :aria-expanded="isExpanded"
+          :aria-label="`展开剩余 ${messages.length - 1} 条排队消息`"
+          @click="isPinnedOpen = true"
         >
           +{{ messages.length - 1 }}
-        </span>
+        </button>
 
         <div
           v-for="(msg, index) in messages"
           :key="msg.id"
           class="queue-bubble group relative flex max-w-[85%] items-center justify-between gap-3 rounded-[0.45rem] border border-stone-200/80 bg-stone-100/90 px-3.5 py-2 text-[13px] text-stone-700 shadow-sm transition-all duration-[240ms] ease-out"
           :data-testid="`queued-message-${index}`"
-          :data-expanded="isHovered ? 'true' : 'false'"
+          :data-expanded="isExpanded ? 'true' : 'false'"
           :style="rowStyle(index)"
         >
           <!-- 内容区：折叠态仅 index 0（下一条将执行）可见，堆叠边缘不展示文本 -->
-          <template v-if="isHovered || index === 0">
+          <template v-if="isExpanded || index === 0">
             <div class="flex min-w-0 items-center gap-2">
               <span
                 v-if="msg.mode === 'steer'"

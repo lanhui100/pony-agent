@@ -2,14 +2,12 @@
  * P2-2（B1796122744899）：桌面端插件 UI 槽位安全校验工具。
  */
 
-const FORBIDDEN_SANDBOX_TOKENS = new Set([
-  "allow-same-origin",
-  "allow-popups-to-escape-sandbox",
+const ALLOWED_SANDBOX_TOKENS = new Set([
+  "allow-scripts",
+  "allow-forms",
+  "allow-popups",
+  "allow-downloads",
 ]);
-
-function isForbiddenSandboxToken(token: string): boolean {
-  return FORBIDDEN_SANDBOX_TOKENS.has(token) || token.startsWith("allow-top-navigation");
-}
 
 /**
  * Fail-closed URL 校验：仅放行 loopback HTTP（127.0.0.1 / localhost / [::1]）或标准 HTTPS，
@@ -46,6 +44,6 @@ export function sanitizeSandboxPolicy(raw?: string | null): string {
   const tokens = (raw ?? "")
     .split(/\s+/)
     .map((t) => t.trim().toLowerCase())
-    .filter((t) => t.length > 0 && !isForbiddenSandboxToken(t));
+    .filter((t) => t.length > 0 && ALLOWED_SANDBOX_TOKENS.has(t));
   return tokens.length > 0 ? Array.from(new Set(tokens)).join(" ") : "allow-scripts allow-forms";
 }
