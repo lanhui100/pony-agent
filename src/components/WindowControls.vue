@@ -24,6 +24,7 @@ async function syncMaximizedState() {
 onMounted(async () => {
   if (!isTauriAvailable() || isWebBackendAvailable()) return;
   await syncMaximizedState();
+  if (isUnmounted) return;
   try {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const stop = await getCurrentWindow().onResized(() => {
@@ -49,21 +50,33 @@ onBeforeUnmount(() => {
 
 async function minimize() {
   if (!isTauriAvailable() || isWebBackendAvailable()) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().minimize();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  } catch {
+    // 忽略窗口操作失败
+  }
 }
 
 async function toggleMaximize() {
   if (!isTauriAvailable() || isWebBackendAvailable()) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().toggleMaximize();
-  await syncMaximizedState();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().toggleMaximize();
+    await syncMaximizedState();
+  } catch {
+    // 忽略窗口操作失败
+  }
 }
 
 async function closeWindow() {
   if (!isTauriAvailable() || isWebBackendAvailable()) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().close();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().close();
+  } catch {
+    // 忽略窗口操作失败
+  }
 }
 </script>
 

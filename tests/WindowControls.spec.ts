@@ -48,6 +48,19 @@ describe("WindowControls.vue", () => {
     const wrapper = mount(WindowControls);
     await flushPromises();
 
+    const buttons = wrapper.findAll("button");
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0].attributes("title")).toBe("最小化");
+    expect(buttons[2].attributes("title")).toBe("关闭");
+
+    await buttons[0].trigger("click");
+    await flushPromises();
+    expect(mockMinimize).toHaveBeenCalledTimes(1);
+
+    await buttons[2].trigger("click");
+    await flushPromises();
+    expect(mockClose).toHaveBeenCalledTimes(1);
+
     const maxBtn = wrapper.get('[data-testid="window-control-maximize"]');
     expect(maxBtn.attributes("aria-label")).toBe("最大化");
 
