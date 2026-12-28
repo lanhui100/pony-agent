@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { defineComponent } from "vue";
-import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { DOMWrapper, enableAutoUnmount, mount } from "@vue/test-utils";
 import ProviderConfigPage from "@/components/ProviderConfigPage.vue";
 import { createDefaultCapabilities, useProviderStore } from "@/stores/providers";
 import type { ProviderConfig, ProviderModelConfig, ProviderRegistry } from "@/types/provider";
@@ -572,7 +572,7 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    const modal = wrapper.get('[data-testid="model-catalog-modal"]');
+    const modal = new DOMWrapper(document.body).get('[data-testid="model-catalog-modal"]');
     await modal.get('[data-testid="model-catalog-modal-option-batch-1"]').setValue(true);
     await modal.get('[data-testid="model-catalog-modal-option-batch-2"]').setValue(true);
 

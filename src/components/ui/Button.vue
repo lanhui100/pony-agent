@@ -10,13 +10,16 @@ const buttonVariants = cva(
       variant: {
         default: "bg-stone-900 text-amber-50 hover:bg-stone-800",
         secondary: "bg-amber-100/80 text-stone-900 hover:bg-amber-200/70",
-        outline: "bg-white text-stone-900 hover:bg-amber-50/70",
-        ghost: "bg-transparent text-stone-700 hover:bg-white/55"
+        outline: "border border-stone-200/80 bg-white text-stone-900 hover:bg-amber-50/70",
+        ghost: "bg-transparent text-stone-700 hover:bg-white/55",
+        danger: "bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-500/40"
       },
       size: {
         default: "h-10 px-4 py-2",
+        xs: "h-6 rounded-[0.35rem] px-2 text-[11px]",
         sm: "h-9 rounded-[0.45rem] px-3 text-xs",
-        lg: "h-11 px-5"
+        lg: "h-11 px-5",
+        icon: "h-7 w-7 rounded-[0.35rem] p-0"
       }
     },
     defaultVariants: {

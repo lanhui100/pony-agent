@@ -1,5 +1,5 @@
 <template>
-  <div v-if="hasError" class="error-boundary-container rounded-lg border border-red-200 bg-red-50/80 p-4" data-testid="error-boundary-fallback">
+  <div v-if="hasError" key="error-fallback" class="error-boundary-container rounded-lg border border-red-200 bg-red-50/80 p-4" data-testid="error-boundary-fallback">
     <div class="flex items-start gap-3">
       <div class="flex-1">
         <h4 class="text-sm font-semibold text-red-800">组件渲染异常</h4>
@@ -17,7 +17,9 @@
       </div>
     </div>
   </div>
-  <slot v-else :key="componentKey" />
+  <div v-else :key="`boundary-slot-${componentKey}`" class="contents">
+    <slot />
+  </div>
 </template>
 
 <script setup lang="ts">

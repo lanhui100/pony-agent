@@ -10,7 +10,7 @@ const badgeVariants = cva(
       variant: {
         default: "bg-stone-900 text-amber-50",
         secondary: "bg-white/72 text-stone-700",
-        success: "bg-amber-100/75 text-amber-900",
+        success: "bg-emerald-100/80 text-emerald-900",
         warning: "bg-amber-200/65 text-amber-950",
         danger: "bg-rose-100 text-rose-900"
       }

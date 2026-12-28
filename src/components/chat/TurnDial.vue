@@ -22,6 +22,7 @@ const hoveredTurnIndex = ref<number | null>(null);
 const scrollerRef = ref<HTMLElement | null>(null);
 const previewTop = ref<number>(0);
 const isHovering = ref(false);
+const isPointerInside = ref(false);
 
 const summaries = computed<TurnDialSummary[]>(() => {
   return props.turns.map((turn, index) => formatTurnSummary(turn, index + 1));
@@ -44,13 +45,23 @@ function handleTickClick(turnId: string) {
   emit("select-turn", turnId);
 }
 
-function handlePointerEnterTick(index: number, event: MouseEvent) {
+function handlePointerEnterTick(index: number, event: MouseEvent | FocusEvent) {
+  if (event.type === "pointerenter") {
+    isPointerInside.value = true;
+  }
   hoveredTurnIndex.value = index;
   isHovering.value = true;
   updatePreviewPosition(event.currentTarget as HTMLElement);
 }
 
 function handlePointerLeaveDial() {
+  isPointerInside.value = false;
+  hoveredTurnIndex.value = null;
+  isHovering.value = false;
+}
+
+function handleTickBlur() {
+  if (isPointerInside.value) return;
   hoveredTurnIndex.value = null;
   isHovering.value = false;
 }
@@ -59,7 +70,14 @@ function updatePreviewPosition(targetEl: HTMLElement | null) {
   if (!targetEl || !scrollerRef.value) return;
   const scrollerRect = scrollerRef.value.getBoundingClientRect();
   const targetRect = targetEl.getBoundingClientRect();
-  previewTop.value = targetRect.top - scrollerRect.top + targetRect.height / 2;
+  const rawTop = targetRect.top - scrollerRect.top + targetRect.height / 2;
+  if (scrollerRect.height <= 72) {
+    previewTop.value = scrollerRect.height / 2;
+    return;
+  }
+  const minTop = 36;
+  const maxTop = scrollerRect.height - 36;
+  previewTop.value = Math.min(Math.max(rawTop, minTop), maxTop);
 }
 
 // 自动让激活的刻度在拨盘滚动区域中居中
@@ -130,6 +148,8 @@ watch(activeIndex, (newIdx) => {
           :title="`跳转到第 ${index + 1} 轮`"
           @click="handleTickClick(turn.turnId)"
           @pointerenter="handlePointerEnterTick(index, $event)"
+          @focus="handlePointerEnterTick(index, $event)"
+          @blur="handleTickBlur"
         >
           <span class="tick-line" />
         </button>
@@ -197,33 +217,36 @@ watch(activeIndex, (newIdx) => {
   margin: 0;
   background: transparent;
   border: none;
+  border-radius: 4px;
   cursor: pointer;
   outline: none;
+}
+
+.dial-tick:focus-visible {
+  box-shadow: 0 0 0 2px rgb(252 211 77 / 0.85);
 }
 
 .tick-line {
   display: block;
   height: 2px;
-  width: 12px;
+  width: 18px;
   border-radius: 9999px;
   background-color: rgb(214 211 209); /* stone-300 */
   transform-origin: right center;
-  transform: scaleX(0.7);
+  transform: scaleX(0.47);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
-              background-color 160ms ease,
-              width 160ms cubic-bezier(0.16, 1, 0.3, 1);
+              background-color 160ms ease;
 }
 
-.dial-tick-hovered .tick-line {
+.dial-tick-hovered .tick-line,
+.dial-tick:focus-visible .tick-line {
   background-color: rgb(120 113 108); /* stone-500 */
-  transform: scaleX(1.1);
-  width: 16px;
+  transform: scaleX(0.85);
 }
 
 .dial-tick-active .tick-line {
   background-color: rgb(28 25 23); /* stone-900 */
-  transform: scaleX(1.4);
-  width: 18px;
+  transform: scaleX(1);
 }
 
 /* 预览卡片 */

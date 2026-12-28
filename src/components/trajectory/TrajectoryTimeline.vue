@@ -119,7 +119,7 @@ function getSpanCoreInitial(span: TrajectoryTimelineSpan): string {
             :style="{ left: `${getTurnBoundaryLeftPercent(boundary.time)}%` }"
           >
             <span
-              class="sticky top-0 ml-1 inline-block rounded bg-[#f6f0e8] px-1 py-0.5 text-[9px] font-semibold text-stone-600 shadow-xs"
+              class="sticky top-0 ml-1 inline-block rounded bg-[#f6f0e8] px-1 py-0.5 text-[10px] font-semibold text-stone-600 shadow-xs"
             >
               {{ boundary.title }}
             </span>

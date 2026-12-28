@@ -1,6 +1,5 @@
 import { createPinia } from "pinia";
 import { createApp } from "vue";
-import { MotionPlugin } from "motion-v";
 import App from "./App.vue";
 import "./styles.css";
 import { reportError, addBreadcrumb, isNetworkNoise } from "./lib/telemetry";
@@ -25,7 +24,6 @@ const app = createApp(App);
 
 const pinia = createPinia();
 app.use(pinia);
-app.use(MotionPlugin);
 
 function getActiveTraceId(): string | undefined {
   try {

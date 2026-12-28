@@ -240,7 +240,7 @@ onUnmounted(() => {
                 </span>
                 <span
                   v-if="showMemberRole(member)"
-                  class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400"
+                  class="shrink-0 text-[10px] uppercase tracking-[0.1em] text-stone-400"
                 >
                   {{ member.role }}
                 </span>
@@ -259,7 +259,7 @@ onUnmounted(() => {
               <button
                 v-if="member.session_id && member.target !== 'lead'"
                 type="button"
-                class="ml-1 shrink-0 rounded px-1 py-0.5 text-[9px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
+                class="ml-1 shrink-0 rounded px-1 py-0.5 text-[10px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
                 title="在侧栏抽屉中快速预览"
                 data-testid="team-roster-drawer-preview"
                 @click="handleMemberClick(member)"
@@ -270,7 +270,7 @@ onUnmounted(() => {
           </ul>
 
           <div v-if="subagentRuns.length > 0" class="space-y-1" data-testid="subagent-runs-list">
-            <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+            <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
               子智能体
             </div>
             <ul class="space-y-1">
@@ -299,7 +299,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="ml-1 shrink-0 rounded px-1 py-0.5 text-[9px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
+                  class="ml-1 shrink-0 rounded px-1 py-0.5 text-[10px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
                   title="在侧栏抽屉中快速预览"
                   data-testid="subagent-run-drawer-preview"
                   @click="handleSubagentClick(run)"
@@ -316,7 +316,7 @@ onUnmounted(() => {
               class="space-y-1"
               data-testid="team-history-teammates"
             >
-              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
                 队友（历史）
               </div>
               <ul class="space-y-1">
@@ -332,7 +332,7 @@ onUnmounted(() => {
                   </span>
                   <span
                     v-if="historyTeammateRole(row)"
-                    class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400"
+                    class="shrink-0 text-[10px] uppercase tracking-[0.1em] text-stone-400"
                   >
                     （{{ historyTeammateRole(row) }}）
                   </span>
@@ -352,7 +352,7 @@ onUnmounted(() => {
               class="space-y-1"
               data-testid="team-history-subagents"
             >
-              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
                 子智能体（历史）
               </div>
               <ul class="space-y-1">
@@ -382,7 +382,7 @@ onUnmounted(() => {
               class="space-y-1"
               data-testid="team-history-acp"
             >
-              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
                 ACP 委派（历史）
               </div>
               <ul class="space-y-1">
