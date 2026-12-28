@@ -6,15 +6,59 @@ use crate::agent::runtime::{
 };
 use crate::agent::session::DEFAULT_SESSION_ID;
 
-/// B201：自动标题静默跳过的会话集合（进程级；每会话最多记一次 debug）。
-///
-/// 不挂在 `HostControlPlane` 字段上：控制面 struct 已顶 file-size 基线，且这是纯观测去重状态，
-/// 与实例生命周期无关。
-fn auto_title_attempted() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static ATTEMPTED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashSet<String>>,
-    > = std::sync::OnceLock::new();
-    ATTEMPTED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+/// 实例级自动标题去重注册表（保留 `HostControlPlane` 零额外字段，同时支持多实例作用域隔离）。
+#[derive(Debug, Default)]
+pub struct AutoTitleAttemptRegistry {
+    attempted: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl AutoTitleAttemptRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+static DEFAULT_AUTO_TITLE_REGISTRY: std::sync::LazyLock<Arc<AutoTitleAttemptRegistry>> =
+    std::sync::LazyLock::new(|| Arc::new(AutoTitleAttemptRegistry::new()));
+
+std::thread_local! {
+    static SCOPED_AUTO_TITLE_REGISTRY:
+        std::cell::RefCell<Option<Arc<AutoTitleAttemptRegistry>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct AutoTitleScopeGuard {
+    previous: Option<Arc<AutoTitleAttemptRegistry>>,
+}
+
+impl Drop for AutoTitleScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_AUTO_TITLE_REGISTRY.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// 在当前线程作用域内将自动标题去重表绑定到指定实例注册表。
+pub fn with_auto_title_attempt_registry<R>(
+    registry: Arc<AutoTitleAttemptRegistry>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let previous = SCOPED_AUTO_TITLE_REGISTRY.with(|cell| cell.borrow_mut().replace(registry));
+    let _guard = AutoTitleScopeGuard { previous };
+    f()
+}
+
+/// 返回当前活跃的 `AutoTitleAttemptRegistry`。
+#[must_use]
+pub fn active_auto_title_attempt_registry() -> Arc<AutoTitleAttemptRegistry> {
+    SCOPED_AUTO_TITLE_REGISTRY.with(|cell| {
+        cell.borrow().as_ref().map_or_else(
+            || Arc::clone(&DEFAULT_AUTO_TITLE_REGISTRY),
+            Arc::clone,
+        )
+    })
 }
 
 impl HostControlPlane {
@@ -64,6 +108,15 @@ impl HostControlPlane {
         session_id: Option<&str>,
     ) -> Option<SessionTitleOutcome> {
         let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID);
+        let auto_title_registry = {
+            let rt = self
+                .runtime
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rt.isolation_scope()
+                .map(|scope| Arc::clone(&scope.auto_title_registry))
+        }
+        .unwrap_or_else(active_auto_title_attempt_registry);
         let (needed, session_provider, session_model) = {
             let mut store = self.sessions_rwlock.write().unwrap_or_else(|e| {
                 tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
@@ -94,7 +147,8 @@ impl HostControlPlane {
 
         if !has_key {
             let already_attempted = {
-                let mut attempted = auto_title_attempted()
+                let mut attempted = auto_title_registry
+                    .attempted
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 !attempted.insert(session_key.to_string())
@@ -117,7 +171,8 @@ impl HostControlPlane {
             Err(error) => {
                 if error.contains("missing API key") {
                     let already_attempted = {
-                        let mut attempted = auto_title_attempted()
+                        let mut attempted = auto_title_registry
+                            .attempted
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         !attempted.insert(session_key.to_string())

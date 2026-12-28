@@ -10,8 +10,6 @@ use crate::agent::telemetry::{
 };
 use crate::agent::tools::{ToolCall, ToolDefinition, ToolResult};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::context::RetrievedContextState;
@@ -867,22 +865,11 @@ fn now_timestamp_ms() -> u64 {
 }
 
 fn next_turn_event_sequence(turn_id: &str) -> u64 {
-    let registry = turn_event_sequence_registry();
-    let mut state = registry.lock().unwrap_or_else(|e| e.into_inner());
-    let next = state.get(turn_id).copied().unwrap_or(0).saturating_add(1);
-    state.insert(turn_id.to_string(), next);
-    next
+    crate::agent::turn_flow_registry::active_turn_flow_registry().next_turn_event_sequence(turn_id)
 }
 
 fn clear_turn_event_sequence(turn_id: &str) {
-    let registry = turn_event_sequence_registry();
-    let mut state = registry.lock().unwrap_or_else(|e| e.into_inner());
-    state.remove(turn_id);
-}
-
-fn turn_event_sequence_registry() -> &'static Mutex<HashMap<String, u64>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+    crate::agent::turn_flow_registry::active_turn_flow_registry().clear_turn_event_sequence(turn_id);
 }
 
 pub fn build_terminal_turn_event_envelope(

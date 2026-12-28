@@ -801,6 +801,10 @@ impl AgentRuntime {
     /// and still binds the input's session. A pending Ask resume injection (phase-4 P0) is
     /// consumed here and seeded into the turn's provider context.
     pub(crate) fn run_turn_with_facts(&self, input: TurnInput, facts: RunTurnFacts) -> TurnResult {
+        self.with_isolation_scope(|| self.run_turn_with_facts_scoped(input, facts))
+    }
+
+    fn run_turn_with_facts_scoped(&self, input: TurnInput, facts: RunTurnFacts) -> TurnResult {
         // T2-1：turn 事实在**本 turn 内部**解析并随每次工具调用下传（不再写进 executor 共享槽位）。
         let governed_context = self.resolve_governed_turn_context(&input, &facts);
         let injection_lease = self.peek_pending_ask_injection(

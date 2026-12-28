@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 use uuid::Uuid;
 
 use crate::agent::config::{ProviderRegistryStore, ResolvedProviderSelection};
@@ -275,6 +278,7 @@ pub struct SendMessageOptions {
 struct DrivingGuard {
     target: String,
     disarmed: bool,
+    registry: std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry>,
 }
 
 impl DrivingGuard {
@@ -287,8 +291,7 @@ impl Drop for DrivingGuard {
     fn drop(&mut self) {
         let mut recovered_panic = false;
         if !self.disarmed {
-            let team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let mut teammates = team_reg.teammates();
+            let mut teammates = self.registry.teammates();
             if let Some(member) = teammates.as_mut().and_then(|m| m.get_mut(&self.target)) {
                 if member.status == TeammateStatus::Running {
                     apply_teammate_status_transition(member, TeammateStatus::Failed);
@@ -300,15 +303,18 @@ impl Drop for DrivingGuard {
             }
         }
         {
-            let team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let mut lock = team_reg.driving();
+            let mut lock = self.registry.driving();
             if let Some(set) = lock.as_mut() {
                 set.remove(&self.target);
             }
         }
-        touch_teammate_activity(&self.target);
+        {
+            let mut lock = self.registry.teammate_last_active_ms();
+            lock.get_or_insert_with(HashMap::new)
+                .insert(self.target.clone(), now_unix_ms());
+        }
         if recovered_panic {
-            bump_team_activity();
+            self.registry.bump_activity();
         }
     }
 }
@@ -321,8 +327,8 @@ fn is_teammate_interrupted(target: &str) -> bool {
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
 fn begin_driving(target: &str) -> Option<DrivingGuard> {
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
     let inserted = {
-        let team_reg = crate::agent::orchestration_registry::active_team_registry();
         let mut lock = team_reg.driving();
         let set = lock.get_or_insert_with(std::collections::HashSet::new);
         set.insert(target.to_string())
@@ -334,6 +340,7 @@ fn begin_driving(target: &str) -> Option<DrivingGuard> {
     Some(DrivingGuard {
         target: target.to_string(),
         disarmed: false,
+        registry: team_reg,
     })
 }
 
@@ -443,11 +450,13 @@ fn now_unix_ms() -> u64 {
 ///
 /// 这是 `wait_agent` 的唯一事件来源：等待者记录基线版本，任一边沿发生即返回，
 /// 超时返回 `timed_out=true`。绝不返回"没有事件却宣称有进展"的假信号。
+#[cfg(test)]
 struct TeamActivity {
     version: Mutex<u64>,
     changed: Condvar,
 }
 
+#[cfg(test)]
 impl TeamActivity {
     fn new() -> Self {
         Self {
@@ -457,18 +466,13 @@ impl TeamActivity {
     }
 }
 
-static TEAM_ACTIVITY: OnceLock<TeamActivity> = OnceLock::new();
-
-fn team_activity() -> &'static TeamActivity {
-    TEAM_ACTIVITY.get_or_init(TeamActivity::new)
-}
-
-/// 发布一次团队边沿（版本 +1 并唤醒全部等待者）。
+/// 发布一次团队边沿（版本 +1 并唤醒全部等待者，严格作用于当前 `TeamRegistry`）。
 fn bump_team_activity() {
-    bump_activity_instance(team_activity());
+    crate::agent::orchestration_registry::active_team_registry().bump_activity();
 }
 
-/// 实例级 bump：产品路径作用于全局实例，单测作用于局部实例（互不干扰、无串扰）。
+/// 实例级 bump：供单测局部 `TeamActivity` 验证唤醒契约。
+#[cfg(test)]
 fn bump_activity_instance(activity: &TeamActivity) {
     let mut version = activity
         .version
@@ -478,23 +482,18 @@ fn bump_activity_instance(activity: &TeamActivity) {
     activity.changed.notify_all();
 }
 
-/// 读取当前团队活动版本（`wait_agent` 的基线）。
+/// 读取当前团队活动版本（`wait_agent` 的基线，严格作用于当前 `TeamRegistry`）。
 fn team_activity_version() -> u64 {
-    *team_activity()
-        .version
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::agent::orchestration_registry::active_team_registry().activity_version()
 }
 
 /// 阻塞等待团队边沿：`baseline` 之后任一次 bump 返回 `true`，超时返回 `false`。
-///
-/// 抽成独立函数只为可测：`wait_agent` 的对外超时下界是 10s，单测不可能真等那么久，
-/// 而「假等待 / 假成功」正是这条边沿契约要根治的缺陷。
 fn wait_for_team_activity(baseline: u64, timeout: Duration) -> bool {
-    wait_on_team_activity(team_activity(), baseline, timeout)
+    crate::agent::orchestration_registry::active_team_registry().wait_for_activity(baseline, timeout)
 }
 
 /// 实例级等待（单测用局部实例验证"真等待/真唤醒"，不碰进程级全局状态）。
+#[cfg(test)]
 fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut version = activity
@@ -1202,10 +1201,13 @@ pub fn subagent_in_workspace_with_cancellation(
         let bg_denied_tools = denied_tools;
         let bg_cancellation = parent_cancellation.cloned();
         let bg_description = run_description;
+        let inherited_isolation = crate::agent::runtime_isolation::active_isolation_scope();
+        let inherited_team = crate::agent::orchestration_registry::active_team_registry();
         let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
         let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
         let bg_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
         std::thread::spawn(move || {
+            let run_body = move || {
             let _scope_ctx = inherited_scope
                 .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
             let _depth_ctx = crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
@@ -1239,6 +1241,12 @@ pub fn subagent_in_workspace_with_cancellation(
             };
             let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
+            };
+            if let Some(iso) = inherited_isolation {
+                iso.enter_arc(run_body);
+            } else {
+                crate::agent::orchestration_registry::with_team_registry(inherited_team, run_body);
+            }
         });
         return Ok(SubagentResult {
             subagent_id,
@@ -1789,6 +1797,8 @@ where
             // 在检查点 #1 直接打断（空转地把消息留在收件箱、状态卡 `Running`）。
             let _ = take_interrupted(&drive_target);
             let owner = workspace_root.map(std::path::Path::to_path_buf);
+            let inherited_isolation = crate::agent::runtime_isolation::active_isolation_scope();
+            let inherited_team = crate::agent::orchestration_registry::active_team_registry();
             let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
             let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
             let inherited_parent_policy =
@@ -1796,6 +1806,7 @@ where
             // C10.3：进入驱动前先置 `Running`（`Active` 由入队/派生阶段给出，收口回 `Inactive`）。
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
+                let run_driver = move || {
                 let _scope_ctx = inherited_scope
                     .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
                 let _depth_ctx =
@@ -1822,6 +1833,12 @@ where
                             break;
                         }
                     }
+                }
+                };
+                if let Some(iso) = inherited_isolation {
+                    iso.enter_arc(run_driver);
+                } else {
+                    crate::agent::orchestration_registry::with_team_registry(inherited_team, run_driver);
                 }
             });
             result.delivery_state = DELIVERY_STATE_DRIVING.to_string();

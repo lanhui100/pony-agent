@@ -28,6 +28,7 @@ pub struct AgentRuntimeBuilder {
     preset_persona_prompt: Option<Arc<str>>,
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
     team_registry: Option<Arc<crate::agent::orchestration_registry::TeamRegistry>>,
+    isolation_scope: Option<Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
     immutable_system_prompt: Option<Arc<str>>,
     unified_hooks: Option<Arc<crate::agent::hook_executors::UnifiedHookDispatcher>>,
 }
@@ -60,6 +61,7 @@ impl AgentRuntimeBuilder {
             preset_persona_prompt: None,
             assembled_capabilities: None,
             team_registry: None,
+            isolation_scope: None,
             immutable_system_prompt: None,
             unified_hooks: None,
         }
@@ -245,12 +247,30 @@ impl AgentRuntimeBuilder {
     }
 
     /// 注入实例级 `TeamRegistry`（多个 `AgentRuntime` 可按需隔离或显式共享）。
+    ///
+    /// 若此前已调用 [`Self::isolation_scope`]，本调用会同步更新该作用域内的 `team_registry`，
+    /// 保证 `runtime.team_registry()` 与 `runtime.isolation_scope().team_registry` 始终一致。
     #[must_use]
     pub fn team_registry(
         mut self,
         registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
     ) -> Self {
+        if let Some(scope) = self.isolation_scope.take() {
+            let updated = (*scope).clone().with_team_registry(Arc::clone(&registry));
+            self.isolation_scope = Some(Arc::new(updated));
+        }
         self.team_registry = Some(registry);
+        self
+    }
+
+    /// 注入完整的实例级运行时隔离作用域（同时将 `team_registry` 对齐至该作用域）。
+    #[must_use]
+    pub fn isolation_scope(
+        mut self,
+        scope: Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>,
+    ) -> Self {
+        self.team_registry = Some(Arc::clone(&scope.team_registry));
+        self.isolation_scope = Some(scope);
         self
     }
 
@@ -380,6 +400,10 @@ impl AgentRuntimeBuilder {
         runtime.assembled_capabilities = self.assembled_capabilities;
         if let Some(team_registry) = self.team_registry {
             runtime.team_registry = team_registry;
+        }
+        if let Some(isolation_scope) = self.isolation_scope {
+            runtime.team_registry = Arc::clone(&isolation_scope.team_registry);
+            runtime.isolation_scope = Some(isolation_scope);
         }
         runtime.immutable_system_prompt = self.immutable_system_prompt;
         if let Some(unified_hooks) = self.unified_hooks {

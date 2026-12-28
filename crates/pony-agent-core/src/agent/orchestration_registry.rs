@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::agent::config::ResolvedProviderSelection;
 use crate::agent::orchestration::{
@@ -39,6 +39,12 @@ pub struct TeamRegistry {
     teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
     teammate_parent_policies:
         Mutex<Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>,
+    settlement_signal_listeners:
+        Mutex<Vec<(u64, crate::agent::orchestration::SettlementSignalListener)>>,
+    activity_version: Mutex<u64>,
+    activity_changed: Condvar,
+    subagent_event_observer:
+        Mutex<Option<crate::agent::subagent_runtime::SubagentEventObserver>>,
 }
 
 impl fmt::Debug for TeamRegistry {
@@ -95,6 +101,10 @@ impl TeamRegistry {
             teammate_use_worktree: Mutex::new(None),
             teammate_last_active_ms: Mutex::new(None),
             teammate_parent_policies: Mutex::new(None),
+            settlement_signal_listeners: Mutex::new(Vec::new()),
+            activity_version: Mutex::new(0),
+            activity_changed: Condvar::new(),
+            subagent_event_observer: Mutex::new(None),
         }
     }
 
@@ -214,6 +224,47 @@ impl TeamRegistry {
 
     pub(crate) fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
         recover(&self.teammate_last_active_ms)
+    }
+
+    pub(crate) fn settlement_signal_listeners(
+        &self,
+    ) -> MutexGuard<'_, Vec<(u64, crate::agent::orchestration::SettlementSignalListener)>> {
+        recover(&self.settlement_signal_listeners)
+    }
+
+    pub(crate) fn bump_activity(&self) {
+        let mut version = recover(&self.activity_version);
+        *version = version.wrapping_add(1);
+        self.activity_changed.notify_all();
+    }
+
+    pub(crate) fn activity_version(&self) -> u64 {
+        *recover(&self.activity_version)
+    }
+
+    pub(crate) fn wait_for_activity(&self, baseline: u64, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut version = recover(&self.activity_version);
+        loop {
+            if *version != baseline {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .activity_changed
+                .wait_timeout(version, deadline.saturating_duration_since(now))
+                .unwrap_or_else(PoisonError::into_inner);
+            version = next;
+        }
+    }
+
+    pub(crate) fn subagent_event_observer(
+        &self,
+    ) -> MutexGuard<'_, Option<crate::agent::subagent_runtime::SubagentEventObserver>> {
+        recover(&self.subagent_event_observer)
     }
 
     #[cfg(test)]

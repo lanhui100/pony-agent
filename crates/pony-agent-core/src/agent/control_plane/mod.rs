@@ -57,6 +57,7 @@ mod ask_resume_commands;
 mod capability_commands;
 mod compaction_commands;
 mod title_commands;
+pub use title_commands::{active_auto_title_attempt_registry, with_auto_title_attempt_registry, AutoTitleAttemptRegistry};
 mod graph_projection;
 // O2（2026-11-27）：goal 续轮判据接线独立成文件（mod.rs 已计入文件行数棘轮）。
 mod goal_round_loop;

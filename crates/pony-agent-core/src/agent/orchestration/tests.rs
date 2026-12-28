@@ -2540,6 +2540,7 @@ mod adversarial_lifecycle_regression_tests {
             let _guard = DrivingGuard {
                 target: target.to_string(),
                 disarmed: false,
+                registry: crate::agent::orchestration_registry::active_team_registry(),
             };
         }
         let s5 = snapshot();

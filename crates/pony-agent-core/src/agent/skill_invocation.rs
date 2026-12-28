@@ -442,12 +442,61 @@ pub(crate) fn log_gesture_warnings(session_id: &str, warnings: &[String]) {
     }
 }
 
-/// 已发过 `skill/invocation_miss` 的 `(session_id, turn_id)` 集合（单发去重真源）。
-fn invocation_miss_emitted_registry(
-) -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static EMITTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    EMITTED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+/// 实例级 `skill/invocation_miss` 单发去重注册表。
+#[derive(Debug, Default)]
+pub struct SkillInvocationMissRegistry {
+    emitted: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl SkillInvocationMissRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+static DEFAULT_SKILL_INVOCATION_MISS_REGISTRY: std::sync::LazyLock<
+    std::sync::Arc<SkillInvocationMissRegistry>,
+> = std::sync::LazyLock::new(|| std::sync::Arc::new(SkillInvocationMissRegistry::new()));
+
+std::thread_local! {
+    static SCOPED_SKILL_INVOCATION_MISS_REGISTRY:
+        std::cell::RefCell<Option<std::sync::Arc<SkillInvocationMissRegistry>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct SkillInvocationMissScopeGuard {
+    previous: Option<std::sync::Arc<SkillInvocationMissRegistry>>,
+}
+
+impl Drop for SkillInvocationMissScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_SKILL_INVOCATION_MISS_REGISTRY.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// 在当前线程作用域内将技能未命中去重表绑定到指定实例注册表。
+pub fn with_skill_invocation_miss_registry<R>(
+    registry: std::sync::Arc<SkillInvocationMissRegistry>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let previous =
+        SCOPED_SKILL_INVOCATION_MISS_REGISTRY.with(|cell| cell.borrow_mut().replace(registry));
+    let _guard = SkillInvocationMissScopeGuard { previous };
+    f()
+}
+
+/// 返回当前活跃的 `SkillInvocationMissRegistry`。
+#[must_use]
+pub fn active_skill_invocation_miss_registry() -> std::sync::Arc<SkillInvocationMissRegistry> {
+    SCOPED_SKILL_INVOCATION_MISS_REGISTRY.with(|cell| {
+        cell.borrow().as_ref().map_or_else(
+            || std::sync::Arc::clone(&DEFAULT_SKILL_INVOCATION_MISS_REGISTRY),
+            std::sync::Arc::clone,
+        )
+    })
 }
 
 /// 本轮是否调用过 `skill_load`。
@@ -486,7 +535,8 @@ pub(crate) fn emit_invocation_miss_once(
     if skill_load_usage.called() || miss.names.is_empty() {
         return;
     }
-    let registry = invocation_miss_emitted_registry();
+    let registry_arc = active_skill_invocation_miss_registry();
+    let registry = &registry_arc.emitted;
     let key = format!("{session_id}\u{1f}{turn_id}");
     let inserted = registry
         .lock()

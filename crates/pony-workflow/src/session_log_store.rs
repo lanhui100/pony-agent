@@ -21,6 +21,7 @@ use crate::store::WorkflowCheckpointStore;
 
 const KIND_SNAPSHOT: &str = "workflow.snapshot";
 const KIND_NODE_STARTED: &str = "workflow.node_started";
+const KIND_NODE_DELTA: &str = "workflow.node_delta";
 const KIND_NODE_COMPLETED: &str = "workflow.node_completed";
 const KIND_NODE_FAILED: &str = "workflow.node_failed";
 const KIND_SUSPENDED: &str = "workflow.suspended";
@@ -31,6 +32,7 @@ fn kind_to_wire(kind: WorkflowEventKind) -> &'static str {
     match kind {
         WorkflowEventKind::Snapshot => KIND_SNAPSHOT,
         WorkflowEventKind::NodeStarted => KIND_NODE_STARTED,
+        WorkflowEventKind::NodeDelta => KIND_NODE_DELTA,
         WorkflowEventKind::NodeCompleted => KIND_NODE_COMPLETED,
         WorkflowEventKind::NodeFailed => KIND_NODE_FAILED,
         WorkflowEventKind::Suspended => KIND_SUSPENDED,
@@ -43,6 +45,7 @@ fn wire_to_kind(wire: &str) -> Option<WorkflowEventKind> {
     match wire {
         KIND_SNAPSHOT => Some(WorkflowEventKind::Snapshot),
         KIND_NODE_STARTED => Some(WorkflowEventKind::NodeStarted),
+        KIND_NODE_DELTA => Some(WorkflowEventKind::NodeDelta),
         KIND_NODE_COMPLETED => Some(WorkflowEventKind::NodeCompleted),
         KIND_NODE_FAILED => Some(WorkflowEventKind::NodeFailed),
         KIND_SUSPENDED => Some(WorkflowEventKind::Suspended),
@@ -301,5 +304,63 @@ impl WorkflowCheckpointStore for SessionLogCheckpointStore {
             .map_err(|err| map_log_error(run_id, err))?;
 
         Ok(next_snapshot)
+    }
+
+    fn cancel_if_suspended(
+        &self,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<Option<WorkflowSnapshot>, CheckpointStoreError> {
+        let mut guard = self.writers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.contains_key(run_id) && self.log_store.find_log_path(run_id).is_none() {
+            return Ok(None);
+        }
+        let writer = self.ensure_writer(&mut guard, run_id)?;
+        let raw = self.read_raw_events(run_id, None)?;
+        let mut latest: Option<WorkflowSnapshot> = None;
+        for ev in raw {
+            if ev.kind == KIND_SNAPSHOT {
+                let mut snap: WorkflowSnapshot =
+                    serde_json::from_value(ev.payload).map_err(|err| {
+                        CheckpointStoreError::Serialization {
+                            reason: err.to_string(),
+                        }
+                    })?;
+                snap.seq = ev.seq;
+                latest = Some(snap);
+            }
+        }
+        let Some(mut next_snapshot) = latest else {
+            return Ok(None);
+        };
+        if next_snapshot.status != WorkflowRunStatus::Suspended {
+            return Ok(None);
+        }
+
+        let cancelled_ev = NewSessionLogEvent::new(
+            KIND_CANCELLED,
+            json!({
+                "reason": reason,
+                "nodeId": next_snapshot.current_node,
+            }),
+        );
+        let snap_seq = writer.next_seq().saturating_add(1);
+        next_snapshot.seq = snap_seq;
+        next_snapshot.status = WorkflowRunStatus::Cancelled;
+        next_snapshot.resume_token = None;
+        next_snapshot.suspend_record = None;
+        next_snapshot.updated_at_ms = now_unix_ms();
+        let snap_payload = serde_json::to_value(&next_snapshot).map_err(|err| {
+            CheckpointStoreError::Serialization {
+                reason: err.to_string(),
+            }
+        })?;
+        let snap_ev = NewSessionLogEvent::new(KIND_SNAPSHOT, snap_payload);
+
+        writer
+            .append(&[cancelled_ev, snap_ev])
+            .map_err(|err| map_log_error(run_id, err))?;
+
+        Ok(Some(next_snapshot))
     }
 }

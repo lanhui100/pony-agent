@@ -15,7 +15,8 @@ use axum::Router;
 pub use error::HttpError;
 pub use handlers::health::HealthResponse;
 pub use handlers::workflows::{
-    ResumeWorkflowRequest, StartWorkflowRequest, WorkflowQuery, WorkflowRunResponse,
+    CancelWorkflowRequest, CancelWorkflowResponse, ResumeWorkflowRequest, StartWorkflowRequest,
+    WorkflowEventsQuery, WorkflowQuery, WorkflowRunResponse,
 };
 pub use principal::{
     AuthenticatedPrincipal, Principal, PrincipalHeaderLayer, PrincipalHeaderService,
@@ -42,6 +43,14 @@ pub fn router(state: PonyHttpState) -> Router {
         .route(
             "/v1/workflows/runs/{run_id}/resume",
             post(handlers::workflows::resume_workflow_run),
+        )
+        .route(
+            "/v1/workflows/runs/{run_id}/cancel",
+            post(handlers::workflows::cancel_workflow_run),
+        )
+        .route(
+            "/v1/workflows/runs/{run_id}/events",
+            get(handlers::workflows::stream_workflow_events),
         )
         .with_state(state)
 }

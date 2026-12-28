@@ -215,10 +215,21 @@ pub use llm_helper::StructuredLlmNode;
 
 #[cfg(feature = "agent-node")]
 mod agent_helper {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
     use super::*;
+    use crate::event_bus::WorkflowEventBus;
+    use crate::state::{now_unix_ms, WorkflowEvent, WorkflowEventKind};
+    use crate::store::WorkflowCheckpointStore;
+    use pony_agent_core::agent::execution_control::ExecutionControlRegistry;
     use pony_agent_core::agent::recipes::Recipe;
-    use pony_agent_core::agent::runtime::{AgentRuntime, AgentRuntimeBuilder, TurnInput};
+    use pony_agent_core::agent::runtime::{AgentRuntime, AgentRuntimeBuilder, TurnInput, SUSPENDED_TURN_PHASE};
+    use pony_agent_core::agent::runtime_isolation::RuntimeIsolationScope;
     use pony_protocol::budget::CancellationToken;
+    use pony_protocol::session_types::TurnHistoryMessage;
+    use pony_protocol::turn_stream_types::{TurnEventSink, TurnStreamEvent};
     use serde_json::{json, Value};
 
     type MessageBuilder =
@@ -234,12 +245,27 @@ mod agent_helper {
         pub max_tokens: Option<u64>,
     }
 
-    /// 便捷构造无头服务型 `AgentRuntime`（零编码工具 + 不可变 `system_prompt`）。
-    pub fn build_headless_runtime(
+    #[derive(Debug, Clone)]
+    struct SharedHistoryConfig {
+        key: String,
+        max_messages: usize,
+    }
+
+    #[derive(Clone)]
+    struct StreamBridgeConfig {
+        store: Arc<dyn WorkflowCheckpointStore>,
+        event_bus: Arc<WorkflowEventBus>,
+    }
+
+    /// 构造预配置无头服务型 [`AgentRuntimeBuilder`]（独立 `RuntimeIsolationScope` + `Recipe::headless_service()` + 不可变 `system_prompt`）。
+    ///
+    /// 调用方可在 `.build()` 前继续挂载自定义 `tool_executor`、`provider_resolver`、`tool_surface_policy` 或 `unified_hooks`。
+    pub fn build_headless_runtime_builder(
         config: &AgentNodeConfig,
         cancellation: Option<Arc<CancellationToken>>,
-    ) -> Result<AgentRuntime, String> {
+    ) -> Result<AgentRuntimeBuilder, String> {
         let mut builder = AgentRuntimeBuilder::new()
+            .isolation_scope(Arc::new(RuntimeIsolationScope::new()))
             .recipe(Recipe::headless_service())?
             .system_prompt(&config.system_prompt);
         if let Some(max_followups) = config.max_tool_followups {
@@ -251,15 +277,30 @@ mod agent_helper {
         if let Some(token) = cancellation {
             builder = builder.turn_cancellation(Some(token));
         }
-        Ok(builder.build())
+        Ok(builder)
+    }
+
+    /// 便捷构造无头服务型 `AgentRuntime`（零编码工具 + 不可变 `system_prompt` + 独立隔离作用域）。
+    pub fn build_headless_runtime(
+        config: &AgentNodeConfig,
+        cancellation: Option<Arc<CancellationToken>>,
+    ) -> Result<AgentRuntime, String> {
+        build_headless_runtime_builder(config, cancellation).map(AgentRuntimeBuilder::build)
     }
 
     /// 将无头 `AgentRuntime` 封装为标准 [`WorkflowNode`]。
+    ///
+    /// 支持跨阶段共享对话历史（`with_shared_history`）、按阶段指定模型（`with_provider_model`）
+    /// 及实时流式事件桥接与协作取消（`with_stream_bridge`）。
     pub struct AgentNode {
         id: String,
         output_key: String,
-        runtime: Arc<std::sync::Mutex<AgentRuntime>>,
+        runtime: Arc<Mutex<AgentRuntime>>,
         message_builder: MessageBuilder,
+        provider_id: Option<String>,
+        model_id: Option<String>,
+        shared_history: Option<SharedHistoryConfig>,
+        stream_bridge: Option<StreamBridgeConfig>,
     }
 
     impl fmt::Debug for AgentNode {
@@ -267,6 +308,10 @@ mod agent_helper {
             f.debug_struct("AgentNode")
                 .field("id", &self.id)
                 .field("output_key", &self.output_key)
+                .field("provider_id", &self.provider_id)
+                .field("model_id", &self.model_id)
+                .field("shared_history", &self.shared_history)
+                .field("streaming_enabled", &self.stream_bridge.is_some())
                 .finish_non_exhaustive()
         }
     }
@@ -285,10 +330,266 @@ mod agent_helper {
             Self {
                 id: id.into(),
                 output_key: output_key.into(),
-                runtime: Arc::new(std::sync::Mutex::new(runtime)),
+                runtime: Arc::new(Mutex::new(runtime)),
                 message_builder: Arc::new(message_builder),
+                provider_id: None,
+                model_id: None,
+                shared_history: None,
+                stream_bridge: None,
             }
         }
+
+        /// 按阶段指定推理提供方与模型覆盖（透传至 `TurnInput.provider_id` / `model_id`）。
+        #[must_use]
+        pub fn with_provider_model(
+            mut self,
+            provider_id: Option<String>,
+            model_id: Option<String>,
+        ) -> Self {
+            self.provider_id = provider_id.filter(|s| !s.trim().is_empty());
+            self.model_id = model_id.filter(|s| !s.trim().is_empty());
+            self
+        }
+
+        /// 启用跨阶段共享对话历史：从 `ctx.state.data[history_key]` 读取历史并回写本轮问答，
+        /// 最多保留最近 `max_messages.max(2)` 条消息（随检查点持久化、跨挂起/恢复生效）。
+        #[must_use]
+        pub fn with_shared_history(
+            mut self,
+            history_key: impl Into<String>,
+            max_messages: usize,
+        ) -> Self {
+            self.shared_history = Some(SharedHistoryConfig {
+                key: history_key.into(),
+                max_messages: max_messages.max(2),
+            });
+            self
+        }
+
+        /// 挂载工作流事件流桥接：启用 `start_turn_stream_with_control`，将 `turn:delta` / `turn:tool`
+        /// 实时持久化并广播为 [`WorkflowEventKind::NodeDelta`]，同时将 `WorkflowContext::cancel_flag`
+        /// 协作桥接至 `CancellationToken`。
+        #[must_use]
+        pub fn with_stream_bridge(
+            mut self,
+            store: Arc<dyn WorkflowCheckpointStore>,
+            event_bus: Arc<WorkflowEventBus>,
+        ) -> Self {
+            self.stream_bridge = Some(StreamBridgeConfig { store, event_bus });
+            self
+        }
+    }
+
+    fn load_shared_history(state_data: &Value, cfg: &SharedHistoryConfig) -> Vec<TurnHistoryMessage> {
+        let Some(arr) = state_data.get(&cfg.key).and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut parsed: Vec<TurnHistoryMessage> = arr
+            .iter()
+            .rev()
+            .filter_map(|item| serde_json::from_value::<TurnHistoryMessage>(item.clone()).ok())
+            .take(cfg.max_messages)
+            .collect();
+        parsed.reverse();
+        parsed
+    }
+
+    fn append_shared_history(
+        state_data: &mut Value,
+        cfg: &SharedHistoryConfig,
+        user_msg: &str,
+        assistant_msg: &str,
+        model_name: Option<String>,
+    ) {
+        let mut history = load_shared_history(state_data, cfg);
+        history.push(TurnHistoryMessage {
+            role: "user".to_string(),
+            content: user_msg.to_string(),
+            attachments: Vec::new(),
+            turn_id: None,
+            status: None,
+            model_name: None,
+            token_count: None,
+            reasoning_content: None,
+            kind: None,
+        });
+        history.push(TurnHistoryMessage {
+            role: "assistant".to_string(),
+            content: assistant_msg.to_string(),
+            attachments: Vec::new(),
+            turn_id: None,
+            status: None,
+            model_name,
+            token_count: None,
+            reasoning_content: None,
+            kind: None,
+        });
+        if history.len() > cfg.max_messages {
+            let drain_count = history.len() - cfg.max_messages;
+            history.drain(0..drain_count);
+        }
+        if let Ok(val) = serde_json::to_value(&history) {
+            if let Value::Object(ref mut map) = state_data {
+                map.insert(cfg.key.clone(), val);
+            }
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    enum StreamTerminalState {
+        #[default]
+        Pending,
+        Completed,
+        Failed,
+        Cancelled,
+        Suspended,
+    }
+
+    #[derive(Default)]
+    struct StreamOutcomeState {
+        accumulated_text: String,
+        final_text: Option<String>,
+        event_id: Option<String>,
+        provider_name: Option<String>,
+        provider_model: Option<String>,
+        error: Option<String>,
+        terminal: StreamTerminalState,
+    }
+
+    struct WorkflowTurnEventSink {
+        run_id: String,
+        node_id: String,
+        bridge: StreamBridgeConfig,
+        cancel_flag: Arc<AtomicBool>,
+        cancel_token: Arc<CancellationToken>,
+        outcome: Mutex<StreamOutcomeState>,
+    }
+
+    impl WorkflowTurnEventSink {
+        fn emit_delta_if_active(&self, ev_payload: Value) {
+            if self.cancel_flag.load(Ordering::SeqCst) || self.cancel_token.is_cancelled() {
+                return;
+            }
+            if let Ok(seq) = self.bridge.store.append_event(
+                &self.run_id,
+                WorkflowEventKind::NodeDelta,
+                ev_payload.clone(),
+            ) {
+                self.bridge.event_bus.publish(
+                    &self.run_id,
+                    WorkflowEvent {
+                        seq,
+                        kind: WorkflowEventKind::NodeDelta,
+                        ts_ms: now_unix_ms(),
+                        payload: ev_payload,
+                    },
+                );
+            }
+        }
+    }
+
+    impl TurnEventSink for WorkflowTurnEventSink {
+        fn emit(&self, name: &str, payload: TurnStreamEvent) {
+            let delta_to_emit = {
+                let mut st = self
+                    .outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match name {
+                    "turn:delta" => {
+                        if let Some(ref text) = payload.text {
+                            if !text.is_empty() {
+                                st.accumulated_text.push_str(text);
+                            }
+                        }
+                        let has_delta = payload.text.as_deref().is_some_and(|t| !t.is_empty())
+                            || payload
+                                .reasoning_content
+                                .as_deref()
+                                .is_some_and(|r| !r.is_empty());
+                        has_delta.then(|| {
+                            json!({
+                                "nodeId": self.node_id,
+                                "turnEvent": name,
+                                "text": payload.text,
+                                "reasoningContent": payload.reasoning_content,
+                            })
+                        })
+                    }
+                    "turn:tool" => {
+                        let has_tool_info = !payload.kind.is_empty()
+                            || payload.text.as_deref().is_some_and(|t| !t.is_empty());
+                        has_tool_info.then(|| {
+                            json!({
+                                "nodeId": self.node_id,
+                                "turnEvent": name,
+                                "kind": payload.kind,
+                                "text": payload.text,
+                            })
+                        })
+                    }
+                    "turn:completed" => {
+                        if let Some(text) = payload.text {
+                            if !text.is_empty() {
+                                st.final_text = Some(text);
+                            }
+                        }
+                        st.event_id = payload.event_id;
+                        st.provider_name = payload.provider_name;
+                        st.provider_model = payload.provider_model;
+                        st.terminal = StreamTerminalState::Completed;
+                        None
+                    }
+                    "turn:failed" => {
+                        st.error = payload
+                            .error
+                            .or(payload.text)
+                            .or_else(|| Some("agent turn failed".to_string()));
+                        st.terminal = StreamTerminalState::Failed;
+                        None
+                    }
+                    "turn:cancelled" => {
+                        st.error = payload.error;
+                        st.terminal = StreamTerminalState::Cancelled;
+                        None
+                    }
+                    "turn:suspended" => {
+                        st.error = payload
+                            .error
+                            .or(payload.text)
+                            .or_else(|| Some("agent turn suspended awaiting control resolution".to_string()));
+                        st.terminal = StreamTerminalState::Suspended;
+                        None
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(ev_payload) = delta_to_emit {
+                self.emit_delta_if_active(ev_payload);
+            }
+        }
+    }
+
+    struct CancelBridgeGuard {
+        cancel_token: Arc<CancellationToken>,
+        finished: Arc<AtomicBool>,
+        watcher: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for CancelBridgeGuard {
+        fn drop(&mut self) {
+            self.watcher.abort();
+            if !self.finished.load(Ordering::SeqCst) {
+                self.cancel_token.cancel();
+            }
+        }
+    }
+
+    struct AgentTurnOutcome {
+        assistant_message: String,
+        event_id: Option<String>,
+        provider_name: Option<String>,
+        provider_model: Option<String>,
     }
 
     impl WorkflowNode for AgentNode {
@@ -304,42 +605,214 @@ mod agent_helper {
             let runtime = Arc::clone(&self.runtime);
             let output_key = self.output_key.clone();
             let node_id = self.id.clone();
+            let provider_id = self.provider_id.clone();
+            let model_id = self.model_id.clone();
+            let shared_history_cfg = self.shared_history.clone();
+            let stream_bridge = self.stream_bridge.clone();
+            let run_id = ctx.run_id.clone();
+            let session_id = ctx.session_id.clone();
+            let step_index = ctx.step_index;
+            let cancel_flag = Arc::clone(&ctx.cancel_flag);
+            let prior_history = shared_history_cfg
+                .as_ref()
+                .map(|cfg| load_shared_history(&ctx.state.data, cfg))
+                .unwrap_or_default();
 
             Box::pin(async move {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return Err(WorkflowError::Cancelled {
+                        run_id,
+                        reason: "cancelled before agent node start".to_string(),
+                    });
+                }
                 let user_msg = user_msg_res?;
-                let result = tokio::task::spawn_blocking(move || {
-                    let guard = runtime.lock().unwrap_or_else(|e| e.into_inner());
-                    let turn_input = TurnInput {
-                        session_id: None,
-                        message: user_msg,
-                        display_message: None,
-                        provider_id: None,
-                        model_id: None,
-                        images: Vec::new(),
-                        tool_authorization_mode: None,
-                        reasoning_effort: None,
-                        workspace_mode: None,
-                        node_id: None,
-                        history: Vec::new(),
-                        workspace_id: None,
-                        harness_mode: None,
-                    };
-                    guard.run_turn(turn_input)
-                })
-                .await
-                .map_err(|err| WorkflowError::NodeFailed {
-                    node_id: node_id.clone(),
-                    message: format!("agent node task join failed: {err}"),
-                })?;
+                let user_msg_for_history = user_msg.clone();
 
-                let output_val = Value::String(result.assistant_message.clone());
+                let turn_input = TurnInput {
+                    session_id: Some(session_id.clone()),
+                    message: user_msg,
+                    display_message: None,
+                    provider_id,
+                    model_id,
+                    images: Vec::new(),
+                    tool_authorization_mode: None,
+                    reasoning_effort: None,
+                    workspace_mode: None,
+                    node_id: Some(node_id.clone()),
+                    history: prior_history,
+                    workspace_id: None,
+                    harness_mode: None,
+                };
+
+                let turn_outcome = if let Some(bridge) = stream_bridge {
+                    let cancel_token = Arc::new(CancellationToken::new());
+                    let finished = Arc::new(AtomicBool::new(false));
+                    let flag_watch = Arc::clone(&cancel_flag);
+                    let token_watch = Arc::clone(&cancel_token);
+                    let finished_watch = Arc::clone(&finished);
+                    let watcher = tokio::spawn(async move {
+                        while !finished_watch.load(Ordering::SeqCst) {
+                            if flag_watch.load(Ordering::SeqCst) {
+                                token_watch.cancel();
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    });
+                    let guard_bridge = CancelBridgeGuard {
+                        cancel_token: Arc::clone(&cancel_token),
+                        finished: Arc::clone(&finished),
+                        watcher,
+                    };
+
+                    let turn_id = format!("wf-{run_id}-step-{step_index}-{node_id}");
+                    let run_id_for_sink = run_id.clone();
+                    let node_id_for_sink = node_id.clone();
+                    let cancel_flag_for_sink = Arc::clone(&cancel_flag);
+                    let cancel_token_for_sink = Arc::clone(&cancel_token);
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        let guard = runtime.lock().unwrap_or_else(|e| e.into_inner());
+                        let control = ExecutionControlRegistry::new();
+                        control.register_turn_with_cancellation(
+                            &turn_id,
+                            Some(&session_id),
+                            Some(&run_id_for_sink),
+                            cancel_token,
+                        );
+                        let sink = WorkflowTurnEventSink {
+                            run_id: run_id_for_sink,
+                            node_id: node_id_for_sink,
+                            bridge,
+                            cancel_flag: cancel_flag_for_sink,
+                            cancel_token: cancel_token_for_sink,
+                            outcome: Mutex::new(StreamOutcomeState::default()),
+                        };
+                        guard.start_turn_stream_with_control(&sink, &control, turn_id, turn_input);
+                        let st = sink
+                            .outcome
+                            .into_inner()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        st
+                    })
+                    .await
+                    .map_err(|err| WorkflowError::NodeFailed {
+                        node_id: node_id.clone(),
+                        message: format!("agent stream task join failed: {err}"),
+                    })?;
+
+                    finished.store(true, Ordering::SeqCst);
+                    drop(guard_bridge);
+
+                    match outcome.terminal {
+                        StreamTerminalState::Cancelled => {
+                            return Err(WorkflowError::Cancelled {
+                                run_id,
+                                reason: outcome
+                                    .error
+                                    .unwrap_or_else(|| "agent turn cancelled".to_string()),
+                            });
+                        }
+                        StreamTerminalState::Failed => {
+                            return Err(WorkflowError::NodeFailed {
+                                node_id,
+                                message: outcome
+                                    .error
+                                    .unwrap_or_else(|| "agent turn failed".to_string()),
+                            });
+                        }
+                        StreamTerminalState::Suspended => {
+                            return Err(WorkflowError::NodeFailed {
+                                node_id,
+                                message: outcome.error.unwrap_or_else(|| {
+                                    "agent turn suspended awaiting control resolution".to_string()
+                                }),
+                            });
+                        }
+                        StreamTerminalState::Pending => {
+                            return Err(WorkflowError::NodeFailed {
+                                node_id,
+                                message: "agent stream ended without a terminal event".to_string(),
+                            });
+                        }
+                        StreamTerminalState::Completed => {}
+                    }
+                    let assistant_message = outcome
+                        .final_text
+                        .unwrap_or(outcome.accumulated_text);
+                    AgentTurnOutcome {
+                        assistant_message,
+                        event_id: outcome.event_id,
+                        provider_name: outcome.provider_name,
+                        provider_model: outcome.provider_model,
+                    }
+                } else {
+                    let result = tokio::task::spawn_blocking(move || {
+                        let guard = runtime.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.run_turn(turn_input)
+                    })
+                    .await
+                    .map_err(|err| WorkflowError::NodeFailed {
+                        node_id: node_id.clone(),
+                        message: format!("agent node task join failed: {err}"),
+                    })?;
+                    if result.phase == "cancelled" {
+                        return Err(WorkflowError::Cancelled {
+                            run_id,
+                            reason: if result.assistant_message.is_empty() {
+                                "agent turn cancelled".to_string()
+                            } else {
+                                result.assistant_message
+                            },
+                        });
+                    }
+                    if result.phase == SUSPENDED_TURN_PHASE {
+                        return Err(WorkflowError::NodeFailed {
+                            node_id,
+                            message: if result.assistant_message.is_empty() {
+                                "agent turn suspended awaiting control resolution".to_string()
+                            } else {
+                                format!("agent turn suspended: {}", result.assistant_message)
+                            },
+                        });
+                    }
+                    if result.phase == "failed" {
+                        return Err(WorkflowError::NodeFailed {
+                            node_id,
+                            message: if result.assistant_message.is_empty() {
+                                "agent turn failed".to_string()
+                            } else {
+                                result.assistant_message
+                            },
+                        });
+                    }
+                    AgentTurnOutcome {
+                        assistant_message: result.assistant_message,
+                        event_id: result.event_id,
+                        provider_name: Some(result.provider_name),
+                        provider_model: Some(result.provider_model),
+                    }
+                };
+
+                if let Some(ref history_cfg) = shared_history_cfg {
+                    append_shared_history(
+                        &mut ctx.state.data,
+                        history_cfg,
+                        &user_msg_for_history,
+                        &turn_outcome.assistant_message,
+                        turn_outcome.provider_model.clone(),
+                    );
+                }
+
+                let output_val = Value::String(turn_outcome.assistant_message);
                 if let Value::Object(ref mut map) = ctx.state.data {
                     map.insert(output_key, output_val.clone());
                 }
                 ctx.state.metadata.insert(
                     format!("{node_id}.agent"),
                     json!({
-                        "eventId": result.event_id,
+                        "eventId": turn_outcome.event_id,
+                        "provider": turn_outcome.provider_name,
+                        "model": turn_outcome.provider_model,
                     }),
                 );
                 Ok(NodeOutcome::Completed { output: output_val })
@@ -349,4 +822,6 @@ mod agent_helper {
 }
 
 #[cfg(feature = "agent-node")]
-pub use agent_helper::{build_headless_runtime, AgentNode, AgentNodeConfig};
+pub use agent_helper::{
+    build_headless_runtime, build_headless_runtime_builder, AgentNode, AgentNodeConfig,
+};

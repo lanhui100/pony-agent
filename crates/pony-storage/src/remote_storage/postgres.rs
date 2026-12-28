@@ -206,6 +206,75 @@ pub trait PostgresQueryExecutor: Send + Sync {
     fn query_optional_text(&self, sql: &str, params: &[SqlParam]) -> Result<Option<String>, String>;
     fn query_text_column(&self, sql: &str, params: &[SqlParam]) -> Result<Vec<String>, String>;
     fn execute(&self, sql: &str, params: &[SqlParam]) -> Result<u64, String>;
+
+    /// 在单个数据库事务内执行多条语句，闭包返回 `Err` 时自动回滚。
+    ///
+    /// 默认实现通过 `BEGIN` / `COMMIT` / `ROLLBACK` 驱动；真实连接池驱动（`tokio-postgres`/`sqlx`）
+    /// 或内存测试执行器可覆写以在同一连接/锁作用域内保证严格 ACID 语义。
+    fn with_transaction(
+        &self,
+        f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+    ) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        self.execute("BEGIN", &[])?;
+        match f(self) {
+            Ok(()) => {
+                self.execute("COMMIT", &[])?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.execute("ROLLBACK", &[]);
+                Err(err)
+            }
+        }
+    }
+
+    /// 供 `dyn PostgresQueryExecutor` 对象安全调用的事务入口。
+    fn run_in_transaction(
+        &self,
+        f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+    ) -> Result<(), String> {
+        struct RefExecutor<'a, T: ?Sized>(&'a T);
+        impl<T: PostgresQueryExecutor + ?Sized> PostgresQueryExecutor for RefExecutor<'_, T> {
+            fn query_optional_text(
+                &self,
+                sql: &str,
+                params: &[SqlParam],
+            ) -> Result<Option<String>, String> {
+                self.0.query_optional_text(sql, params)
+            }
+            fn query_text_column(
+                &self,
+                sql: &str,
+                params: &[SqlParam],
+            ) -> Result<Vec<String>, String> {
+                self.0.query_text_column(sql, params)
+            }
+            fn execute(&self, sql: &str, params: &[SqlParam]) -> Result<u64, String> {
+                self.0.execute(sql, params)
+            }
+            fn run_in_transaction(
+                &self,
+                f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+            ) -> Result<(), String> {
+                self.0.run_in_transaction(f)
+            }
+        }
+        self.execute("BEGIN", &[])?;
+        let tx = RefExecutor(self);
+        match f(&tx) {
+            Ok(()) => {
+                self.execute("COMMIT", &[])?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.execute("ROLLBACK", &[]);
+                Err(err)
+            }
+        }
+    }
 }
 
 /// 基于 `PostgresSqlContract` + `PostgresQueryExecutor` 的 `SessionSnapshotPort` 实现。
