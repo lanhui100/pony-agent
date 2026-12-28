@@ -252,7 +252,7 @@ export function useProviderConfigEditor() {
   // ADR 0013 迭代：模型参数以 K/M 常用单位呈现（去"tokens"字样），并提供
   // 徽标式常规项一键填入（十进制口径：256K=256000，与既有默认值一致）。
   const CONTEXT_TOKEN_PRESETS = [32000, 64000, 128000, 256000, 512000, 1000000];
-  const MAX_OUTPUT_TOKEN_PRESETS = [4000, 8000, 16000, 32000, 64000, 128000];
+  const MAX_OUTPUT_TOKEN_PRESETS = [32000, 64000, 128000, 256000, 512000];
   const MODEL_TIER_OPTIONS: ReadonlyArray<{
     value: ProviderModelTier | null;
     label: string;

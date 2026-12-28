@@ -2,6 +2,8 @@
 // 浏览器预览模式下 safeInvoke 抛错，由调用方（store）捕获并保持空列表 +
 // 仅默认组的降级呈现。
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isWebBackendAvailable } from "@/lib/webTransport";
+import { requestWebDirectoryPick } from "@/lib/webFs";
 
 export interface WorkspaceRecord {
   id: string;
@@ -47,6 +49,9 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
  * 用户取消返回 null（≠失败）。与同模块其余封装一致，浏览器模式抛统一降级文案。
  */
 export async function pickExistingDirectory(): Promise<string | null> {
+  if (isWebBackendAvailable()) {
+    return requestWebDirectoryPick({ title: "选择工作区目录" });
+  }
   if (!isTauriAvailable()) {
     throw new Error("当前运行在浏览器预览模式，Tauri 后端不可用。");
   }

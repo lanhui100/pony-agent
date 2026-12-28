@@ -341,6 +341,8 @@ impl AgentRuntime {
             )
         };
         retrieved.turn_context.harness_mode = harness_mode;
+        retrieved.turn_context.execution_boundary_summary =
+            self.tool_executor.execution_boundary_summary();
         if harness_mode.is_minimal() {
             retrieved.turn_context.meter_line =
                 Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));
@@ -416,6 +418,8 @@ impl AgentRuntime {
             skill_miss = gesture.miss;
         }
 
+        self.apply_unified_before_model_call_hooks(input, &mut planning_request)?;
+
         Ok(PreparedTurn {
             user_message,
             display_message,
@@ -433,6 +437,113 @@ impl AgentRuntime {
             surface_replace_generation: session.replace_generation,
             post_user_native_tail,
         })
+    }
+
+    /// 触发统一 Hook `BeforeModelCall` 调度并应用 append-only `AppendMessage` 补丁。
+    fn apply_unified_before_model_call_hooks(
+        &self,
+        input: &TurnInput,
+        planning_request: &mut ProviderRequest,
+    ) -> Result<(), String> {
+        if !self.unified_hooks.is_empty() {
+            let hook_ctx = crate::agent::unified_hooks::HookContext {
+                session_id: input.session_id.clone().unwrap_or_default(),
+                turn_id: String::new(),
+                ..crate::agent::unified_hooks::HookContext::default()
+            };
+            let hook_event = crate::agent::unified_hooks::HookEvent::new(
+                crate::agent::unified_hooks::HookPoint::BeforeModelCall,
+                hook_ctx,
+                json!({
+                    "model": planning_request.model,
+                    "messageCount": planning_request.input.len(),
+                }),
+            );
+            let dispatcher = Arc::clone(&self.unified_hooks);
+            let dispatch_result = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    if matches!(
+                        handle.runtime_flavor(),
+                        tokio::runtime::RuntimeFlavor::MultiThread
+                    ) {
+                        tokio::task::block_in_place(|| handle.block_on(dispatcher.dispatch(&hook_event)))
+                    } else {
+                        std::thread::spawn(move || {
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(|err| {
+                                    crate::agent::unified_hooks::HookError::non_retryable(
+                                        "hook_runtime_init_failed",
+                                        err.to_string(),
+                                    )
+                                })
+                                .and_then(|rt| rt.block_on(dispatcher.dispatch(&hook_event)))
+                        })
+                        .join()
+                        .unwrap_or_else(|_| {
+                            Err(crate::agent::unified_hooks::HookError::non_retryable(
+                                "hook_dispatch_panicked",
+                                "unified hook dispatch thread panicked",
+                            ))
+                        })
+                    }
+                }
+                Err(_) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|err| {
+                        crate::agent::unified_hooks::HookError::non_retryable(
+                            "hook_runtime_init_failed",
+                            err.to_string(),
+                        )
+                    })
+                    .and_then(|rt| rt.block_on(dispatcher.dispatch(&hook_event))),
+            };
+            match dispatch_result.map_err(|err| format!("hook_error:{}:{}", err.code, err.message))? {
+                crate::agent::hook_executors::HookDispatchOutcome::Allowed { patches, .. } => {
+                    for patch in patches {
+                        if let crate::agent::unified_hooks::HookPatch::AppendMessage {
+                            role,
+                            content,
+                            ..
+                        } = patch
+                        {
+                            let provider_role = match role {
+                                crate::agent::unified_hooks::HookMessageRole::System
+                                | crate::agent::unified_hooks::HookMessageRole::Developer
+                                | crate::agent::unified_hooks::HookMessageRole::Tool => {
+                                    crate::agent::provider::ProviderRole::Developer
+                                }
+                                crate::agent::unified_hooks::HookMessageRole::User
+                                | crate::agent::unified_hooks::HookMessageRole::Assistant => {
+                                    crate::agent::provider::ProviderRole::User
+                                }
+                            };
+                            planning_request.input.push(ProviderMessage {
+                                role: provider_role,
+                                content,
+                            });
+                        }
+                    }
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Denied { reason, .. } => {
+                    return Err(format!("hook_denied: {reason}"));
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Terminated { reason, .. } => {
+                    return Err(format!("hook_terminated: {reason}"));
+                }
+                crate::agent::hook_executors::HookDispatchOutcome::Suspended {
+                    request_id,
+                    prompt,
+                    ..
+                } => {
+                    return Err(format!("hook_suspended:{request_id}:{prompt}"));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     // ── W-B（L2）：hop 边界重解析 ─────────────────────────────────────────────
@@ -779,7 +890,7 @@ impl AgentRuntime {
                 &input.history,
             )
         };
-        let config = crate::agent::compression::CompressionConfig::default();
+        let config = crate::agent::compression::CompressionConfig::from_env();
         let pressure = crate::agent::compression::ContextPressure::from_layers(
             &snapshot.history,
             &snapshot.provider_native_transcript,
@@ -989,12 +1100,25 @@ impl AgentRuntime {
                 (tools, active_primitives, is_dynamic, rendered_base, rendered_team)
             };
 
+        let (rendered_base_prompt, rendered_team_policy, rendered_preset_persona) =
+            if let Some(immutable) = self.immutable_system_prompt.as_ref() {
+                (Arc::clone(immutable), None, None)
+            } else {
+                (
+                    rendered_base_prompt,
+                    rendered_team_policy,
+                    self.preset_persona_prompt.clone(),
+                )
+            };
+
         let snapshot = crate::agent::capabilities::TurnCapabilitySnapshot {
             model_tools: tools,
             active_primitives,
             tool_surface_is_dynamic,
             rendered_base_prompt,
             rendered_team_policy,
+            rendered_preset_persona,
+            execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 
         let mut planner_skills = if harness_mode.is_minimal()
@@ -1019,6 +1143,7 @@ impl AgentRuntime {
         if self.assembled_capabilities.is_some() || exec_policy.is_some() {
             planner_skills.retain(|skill| {
                 policy_allows_tool(&skill.skill_id)
+                    && exec_policy.is_none_or(|p| p.is_skill_allowed(&skill.skill_id))
                     && skill.composed_capability_refs.iter().all(|cap| {
                         policy_allows_tool(cap)
                             && (self.assembled_capabilities.is_none()
@@ -1788,6 +1913,7 @@ fn execution_policy_allows_tool(
     }
     if policy.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly
         && builtin_write_or_exec.contains(primitive)
+        && primitive != pony_protocol::tool_contract::tool_ids::TOOL_TEAM_TASK_UPDATE
     {
         return false;
     }
@@ -1797,6 +1923,37 @@ fn execution_policy_allows_tool(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod execution_policy_readonly_tests {
+    use super::execution_policy_allows_tool;
+    use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+    #[test]
+    fn readonly_profile_allows_team_task_update_while_blocking_workspace_writes() {
+        let ro = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+        assert!(
+            execution_policy_allows_tool("team_task_update", Some(&ro)),
+            "只读队友必须可见 team_task_update 以认领/办结自身看板任务"
+        );
+        assert!(
+            execution_policy_allows_tool("send_message", Some(&ro)),
+            "只读队友必须可见 send_message 以向 lead 汇报"
+        );
+        assert!(
+            !execution_policy_allows_tool("workspace_write_file", Some(&ro)),
+            "只读队友仍必须禁止工作区写文件工具 workspace_write_file"
+        );
+        assert!(
+            !execution_policy_allows_tool("Write", Some(&ro)),
+            "只读队友仍必须禁止模型面写文件工具 Write"
+        );
+        assert!(
+            !execution_policy_allows_tool("Run", Some(&ro)),
+            "只读队友仍必须禁止执行类工具 Run"
+        );
+    }
 }
 
 #[cfg(test)]

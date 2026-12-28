@@ -257,6 +257,7 @@ pub struct GovernedPolicyEvaluator {
     pub authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     pub session_policies: Option<Arc<SessionPolicyRegistry>>,
     pub policy_hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
+    pub settings_load_error: Option<String>,
 }
 
 impl GovernedPolicyEvaluator {
@@ -266,7 +267,14 @@ impl GovernedPolicyEvaluator {
             authorize_store: None,
             session_policies: None,
             policy_hooks: Vec::new(),
+            settings_load_error: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_settings_load_error(mut self, err: impl Into<String>) -> Self {
+        self.settings_load_error = Some(err.into());
+        self
     }
 
     #[must_use]
@@ -287,6 +295,17 @@ impl GovernedPolicyEvaluator {
     pub fn with_session_policies(mut self, session_policies: Arc<SessionPolicyRegistry>) -> Self {
         self.session_policies = Some(session_policies);
         self
+    }
+
+    fn settings_load_error_decision(&self) -> Option<PermissionDecision> {
+        let load_err = self.settings_load_error.as_deref()?;
+        Some(PermissionDecision {
+            verdict: PermissionVerdict::Deny,
+            decision_source: "app_settings_load_failed".to_string(),
+            reason: Some(format!(
+                "Tool execution denied (fail-closed) because app settings failed to load: {load_err}"
+            )),
+        })
     }
 
     /// 裁定核心：`session_id` 是**运行时注入**的权威会话（`DispatchContext.session_id`）：
@@ -410,18 +429,10 @@ impl GovernedPolicyEvaluator {
             }
         }
 
-        // 4. PermissionProfile::ReadOnly 门禁（按语义分类 ToolKind + typed scopes，不看名称）
-        let is_write_or_exec = matches!(
-            descriptor.kind,
-            crate::tools::ToolKind::Write | crate::tools::ToolKind::Execute
-        ) || descriptor.permission_declaration.scopes.iter().any(|scope| {
-            matches!(
-                scope,
-                crate::tools::ToolPermissionScope::WorkspaceWrite
-                    | crate::tools::ToolPermissionScope::WorkspaceExecute
-            )
-        });
-        if effective_profile == PermissionProfile::ReadOnly && is_write_or_exec {
+        // 4. PermissionProfile::ReadOnly 门禁（豁免仅改内存看板状态的 team_task_update）
+        let is_write_or_exec = matches!(descriptor.kind, crate::tools::ToolKind::Write | crate::tools::ToolKind::Execute)
+            || descriptor.permission_declaration.scopes.iter().any(|s| matches!(s, crate::tools::ToolPermissionScope::WorkspaceWrite | crate::tools::ToolPermissionScope::WorkspaceExecute));
+        if effective_profile == PermissionProfile::ReadOnly && is_write_or_exec && primitive_name != pony_protocol::tool_contract::tool_ids::TOOL_TEAM_TASK_UPDATE {
             return PermissionDecision {
                 verdict: PermissionVerdict::Deny,
                 decision_source: "tool_authorization_mode_read_only".to_string(),
@@ -439,6 +450,10 @@ impl GovernedPolicyEvaluator {
                     "ExitPlanMode is unavailable in non-interactive execution mode.".to_string(),
                 ),
             };
+        }
+
+        if let Some(decision) = self.settings_load_error_decision() {
+            return decision;
         }
 
         // 6. app_settings::ToolRule（Deny 优先于 Ask 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
@@ -572,7 +587,6 @@ impl GovernedPolicyEvaluator {
                         matched_rule_allow = Some(rule.reason.clone());
                     }
                 }
-                break;
             }
         }
         Ok((matched_rule_ask, matched_rule_allow))
@@ -732,14 +746,6 @@ impl GovernedPolicyEvaluator {
         allow_global_skill_symlink_escape: bool,
         json_arguments: &Value,
     ) -> Option<PermissionDecision> {
-        let auth_store = self.authorize_store.as_ref()?;
-        let external_read = if effective_profile.allows_external_read()
-            || auth_store.has_session_external_read(session_id)
-        {
-            crate::path_permission::ExternalRead::Allow
-        } else {
-            crate::path_permission::ExternalRead::Deny
-        };
         let prim = descriptor.identity.primitive_name.as_str();
         let model = descriptor.identity.model_name.as_str();
         let is_file_read_tool = prim == "workspace_read_file"
@@ -750,7 +756,27 @@ impl GovernedPolicyEvaluator {
             || model == "Read"
             || model == "ReadDocument"
             || model == "ViewImage";
-        if !is_file_read_tool || external_read.is_allowed() {
+        if !is_file_read_tool {
+            return None;
+        }
+        // C17: a missing authorize store must fail closed for out-of-workspace reads instead of
+        // skipping the path gate. Classify against an empty store (no persisted grants, no
+        // session grants) so only workspace/tmp reads pass.
+        let empty_store;
+        let auth_store = if let Some(store) = self.authorize_store.as_deref() {
+            store
+        } else {
+            empty_store = crate::path_permission::AuthorizeStore::new();
+            &empty_store
+        };
+        let external_read = if effective_profile.allows_external_read()
+            || auth_store.has_session_external_read(session_id)
+        {
+            crate::path_permission::ExternalRead::Allow
+        } else {
+            crate::path_permission::ExternalRead::Deny
+        };
+        if external_read.is_allowed() {
             return None;
         }
         let raw_path = json_arguments
@@ -774,14 +800,42 @@ impl GovernedPolicyEvaluator {
                 external_read,
             )
             .err()?;
-        if err.code != crate::path_permission::PermissionErrorCode::RequiresAuthorization {
-            return None;
+        match err.code {
+            crate::path_permission::PermissionErrorCode::RequiresAuthorization => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::ApprovalRequired,
+                    decision_source: "path_permission_requires_authorization".to_string(),
+                    reason: Some(err.message),
+                })
+            }
+            crate::path_permission::PermissionErrorCode::PermissionDenied => {
+                // 若是工作区内普通相对路径且目标文件不存在，交由工具 handler 返回标准 file-not-found 错误，
+                // 避免把正常拼写错误误判为安全策略 Deny；其余越界/符号链接逃逸/绝对路径错误一律 fail-closed 拒绝。
+                let candidate = std::path::Path::new(raw_path);
+                let benign_missing_inside_ws = !raw_path.trim().is_empty()
+                    && !candidate.is_absolute()
+                    && !candidate
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    && !ws_root.join(candidate).exists();
+                if benign_missing_inside_ws {
+                    None
+                } else {
+                    Some(PermissionDecision {
+                        verdict: PermissionVerdict::Deny,
+                        decision_source: "path_permission_denied".to_string(),
+                        reason: Some(err.message),
+                    })
+                }
+            }
+            crate::path_permission::PermissionErrorCode::OutsideWorkspaceWriteDenied => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "path_permission_denied".to_string(),
+                    reason: Some(err.message),
+                })
+            }
         }
-        Some(PermissionDecision {
-            verdict: PermissionVerdict::ApprovalRequired,
-            decision_source: "path_permission_requires_authorization".to_string(),
-            reason: Some(err.message),
-        })
     }
 }
 
@@ -1066,9 +1120,21 @@ fn build_governed_executor_inner(
         .unwrap_or_else(|| Arc::new(crate::path_permission::AuthorizeStore::new()));
 
     // W30b：加载并注册基于规则与真实共享 Plan 状态以及路径授权状态的策略评估器
-    let settings = crate::app_settings::AppSettingsStore::new().load_view();
-    let mut evaluator = GovernedPolicyEvaluator::new(settings.tool_rules)
-        .with_authorize_store(Arc::clone(&shared_authorizations));
+    let (mut evaluator, sandbox_allow_network) =
+        match crate::app_settings::AppSettingsStore::new().try_load_view() {
+            Ok(settings) => (
+                GovernedPolicyEvaluator::new(settings.tool_rules),
+                crate::app_settings::resolve_sandbox_allow_network(settings.sandbox_allow_network),
+            ),
+            Err(error) => {
+                eprintln!("[pony-agent] app settings load rejected (fail-closed): {error}");
+                (
+                    GovernedPolicyEvaluator::new(Vec::new()).with_settings_load_error(error),
+                    false,
+                )
+            }
+        };
+    evaluator = evaluator.with_authorize_store(Arc::clone(&shared_authorizations));
     if let Some(policies) = session_policies {
         evaluator = evaluator.with_session_policies(policies);
     }
@@ -1078,7 +1144,7 @@ fn build_governed_executor_inner(
         }
     }
     dispatcher.register_policy_evaluator(Arc::new(evaluator));
-    let native_probe = NativeSandboxBackend::detect();
+    let native_probe = NativeSandboxBackend::detect_for_workspace(workspace.clone());
     let native_available = native_probe.availability() == SandboxAvailability::Available;
     match &sandbox_override {
         Some(backend) => dispatcher.register_sandbox_backend(Arc::clone(backend)),
@@ -1092,6 +1158,7 @@ fn build_governed_executor_inner(
             }
         }
     }
+    dispatcher.set_sandbox_allow_network(sandbox_allow_network);
     dispatcher.set_budget_config(DispatchBudgetConfig {
         unbounded_output_and_deadline: true,
         ..Default::default()
@@ -1101,10 +1168,12 @@ fn build_governed_executor_inner(
         ToolRouter::with_workspace_root(workspace.clone())
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(native_probe)
+            .with_sandbox_allow_network(sandbox_allow_network)
     } else {
         ToolRouter::with_workspace_root(workspace.clone())
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(HostApprovedUnsandboxedBackend::new())
+            .with_sandbox_allow_network(sandbox_allow_network)
     };
     if let Some(bridge) = hooks.orchestration_bridge {
         router = router.with_orchestration_bridge(bridge);

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{bump_team_activity, teammate_target_for_session, QueuedMessage, LEAD_TARGET, TEAM_STATE};
+use super::{bump_team_activity, teammate_target_for_session, QueuedMessage, LEAD_TARGET};
 
 /// 结算通知的发起角色：显式区分后台子智能体与团队队友。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,10 +32,10 @@ pub struct SubagentSettlementNotice {
 }
 
 pub(super) const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
-pub(super) const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
+pub(super) const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 2_400;
 const SUBAGENT_ERROR_PREVIEW_MAX_CHARS: usize = 400;
 const SUBAGENT_DESC_MAX_CHARS: usize = 120;
-const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 3_000;
+const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 12_000;
 const TIMELINE_DESC_MAX_CHARS: usize = 28;
 
 pub(super) fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
@@ -49,6 +49,27 @@ pub(super) fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
     } else {
         let mut s: String = trimmed.chars().take(max_chars).collect();
         s.push('…');
+        Some(s)
+    }
+}
+
+/// 截断队友/子智能体结算输出摘要，超长时附带显式截断字符计数与 `drain_inbox` 完整读取提示，
+/// 避免调用方误以为已收到全文或被迫二次唤醒队友重发。
+pub(super) fn truncate_output_preview(text: &str, max_chars: usize) -> Option<String> {
+    use std::fmt::Write as _;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        let _ = write!(
+            s,
+            "…（已截断：显示 {max_chars}/{count} 字符，完整正文请通过 drain_inbox 读取）"
+        );
         Some(s)
     }
 }
@@ -359,13 +380,24 @@ fn settlement_signal_listeners() -> &'static std::sync::Mutex<Vec<SignalListener
 }
 
 /// 注册后台结算就绪推送监听器（只传 `parent_session_id`，实际数据仍留在 `TEAM_STATE.subagent_settlements`）。
-pub fn register_settlement_signal_listener(listener: SettlementSignalListener) {
+///
+/// 返回唯一监听器 ID，供调用方在停机时通过 [`unregister_settlement_signal_listener`] 显式注销。
+pub fn register_settlement_signal_listener(listener: SettlementSignalListener) -> u64 {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = settlement_signal_listeners()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.push((id, listener));
+    id
+}
+
+/// 按 ID 显式注销后台结算就绪推送监听器，避免无结算事件时已停机服务在全局表中残留闭包。
+pub fn unregister_settlement_signal_listener(listener_id: u64) {
+    let mut guard = settlement_signal_listeners()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|(id, _)| *id != listener_id);
 }
 
 fn notify_settlement_signal_listeners(parent_session_id: &str) {
@@ -404,7 +436,8 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
     let inbox_line =
         (delivery == LeadInboxDelivery::AlsoEnqueue).then(|| format_single_settlement_line(&notice));
     {
-        let mut lock = TEAM_STATE.subagent_settlements();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_settlements();
         let map = lock.get_or_insert_with(HashMap::new);
         let deque = map.entry(parent.clone()).or_default();
         while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
@@ -413,7 +446,8 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
         deque.push_back(notice);
     }
     if let Some(content) = inbox_line {
-        let mut inbox_lock = TEAM_STATE.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map.entry(LEAD_TARGET.to_string()).or_default();
         deque.push_back(QueuedMessage {
@@ -450,7 +484,8 @@ pub fn has_pending_settlements_for_session(parent_session_id: &str) -> bool {
     if parent.is_empty() {
         return false;
     }
-    let lock = TEAM_STATE.subagent_settlements();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_settlements();
     lock.as_ref()
         .and_then(|map| map.get(parent))
         .is_some_and(|deque| !deque.is_empty())
@@ -486,7 +521,8 @@ pub(super) fn wait_agent_for_session_impl(
     }
 
     let active_peer_targets: Vec<String> = {
-        let lock = TEAM_STATE.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.teammates();
         lock.as_ref()
             .map(|map| {
                 map.iter()
@@ -508,7 +544,8 @@ pub(super) fn wait_agent_for_session_impl(
         None => !active_peer_targets.is_empty(),
     };
     let has_running_subagent = normalized_host.is_some_and(|host| {
-        let lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.subagent_runs();
         lock.as_ref().is_some_and(|runs| {
             runs.iter().any(|run| {
                 run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
@@ -554,7 +591,8 @@ pub fn drain_subagent_settlements_for_session(
     if parent.is_empty() {
         return Vec::new();
     }
-    let mut lock = TEAM_STATE.subagent_settlements();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.subagent_settlements();
     let Some(map) = lock.as_mut() else {
         return Vec::new();
     };
@@ -610,4 +648,31 @@ pub fn ensure_job_settlement_bridge_installed() {
             });
         }));
     });
+}
+
+#[cfg(test)]
+mod settlement_output_preview_tests {
+    use super::{truncate_output_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS};
+
+    #[test]
+    fn output_preview_keeps_medium_report_and_marks_truncation_explicitly() {
+        let medium = "a".repeat(1_500);
+        assert_eq!(
+            truncate_output_preview(&medium, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS).as_deref(),
+            Some(medium.as_str()),
+            "1500-char teammate report must fit within raised preview budget without truncation"
+        );
+
+        let long = "b".repeat(SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS + 500);
+        let truncated =
+            truncate_output_preview(&long, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS).expect("non-empty");
+        assert!(
+            truncated.contains("已截断：显示"),
+            "oversized teammate report must carry explicit truncation notice"
+        );
+        assert!(
+            truncated.contains("drain_inbox"),
+            "oversized teammate report must point caller to drain_inbox for full body"
+        );
+    }
 }

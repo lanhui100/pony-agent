@@ -302,7 +302,9 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.cmd == "score":
-        api_key = args.api_key or os.environ.get("PONY_EVAL_API_KEY") or ""
+        if args.api_key:
+            sys.stderr.write("WARN: --api-key 会暴露在进程 argv 中，建议改用环境变量 PONY_EVAL_API_KEY\n")
+        api_key = os.environ.get("PONY_EVAL_API_KEY") or args.api_key or ""
         if not api_key:
             sys.stderr.write("ERROR: 缺少 --api-key 或环境变量 PONY_EVAL_API_KEY\n")
             return 2

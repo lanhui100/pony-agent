@@ -19,6 +19,8 @@ const coreCargoFiles = [
   "crates/pony-storage/Cargo.toml",
   "crates/pony-tools/Cargo.toml",
   "crates/pony-acp/Cargo.toml",
+  "crates/pony-workflow/Cargo.toml",
+  "crates/pony-http/Cargo.toml",
 ];
 const tauriCargo = path.join(repoRoot, "src-tauri/Cargo.toml");
 const packageJson = path.join(repoRoot, "package.json");

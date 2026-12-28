@@ -7,8 +7,8 @@ import { defineStore } from "pinia";
  * （`/plan`、`/tasks`）无法从提交流程驱动。现提升为 pinia store，由 `HomeSidebar`
  * 与斜杠命令处理器共同消费；交互语义与提升前完全等价（再次触发同一面板即收起）。
  *
- * 契约 C-8 写「切换面板」，因此斜杠命令与点击标题共用同一 toggle 语义，
- * store 不提供"幂等展开"入口，避免两套开合语义漂移。
+ * 面板标题点击与 `/tasks` 使用 `togglePanel`（再次触发同一面板即收起）；
+ * `/plan` 进入 Plan 模式时使用幂等展开 `openPanel`，避免重复触发把方案正文收起。
  */
 
 export type WorkspacePanel = "plan" | "roster" | "tasks" | "goal" | "jobs";

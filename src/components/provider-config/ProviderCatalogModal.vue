@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 import { AlertTriangle, Plus, RefreshCw, Search, X } from "lucide-vue-next";
 import Button from "@/components/ui/Button.vue";
 
@@ -32,9 +32,37 @@ const filteredSelectedCount = computed(
 const allFilteredSelected = computed(
   () => props.filteredCatalogIds.length > 0 && filteredSelectedCount.value === props.filteredCatalogIds.length,
 );
+
+function handleEscapeKey(event: KeyboardEvent) {
+  if (event.key === "Escape" && props.open) {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("update:open", false);
+  }
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (typeof window === "undefined") return;
+    if (isOpen) {
+      window.addEventListener("keydown", handleEscapeKey);
+    } else {
+      window.removeEventListener("keydown", handleEscapeKey);
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  if (typeof window !== "undefined") {
+    window.removeEventListener("keydown", handleEscapeKey);
+  }
+});
 </script>
 
 <template>
+  <Teleport to="body">
     <!-- 点击“添加模型”弹窗：获取并展示该 provider 下所有模型，支持多选批量添加 -->
     <div
       v-if="open"
@@ -178,4 +206,5 @@ const allFilteredSelected = computed(
         </div>
       </div>
     </div>
+  </Teleport>
 </template>

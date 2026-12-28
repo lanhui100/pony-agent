@@ -150,6 +150,8 @@ pub struct AskUserState {
     pub answers: Vec<AskAnswer>,
     /// O1-A（B1795745933149）：timed ask 超时秒数（`Some(secs >= 0)` 时标题栏渲染待答态提示）。
     pub timed_pending_timeout_seconds: Option<i64>,
+    /// Layer 3：timed ask 超时或用户按 Alt+A 暂存后降级为非阻塞待答条（释放输入框，可随时唤回）。
+    pub minimized: bool,
     /// 方案审阅专用面板的正文滚动偏移（行）。
     pub plan_scroll: usize,
     /// 最近一帧渲染计算出的最大可滚动偏移（用于上下滚钳位，避免超界后向上滚动卡死）。
@@ -168,6 +170,7 @@ impl AskUserState {
             is_custom_input_active: false,
             answers: Vec::new(),
             timed_pending_timeout_seconds: None,
+            minimized: false,
             plan_scroll: 0,
             plan_max_scroll: std::cell::Cell::new(0),
         };
@@ -180,6 +183,18 @@ impl AskUserState {
     pub fn with_timed_timeout(mut self, timeout_seconds: Option<i64>) -> Self {
         self.timed_pending_timeout_seconds = timeout_seconds;
         self
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    pub fn minimize(&mut self) {
+        self.minimized = true;
+    }
+
+    pub fn restore(&mut self) {
+        self.minimized = false;
     }
 
     /// 仅当本次 Ask 为单问且声明了合法 `plan_review` 意图时返回决策面板载荷（对齐 DSH 收窄口径）。

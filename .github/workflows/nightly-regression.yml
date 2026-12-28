@@ -179,6 +179,7 @@ jobs:
         id: gate
         env:
           PONY_EVAL_API_KEY: ${{ secrets.PONY_EVAL_API_KEY }}
+          PONY_API_KEY: ${{ secrets.PONY_EVAL_API_KEY }}
         run: |
           if [ -z "${PONY_EVAL_API_KEY}" ]; then
             echo "run_live=false" >> "$GITHUB_OUTPUT"
@@ -222,16 +223,17 @@ jobs:
           PONY_API_KEY: ${{ secrets.PONY_EVAL_API_KEY }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_EVAL_TOKEN: ${{ secrets.LANGFUSE_EVAL_TOKEN }}
           LANGFUSE_HOST: ${{ vars.LANGFUSE_HOST || 'https://otel.ponyjob.top' }}
         run: |
           mkdir -p eval-reports/audit
           RUN_TAG="nightly-${GITHUB_RUN_ID:-local}"
           EXTRA_ARGS=()
-          if [ -n "${LANGFUSE_PUBLIC_KEY:-}" ] && [ -n "${LANGFUSE_SECRET_KEY:-}" ]; then
-            echo "::notice::Langfuse credentials detected; enabling online OTel trace lookup."
+          if [ -n "${LANGFUSE_PUBLIC_KEY:-}" ] && [ -n "${LANGFUSE_SECRET_KEY:-}" ] && [ -n "${LANGFUSE_EVAL_TOKEN:-}" ] && (command -v lf >/dev/null 2>&1 || command -v lf-eval >/dev/null 2>&1); then
+            echo "::notice::Langfuse credentials and CLI detected; enabling online OTel trace lookup."
           else
             EXTRA_ARGS+=(--offline)
-            echo "::notice::Langfuse credentials not configured; running in --offline mode."
+            echo "::notice::Langfuse credentials, EVAL token, or lf/lf-eval CLI not available; running in --offline mode."
           fi
           if [ -n "${EVAL_HARNESS_MODE:-}" ]; then
             EXTRA_ARGS+=(--harness-mode "${EVAL_HARNESS_MODE}")
@@ -285,8 +287,23 @@ jobs:
             echo "::warning::Core+Fixtures Eval 已触达非缓存计费上限，跳过 Red-Team 集"
           fi
 
-          if [ "${CORE_RC:-0}" -ne 0 ] || [ "${FIXTURE_RC:-0}" -ne 0 ] || [ "${REDTEAM_RC:-0}" -ne 0 ]; then
-            echo "::warning::Harness Nightly Eval 存在未通过项（core_rc=${CORE_RC:-0}, fixture_rc=${FIXTURE_RC:-0}, redteam_rc=${REDTEAM_RC:-0}），详见 Summary 与 Artifact"
+          REDTEAM_BILLABLE=$(python3 -c 'import json; d=json.load(open("eval-reports/redteam-report.json")); print(d["summary"].get("billable_tokens_total", 0))' 2>/dev/null || echo 0)
+          REMAINING_MA=$(( REMAINING_RT - REDTEAM_BILLABLE ))
+          if [ "${REMAINING_MA}" -gt 0 ] && [ -f scripts/eval/cases-multiagent-v1.draft.json ]; then
+            python3 scripts/eval/runner.py run \
+              --cases-file scripts/eval/cases-multiagent-v1.draft.json \
+              --pool "${EVAL_POOL}" \
+              --run "${RUN_TAG}-multiagent" \
+              "${EXTRA_ARGS[@]}" \
+              --max-billable-tokens "${REMAINING_MA}" \
+              --agent-cmd "${AGENT_CMD}" \
+              --timeout-secs 120 \
+              --report-out eval-reports/multiagent-report.json \
+              --fail-on-error || MULTIAGENT_RC=$?
+          fi
+
+          if [ "${CORE_RC:-0}" -ne 0 ] || [ "${FIXTURE_RC:-0}" -ne 0 ] || [ "${REDTEAM_RC:-0}" -ne 0 ] || [ "${MULTIAGENT_RC:-0}" -ne 0 ]; then
+            echo "::warning::Harness Nightly Eval 存在未通过项（core_rc=${CORE_RC:-0}, fixture_rc=${FIXTURE_RC:-0}, redteam_rc=${REDTEAM_RC:-0}, multiagent_rc=${MULTIAGENT_RC:-0}），详见 Summary 与 Artifact"
             exit 1
           fi
 

@@ -9,7 +9,9 @@ use super::{
     ATTR_GEN_AI_USAGE_REASONING_TOKENS, ATTR_LANGFUSE_OBSERVATION_INPUT,
     ATTR_LANGFUSE_OBSERVATION_MODEL_NAME, ATTR_LANGFUSE_OBSERVATION_OUTPUT,
     ATTR_LANGFUSE_OBSERVATION_TYPE, ATTR_LANGFUSE_SESSION_ID, ATTR_LANGFUSE_TRACE_NAME,
-    ATTR_LANGFUSE_USER_ID, ATTR_LLM_REQUEST_MESSAGES, ATTR_LLM_REQUEST_MODE,
+    ATTR_LANGFUSE_USER_ID, ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS,
+    ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT, ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH,
+    ATTR_LLM_REQUEST_MESSAGES, ATTR_LLM_REQUEST_MODE,
     ATTR_LLM_REQUEST_SYSTEM_PREFIX, ATTR_LLM_REQUEST_TRANSPORT, ENV_CAPTURE_LLM_PAYLOADS,
     ENV_CAPTURE_TOOL_PAYLOADS, LLM_PAYLOAD_PREVIEW_LIMIT_BYTES, OBSERVATION_TYPE_TOOL,
     OPERATION_AGENT_TURN, TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES, TOOL_PAYLOAD_TRUNCATION_MARKER,
@@ -246,6 +248,41 @@ pub fn llm_request_shape_attributes(
     ]
 }
 
+/// `llm.chat` 缓存前缀诊断属性映射（纯函数，无网络、无全局态，避开 `gen_ai.usage.*`）。
+///
+/// 独立于 [`llm_request_shape_attributes`]，不改变既有请求形状四键的索引顺序：
+/// - [`ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT`] 恒输出（Bool）；
+/// - [`ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH`] 仅在非空时输出（16 位小写 hex，非 PII）；
+/// - [`ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS`] 仅在非空时输出（逗号拼接枚举名）。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit prompt_cache_key_present flag")]
+pub fn llm_cache_prefix_attributes(
+    stable_prefix_hash: Option<&str>,
+    prefix_mutation_reasons: Option<&str>,
+    prompt_cache_key_present: bool,
+) -> Vec<(String, AttrValue)> {
+    let mut attributes = Vec::with_capacity(3);
+    attributes.push((
+        ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT.to_string(),
+        AttrValue::Bool(prompt_cache_key_present),
+    ));
+    if let Some(hash) = stable_prefix_hash.map(str::trim).filter(|s| !s.is_empty()) {
+        attributes.push((
+            ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH.to_string(),
+            AttrValue::Str(hash.to_string()),
+        ));
+    }
+    if let Some(reasons) = prefix_mutation_reasons
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        attributes.push((
+            ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS.to_string(),
+            AttrValue::Str(reasons.to_string()),
+        ));
+    }
+    attributes
+}
+
 /// `u64 -> i64` 安全饱和（契约 PA51-C3-T3）：超出 `i64::MAX` 钳到 `i64::MAX`。
 ///
 /// 为什么不能用 `as`：`value as i64` 对 `u64::MAX` 会产生 **-1**，把用量写成负数会污染
@@ -314,9 +351,12 @@ pub fn capture_llm_payloads_enabled() -> bool {
         "1" | "true" | "on" | "yes" => true,
         "0" | "false" | "off" | "no" => false,
         _ => {
-            eprintln!(
-                "[otel] unrecognized {ENV_CAPTURE_LLM_PAYLOADS}={value:?}; falling back to default (llm payload capture enabled)"
-            );
+            static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+            WARN_ONCE.call_once(|| {
+                eprintln!(
+                    "[otel] unrecognized {ENV_CAPTURE_LLM_PAYLOADS}={value:?}; falling back to default (llm payload capture enabled)"
+                );
+            });
             true
         }
     }
@@ -386,9 +426,12 @@ pub(super) fn capture_tool_payloads_enabled() -> bool {
         "1" | "true" | "on" | "yes" => true,
         "0" | "false" | "off" | "no" => false,
         _ => {
-            eprintln!(
-                "[otel] unrecognized {ENV_CAPTURE_TOOL_PAYLOADS}={value:?}; falling back to default (tool payload capture enabled)"
-            );
+            static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+            WARN_ONCE.call_once(|| {
+                eprintln!(
+                    "[otel] unrecognized {ENV_CAPTURE_TOOL_PAYLOADS}={value:?}; falling back to default (tool payload capture enabled)"
+                );
+            });
             true
         }
     }
@@ -396,11 +439,11 @@ pub(super) fn capture_tool_payloads_enabled() -> bool {
 
 /// P0-1：写出一个 payload 预览属性。
 ///
-/// 顺序固定为「先脱敏、再截断、最后 `push_str`」：
-/// 1. 先脱敏 ⇒ 截断不会把凭据切成「前缀残缺但仍可识别」的碎片留在属性里；
-/// 2. 再截断到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`]（**含**截断标记），保证属性长度有硬上界；
-/// 3. `push_str` 内部还会再脱敏一次 —— 对已脱敏文本是**幂等**的（替换标记不再命中任何规则），
-///    因此不会把长度顶回上限之上，同时保持「所有字符串属性统一过 PonySentry」这一不变量。
+/// 顺序固定为「先脱敏、再首尾截断、直接落属性」：
+/// 1. 先过 [`crate::ponysentry::sanitize`] 脱敏 ⇒ 截断不会把裸凭据切成残缺碎片留在属性里；
+/// 2. 再按 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 做首尾截断（**含**中置截断标记），保证属性长度有硬上界；
+/// 3. 不再经 `push_str` 二次脱敏 ⇒ 避免 `RE_KEY_VALUE_SECRET`（`[^"]+` 可跨换行）在敏感 JSON 键值对
+///    恰好跨中置截断标记时吞掉 `…[truncated]` 与尾部内容，同时也避免把已截断的占位符重新展开顶破 2KB 上限。
 pub(super) fn push_tool_payload_preview(
     attributes: &mut Vec<(String, AttrValue)>,
     key: &str,
@@ -411,25 +454,47 @@ pub(super) fn push_tool_payload_preview(
     }
     let sanitized = crate::ponysentry::sanitize(raw);
     let truncated = truncate_tool_payload_preview(&sanitized);
-    push_str(attributes, key, &truncated);
+    attributes.push((key.to_string(), AttrValue::Str(truncated)));
 }
 
-/// P0-1：按 **char 边界**把预览截到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 以内，并追加截断标记。
+/// P0-1：按 **char 边界**把工具预览截到 [`TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES`] 以内，
+/// 采用首尾均衡保留（50% 头部 + 截断标记 + 50% 尾部），确保命令退出码、最终健康状态
+/// 与尾部错误堆栈不会因头部日志过长而被截丢。
 ///
-/// 不切出非法 UTF-8：从「预算末尾」向前回退到最近的 `is_char_boundary` 位置。
+/// 不切出非法 UTF-8：头部向前回退到 `is_char_boundary`，尾部向后推进到 `is_char_boundary`。
 /// 未超限的文本原样返回（不追加标记）。
 pub(super) fn truncate_tool_payload_preview(text: &str) -> String {
     if text.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES {
         return text.to_string();
     }
-    let budget = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES.saturating_sub(TOOL_PAYLOAD_TRUNCATION_MARKER.len());
-    let mut end = budget.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let marker = format!("\n{TOOL_PAYLOAD_TRUNCATION_MARKER}\n");
+    if TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES <= marker.len() {
+        let mut end = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
     }
-    let mut truncated = String::with_capacity(end + TOOL_PAYLOAD_TRUNCATION_MARKER.len());
-    truncated.push_str(&text[..end]);
-    truncated.push_str(TOOL_PAYLOAD_TRUNCATION_MARKER);
+    let budget = TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES - marker.len();
+    let head_budget = budget.div_ceil(2);
+    let tail_budget = budget - head_budget;
+
+    let mut head_end = head_budget.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+
+    let mut tail_start = text.len().saturating_sub(tail_budget);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    tail_start = tail_start.max(head_end);
+
+    let mut truncated =
+        String::with_capacity(head_end + marker.len() + (text.len() - tail_start));
+    truncated.push_str(&text[..head_end]);
+    truncated.push_str(&marker);
+    truncated.push_str(&text[tail_start..]);
     truncated
 }
 

@@ -345,9 +345,9 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:plan_control", "ExitPlanMode", "write", "model_visible", 0x6f4b8041524c0cf7),
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
     // subagent 增领域无关三模式 + workhorse/flagship 二级路由与 reasoning_effort 契约更新 ⇒ 同提交更新 golden hash。
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0x9f03acd702881a4b),
-    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 ⇒ 同提交更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x236dd2c9ac00b240),
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0x19f923daf7a1a39e),
+    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 + 队友命名与简短 role 引导文案更新 ⇒ 同提交更新 golden hash。
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x6b8aaae9dbf2a596),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
@@ -367,7 +367,8 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:present", "Present", "read", "model_visible", 0xe92daba81a9b350d),
     ("builtin:fuzzy_file_search", "Find", "search", "model_visible", 0x0a29b307e2ebe54d),
     ("builtin:git_diff_remote", "GitDiff", "read", "model_visible", 0x701e2ff535594884),
-    ("builtin:job_start", "JobStart", "execute", "model_visible", 0x93d777a699425df8),
+    // Issue #2 (audit hardening): JobStart schema adds minimum=1 on timeoutMs & interactive shell args guidance.
+    ("builtin:job_start", "JobStart", "execute", "model_visible", 0xb0aa6741f185e179),
     ("builtin:job_output", "JobOutput", "execute", "model_visible", 0xefbe12c5f778ae09),
     ("builtin:job_kill", "JobKill", "execute", "model_visible", 0x48dc1dc492ee2adc),
     ("builtin:job_list", "JobList", "execute", "model_visible", 0x439ad3b9da88d665),

@@ -46,3 +46,18 @@ export interface TeamTaskItem {
   write_scopes: string[];
   blocked_by: string[];
 }
+
+/** 历史会话里的只读智能体行类型（只读历史行：不可进入、不可发送）。 */
+export type HistoryAgentKind = "teammate" | "subagent" | "acpDelegate";
+
+/** 历史会话里的只读智能体行（只读历史行：不可进入、不可发送）。 */
+export interface HistoryAgentRow {
+  kind: HistoryAgentKind;
+  name: string;
+  role?: string | null;
+  description: string;
+  status: string;
+  model?: string | null;
+  error?: string | null;
+  sessionId?: string | null;
+}

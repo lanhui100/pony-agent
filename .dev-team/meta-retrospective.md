@@ -1,30 +1,76 @@
-# 元复盘 · TUI 工坊模式（Studio）输入框无法正常输入信息（tui-studio-composer-input）
+# 元复盘 · 历史会话队友/子智能体回填（history-agents-backfill）
+
+> 上一波（tools/hooks 审核修复）的复盘正文保留在 git 历史（提交 `099dea8b`）；本文件按既有惯例
+> 记录当前波次。
 
 ## 1. 通信拓扑与信噪比（Topology & Noise）
 
-- 拓扑：Lead 只读侦察（初始根因定位）→ Protocol Agent 冻结契约矩阵（`.dev-team/contract-matrix-studio-composer-input.md`）与 NFR 基准 → 独立 Test Agent 写红相验收测试（7 用例，黑盒 TestBackend）→ Lead 锚定红相提交 c1ffcc9a → Executor 在 `crates/pony-tui/src/tui/studio/render.rs` 的 `render_studio_composer` 做最小修复 → Lead Join Barrier 复跑全量测试/体积/clippy → 独立 L3 subagent 复核 → 收口。
-- 信噪比：子代理交付均为可直接核验的文件与摘要（路径 + 退出码 + 通过数），无寒暄；Lead 对关键断言做过定点复核（`render_text.rs:345` 的字符索引注释、红相日志的失败摘要）。过程中一度出现 Test Agent 按契约重写测试（5→7 用例）与 Executor 修复并发，导致红相日志被覆盖，由 Lead 用修复前源码临时复跑重新取得 1 passed/6 failed (exit 101) 的物理红相并恢复修复版。
-- 重复劳动：因为共享工作区同时存在另一会话的未提交改动（`event_loop/host_events.rs`、`render/metrics.rs`、`studio/model.rs`），所有 git 暂存均按 hunk 拆分，只提交本方 3 个文件；未发生跨会话串改。全量 `cargo test -p pony-tui` 复跑 2 次（均为门禁确认目的）。
+- 拓扑：Lead 只读侦察（含实测 `~/.local/share/PonyAgent/sessions.db` 809 个会话的 `spawn_teammate` /
+  `subagent` 落库分布：仅队友 29、仅子代理 17、两者都有 16）→ 冻结契约
+  `.dev-team/contract-history-agents-backfill.md`（契约 1 core 解析器 / 2 TUI / 3 桌面端 / 4 验收 + 写域表）→
+  Protocol Agent 落空桩与签名 → Test Agent 三套红相 + 存档 `.dev-team/history-agents-red.log` →
+  Lead `git commit 1c6830ec` 红相锚定 → Executor-Rust 与 Executor-Desktop **并行**绿相（写域正交：
+  crates/** vs src-tauri+src/**）→ Lead Join Barrier 逐文件复核 + 独立复跑全部门禁 → ADR/账本/提交 `f058e8e5`。
+- 信噪比：所有队友交付均为「文件清单 + 命令 exit code + 关键断言行」，无寒暄；Lead 对每份 diff 逐段读过，
+  未采信自述（core 3 测试、TUI 4 测试、前端 6 测试均由 Lead 亲自复跑）。
+- 重复劳动：前端全量 `npm test` 只跑一次（196 文件 / 1793 passed）；Rust 定点测试跑了两轮
+  （绿相后一轮、size 修复后一轮），第二轮是门禁确认目的。
 
 ## 2. 门禁穿透与误杀率（Gate Penetration / False Negatives & Positives）
 
-- 红相真实拦截：7 用例在修复前 1 passed / 6 failed（exit 101），CJK 输入不可见、混排截断、软折行只显 3 行、光标列断言失败；修复后 7 passed / 0 failed（exit 0）——红→绿可归因。
-- 独立 L3 审查 PASS + 2 条 ADVISORY（state 账本在提交时未更新、测试文件为 Test Agent 重写后随修复提交）；方案对抗审查 PASS + 4 条 ADVISORY（契约 80x24 示例低于 STUDIO_MIN_WIDTH=100、C2(b) 宽度与算术示例偏差、NFR 文本同；实际测试已用 120x32 修正）。
-- 未误杀：修复面仅 `render_studio_composer` 18 行（9 insertions/9 deletions），未改 `layout_input` 语义；全量 `cargo test -p pony-tui` 全绿（509 lib + 529 integration + 其余套件，0 failed），`check-file-size` 0 new violation，clippy-baseline PASS（2937/2945，0 new）。
+- 红相真实拦截：三套测试在空桩状态下全部失败且失败点即契约点（core 断言 `left: []` vs 期望
+  `["protocol-agent","test-agent","subagent-ok","call_fail_1","antigravity"]`；TUI 4 条失败；前端 4/6 失败），
+  修复后全绿，红→绿可归因到具体文件。
+- `size:check` 抓出新增超限：Test Agent 的 `real_shape_traces` 262 行（阈值 200）。处置：让 Test Agent
+  做**纯机械拆分**（断言/夹具/注释逐字不变，只提取 3 个分组函数），违规归零（0 new violation）。
+- `rust:lint` 棘轮：`npm run rust:lint` PASS（2903/2945，新增 0）。注意：裸
+  `cargo clippy -- -D warnings` 会在既有 `pony-protocol` 存量上判红（13 条），说明仓内口径必须走
+  `npm run rust:lint` 基线门而非全树 `-D warnings`——这是本轮识别到的口径陷阱。
+- 桌面端同步命令阻塞主线程：Executor-Desktop 按契约实现为同步 Tauri 命令，但底层
+  `load_session_runtime_view` 同步读 SQLite + hydrate；Lead 复核时改为 `async` + `BlockingHelper::spawn`
+  （ADR-0032 口径），并复跑 `tauri_command_surface`（3 passed）与 `check -p pony-agent --all-targets`（exit 0）。
+- 误杀：`backlog-gate` 一度判红（`B1797419400001 in_progress 缺租约锁`）——实为本地残留空
+  `backlog/.locks/` 目录触发的假红；移除空目录后 PASS。属门禁对「本地运行时目录存在与否」敏感，
+  非本轮引入。
+- 最终门禁：core `history_agents` 3 passed、TUI `history_agents` 4 passed、`drawer_history` 16 passed、
+  `pony-tui --lib` 543 passed、`pony-agent-core --lib` 688 passed、前端全量 196 文件 1793 passed、
+  `vue-tsc --noEmit` exit 0、`rust:lint` PASS、`size:check` 0 new、`placeholder:check` PASS、
+  `version:check` / `adr:check` / `backlog-gate` PASS、`audit-diff` OK、`check-declaration` PASS、
+  `contract:test-evidence` pass。
 
 ## 3. 分工契约与隔离有效性（Contract Isolation）
 
-- 写域正交：Protocol Agent 仅 `.dev-team/contract-matrix-studio-composer-input.md` + `.dev-team/nfr-baseline-studio-composer-input.json`；Test Agent 仅 `crates/pony-tui/tests/studio_composer_input_contract.rs` + `.dev-team/red-phase-studio-composer-input.log`；Executor 仅 `crates/pony-tui/src/tui/studio/render.rs`。Lead 只写 `.dev-team/` 规划产物与提交（唯一 git 写主）。
-- 共享工作区隔离：另一并发会话正在改 `studio/model.rs` 等 4 个文件（未提交）。Lead 用 `git diff` 的 hunk 头区分归属，用 `git apply --cached` 仅暂存本方 `render_studio_composer` 的 3 个 hunk（18 行），测试/状态文件定向 `git add`，提交前 `git diff --cached --stat` 物理复核（3 文件）。未 `git add .`。
-- 证据完整性：红相日志 `.dev-team/red-phase-studio-composer-input.log`（复跑版）、`.dev-team/review-l3-studio-composer-input.json`（dev-review-lint exit 0）、`.dev-team/review-plan-studio-composer-input.json`（exit 0）、`.dev-team/state-studio-composer-input.json` 齐备。
+- 写域正交：Protocol（空桩+类型+签名 7 文件）→ Test（3 测试文件 + 2 处 mod 注册行）→
+  Executor-Rust（core 解析器 / session_history / task_center / studio model 4 文件）与
+  Executor-Desktop（tauri 命令 / team store / 团队面板 / 侧栏 4 文件）**零交集**，两路并行无冲突。
+- 隔离缺口 1：Executor-Desktop 首次派生后连续 4 次 `Edit` 因未先 `Read` 拿 `content_hash` 被 CAS 拒绝
+  （`fs_not_observed`）而熔断，**零改动产出**。处置：重新派发时把「每改一文件必须先 Read 并带
+  expectedHash」写进初始 prompt，一次通过。教训：写型任务派发模板应内置 Read-before-write 纪律。
+- 隔离缺口 2：Lead 首次 `backlog record` 复用了工作区当前批次（属他人 `core` 面，文件
+  `20261220T154214Z-core-16ea.jsonl`），已撤回该行并 `batch new --surface tui` 重新登记到
+  `20261221T061741Z-tui-c496.jsonl`。教训：v3 账本写前必须显式确认批次归属（`batch show`）。
+- 证据完整性：契约文件、红相日志、ADR、账本批次、测试收据齐备。
+- L3 独立对抗审查（Subagent 挂载，fresh context，收据 `.dev-team/review-join-history-agents.json`，
+  `dev-review-lint.py --head f058e8e5` exit 0）：**verdict=PASS，无 BLOCKING，2 条 ADVISORY**。
+  破坏性探针有效：把 core 的 `"spawnteammate"` 分支改成 `"__disabled"` 后 `history_agents` 测试红
+  （exit 101），恢复后绿（exit 0，3 passed）——证明红相有鉴别力。
+  - ADVISORY-1（已修）：`ensureHistoryAgents` 在 `await` 前就占用幂等位且 catch 不复位，一次瞬时失败
+    会让该会话后续轮询**永久不再重试**。修法：catch 内回退 `historyAgentsSessionId = null`（只让成功占位），
+    复跑前端 spec 6 passed + `vue-tsc` exit 0。
+  - ADVISORY-2（登记不修）：TUI 测试里 `selectable_count`/`agent_picks` 在 live 全空夹具下恒为 0，
+    该断言对「历史行被误分可选槽位」的回归无鉴别力。属测试强度问题（非行为缺陷），已登记为后续补强项。
 
 ## 4. 元协议迭代建议（Meta-Protocol）
 
-- 红相日志必须由 Lead 在锚定后立即快照留档（`cp` 到日期戳），避免 Test Agent 后续重写/重跑覆盖；测试 Agent 重写后须由 Lead 重新确认红相并重新锚定。
-- 契约矩阵里的示例尺寸必须写入前先按 `studio::is_active_for_size` 的门槛（≥100×12）机械校验，避免 80x24 这种不可达示例（本轮 4 条 ADVISORY 全源于此）。
-- 并发工作区的 hunk 归属拆分可用「按 diff hunk 头文本过滤 + git apply --cached」的标准脚本化流程（本轮手工完成），建议沉淀成脚本。
-- 共享工作区下 `git stash --keep-index` 会连别会话改动一起 stash，禁止使用；改用 hunk 级暂存 + 提交前 `git diff --cached --stat` 机器收据。
-
-## 5. 结论
-
-- 任务达成：studio composer 的字符/字节索引混用已修复（`render_studio_composer` 统一 `Vec<char>` 字符索引），红转绿，全量测试/体积/clippy 门禁通过，独立 L3 审查 PASS。无阻塞遗留。
+1. **写型 teammate 派发模板内置 Read-before-write**：本轮唯一一次派生失败（`fs_not_observed` 熔断）
+   完全可预防。建议 spawn prompt 模板默认包含「改文件前先 Read，带 expectedHash 改；CAS 冲突重新 Read」。
+2. **`cargo clippy -D warnings` 与仓内 `rust:lint` 口径分离要显式告知队友**：派发 Rust 任务时应直接
+   写「验证用 `npm run rust:lint`，不要裸跑 `cargo clippy -- -D warnings`（存量会判红）」，避免队友在
+   存量债上反复打转。
+3. **契约应显式声明 Tauri 命令的 async 要求**：本轮契约 3 只写了「新增命令」，没写「必须 async +
+   `BlockingHelper`」，导致 Executor 产出同步命令、由 Lead 收口时返工。建议契约模板对「新增 Tauri 命令」
+   增加一条硬性口径（读盘/读库一律 async 卸载）。
+4. **账本批次归属前置校验**：`backlog record` 默认复用 `.state/batch` 会静默写进他人批次。建议在
+   `record` 前打印批次 surface 与最近提交作者，或在 CLI 增加 `--require-surface` 硬校验。
+5. **本波缺 L3 独立审查的处置**：建议在契约里对 bug-fix 级别定义「何时可省略 L3」的判据
+   （例如：变更面 <10 文件且无并发/安全面 + 全部为纯读投影），避免「省略」变成默认。

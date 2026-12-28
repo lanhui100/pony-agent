@@ -351,7 +351,7 @@ async function commitSubagentConcurrency() {
               type="password"
               :disabled="!exaEditing || exaSaving"
               :placeholder="!exaEditing && exaKeyPresent ? exaKeyMasked : '输入 Exa API Key'"
-              class="bg-stone-100/80 text-[9px] tracking-[-0.03em]"
+              class="bg-stone-100/80 text-[10px] tracking-[-0.03em]"
               @update:model-value="exaKey = $event"
             />
             <div class="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">

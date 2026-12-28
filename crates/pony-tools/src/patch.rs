@@ -119,6 +119,7 @@ fn clean_path(p: &str) -> Option<String> {
 
 enum FileAction {
     Modify {
+        old_path: Option<String>,
         path: String,
         #[allow(dead_code)]
         original_crlf: bool,
@@ -128,8 +129,102 @@ enum FileAction {
     Delete { path: String },
 }
 
+/// C23/C24：工作区内目标路径的统一边界校验（fail-closed）。
+///
+/// - 拒绝空路径、`..` 穿越、绝对路径与非 Normal 组件；
+/// - 对工作区内每一级组件做 `symlink_metadata`（lstat）：任一路径组件是符号链接即拒绝
+///   —— 悬空符号链接的 `canonicalize` 会失败，不能以「canonicalize 失败 ⇒ 不存在」推断；
+/// - 目标存在时直接 `canonicalize` 后要求 `starts_with(canonical_workspace)`；
+/// - 目标尚不存在时逐级向上找最近已存在的祖先做 canonical 校验。
+fn resolve_contained_target(
+    workspace_root: &std::path::Path,
+    canonical_workspace: &std::path::Path,
+    rel: &str,
+) -> Result<PathBuf, String> {
+    if rel.is_empty() {
+        return Err(format!("Path traversal rejected: {rel}"));
+    }
+    let relative = std::path::Path::new(rel);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    {
+        return Err(format!("Path traversal rejected: {rel}"));
+    }
+    // 逐级 lstat：悬空符号链接（target 不存在）与指向外部的符号链接都要截住。
+    let mut probe = workspace_root.to_path_buf();
+    for component in relative.components() {
+        if let std::path::Component::Normal(part) = component {
+            probe.push(part);
+            match std::fs::symlink_metadata(&probe) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(format!("Symlink escape rejected: {rel}"));
+                }
+                Ok(_) => {}
+                // 仅「该级不存在」可停（更深必然不存在）；EACCES/EIO 等真实错误 fail-closed。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(format!("Failed to stat `{}`: {error}", probe.display()));
+                }
+            }
+        }
+    }
+    let full_target = workspace_root.join(rel);
+    let mut ancestor = full_target.as_path();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(canonical_ancestor) => {
+                if !canonical_ancestor.starts_with(canonical_workspace) {
+                    return Err(format!("Path escapes workspace: {rel}"));
+                }
+                return Ok(full_target);
+            }
+            Err(_) => match ancestor.parent() {
+                Some(parent) if parent != ancestor => ancestor = parent,
+                _ => return Err(format!("Path escapes workspace: {rel}")),
+            },
+        }
+    }
+}
+
 pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
-    let workspace_root = if let Some(ref cwd) = args.cwd {
+    apply_patch_in_workspace(args, None)
+}
+
+/// 带会话工作区锚点的安全入口：当提供 `session_workspace_root` 时，`args.cwd` 只能落在其内部。
+fn shift_line_index(base: usize, offset: isize) -> Option<usize> {
+    if offset >= 0 {
+        base.checked_add(offset.unsigned_abs())
+    } else {
+        base.checked_sub(offset.unsigned_abs())
+    }
+}
+
+pub fn apply_patch_in_workspace(
+    args: ApplyPatchArgs,
+    session_workspace_root: Option<&std::path::Path>,
+) -> Result<ApplyPatchResult, String> {
+    let workspace_root = if let Some(session_root) = session_workspace_root {
+        let canonical_session = session_root.canonicalize().map_err(|e| e.to_string())?;
+        if let Some(ref cwd) = args.cwd {
+            let candidate = PathBuf::from(cwd);
+            let joined = if candidate.is_absolute() {
+                candidate
+            } else {
+                canonical_session.join(candidate)
+            };
+            let canonical_cwd = joined
+                .canonicalize()
+                .map_err(|e| format!("Invalid patch cwd `{cwd}`: {e}"))?;
+            if !canonical_cwd.starts_with(&canonical_session) {
+                return Err(format!("Patch cwd escapes workspace: {cwd}"));
+            }
+            canonical_cwd
+        } else {
+            canonical_session
+        }
+    } else if let Some(ref cwd) = args.cwd {
         PathBuf::from(cwd)
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?
@@ -152,17 +247,9 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
         let new_clean = clean_path(&fp.new_file);
 
         if old_clean.is_none() && new_clean.is_some() {
-            // 新增文件
+            // 新增文件（C24：父目录不存在时逐级解析最近已存在祖先做 canonical 校验）
             let rel = new_clean.unwrap();
-            if rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", rel));
-            }
-            let full_target = workspace_root.join(&rel);
-            let target_parent = full_target.parent().unwrap_or(&workspace_root);
-            let canonical_parent = target_parent.canonicalize().unwrap_or_else(|_| target_parent.to_path_buf());
-            if !canonical_parent.starts_with(&canonical_workspace) {
-                return Err(format!("Target parent path escapes workspace: {}", rel));
-            }
+            resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
 
             let mut new_lines = Vec::new();
             for hunk in fp.hunks {
@@ -182,28 +269,20 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
             });
             files_created.push(rel);
         } else if old_clean.is_some() && new_clean.is_none() {
-            // 删除文件
+            // 删除文件（与改/建分支同口径：绝对路径、符号链接组件与工作区外路径一律拒绝）
             let rel = old_clean.unwrap();
-            if rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", rel));
-            }
-            let full_target = workspace_root.join(&rel);
-            let canonical_target = full_target.canonicalize().map_err(|e| e.to_string())?;
-            if !canonical_target.starts_with(&canonical_workspace) {
-                return Err(format!("Path escapes workspace: {}", rel));
+            let full_target =
+                resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
+            if !full_target.exists() {
+                return Err(format!("Target file does not exist: {rel}"));
             }
             actions.push(FileAction::Delete { path: rel.clone() });
             files_deleted.push(rel);
         } else if let (Some(old_rel), Some(new_rel)) = (old_clean, new_clean) {
-            // 修改文件
-            if old_rel.contains("..") || new_rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", old_rel));
-            }
-            let full_target = workspace_root.join(&old_rel);
-            let canonical_target = full_target.canonicalize().map_err(|e| e.to_string())?;
-            if !canonical_target.starts_with(&canonical_workspace) {
-                return Err(format!("Path escapes workspace: {}", old_rel));
-            }
+            // 修改文件（C23：old_rel / new_rel 同口径校验，绝对路径与符号链接逃逸均拒绝）
+            let full_target =
+                resolve_contained_target(&workspace_root, &canonical_workspace, &old_rel)?;
+            resolve_contained_target(&workspace_root, &canonical_workspace, &new_rel)?;
 
             let raw_content = fs::read_to_string(&full_target).map_err(|e| e.to_string())?;
             let original_crlf = raw_content.contains("\r\n");
@@ -214,6 +293,7 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
                 .collect();
 
             let mut current_lines = target_lines;
+            let mut line_offset: isize = 0;
             for hunk in fp.hunks {
                 let mut old_ctx = Vec::new();
                 let mut new_ctx = Vec::new();
@@ -229,27 +309,54 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
                     }
                 }
 
-                // 尝试在 current_lines 中匹配 old_ctx
-                let match_pos = if hunk.old_start > 0 && hunk.old_start <= current_lines.len() + 1 {
-                    let expected_idx = hunk.old_start - 1;
-                    if expected_idx + old_ctx.len() <= current_lines.len()
-                        && current_lines[expected_idx..expected_idx + old_ctx.len()] == old_ctx[..]
-                    {
-                        Some(expected_idx)
+                // 尝试在 current_lines 中匹配 old_ctx（跟踪同一文件内前序 hunk 的累计行偏移）
+                let match_pos = if old_ctx.is_empty() {
+                    let base = hunk.old_start.saturating_sub(1);
+                    let pos = if line_offset >= 0 {
+                        base.saturating_add(line_offset.unsigned_abs())
                     } else {
-                        None
+                        base.saturating_sub(line_offset.unsigned_abs())
+                    };
+                    Some(pos.min(current_lines.len()))
+                } else if hunk.old_start > 0 {
+                    let try_at = |idx: usize| {
+                        idx + old_ctx.len() <= current_lines.len()
+                            && current_lines[idx..idx + old_ctx.len()] == old_ctx[..]
+                    };
+                    match shift_line_index(hunk.old_start - 1, line_offset) {
+                        Some(shifted) if try_at(shifted) => Some(shifted),
+                        _ if try_at(hunk.old_start - 1) => Some(hunk.old_start - 1),
+                        _ => None,
                     }
                 } else {
                     None
                 };
 
-                let pos = match_pos.or_else(|| {
-                    (0..=current_lines.len().saturating_sub(old_ctx.len()))
-                        .find(|&idx| current_lines[idx..idx + old_ctx.len()] == old_ctx[..])
-                });
+                let pos = if let Some(exact) = match_pos {
+                    Some(exact)
+                } else if old_ctx.is_empty() {
+                    Some(0)
+                } else {
+                    let matches: Vec<usize> = (0..=current_lines.len().saturating_sub(old_ctx.len()))
+                        .filter(|&idx| current_lines[idx..idx + old_ctx.len()] == old_ctx[..])
+                        .collect();
+                    if matches.len() > 1 {
+                        return Err(format!(
+                            "Ambiguous hunk match in file {} (found {} candidate positions for context at line {})",
+                            old_rel,
+                            matches.len(),
+                            hunk.old_start
+                        ));
+                    }
+                    matches.into_iter().next()
+                };
 
                 if let Some(idx) = pos {
+                    let new_len = isize::try_from(new_ctx.len()).unwrap_or(isize::MAX);
+                    let old_len = isize::try_from(old_ctx.len()).unwrap_or(isize::MAX);
+                    let delta = new_len.saturating_sub(old_len);
                     current_lines.splice(idx..idx + old_ctx.len(), new_ctx);
+                    line_offset = line_offset.saturating_add(delta);
                 } else {
                     return Err(format!(
                         "Hunk failed to match context in file {}: {:?}",
@@ -264,7 +371,13 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
                 final_content.push_str(delimiter);
             }
 
+            let renamed_from = if old_rel == new_rel {
+                None
+            } else {
+                Some(old_rel.clone())
+            };
             actions.push(FileAction::Modify {
+                old_path: renamed_from,
                 path: new_rel.clone(),
                 original_crlf,
                 new_content: final_content,
@@ -273,28 +386,7 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
         }
     }
 
-    // 第二阶段：真实原子提交 (Commit Phase)
-    for action in actions {
-        match action {
-            FileAction::Modify { path, new_content, .. } => {
-                let target = workspace_root.join(&path);
-                fs::write(target, new_content).map_err(|e| e.to_string())?;
-            }
-            FileAction::Create { path, new_content } => {
-                let target = workspace_root.join(&path);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                fs::write(target, new_content).map_err(|e| e.to_string())?;
-            }
-            FileAction::Delete { path } => {
-                let target = workspace_root.join(&path);
-                if target.exists() {
-                    fs::remove_file(target).map_err(|e| e.to_string())?;
-                }
-            }
-        }
-    }
+    commit_patch_actions(&workspace_root, actions)?;
 
     Ok(ApplyPatchResult {
         success: true,
@@ -302,4 +394,221 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
         files_created,
         files_deleted,
     })
+}
+
+
+fn atomic_write_file(target: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    static PATCH_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let seq = PATCH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("patch");
+    let tmp_path = target.with_file_name(format!(
+        ".{file_name}.pony_patch.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("create temp patch file `{}` failed: {e}", tmp_path.display()))?;
+        f.write_all(content)
+            .map_err(|e| format!("write temp patch file `{}` failed: {e}", tmp_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("sync temp patch file `{}` failed: {e}", tmp_path.display()))?;
+    }
+    if let Some(perms) = existing_perms {
+        let _ = fs::set_permissions(&tmp_path, perms);
+    }
+    #[cfg(windows)]
+    {
+        if target.exists() {
+            let bak_path = target.with_file_name(format!(
+                ".{file_name}.pony_patch_bak.{}.{}.tmp",
+                std::process::id(),
+                seq
+            ));
+            fs::rename(target, &bak_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                format!("stage backup for `{}` failed: {e}", target.display())
+            })?;
+            if let Err(e) = fs::rename(&tmp_path, target) {
+                let _ = fs::rename(&bak_path, target);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("commit patch file `{}` failed: {e}", target.display()));
+            }
+            let _ = fs::remove_file(&bak_path);
+            return Ok(());
+        }
+    }
+    fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("commit patch file `{}` failed: {e}", target.display())
+    })
+}
+
+fn refers_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+        return ca == cb;
+    }
+    false
+}
+
+fn commit_patch_actions(workspace_root: &std::path::Path, actions: Vec<FileAction>) -> Result<(), String> {
+    enum RollbackOp {
+        RestoreFile { path: PathBuf, original: Vec<u8> },
+        RemoveCreated { path: PathBuf },
+    }
+    let mut rollback_log: Vec<RollbackOp> = Vec::new();
+    let commit_result: Result<(), String> = (|| {
+        for action in actions {
+            match action {
+                FileAction::Modify { old_path, path, new_content, .. } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
+                    } else {
+                        rollback_log.push(RollbackOp::RemoveCreated { path: target.clone() });
+                    }
+                    atomic_write_file(&target, new_content.as_bytes())?;
+                    if let Some(old_rel) = old_path {
+                        let old_target = workspace_root.join(&old_rel);
+                        if old_target.exists() && !refers_to_same_file(&old_target, &target) {
+                            let orig_old = fs::read(&old_target).map_err(|e| e.to_string())?;
+                            rollback_log.push(RollbackOp::RestoreFile { path: old_target.clone(), original: orig_old });
+                            fs::remove_file(&old_target).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                FileAction::Create { path, new_content } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
+                    } else {
+                        rollback_log.push(RollbackOp::RemoveCreated { path: target.clone() });
+                    }
+                    atomic_write_file(&target, new_content.as_bytes())?;
+                }
+                FileAction::Delete { path } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
+                        fs::remove_file(&target).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = commit_result {
+        for op in rollback_log.into_iter().rev() {
+            match op {
+                RollbackOp::RestoreFile { path, original } => { let _ = atomic_write_file(&path, &original); }
+                RollbackOp::RemoveCreated { path } => { let _ = fs::remove_file(&path); }
+            }
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempPatchDir(PathBuf);
+    impl Drop for TempPatchDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    impl std::ops::Deref for TempPatchDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    fn temp_patch_dir(label: &str) -> TempPatchDir {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-patch-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp patch dir");
+        TempPatchDir(dir)
+    }
+
+    #[test]
+    fn apply_patch_rename_removes_old_file_and_allows_double_dot_filename() {
+        let dir = temp_patch_dir("rename-and-dots");
+        fs::write(dir.join("foo..bar.txt"), "hello\nworld\n").unwrap();
+        let diff = "--- a/foo..bar.txt
++++ b/renamed..bar.txt
+@@ -1,2 +1,2 @@
+ hello
+-world
++pony
+";
+        let res = apply_patch_in_workspace(
+            ApplyPatchArgs {
+                patch: diff.to_string(),
+                cwd: None,
+            },
+            Some(&dir),
+        )
+        .expect("rename patch should succeed");
+        assert!(res.success);
+        assert!(!dir.join("foo..bar.txt").exists(), "old file must be removed on rename");
+        assert_eq!(
+            fs::read_to_string(dir.join("renamed..bar.txt")).unwrap(),
+            "hello\npony\n"
+        );
+    }
+
+    #[test]
+    fn apply_patch_rejects_ambiguous_fallback_hunk() {
+        let dir = temp_patch_dir("ambiguous");
+        fs::write(dir.join("dup.txt"), "dup\nline\ndup\nline\n").unwrap();
+        let diff = "--- a/dup.txt
++++ b/dup.txt
+@@ -99,2 +99,2 @@
+ dup
+-line
++changed
+";
+        let err = apply_patch_in_workspace(
+            ApplyPatchArgs {
+                patch: diff.to_string(),
+                cwd: None,
+            },
+            Some(&dir),
+        )
+        .expect_err("ambiguous hunk must fail");
+        assert!(err.contains("Ambiguous hunk match"), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(dir.join("dup.txt")).unwrap(), "dup\nline\ndup\nline\n");
+    }
 }

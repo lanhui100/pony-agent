@@ -671,7 +671,7 @@ pub(super) fn maybe_soft_trim_accumulated_followup_messages(
     if accumulated_messages.len() <= 2 {
         return;
     }
-    let config = crate::agent::compression::CompressionConfig::default();
+    let config = crate::agent::compression::CompressionConfig::from_env();
     let Some(threshold) =
         crate::agent::compression::compression_threshold_tokens(provider, &config)
     else {
@@ -824,6 +824,13 @@ fn tool_batch_assistant_message(
                 }
             }
         }
+    }
+
+    if !protocol.is_anthropic() && first.assistant_message.is_some() {
+        return crate::agent::provider::openai_assistant_message_for_tool_results(
+            first.assistant_message.as_ref(),
+            &calls,
+        );
     }
 
     let reasoning_value = first.assistant_reasoning_content_value.clone().or_else(|| {

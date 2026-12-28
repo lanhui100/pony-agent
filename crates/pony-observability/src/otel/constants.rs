@@ -75,6 +75,20 @@ pub const ATTR_GEN_AI_USAGE_CONTEXT_RATIO: &str = "llm.context.ratio";
 /// 因此该断崖属**上游侧**缓存失效；本键把它变成可直接查询/告警的派生指标。
 pub const ATTR_LLM_CONTEXT_CACHE_HIT_RATIO: &str = "llm.context.cache_hit_ratio";
 
+/// 稳定前缀内容（`ProviderRequestObservation.stable_prefix_text`）的 16 位小写 SHA-256 十六进制指纹。
+///
+/// 非 PII、低基数：用于跨 turn / 跨 hop 归因缓存命中断崖是「客户端前缀漂移」还是「上游路由/驱逐」；
+/// 前缀为空时不输出该键（ADR 0055：避开 `gen_ai.usage.*`）。
+pub const ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH: &str = "llm.context.stable_prefix_hash";
+
+/// 本次请求检测到的客户端前缀变更原因列表（逗号拼接的 `snake_case` 枚举名，空则不输出）。
+///
+/// 与 [`ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH`] 联合使用，可在 Langfuse 直接区分上游驱逐与客户端变更。
+pub const ATTR_LLM_CONTEXT_PREFIX_MUTATION_REASONS: &str = "llm.context.prefix_mutation_reasons";
+
+/// 本次请求是否携带非空 `prompt_cache_key`（Bool，不含任何 session_id 原文）。
+pub const ATTR_LLM_CONTEXT_PROMPT_CACHE_KEY_PRESENT: &str = "llm.context.prompt_cache_key_present";
+
 /// Langfuse trace release：与 `service.version` 同值（ADR 0055）。
 ///
 /// 现状缺口：真实 trace `f47fd028` 的 `version=0.1.167` 但 `release=null`——Langfuse 只从
@@ -219,7 +233,7 @@ pub const TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES: usize = 2 * 1024;
 /// P0-1：LLM / Turn span 单个预览字段的字节上限（4096 字节 = 4KB，脱敏后、含截断标记）。
 pub const LLM_PAYLOAD_PREVIEW_LIMIT_BYTES: usize = 4 * 1024;
 
-/// P0-1：截断标记（追加在被截断预览末尾）。
+/// P0-1：截断标记（LLM 预览追加在末尾，工具预览置于首尾保留段之间）。
 pub(super) const TOOL_PAYLOAD_TRUNCATION_MARKER: &str = "…[truncated]";
 
 /// P0-1：LLM / Turn payload 采集开关环境变量（契约定义：默认开启，opt-out）。
@@ -247,6 +261,12 @@ pub const ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME: &str =
 
 /// Langfuse 原生细分用量 JSON（供 Anthropic 等与 OTel semconv 扣减逻辑不同的协议精准上报）。
 pub const ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS: &str = "langfuse.observation.usage_details";
+/// Langfuse 观测级别（`DEBUG` | `DEFAULT` | `WARNING` | `ERROR`）；用于表达非致命工具降级告警而不污染 Tempo 错误率。
+pub const ATTR_LANGFUSE_OBSERVATION_LEVEL: &str = "langfuse.observation.level";
+/// Langfuse WARNING 观测级别取值。
+pub const LANGFUSE_LEVEL_WARNING: &str = "WARNING";
+/// Langfuse 观测用途元数据（对齐 deepseek-harness `delivery.purpose`），在不破坏 `gen_ai.operation.name="chat"` 的前提下区分 compaction 等辅助调用。
+pub const ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE: &str = "langfuse.observation.metadata.purpose";
 
 // ------------------------------------------------------- 属性键（pony-agent 自有维度）
 
@@ -479,4 +499,17 @@ pub struct ToolSpanInput {
     pub args_preview: Option<String>,
     /// P0-1：结果预览（同上）。`None` ⇒ 不输出 [`ATTR_LANGFUSE_OBSERVATION_OUTPUT`]。
     pub result_preview: Option<String>,
+}
+
+/// `agent.turn` span 在 trace 中的层级（根 turn 才写 `langfuse.trace.input/output`，子 turn 仅写 observation）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnTraceScope {
+    Root,
+    Child,
+}
+
+impl TurnTraceScope {
+    pub(crate) const fn is_root(self) -> bool {
+        matches!(self, Self::Root)
+    }
 }

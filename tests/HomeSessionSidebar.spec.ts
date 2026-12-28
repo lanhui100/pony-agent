@@ -770,4 +770,21 @@ describe("HomeSessionSidebar（管理操作·Tauri 模式）", () => {
     expect((viewOptionsMenu?.props("items") as DropdownMenuItemSpec[])[0].label).toBe(SIDEBAR_COPY.filterHideArchived);
     wrapper.unmount();
   });
+
+  it("窄窗强制折叠态下折叠按钮展示展开箭头与正确 aria-label", async () => {
+    seedStandard();
+    const wrapper = mountSidebar("home", true);
+    await flushUI();
+
+    const collapseBtn = wrapper.get('[data-testid="session-sidebar-collapse"]');
+    expect(collapseBtn.attributes("aria-label")).toBe("窗口过窄，侧边栏已自动收起");
+    expect(collapseBtn.attributes("title")).toBe("窗口过窄，侧边栏已自动收起");
+    expect((collapseBtn.element as HTMLButtonElement).disabled).toBe(true);
+    expect(collapseBtn.html()).toContain("lucide-chevron-right");
+    // 点击不会污染 localStorage 折叠偏好
+    window.localStorage.removeItem("pony-agent.session-sidebar.collapsed");
+    await collapseBtn.trigger("click");
+    expect(window.localStorage.getItem("pony-agent.session-sidebar.collapsed")).toBeNull();
+    wrapper.unmount();
+  });
 });

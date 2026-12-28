@@ -17,13 +17,15 @@ use crate::agent::provider::ProviderMessage;
 pub(crate) const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 pub(crate) const SYSTEM_REMINDER_CLOSE: &str = "</system-reminder>";
 
-/// 将易变运行时提示包装为 `<system-reminder>`；空串原样返回（调用方跳过空消息）。
+/// 将易变运行时提示包装为 `<system-reminder>`；空串原样返回（调用方跳过空消息），
+/// 同时转义正文中的闭合标签 `</system-reminder>` 防止不可信内容提前闭合块。
 pub(crate) fn wrap_system_reminder(body: &str) -> String {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    format!("{SYSTEM_REMINDER_OPEN}\n{trimmed}\n{SYSTEM_REMINDER_CLOSE}")
+    let escaped = crate::agent::volatile_reminder_diff::escape_closing_reminder_tag(trimmed);
+    format!("{SYSTEM_REMINDER_OPEN}\n{escaped}\n{SYSTEM_REMINDER_CLOSE}")
 }
 
 pub(crate) fn is_system_reminder_message(content: &str) -> bool {

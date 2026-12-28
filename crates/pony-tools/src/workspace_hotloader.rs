@@ -3211,7 +3211,7 @@ fn extract_fallback_description(content: &str) -> String {
 ///
 /// 用于 `too_large` 的 omitted 记录 —— 该候选已通过信任判定（受信根内的普通文件），
 /// 因此可以有界读取前缀；读不到真实 name 时由调用方回落目录名。
-fn skill_name_from_frontmatter_prefix(skill_file: &Path) -> Option<String> {
+pub(crate) fn skill_name_from_frontmatter_prefix(skill_file: &Path) -> Option<String> {
     let (_fingerprint, content) =
         FileFingerprint::compute_bounded(skill_file, SKILL_FRONTMATTER_READ_LIMIT)?;
     let (name, _description, _user_invocable, _allowed_tools, _disable_model, _model_inv) =

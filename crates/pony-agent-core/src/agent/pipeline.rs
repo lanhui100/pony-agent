@@ -359,3 +359,188 @@ mod tests {
         assert!(approval.is_approval_required());
     }
 }
+
+// ============================================================================
+// Unified Hook Bridge (Step 1: PipelineMiddleware -> pony_protocol::unified_hooks)
+// ============================================================================
+
+use pony_protocol::unified_hooks::{
+    HookDecision, HookError, HookEvent, HookExecutor, HookFuture, HookPatch, HookPoint,
+    HookTransport,
+};
+
+impl PipelinePhase {
+    /// 将遗留 `PipelinePhase` 映射至统一 `HookPoint`。
+    #[must_use]
+    pub const fn to_hook_point(self) -> HookPoint {
+        match self {
+            Self::TurnStart => HookPoint::TurnStart,
+            Self::BeforeContextBuild | Self::AfterContextBuild | Self::BeforeModelCall => {
+                HookPoint::BeforeModelCall
+            }
+            Self::AfterModelCall => HookPoint::AfterModelCall,
+            Self::BeforeToolExec => HookPoint::BeforeToolExec,
+            Self::AfterToolExec => HookPoint::AfterToolExec,
+            Self::TurnFinalize => HookPoint::TurnEnd,
+            Self::OnError => HookPoint::OnError,
+        }
+    }
+
+    /// 从统一 `HookPoint` 反向映射至对应的微观 `PipelinePhase`（宏观工作流点返回 `None`）。
+    #[must_use]
+    pub const fn from_hook_point(point: HookPoint) -> Option<Self> {
+        match point {
+            HookPoint::TurnStart => Some(Self::TurnStart),
+            HookPoint::BeforeModelCall => Some(Self::BeforeModelCall),
+            HookPoint::AfterModelCall => Some(Self::AfterModelCall),
+            HookPoint::BeforeToolExec => Some(Self::BeforeToolExec),
+            HookPoint::AfterToolExec => Some(Self::AfterToolExec),
+            HookPoint::TurnEnd => Some(Self::TurnFinalize),
+            HookPoint::OnError => Some(Self::OnError),
+            HookPoint::BeforeNode
+            | HookPoint::AfterNode
+            | HookPoint::BeforeRoute
+            | HookPoint::OnSuspend
+            | HookPoint::OnResume => None,
+        }
+    }
+}
+
+impl InterceptDecision {
+    /// 将遗留 `InterceptDecision` 转换为统一 `HookDecision`。
+    #[must_use]
+    pub fn to_hook_decision(self) -> HookDecision {
+        match self {
+            Self::Pass => HookDecision::Allow,
+            Self::Block { reason, code } => HookDecision::Deny { reason, code },
+            Self::Mutate { patch } => HookDecision::Patch {
+                patches: vec![HookPatch::MergePayload { patch }],
+            },
+            Self::ApprovalRequired {
+                request_id,
+                prompt,
+                context,
+                timeout,
+            } => HookDecision::Suspend {
+                request_id,
+                prompt,
+                context,
+                timeout_ms: timeout.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            },
+        }
+    }
+}
+
+/// 将既有 `PipelineMiddleware` 适配为统一 `HookExecutor` 的桥接器。
+pub struct PipelineMiddlewareAdapter {
+    middleware: Arc<dyn PipelineMiddleware>,
+    points: Vec<HookPoint>,
+    transport: HookTransport,
+}
+
+impl std::fmt::Debug for PipelineMiddlewareAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipelineMiddlewareAdapter")
+            .field("id", &self.middleware.name())
+            .field("points", &self.points)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PipelineMiddlewareAdapter {
+    #[must_use]
+    pub fn new(middleware: Arc<dyn PipelineMiddleware>) -> Self {
+        let mut points = Vec::new();
+        for phase in middleware.supported_phases() {
+            let pt = phase.to_hook_point();
+            if !points.contains(&pt) {
+                points.push(pt);
+            }
+        }
+        Self {
+            middleware,
+            points,
+            transport: HookTransport::InProcess,
+        }
+    }
+}
+
+impl HookExecutor for PipelineMiddlewareAdapter {
+    fn id(&self) -> &str {
+        self.middleware.name()
+    }
+
+    fn transport(&self) -> &HookTransport {
+        &self.transport
+    }
+
+    fn supported_points(&self) -> &[HookPoint] {
+        &self.points
+    }
+
+    fn invoke<'a>(&'a self, event: &'a HookEvent) -> HookFuture<'a, Result<HookDecision, HookError>> {
+        Box::pin(async move {
+            let candidate_phases: &[PipelinePhase] = match event.point {
+                HookPoint::BeforeModelCall => &[
+                    PipelinePhase::BeforeContextBuild,
+                    PipelinePhase::AfterContextBuild,
+                    PipelinePhase::BeforeModelCall,
+                ],
+                other => match PipelinePhase::from_hook_point(other) {
+                    Some(phase) => match phase {
+                        PipelinePhase::TurnStart => &[PipelinePhase::TurnStart],
+                        PipelinePhase::AfterModelCall => &[PipelinePhase::AfterModelCall],
+                        PipelinePhase::BeforeToolExec => &[PipelinePhase::BeforeToolExec],
+                        PipelinePhase::AfterToolExec => &[PipelinePhase::AfterToolExec],
+                        PipelinePhase::TurnFinalize => &[PipelinePhase::TurnFinalize],
+                        PipelinePhase::OnError => &[PipelinePhase::OnError],
+                        _ => &[],
+                    },
+                    None => &[],
+                },
+            };
+            let mut collected_patches = Vec::new();
+            let mut current_payload = event.payload.clone();
+            for &phase in candidate_phases {
+                if !self.middleware.supported_phases().contains(&phase) {
+                    continue;
+                }
+                let mut pipeline_ctx = PipelineContext::new(
+                    event.ctx.session_id.clone(),
+                    event.ctx.turn_id.clone(),
+                    phase,
+                    current_payload.clone(),
+                );
+                pipeline_ctx.metadata =
+                    serde_json::to_value(&event.ctx.metadata).unwrap_or(Value::Null);
+                let decision = self
+                    .middleware
+                    .handle(&mut pipeline_ctx, Box::new(|_| Ok(InterceptDecision::Pass)))
+                    .map_err(|err| {
+                        HookError::non_retryable("pipeline_middleware_failed", err.to_string())
+                    })?;
+                match decision.to_hook_decision() {
+                    HookDecision::Allow | HookDecision::Observe => {
+                        if pipeline_ctx.payload != current_payload {
+                            current_payload = pipeline_ctx.payload.clone();
+                            collected_patches.push(HookPatch::MergePayload {
+                                patch: current_payload.clone(),
+                            });
+                        }
+                    }
+                    HookDecision::Patch { patches } => {
+                        collected_patches.extend(patches);
+                    }
+                    short_circuit => return Ok(short_circuit),
+                }
+            }
+            if collected_patches.is_empty() {
+                Ok(HookDecision::Allow)
+            } else {
+                Ok(HookDecision::Patch {
+                    patches: collected_patches,
+                })
+            }
+        })
+    }
+}

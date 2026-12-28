@@ -10,6 +10,14 @@
         "crates/pony-observability/src/otel/mod.rs"
       ]
     },
+    "PONY_AGENT_CONVERGENCE_REMINDER_START_HOP": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/convergence_reminder.rs"
+      ]
+    },
     "PONY_AGENT_DATA_DIR": {
       "domain": "agent-core",
       "in_env_example": false,
@@ -437,6 +445,14 @@
         "crates/pony-cli/tests/cli_suite/pony_e2e_regression_test.rs"
       ]
     },
+    "PONY_COMPACTION_MAX_THRESHOLD_TOKENS": {
+      "domain": "provider",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-provider/src/compression.rs"
+      ]
+    },
     "PONY_CONTRACTS_DIR": {
       "domain": "general",
       "in_env_example": false,
@@ -540,6 +556,14 @@
         "scripts/install-script.spec.sh",
         "scripts/install.ps1",
         "scripts/install.sh"
+      ]
+    },
+    "PONY_JOB_KILL_GRACE_MS": {
+      "domain": "tools",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/jobs.rs"
       ]
     },
     "PONY_KEY": {
@@ -832,6 +856,14 @@
         "crates/pony-storage/src/session/rewind_files.rs"
       ]
     },
+    "PONY_SANDBOX_ALLOW_NETWORK": {
+      "domain": "tools",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/app_settings.rs"
+      ]
+    },
     "PONY_SERVE_TOKEN": {
       "domain": "control_plane",
       "in_env_example": false,
@@ -935,14 +967,6 @@
         "crates/pony-provider/src/config.rs"
       ]
     },
-    "PONY_TUI_AVATAR_PROTOCOL": {
-      "domain": "tui",
-      "in_env_example": false,
-      "file_count": 1,
-      "sample_files": [
-        "crates/pony-tui/src/tui/studio/avatar_native.rs"
-      ]
-    },
     "PONY_TUI_RUNTIME_LOG": {
       "domain": "tui",
       "in_env_example": false,
@@ -1044,6 +1068,14 @@
       "file_count": 1,
       "sample_files": [
         "crates/pony-agent-core/tests/runtime_suite/wave61_team_activation.rs"
+      ]
+    },
+    "PONY_WEB_DIR": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-cli/src/web_cli.rs"
       ]
     },
     "PONY_WORKSPACE_ROOT": {

@@ -95,3 +95,18 @@ pub(super) fn resolve_delegated_turn_phase(status: &str) -> &'static str {
         _ => "",
     }
 }
+
+/// 委托子轮（`handle_stream_tool_turn`）结束时统一回填相位与速度真值。
+pub(super) fn finish_delegated_turn_scope(
+    scope: &mut crate::agent::otel::TurnTraceGuard,
+    delegated_status: &str,
+    provider_call_records: &[crate::agent::telemetry::ProviderCallCacheRecord],
+    turn_started_at: &std::time::Instant,
+) {
+    scope.set_phase(resolve_delegated_turn_phase(delegated_status));
+    crate::agent::turn_flow::record_turn_speed_truth(
+        scope,
+        provider_call_records,
+        Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+    );
+}

@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-history-agents-backfill.md",
+    "crates/pony-agent-core/src/agent/history_agents.rs",
+    "crates/pony-agent-core/src/agent/history_agents_tests.rs",
+    "crates/pony-agent-core/src/agent/mod.rs",
+    "crates/pony-tui/src/tui/session_history.rs",
+    "crates/pony-tui/src/tui/task_center.rs",
+    "crates/pony-tui/src/tui/studio/model.rs",
+    "crates/pony-tui/src/tui/jobs_panel.rs",
+    "crates/pony-tui/src/tui/tests/history_agents_backfill_tests.rs",
+    "crates/pony-tui/src/tui/tests/drawer_history_and_glyph_tests.rs",
+    "crates/pony-tui/src/tui.rs",
+    "src-tauri/src/commands/team.rs",
+    "src-tauri/src/lib.rs",
+    "src-tauri/src/blocking_helper.rs",
+    "src-tauri/tests/tauri_command_surface.rs",
+    "src/types/team.ts",
+    "src/stores/team.ts",
+    "src/stores/__tests__/team-history-agents.spec.ts",
+    "src/components/team/TeamRosterPanel.vue",
+    "src/components/HomeSidebar.vue"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-adversarial-review-history-agents-20261221",
+    "fresh_context": true
+  },
+  "executed_by": "l3-adversarial-review-history-agents-20261221",
+  "reviewed_commit": "f058e8e5",
+  "attestation": {
+    "self_signed": false,
+    "degraded": false,
+    "note": "L3 adversarial read-only review of history-agents backfill; core/TUI/vitest ran green, destructive probe on spawn_teammate branch went red (exit 101) and restored green (exit 0)."
+  },
+  "findings": [
+    {
+      "file": "src/stores/team.ts",
+      "line": 249,
+      "rule": "CONCURRENCY",
+      "counterexample_cmd": "sed -n '242,259p' src/stores/team.ts",
+      "severity": "ADVISORY"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/tests/history_agents_backfill_tests.rs",
+      "line": 255,
+      "rule": "CORRECTNESS",
+      "counterexample_cmd": "grep -n 'TaskCenterTab::Agents => agent_picks(state).len()' crates/pony-tui/src/tui/task_center.rs",
+      "severity": "ADVISORY"
+    }
+  ]
+}
