@@ -770,4 +770,16 @@ describe("HomeSessionSidebar（管理操作·Tauri 模式）", () => {
     expect((viewOptionsMenu?.props("items") as DropdownMenuItemSpec[])[0].label).toBe(SIDEBAR_COPY.filterHideArchived);
     wrapper.unmount();
   });
+
+  it("窄窗强制折叠态下折叠按钮展示展开箭头与正确 aria-label", async () => {
+    seedStandard();
+    const wrapper = mountSidebar("home", true);
+    await flushUI();
+
+    const collapseBtn = wrapper.get('[data-testid="session-sidebar-collapse"]');
+    expect(collapseBtn.attributes("aria-label")).toBe("展开侧边栏");
+    expect(collapseBtn.attributes("title")).toBe("展开侧边栏");
+    expect(collapseBtn.html()).toContain("lucide-chevron-right");
+    wrapper.unmount();
+  });
 });

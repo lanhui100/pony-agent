@@ -8,6 +8,19 @@
 @import "./styles/motion/tokens.css";
 @import "./styles/motion/primitives.css";
 
+@theme {
+  --color-canvas: #faf7f2;
+  --color-surface: #fbf4e8;
+  --color-surface-elevated: #ffffff;
+  --color-ink: #2f261d;
+  --color-accent-warm: #d97706;
+  --color-accent-tint: #f7e3bf;
+  --radius-control: 0.45rem;
+  --radius-card: 0.55rem;
+  --font-sans: "MiSansLatin", "MiSans", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", monospace;
+}
+
 :root {
   color-scheme: light;
   font-family: "MiSansLatin", "MiSans", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;

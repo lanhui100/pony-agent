@@ -605,9 +605,11 @@ function confirmPopoverProps(
           class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.35rem] bg-transparent text-stone-500 transition hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900"
           type="button"
           data-testid="session-sidebar-collapse"
+          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           @click="toggleCollapsed"
         >
-          <ChevronLeft v-if="!collapsed" class="h-3.5 w-3.5" />
+          <ChevronLeft v-if="!sidebarCollapsed" class="h-3.5 w-3.5" />
           <ChevronRight v-else class="h-3.5 w-3.5" />
         </button>
       </div>

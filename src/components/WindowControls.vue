@@ -1,22 +1,67 @@
 <script setup lang="ts">
-import { Minus, Square, X } from "lucide-vue-next";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { Copy, Minus, Square, X } from "lucide-vue-next";
 import { isTauriAvailable } from "@/lib/tauri";
 import { isWebBackendAvailable } from "@/lib/webTransport";
 
+const isMaximized = ref(false);
+let unlistenResize: (() => void) | null = null;
+let isUnmounted = false;
+
+async function syncMaximizedState() {
+  if (!isTauriAvailable() || isWebBackendAvailable()) return;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const maximized = await getCurrentWindow().isMaximized();
+    if (!isUnmounted) {
+      isMaximized.value = maximized;
+    }
+  } catch {
+    // 非桌面环境或窗口不可用时忽略
+  }
+}
+
+onMounted(async () => {
+  if (!isTauriAvailable() || isWebBackendAvailable()) return;
+  await syncMaximizedState();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const stop = await getCurrentWindow().onResized(() => {
+      void syncMaximizedState();
+    });
+    if (isUnmounted) {
+      stop();
+    } else {
+      unlistenResize = stop;
+    }
+  } catch {
+    // 忽略监听失败
+  }
+});
+
+onBeforeUnmount(() => {
+  isUnmounted = true;
+  if (unlistenResize) {
+    unlistenResize();
+    unlistenResize = null;
+  }
+});
+
 async function minimize() {
-  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
+  if (!isTauriAvailable() || isWebBackendAvailable()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().minimize();
 }
 
 async function toggleMaximize() {
-  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
+  if (!isTauriAvailable() || isWebBackendAvailable()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().toggleMaximize();
+  await syncMaximizedState();
 }
 
 async function closeWindow() {
-  if ((!isTauriAvailable() || isWebBackendAvailable())) return;
+  if (!isTauriAvailable() || isWebBackendAvailable()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().close();
 }
@@ -31,7 +76,7 @@ async function closeWindow() {
   >
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800"
+      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
       title="最小化"
       aria-label="最小化"
       @click="minimize"
@@ -40,16 +85,18 @@ async function closeWindow() {
     </button>
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800"
-      title="最大化"
-      aria-label="最大化"
+      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+      data-testid="window-control-maximize"
+      :title="isMaximized ? '还原' : '最大化'"
+      :aria-label="isMaximized ? '还原' : '最大化'"
       @click="toggleMaximize"
     >
-      <Square class="h-2.5 w-2.5" />
+      <Copy v-if="isMaximized" class="h-2.5 w-2.5" />
+      <Square v-else class="h-2.5 w-2.5" />
     </button>
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-red-500 hover:text-white"
+      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-red-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
       title="关闭"
       aria-label="关闭"
       @click="closeWindow"
