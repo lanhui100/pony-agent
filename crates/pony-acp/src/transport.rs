@@ -449,7 +449,7 @@ impl AcpTransport {
             .name("acp-stderr".to_string())
             .spawn({
                 let tail = Arc::clone(&stderr_tail);
-                move || drain_stderr_bounded(stderr, tail)
+                move || drain_stderr_bounded(stderr, &tail)
             });
         let stderr_reader = match stderr_reader {
             Ok(handle) => handle,
@@ -1303,7 +1303,7 @@ mod tests {
 }
 
 /// 有界排空 stderr 诊断流，只保留尾部 [`STDERR_TAIL_LINES`] 行。
-fn drain_stderr_bounded(stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<String>>>) {
+fn drain_stderr_bounded(stderr: std::process::ChildStderr, tail: &Arc<Mutex<Vec<String>>>) {
     let mut reader = BufReader::new(stderr);
     let mut line = String::new();
     loop {
@@ -1314,10 +1314,10 @@ fn drain_stderr_bounded(stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<S
             &mut line,
         ) {
             Ok(BoundedLineStatus::Eof) | Err(_) => break,
-            Ok(BoundedLineStatus::Line) => push_bounded(&tail, line.clone()),
+            Ok(BoundedLineStatus::Line) => push_bounded(tail, line.clone()),
             Ok(BoundedLineStatus::ExceededLimit) => {
                 line.push_str("…[truncated]");
-                push_bounded(&tail, line.clone());
+                push_bounded(tail, line.clone());
             }
         }
     }
