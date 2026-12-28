@@ -847,4 +847,119 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(extractEmbeddedReviewJson(embedReviewJsonComment({ schema: "other.v0" })), null);
 }
 
+// 11. pr-review.yml 受信主干与 PR 基线解耦契约 + 滞后 PR 对象导入隔离回归测试
+{
+  const wfPath = path.join(REPO_ROOT, ".github", "workflows", "pr-review.yml");
+  const wfText = fs.readFileSync(wfPath, "utf8");
+
+  // 11a. trusted-base 检出必须锁定受信默认分支 github.sha，严禁回退到陈旧 pr.base.sha
+  assert.doesNotMatch(
+    wfText,
+    /ref:\s*\$\{\{\s*needs\.resolve-review-target\.outputs\.base_sha\s*\}\}/,
+    "pr-review.yml 不得用陈旧 pr.base.sha 检出 trusted-base",
+  );
+  const trustedCheckoutMatches = wfText.match(/ref:\s*\$\{\{\s*github\.sha\s*\}\}\r?\n(?:\s*#[^\r\n]*\r?\n)*\s*path:\s*trusted-base/g) || [];
+  assert.equal(
+    trustedCheckoutMatches.length,
+    3,
+    `redline-gate / resolve-review-target / pony-review 三处均须用 github.sha 检出 trusted-base，实际命中 ${trustedCheckoutMatches.length}`,
+  );
+
+  // 11b. 受信脚本与规则一律从 TRUSTED_SHA 提取，严禁从 PR_BASE_SHA 提取
+  assert.doesNotMatch(
+    wfText,
+    /\$\{PR_BASE_SHA\}:(?:scripts\/pr-review\.mjs|\.github\/redline-paths\.txt|scripts\/ci-scope\.mjs)/,
+    "审核脚本、红线规则与 ci-scope 不得从陈旧 PR_BASE_SHA 读取",
+  );
+  assert.match(wfText, /\$\{TRUSTED_SHA\}:scripts\/pr-review\.mjs/);
+  assert.match(wfText, /\$\{TRUSTED_SHA\}:\.github\/redline-paths\.txt/);
+  assert.match(wfText, /\$\{TRUSTED_SHA\}:scripts\/ci-scope\.mjs/);
+
+  // 11c. PR 差异对比基准仍须锁定 PR_BASE_SHA...PR_HEAD_SHA，防止混入主干新提交
+  const baseFlagMatches = wfText.match(/--base\s+"\$PR_BASE_SHA"/g) || [];
+  assert.ok(baseFlagMatches.length >= 4, `至少 4 处 diff/scope/redline 调用应保持 --base "$PR_BASE_SHA"，实际 ${baseFlagMatches.length}`);
+
+  // 11d. 端到端模拟：main 前进后（含审核器修复），滞后 PR 导入对象库至最新 main trusted-base，
+  //      工作树仍停在最新 main（无 PR 文件），但 pr-review.mjs 精确只看到 PR 自身改动（不含 main 新增改动）
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pony-review-decouple-"));
+  try {
+    const runGit = (cwd, args) => {
+      const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+      assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const originRepo = path.join(tmpRoot, "origin");
+    fs.mkdirSync(originRepo, { recursive: true });
+    runGit(originRepo, ["init", "-q", "-b", "main"]);
+    runGit(originRepo, ["config", "user.email", "ci@example.com"]);
+    runGit(originRepo, ["config", "user.name", "CI"]);
+    runGit(originRepo, ["config", "commit.gpgsign", "false"]);
+    fs.mkdirSync(path.join(originRepo, ".github"), { recursive: true });
+    fs.writeFileSync(path.join(originRepo, ".github", "redline-paths.txt"), ".github/**\n", "utf8");
+    fs.writeFileSync(path.join(originRepo, "app.txt"), "base\n", "utf8");
+    runGit(originRepo, ["add", "."]);
+    runGit(originRepo, ["commit", "-q", "-m", "chore: old base"]);
+    const oldBaseSha = runGit(originRepo, ["rev-parse", "HEAD"]);
+
+    // 开滞后 PR 分支（基于 oldBaseSha）
+    runGit(originRepo, ["checkout", "-q", "-b", "pr-branch"]);
+    fs.writeFileSync(path.join(originRepo, "pr-only.txt"), "from stale pr\n", "utf8");
+    runGit(originRepo, ["add", "pr-only.txt"]);
+    runGit(originRepo, ["commit", "-q", "-m", "feat: stale pr change"]);
+    const prHeadSha = runGit(originRepo, ["rev-parse", "HEAD"]);
+
+    // 主干 main 前进（模拟 #375 合入后 main 领先于 PR base，且收紧红线规则）
+    runGit(originRepo, ["checkout", "-q", "main"]);
+    fs.writeFileSync(path.join(originRepo, "main-only-fix.txt"), "reviewer fix on main\n", "utf8");
+    fs.writeFileSync(path.join(originRepo, ".github", "redline-paths.txt"), ".github/**\npr-only.txt\n", "utf8");
+    runGit(originRepo, ["add", "."]);
+    runGit(originRepo, ["commit", "-q", "-m", "fix: reviewer fix on main"]);
+    const trustedMainSha = runGit(originRepo, ["rev-parse", "HEAD"]);
+
+    // 模拟双子目录检出：trusted-base = latest main, pr-head = prHeadSha
+    const trustedWs = path.join(tmpRoot, "trusted-base");
+    const prHeadWs = path.join(tmpRoot, "pr-head");
+    runGit(tmpRoot, ["clone", "-q", originRepo, trustedWs]);
+    runGit(trustedWs, ["checkout", "-q", trustedMainSha]);
+    runGit(tmpRoot, ["clone", "-q", originRepo, prHeadWs]);
+    runGit(prHeadWs, ["checkout", "-q", prHeadSha]);
+
+    // 仅向 trusted-base 对象库导入 PR head 对象（不检出 PR 文件）
+    runGit(trustedWs, ["fetch", "--no-tags", prHeadWs, "HEAD"]);
+    assert.equal(runGit(trustedWs, ["rev-parse", "HEAD"]), trustedMainSha);
+    assert.equal(fs.existsSync(path.join(trustedWs, "main-only-fix.txt")), true, "trusted-base 必须具备主干最新修复");
+    assert.equal(fs.existsSync(path.join(trustedWs, "pr-only.txt")), false, "trusted-base 工作树不得检出 PR 文件");
+
+    const redlineFromTrusted = path.join(tmpRoot, "trusted-redline.txt");
+    fs.writeFileSync(
+      redlineFromTrusted,
+      runGit(trustedWs, ["show", `${trustedMainSha}:.github/redline-paths.txt`]) + "\n",
+      "utf8",
+    );
+    const checkRun = spawnSync(
+      process.execPath,
+      [
+        SCRIPT,
+        "--check-redline-only",
+        "--base",
+        oldBaseSha,
+        "--head",
+        prHeadSha,
+        "--workspace",
+        trustedWs,
+        "--redline-file",
+        redlineFromTrusted,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(checkRun.status, 0, checkRun.stderr);
+    const checkJson = JSON.parse(checkRun.stdout);
+    assert.equal(checkJson.changed_count, 1, "diff 必须仅含 PR 自身改动，不得混入 main 前进提交");
+    assert.equal(checkJson.redline_hit, true, "滞后 PR 必须受主干最新红线规则约束");
+    assert.deepEqual(checkJson.redline_matched, ["pr-only.txt"]);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 console.log("pr-review.spec.mjs: ALL PASS");
