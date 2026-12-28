@@ -1,6 +1,8 @@
 //! 工作流状态、节点返回、挂起记录与快照/事件模型。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,15 @@ pub struct WorkflowContext {
     pub ephemeral: BTreeMap<String, Value>,
     /// `resume()` 后首次进入节点时携带的恢复载荷。
     pub resume_payload: Option<Value>,
+    /// 协作式取消标志（取消协调器触发时置 `true`，供长耗时或 `spawn_blocking` 节点主动感知退出）。
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+impl WorkflowContext {
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+    }
 }
 
 /// 节点执行的唯一二元返回契约：`Completed` 或 `Suspended`。
@@ -107,6 +118,13 @@ pub enum WorkflowRunStatus {
     Cancelled,
 }
 
+impl WorkflowRunStatus {
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
 /// 持久化在检查点存储中的权威快照。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,11 +161,40 @@ pub struct WorkflowEvent {
 pub enum WorkflowEventKind {
     Snapshot,
     NodeStarted,
+    NodeDelta,
     NodeCompleted,
     NodeFailed,
     Suspended,
     Resumed,
     Cancelled,
+}
+
+impl WorkflowEventKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::NodeStarted => "node_started",
+            Self::NodeDelta => "node_delta",
+            Self::NodeCompleted => "node_completed",
+            Self::NodeFailed => "node_failed",
+            Self::Suspended => "suspended",
+            Self::Resumed => "resumed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl WorkflowEvent {
+    /// 判断该事件是否标志着本次工作流运行进入终态（`completed` / `failed` / `cancelled`）。
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        matches!(self.kind, WorkflowEventKind::Snapshot)
+            && matches!(
+                self.payload.get("status").and_then(Value::as_str),
+                Some("completed" | "failed" | "cancelled")
+            )
+    }
 }
 
 /// 事件查询范围（避免布尔参数）。

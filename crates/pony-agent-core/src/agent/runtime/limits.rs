@@ -89,8 +89,53 @@ pub(super) fn set_parallel_tools_override(value: Option<bool>) -> Option<bool> {
     PARALLEL_TOOLS_OVERRIDE.with(|slot| slot.replace(value))
 }
 
+/// 实例级单轮执行限额覆写（供多实例并发嵌入隔离，不依赖进程级环境变量或全局测试覆写）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeLimitsOverride {
+    pub parallel_tools_enabled: Option<bool>,
+    pub max_same_tool_failures: Option<usize>,
+    pub max_same_signature_occurrences: Option<usize>,
+    pub max_tool_hops: Option<usize>,
+    pub max_tool_followups: Option<usize>,
+    pub max_consecutive_failures: Option<usize>,
+}
+
+std::thread_local! {
+    static SCOPED_RUNTIME_LIMITS: std::cell::RefCell<Option<Arc<RuntimeLimitsOverride>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct RuntimeLimitsScopeGuard {
+    previous: Option<Arc<RuntimeLimitsOverride>>,
+}
+
+impl Drop for RuntimeLimitsScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_RUNTIME_LIMITS.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// 在当前线程作用域内绑定实例级限额覆写（panic 安全自动恢复）。
+pub fn with_runtime_limits<R>(limits: Arc<RuntimeLimitsOverride>, f: impl FnOnce() -> R) -> R {
+    let previous = SCOPED_RUNTIME_LIMITS.with(|cell| cell.borrow_mut().replace(limits));
+    let _guard = RuntimeLimitsScopeGuard { previous };
+    f()
+}
+
+/// 返回当前活跃的实例级限额覆写（未绑定时为 `None`）。
+#[must_use]
+pub fn active_runtime_limits() -> Option<Arc<RuntimeLimitsOverride>> {
+    SCOPED_RUNTIME_LIMITS.with(|cell| cell.borrow().clone())
+}
+
 /// 批内并发执行是否开启（`PONY_AGENT_PARALLEL_TOOLS`，**默认关**、fail-safe）。
 pub(super) fn parallel_tools_enabled() -> bool {
+    static PARALLEL_TOOLS_ENABLED: OnceLock<bool> = OnceLock::new();
+    if let Some(val) = active_runtime_limits().and_then(|ov| ov.parallel_tools_enabled) {
+        return val;
+    }
     #[cfg(test)]
     {
         if let Some(override_value) = PARALLEL_TOOLS_OVERRIDE.with(|slot| slot.get()) {
@@ -98,7 +143,6 @@ pub(super) fn parallel_tools_enabled() -> bool {
         }
     }
 
-    static PARALLEL_TOOLS_ENABLED: OnceLock<bool> = OnceLock::new();
     *PARALLEL_TOOLS_ENABLED.get_or_init(|| {
         parse_parallel_tools_enabled(std::env::var(PARALLEL_TOOLS_ENV).ok().as_deref())
     })
@@ -113,6 +157,13 @@ pub(super) fn parse_parallel_tools_enabled(raw: Option<&str>) -> bool {
 }
 
 pub(super) fn max_consecutive_same_tool_failures_per_turn() -> usize {
+    static MAX_SAME_TOOL_FAILURES: OnceLock<usize> = OnceLock::new();
+    if let Some(val) = active_runtime_limits()
+        .and_then(|ov| ov.max_same_tool_failures)
+        .filter(|v| (1..=MAX_ALLOWED_CONSECUTIVE_SAME_TOOL_FAILURES).contains(v))
+    {
+        return val;
+    }
     #[cfg(test)]
     {
         let override_limit = SAME_TOOL_FAILURE_OVERRIDE.with(|slot| slot.get());
@@ -121,7 +172,6 @@ pub(super) fn max_consecutive_same_tool_failures_per_turn() -> usize {
         }
     }
 
-    static MAX_SAME_TOOL_FAILURES: OnceLock<usize> = OnceLock::new();
     *MAX_SAME_TOOL_FAILURES.get_or_init(|| {
         parse_max_consecutive_same_tool_failures(
             std::env::var(MAX_CONSECUTIVE_SAME_TOOL_FAILURES_ENV)
@@ -145,7 +195,11 @@ pub(super) fn same_tool_failure_limit_details(
         let test_ov = SAME_TOOL_FAILURE_OVERRIDE.with(|slot| slot.get()) > 0;
         #[cfg(not(test))]
         let test_ov = false;
+        let scoped_ov = active_runtime_limits()
+            .and_then(|ov| ov.max_same_tool_failures)
+            .is_some_and(|v| (1..=MAX_ALLOWED_CONSECUTIVE_SAME_TOOL_FAILURES).contains(&v));
         test_ov
+            || scoped_ov
             || std::env::var(MAX_CONSECUTIVE_SAME_TOOL_FAILURES_ENV)
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -170,6 +224,13 @@ pub(super) fn parse_max_consecutive_same_tool_failures(raw: Option<&str>) -> usi
 }
 
 pub(super) fn max_same_signature_occurrences_per_turn() -> usize {
+    static MAX_SAME_SIGNATURE_OCCURRENCES: OnceLock<usize> = OnceLock::new();
+    if let Some(val) = active_runtime_limits()
+        .and_then(|ov| ov.max_same_signature_occurrences)
+        .filter(|v| (1..=MAX_ALLOWED_SAME_SIGNATURE_OCCURRENCES_PER_TURN).contains(v))
+    {
+        return val;
+    }
     #[cfg(test)]
     {
         let override_limit = SAME_SIGNATURE_OCCURRENCES_OVERRIDE.with(|slot| slot.get());
@@ -178,7 +239,6 @@ pub(super) fn max_same_signature_occurrences_per_turn() -> usize {
         }
     }
 
-    static MAX_SAME_SIGNATURE_OCCURRENCES: OnceLock<usize> = OnceLock::new();
     *MAX_SAME_SIGNATURE_OCCURRENCES.get_or_init(|| {
         parse_max_same_signature_occurrences_per_turn(
             std::env::var(MAX_SAME_SIGNATURE_OCCURRENCES_ENV)
@@ -262,6 +322,13 @@ pub(super) fn tool_hop_limit_override_registry() -> &'static AtomicUsize {
 
 
 pub(super) fn max_tool_hops_per_turn() -> usize {
+    static MAX_TOOL_HOPS: OnceLock<usize> = OnceLock::new();
+    if let Some(val) = active_runtime_limits()
+        .and_then(|ov| ov.max_tool_hops)
+        .filter(|v| (1..=MAX_ALLOWED_TOOL_HOPS_PER_TURN).contains(v))
+    {
+        return val;
+    }
     #[cfg(test)]
     {
         let override_limit = tool_hop_limit_override_registry().load(AtomicOrdering::SeqCst);
@@ -270,7 +337,6 @@ pub(super) fn max_tool_hops_per_turn() -> usize {
         }
     }
 
-    static MAX_TOOL_HOPS: OnceLock<usize> = OnceLock::new();
     *MAX_TOOL_HOPS.get_or_init(|| {
         parse_max_tool_hops_per_turn(std::env::var(MAX_TOOL_HOPS_ENV).ok().as_deref())
     })
@@ -292,6 +358,13 @@ pub(super) fn tool_followup_limit_override_registry() -> &'static AtomicUsize {
 
 
 pub fn max_tool_followups_per_turn() -> usize {
+    static MAX_TOOL_FOLLOWUPS: OnceLock<usize> = OnceLock::new();
+    if let Some(val) = active_runtime_limits()
+        .and_then(|ov| ov.max_tool_followups)
+        .filter(|v| (1..=MAX_ALLOWED_TOOL_FOLLOWUPS_PER_TURN).contains(v))
+    {
+        return val;
+    }
     #[cfg(test)]
     {
         let override_limit = tool_followup_limit_override_registry().load(AtomicOrdering::SeqCst);
@@ -300,7 +373,6 @@ pub fn max_tool_followups_per_turn() -> usize {
         }
     }
 
-    static MAX_TOOL_FOLLOWUPS: OnceLock<usize> = OnceLock::new();
     *MAX_TOOL_FOLLOWUPS.get_or_init(|| {
         parse_max_tool_followups_per_turn(std::env::var(MAX_TOOL_FOLLOWUPS_ENV).ok().as_deref())
     })
@@ -322,6 +394,13 @@ pub(super) fn consecutive_failure_limit_override_registry() -> &'static AtomicUs
 
 
 pub(super) fn max_consecutive_tool_failures_per_turn() -> usize {
+    static MAX_CONSECUTIVE_FAILURES: OnceLock<usize> = OnceLock::new();
+    if let Some(val) = active_runtime_limits()
+        .and_then(|ov| ov.max_consecutive_failures)
+        .filter(|v| (1..=MAX_ALLOWED_CONSECUTIVE_TOOL_FAILURES_PER_TURN).contains(v))
+    {
+        return val;
+    }
     #[cfg(test)]
     {
         let override_limit = consecutive_failure_limit_override_registry().load(AtomicOrdering::SeqCst);
@@ -330,7 +409,6 @@ pub(super) fn max_consecutive_tool_failures_per_turn() -> usize {
         }
     }
 
-    static MAX_CONSECUTIVE_FAILURES: OnceLock<usize> = OnceLock::new();
     *MAX_CONSECUTIVE_FAILURES.get_or_init(|| {
         parse_max_consecutive_tool_failures_per_turn(
             std::env::var(MAX_CONSECUTIVE_TOOL_FAILURES_ENV).ok().as_deref(),

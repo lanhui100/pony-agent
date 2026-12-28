@@ -1,18 +1,23 @@
 //! 极简通用工作流执行引擎 [`WorkflowEngine`]。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use pony_protocol::unified_hooks::{HookContext, HookEvent, HookExecutor, HookPoint};
 use serde_json::{json, Value};
 
+use crate::cancellation::{CancellationCoordinator, InMemoryCancellationCoordinator};
 use crate::error::WorkflowError;
+use crate::event_bus::WorkflowEventBus;
 use crate::hooks::{apply_macro_patches, MacroHookOutcome, MacroHookRunner};
 use crate::node::WorkflowNode;
 use crate::route::Route;
 use crate::state::{
-    now_unix_ms, NodeOutcome, SuspendOrigin, SuspendRecord, WorkflowContext, WorkflowEventKind,
-    WorkflowRunResult, WorkflowRunStatus, WorkflowSnapshot, WorkflowState,
+    now_unix_ms, EventQuery, NodeOutcome, SuspendOrigin, SuspendRecord, WorkflowContext,
+    WorkflowEvent, WorkflowEventKind, WorkflowRunResult, WorkflowRunStatus, WorkflowSnapshot,
+    WorkflowState,
 };
 use crate::store::{InMemoryCheckpointStore, WorkflowCheckpointStore};
 
@@ -47,6 +52,9 @@ pub struct WorkflowEngine {
     routes: BTreeMap<String, Arc<dyn Route>>,
     hooks: MacroHookRunner,
     store: Arc<dyn WorkflowCheckpointStore>,
+    event_bus: Arc<WorkflowEventBus>,
+    cancellation: Arc<dyn CancellationCoordinator>,
+    cancel_poll_interval: Duration,
 }
 
 struct ResumeState {
@@ -63,6 +71,9 @@ impl WorkflowEngine {
             routes: BTreeMap::new(),
             hooks: MacroHookRunner::new(),
             store: Arc::new(InMemoryCheckpointStore::new()),
+            event_bus: Arc::new(WorkflowEventBus::new()),
+            cancellation: Arc::new(InMemoryCancellationCoordinator::new()),
+            cancel_poll_interval: Duration::from_millis(100),
         }
     }
 
@@ -75,6 +86,311 @@ impl WorkflowEngine {
     #[must_use]
     pub fn store(&self) -> &Arc<dyn WorkflowCheckpointStore> {
         &self.store
+    }
+
+    #[must_use]
+    pub fn with_event_bus(mut self, event_bus: Arc<WorkflowEventBus>) -> Self {
+        self.event_bus = event_bus;
+        self
+    }
+
+    #[must_use]
+    pub fn event_bus(&self) -> &Arc<WorkflowEventBus> {
+        &self.event_bus
+    }
+
+    #[must_use]
+    pub fn with_cancellation(mut self, coordinator: Arc<dyn CancellationCoordinator>) -> Self {
+        self.cancellation = coordinator;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cancel_poll_interval(mut self, interval: Duration) -> Self {
+        self.cancel_poll_interval = interval.max(Duration::from_millis(5));
+        self
+    }
+
+    #[must_use]
+    pub fn cancellation(&self) -> &Arc<dyn CancellationCoordinator> {
+        &self.cancellation
+    }
+
+    /// 跨实例请求取消指定 `run_id`。
+    ///
+    /// - 若已处于 `Completed`/`Failed` 终态，直接返回 [`WorkflowError::RunAlreadyTerminal`] 且不写入取消键；
+    /// - 若已处于 `Cancelled` 终态，幂等返回 `Ok(())` 且不覆写既有取消原因或重复写事件；
+    /// - 否则写入 [`CancellationCoordinator`] 取消信号，并通过原子 `cancel_if_suspended` 将挂起态翻转为 `Cancelled`。
+    pub fn cancel_run(
+        &self,
+        run_id: &str,
+        reason: impl Into<String>,
+    ) -> Result<(), WorkflowError> {
+        let reason = reason.into();
+        let reason = if reason.trim().is_empty() {
+            "cancelled".to_string()
+        } else {
+            reason
+        };
+        if let Some(latest) = self.store.load_latest(run_id)? {
+            match latest.status {
+                WorkflowRunStatus::Completed | WorkflowRunStatus::Failed => {
+                    return Err(WorkflowError::RunAlreadyTerminal {
+                        run_id: run_id.to_string(),
+                        status: latest.status,
+                    });
+                }
+                WorkflowRunStatus::Cancelled => {
+                    return Ok(());
+                }
+                WorkflowRunStatus::Running | WorkflowRunStatus::Suspended => {}
+            }
+        }
+        self.cancellation.request_cancel(run_id, &reason)?;
+        if let Some(cancelled_snap) = self.store.cancel_if_suspended(run_id, &reason)? {
+            self.publish_cancelled_events(run_id, &reason, &cancelled_snap);
+        }
+        Ok(())
+    }
+
+    fn publish_cancelled_events(
+        &self,
+        run_id: &str,
+        reason: &str,
+        cancelled_snap: &WorkflowSnapshot,
+    ) {
+        let query = if cancelled_snap.seq >= 2 {
+            EventQuery::AfterSeq(cancelled_snap.seq - 2)
+        } else {
+            EventQuery::All
+        };
+        if let Ok(events) = self.store.list_events(run_id, query) {
+            let tail: Vec<WorkflowEvent> = events
+                .into_iter()
+                .filter(|ev| {
+                    ev.seq <= cancelled_snap.seq
+                        && matches!(
+                            ev.kind,
+                            WorkflowEventKind::Cancelled | WorkflowEventKind::Snapshot
+                        )
+                })
+                .collect();
+            if !tail.is_empty() {
+                for ev in tail {
+                    self.event_bus.publish(run_id, ev);
+                }
+                self.event_bus.prune_if_idle(run_id);
+                return;
+            }
+        }
+        let cancelled_seq = cancelled_snap.seq.saturating_sub(1);
+        self.event_bus.publish(
+            run_id,
+            WorkflowEvent {
+                seq: cancelled_seq,
+                kind: WorkflowEventKind::Cancelled,
+                ts_ms: cancelled_snap.updated_at_ms,
+                payload: json!({
+                    "reason": reason,
+                    "nodeId": cancelled_snap.current_node,
+                }),
+            },
+        );
+        if let Ok(snap_payload) = serde_json::to_value(cancelled_snap) {
+            self.event_bus.publish(
+                run_id,
+                WorkflowEvent {
+                    seq: cancelled_snap.seq,
+                    kind: WorkflowEventKind::Snapshot,
+                    ts_ms: cancelled_snap.updated_at_ms,
+                    payload: snap_payload,
+                },
+            );
+        }
+        self.event_bus.prune_if_idle(run_id);
+    }
+
+    async fn check_cancelled_async(&self, run_id: &str) -> Result<Option<String>, WorkflowError> {
+        let coordinator = Arc::clone(&self.cancellation);
+        let run_id_owned = run_id.to_string();
+        let res = tokio::task::spawn_blocking(move || coordinator.is_cancelled(&run_id_owned))
+            .await
+            .map_err(|err| {
+                WorkflowError::Store(crate::error::CheckpointStoreError::Io {
+                    reason: format!("cancellation check task join failed: {err}"),
+                })
+            })?;
+        Ok(res?)
+    }
+
+    async fn wait_for_cancellation(&self, run_id: &str, cancel_flag: &Arc<AtomicBool>) -> String {
+        if let Some(notify) = self.cancellation.cancel_notifier(run_id) {
+            loop {
+                // 先 pin 并 enable 注册到 Notify 等待队列，再检查状态，彻底消除丢失唤醒窗口。
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Ok(Some(reason)) = self.cancellation.is_cancelled(run_id) {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    return reason;
+                }
+                notified.await;
+            }
+        }
+        let mut backoff = self.cancel_poll_interval;
+        let max_backoff = Duration::from_secs(2);
+        loop {
+            let coordinator = Arc::clone(&self.cancellation);
+            let run_id_owned = run_id.to_string();
+            let poll =
+                tokio::task::spawn_blocking(move || coordinator.is_cancelled(&run_id_owned)).await;
+            match poll {
+                Ok(Ok(Some(reason))) => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    return reason;
+                }
+                Ok(Ok(None)) => {
+                    backoff = self.cancel_poll_interval;
+                }
+                Ok(Err(_)) | Err(_) => {
+                    backoff = backoff.saturating_mul(2).min(max_backoff);
+                }
+            }
+            tokio::time::sleep(backoff).await;
+        }
+    }
+
+    fn finalize_cancelled(&self, ctx: &WorkflowContext, reason: &str) -> Result<(), WorkflowError> {
+        self.record_event(
+            &ctx.run_id,
+            WorkflowEventKind::Cancelled,
+            json!({
+                "nodeId": ctx.current_node,
+                "stepIndex": ctx.step_index,
+                "reason": reason,
+            }),
+        )?;
+        self.save_terminal_snapshot(ctx, WorkflowRunStatus::Cancelled)?;
+        Ok(())
+    }
+
+    /// 订阅指定 `run_id` 的实时工作流事件流（配合 [`Self::list_events`] 实现零丢事件重放 + 实时推送）。
+    #[must_use]
+    pub fn subscribe(&self, run_id: &str) -> tokio::sync::broadcast::Receiver<WorkflowEvent> {
+        self.event_bus.subscribe(run_id)
+    }
+
+    /// 按单调 `seq` 游标查询已持久化的工作流事件列表。
+    pub fn list_events(
+        &self,
+        run_id: &str,
+        query: EventQuery,
+    ) -> Result<Vec<WorkflowEvent>, WorkflowError> {
+        Ok(self.store.list_events(run_id, query)?)
+    }
+
+    /// 持久化并向实时总线广播一条事件（如 `NodeDelta` 等增量事件）。
+    pub fn emit_event(
+        &self,
+        run_id: &str,
+        kind: WorkflowEventKind,
+        payload: Value,
+    ) -> Result<WorkflowEvent, WorkflowError> {
+        self.record_event(run_id, kind, payload)
+    }
+
+    fn record_event(
+        &self,
+        run_id: &str,
+        kind: WorkflowEventKind,
+        payload: Value,
+    ) -> Result<WorkflowEvent, WorkflowError> {
+        let seq = self.store.append_event(run_id, kind, payload.clone())?;
+        let event = WorkflowEvent {
+            seq,
+            kind,
+            ts_ms: now_unix_ms(),
+            payload,
+        };
+        self.event_bus.publish(run_id, event.clone());
+        Ok(event)
+    }
+
+    fn publish_resume_events(
+        &self,
+        run_id: &str,
+        resume_token: &str,
+        resume_payload: &Value,
+        resumed_snap: &WorkflowSnapshot,
+    ) {
+        let query = if resumed_snap.seq >= 2 {
+            EventQuery::AfterSeq(resumed_snap.seq - 2)
+        } else {
+            EventQuery::All
+        };
+        if let Ok(events) = self.store.list_events(run_id, query) {
+            let tail: Vec<WorkflowEvent> = events
+                .into_iter()
+                .filter(|ev| {
+                    ev.seq <= resumed_snap.seq
+                        && matches!(
+                            ev.kind,
+                            WorkflowEventKind::Resumed | WorkflowEventKind::Snapshot
+                        )
+                })
+                .collect();
+            if !tail.is_empty() {
+                for ev in tail {
+                    self.event_bus.publish(run_id, ev);
+                }
+                return;
+            }
+        }
+        let resumed_seq = resumed_snap.seq.saturating_sub(1);
+        self.event_bus.publish(
+            run_id,
+            WorkflowEvent {
+                seq: resumed_seq,
+                kind: WorkflowEventKind::Resumed,
+                ts_ms: resumed_snap.updated_at_ms,
+                payload: json!({
+                    "resumeToken": resume_token,
+                    "payload": resume_payload,
+                }),
+            },
+        );
+        if let Ok(snap_payload) = serde_json::to_value(resumed_snap) {
+            self.event_bus.publish(
+                run_id,
+                WorkflowEvent {
+                    seq: resumed_snap.seq,
+                    kind: WorkflowEventKind::Snapshot,
+                    ts_ms: resumed_snap.updated_at_ms,
+                    payload: snap_payload,
+                },
+            );
+        }
+    }
+
+    fn record_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<u64, WorkflowError> {
+        let seq = self.store.save_snapshot(snapshot)?;
+        let mut published = snapshot.clone();
+        published.seq = seq;
+        if let Ok(payload) = serde_json::to_value(&published) {
+            self.event_bus.publish(
+                &snapshot.run_id,
+                WorkflowEvent {
+                    seq,
+                    kind: WorkflowEventKind::Snapshot,
+                    ts_ms: published.updated_at_ms,
+                    payload,
+                },
+            );
+        }
+        if snapshot.status.is_terminal() {
+            self.event_bus.prune_if_idle(&snapshot.run_id);
+        }
+        Ok(seq)
     }
 
     pub fn register_node(
@@ -119,6 +435,7 @@ impl WorkflowEngine {
             state: initial_state,
             ephemeral: BTreeMap::new(),
             resume_payload: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         };
         let mut ctx = ctx;
         ctx.session_id.clone_from(&ctx.run_id);
@@ -149,6 +466,7 @@ impl WorkflowEngine {
             state: initial_state,
             ephemeral: BTreeMap::new(),
             resume_payload: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         };
         self.run_loop(ctx, None).await
     }
@@ -160,6 +478,17 @@ impl WorkflowEngine {
         resume_token: &str,
         mut resume_payload: Value,
     ) -> Result<WorkflowRunResult, WorkflowError> {
+        // 0. 恢复前先检查跨实例取消信号：若已取消则直接落盘 Cancelled 并中止，避免执行 OnResume 副作用。
+        if let Some(reason) = self.check_cancelled_async(run_id).await? {
+            if let Some(cancelled_snap) = self.store.cancel_if_suspended(run_id, &reason)? {
+                self.publish_cancelled_events(run_id, &reason, &cancelled_snap);
+            }
+            return Err(WorkflowError::Cancelled {
+                run_id: run_id.to_string(),
+                reason,
+            });
+        }
+
         // 1. 先只读检查快照与挂起记录，避免 OnResume 拒绝时误消费 token。
         let Some(latest) = self.store.load_latest(run_id)? else {
             return Err(WorkflowError::RunNotFound {
@@ -197,6 +526,7 @@ impl WorkflowEngine {
             state: latest.state,
             ephemeral: BTreeMap::new(),
             resume_payload: Some(resume_payload.clone()),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         };
 
         // 2. 在消费 token 前执行 OnResume 钩子，防止 Denied/Terminated/Error 把运行锁死在 Running。
@@ -221,7 +551,7 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
-                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Cancelled)?;
+                self.finalize_cancelled(&ctx, &reason)?;
                 return Err(WorkflowError::HookTerminated {
                     hook_id,
                     code,
@@ -240,9 +570,12 @@ impl WorkflowEngine {
                             .to_string(),
                     });
                 }
-                let _ = self
-                    .store
-                    .consume_resume_token(run_id, resume_token, resume_payload.clone())?;
+                let resumed_snap = self.store.consume_resume_token(
+                    run_id,
+                    resume_token,
+                    resume_payload.clone(),
+                )?;
+                self.publish_resume_events(run_id, resume_token, &resume_payload, &resumed_snap);
                 let re_suspended = self
                     .persist_suspend(
                         &ctx,
@@ -260,9 +593,12 @@ impl WorkflowEngine {
         }
 
         // 3. 原子消费 token（并发竞争下仍保证仅一个恢复成功）。
-        let _ = self
-            .store
-            .consume_resume_token(run_id, resume_token, resume_payload.clone())?;
+        let resumed_snap = self.store.consume_resume_token(
+            run_id,
+            resume_token,
+            resume_payload.clone(),
+        )?;
+        self.publish_resume_events(run_id, resume_token, &resume_payload, &resumed_snap);
 
         ctx.resume_payload = Some(resume_payload);
         let resume_state = ResumeState {
@@ -272,14 +608,42 @@ impl WorkflowEngine {
         self.run_loop(ctx, Some(resume_state)).await
     }
 
+    fn record_node_failure_and_save(
+        &self,
+        ctx: &WorkflowContext,
+        error: &str,
+    ) -> Result<(), WorkflowError> {
+        let _ = self.record_event(
+            &ctx.run_id,
+            WorkflowEventKind::NodeFailed,
+            json!({
+                "nodeId": ctx.current_node,
+                "stepIndex": ctx.step_index,
+                "error": error,
+            }),
+        );
+        self.save_terminal_snapshot(ctx, WorkflowRunStatus::Failed)
+    }
+
     async fn run_loop(
         &self,
         mut ctx: WorkflowContext,
         mut resume_state: Option<ResumeState>,
     ) -> Result<WorkflowRunResult, WorkflowError> {
         loop {
+            if let Some(reason) = self.check_cancelled_async(&ctx.run_id).await? {
+                ctx.cancel_flag.store(true, Ordering::SeqCst);
+                self.finalize_cancelled(&ctx, &reason)?;
+                return Err(WorkflowError::Cancelled {
+                    run_id: ctx.run_id,
+                    reason,
+                });
+            }
             if ctx.step_index >= self.config.max_steps {
-                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
+                self.record_node_failure_and_save(
+                    &ctx,
+                    &format!("max steps exceeded ({})", self.config.max_steps),
+                )?;
                 return Err(WorkflowError::MaxStepsExceeded {
                     run_id: ctx.run_id,
                     max_steps: self.config.max_steps,
@@ -287,7 +651,10 @@ impl WorkflowEngine {
                 });
             }
             let Some(node) = self.nodes.get(&ctx.current_node).cloned() else {
-                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
+                self.record_node_failure_and_save(
+                    &ctx,
+                    &format!("node not found: {}", ctx.current_node),
+                )?;
                 return Err(WorkflowError::NodeNotFound {
                     node_id: ctx.current_node,
                 });
@@ -323,16 +690,29 @@ impl WorkflowEngine {
                     return Ok(WorkflowRunResult::Suspended { record: suspended });
                 }
 
-                self.store.append_event(
+                self.record_event(
                     &ctx.run_id,
                     WorkflowEventKind::NodeStarted,
                     json!({ "nodeId": ctx.current_node, "stepIndex": ctx.step_index }),
                 )?;
 
-                let outcome = match node.execute(&mut ctx).await {
+                let run_id_for_cancel = ctx.run_id.clone();
+                let cancel_flag = Arc::clone(&ctx.cancel_flag);
+                let exec_res = tokio::select! {
+                    biased;
+                    reason = self.wait_for_cancellation(&run_id_for_cancel, &cancel_flag) => {
+                        self.finalize_cancelled(&ctx, &reason)?;
+                        return Err(WorkflowError::Cancelled {
+                            run_id: ctx.run_id,
+                            reason,
+                        });
+                    }
+                    res = node.execute(&mut ctx) => res,
+                };
+                let outcome = match exec_res {
                     Ok(o) => o,
                     Err(err) => {
-                        let _ = self.store.append_event(
+                        let _ = self.record_event(
                             &ctx.run_id,
                             WorkflowEventKind::NodeFailed,
                             json!({ "nodeId": ctx.current_node, "error": err.to_string() }),
@@ -345,7 +725,7 @@ impl WorkflowEngine {
 
                 match outcome {
                     NodeOutcome::Completed { output } => {
-                        self.store.append_event(
+                        self.record_event(
                             &ctx.run_id,
                             WorkflowEventKind::NodeCompleted,
                             json!({ "nodeId": ctx.current_node, "stepIndex": ctx.step_index }),
@@ -452,6 +832,17 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
+                let _ = self.record_event(
+                    &ctx.run_id,
+                    WorkflowEventKind::NodeFailed,
+                    json!({
+                        "nodeId": ctx.current_node,
+                        "stepIndex": ctx.step_index,
+                        "hookId": hook_id,
+                        "code": code,
+                        "error": reason,
+                    }),
+                );
                 self.save_terminal_snapshot(ctx, WorkflowRunStatus::Failed)?;
                 Err(WorkflowError::HookDenied {
                     hook_id,
@@ -464,7 +855,7 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
-                self.save_terminal_snapshot(ctx, WorkflowRunStatus::Cancelled)?;
+                self.finalize_cancelled(ctx, &reason)?;
                 Err(WorkflowError::HookTerminated {
                     hook_id,
                     code,
@@ -556,8 +947,8 @@ impl WorkflowEngine {
             depth: ctx.depth,
             updated_at_ms: now_unix_ms(),
         };
-        self.store.save_snapshot(&snapshot)?;
-        self.store.append_event(
+        self.record_snapshot(&snapshot)?;
+        self.record_event(
             &ctx.run_id,
             WorkflowEventKind::Suspended,
             json!({
@@ -602,7 +993,7 @@ impl WorkflowEngine {
             depth: ctx.depth,
             updated_at_ms: now_unix_ms(),
         };
-        self.store.save_snapshot(&snapshot)?;
+        self.record_snapshot(&snapshot)?;
         Ok(())
     }
 
@@ -611,6 +1002,10 @@ impl WorkflowEngine {
         ctx: &WorkflowContext,
         status: WorkflowRunStatus,
     ) -> Result<(), WorkflowError> {
+        let step_index = match status {
+            WorkflowRunStatus::Completed => ctx.step_index.saturating_add(1),
+            _ => ctx.step_index,
+        };
         let snapshot = WorkflowSnapshot {
             run_id: ctx.run_id.clone(),
             workflow_id: self.config.workflow_id.clone(),
@@ -620,11 +1015,11 @@ impl WorkflowEngine {
             resume_token: None,
             suspend_record: None,
             state: ctx.state.clone(),
-            step_index: ctx.step_index.saturating_add(1),
+            step_index,
             depth: ctx.depth,
             updated_at_ms: now_unix_ms(),
         };
-        self.store.save_snapshot(&snapshot)?;
+        self.record_snapshot(&snapshot)?;
         Ok(())
     }
 }

@@ -298,32 +298,26 @@ pub fn subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
 /// - **唯一槽**（后注册者替换先注册者），与 `SUBAGENT_ENGINE` 同属进程级单点；
 /// - 观察者缺失时转发路径零开销（只读一次锁后立刻返回）；
 /// - 转发在**锁外**执行（先 clone Arc 再释放锁），避免持锁回调引发死锁。
-static SUBAGENT_EVENT_OBSERVER: std::sync::Mutex<Option<SubagentEventObserver>> =
-    std::sync::Mutex::new(None);
-
+///
 /// 观察者句柄类型别名：`TurnEventSink` 本身不带 `Send + Sync` 约束，
 /// 但静态槽要求 `Sync`，故在此收窄为 `Arc<dyn TurnEventSink + Send + Sync>`。
 pub type SubagentEventObserver = Arc<dyn crate::agent::turn_flow::TurnEventSink + Send + Sync>;
 
-/// 注册子代理事件观察者（宿主在启动时调用一次；重复调用替换旧观察者）。
+/// 注册子代理事件观察者（按当前 `TeamRegistry` 实例隔离；重复调用替换旧观察者）。
 pub fn set_subagent_event_observer(observer: SubagentEventObserver) {
-    *SUBAGENT_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
+    *crate::agent::orchestration_registry::active_team_registry().subagent_event_observer() =
+        Some(observer);
 }
 
 /// 清空子代理事件观察者（幂等；测试与宿主退出路径使用）。
 pub fn clear_subagent_event_observer() {
-    *SUBAGENT_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *crate::agent::orchestration_registry::active_team_registry().subagent_event_observer() = None;
 }
 
 /// 仅当当前槽内观察者与 `observer` 指向同一对象时才清空（防止旧守卫 drop 误清后注册的观察者）。
 pub fn clear_subagent_event_observer_if_same(observer: &SubagentEventObserver) -> bool {
-    let mut guard = SUBAGENT_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut guard = team_reg.subagent_event_observer();
     if guard
         .as_ref()
         .is_some_and(|current| Arc::ptr_eq(current, observer))
@@ -343,9 +337,8 @@ pub fn forward_subagent_event_to_observer(
     payload: &crate::agent::runtime::TurnStreamEvent,
 ) {
     let observer = {
-        let guard = SUBAGENT_EVENT_OBSERVER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let guard = team_reg.subagent_event_observer();
         guard.clone()
     };
     if let Some(observer) = observer {
@@ -1194,40 +1187,29 @@ impl HostTurnEngine {
             None,
             Arc::clone(&turn_cancel),
         );
-        let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let child_execution_policy = derive_child_execution_policy(
-            request,
-            effective_write_scopes.as_deref(),
-            max_tool_followups,
-            max_tokens,
+            request, effective_write_scopes.as_deref(), max_tool_followups, max_tokens,
         );
         let subagent_recipe = if request.is_teammate {
-            crate::agent::recipes::Recipe::for_teammate(
-                request.role_preset,
-                &child_execution_policy,
-            )
+            crate::agent::recipes::Recipe::for_teammate(request.role_preset, &child_execution_policy)
         } else {
-            crate::agent::recipes::Recipe::for_subagent(
-                request.role_preset,
-                &child_execution_policy,
-            )
+            crate::agent::recipes::Recipe::for_subagent(request.role_preset, &child_execution_policy)
         };
-        if let (Some(p), Some(s)) = (request.preset, shared_sessions.as_ref()) { if let Ok(st) = s.read() { st.record_subagent_preset_bound(&session_id, &turn_id, &p.id); } }
+        if let (Some(p), Some(s)) = (request.preset, shared_sessions.as_ref()) {
+            if let Ok(st) = s.read() { st.record_subagent_preset_bound(&session_id, &turn_id, &p.id); }
+        }
+        let inherited_isolation = crate::agent::runtime_isolation::active_isolation_scope();
+        let inherited_team = crate::agent::orchestration_registry::active_team_registry();
         let worker_spec = SubagentWorkerSpec {
             workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe, turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
             max_tool_followups, max_tokens, cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent, prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
             execution_policy: child_execution_policy, preset_persona: request.preset.and_then(crate::agent::subagent_preset::format_preset_persona_prompt),
+            isolation_scope: inherited_isolation.clone(),
         };
-        let worker = std::thread::spawn(move || {
-            let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
-            let _depth_guard = enter_subagent_depth(child_depth);
-            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) || worker_turn_cancel.is_cancelled() {
-                let _ = tx.send(Err("subagent_cancelled".to_string()));
-                return;
-            }
-            let _inflight = inflight;
-            let _ = tx.send(run_subagent_worker_turn(worker_spec));
-        });
+        let (worker, rx) = crate::agent::subagent_fork::spawn_scoped_worker_thread(
+            child_depth, worker_scope, worker_cancel_token, worker_turn_cancel,
+            inflight, inherited_isolation, inherited_team, move || run_subagent_worker_turn(worker_spec),
+        );
 
         let outcome_res = self.await_subagent_worker_outcome(AwaitWorkerCtx {
             session_id: &session_id,
@@ -1388,6 +1370,7 @@ struct SubagentWorkerSpec {
     workspace_id: Option<String>,
     execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
     preset_persona: Option<String>,
+    isolation_scope: Option<Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
 }
 
 #[derive(Default)]
@@ -1560,6 +1543,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             .preset_persona_prompt(spec.preset_persona)
             .recipe_with_policy(spec.recipe, spec.execution_policy.clone())
             .map_err(|err| format!("subagent_recipe_assembly_failed: {err}"))?;
+        if let Some(iso) = spec.isolation_scope { builder = builder.isolation_scope(iso); }
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
         if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }
         let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort);

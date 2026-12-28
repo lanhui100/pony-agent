@@ -314,6 +314,23 @@ mod tests {
             }
             Ok(0)
         }
+
+        fn run_in_transaction(
+            &self,
+            f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+        ) -> Result<(), String> {
+            let mut guard = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+            let staged = MockPgSessionExec {
+                rows: Mutex::new(guard.clone()),
+            };
+            match f(&staged) {
+                Ok(()) => {
+                    *guard = staged.rows.into_inner().unwrap_or_else(|e| e.into_inner());
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        }
     }
 
     fn sample_session(id: &str, title: &str) -> SessionState {

@@ -37,6 +37,14 @@ pub trait WorkflowCheckpointStore: Send + Sync + fmt::Debug {
         resume_token: &str,
         resume_payload: Value,
     ) -> Result<WorkflowSnapshot, CheckpointStoreError>;
+
+    /// 原子条件取消：仅当最新快照处于 `Suspended` 时翻转为 `Cancelled` 并追写 `Cancelled` + `Snapshot` 事件；
+    /// 若当前非 `Suspended`（例如已被并发 `resume()` 消费或已终态）则返回 `Ok(None)` 绝不覆写。
+    fn cancel_if_suspended(
+        &self,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<Option<WorkflowSnapshot>, CheckpointStoreError>;
 }
 
 #[derive(Debug, Default)]
@@ -192,5 +200,55 @@ impl WorkflowCheckpointStore for InMemoryCheckpointStore {
         });
         run.latest = Some(next_snapshot.clone());
         Ok(next_snapshot)
+    }
+
+    fn cancel_if_suspended(
+        &self,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<Option<WorkflowSnapshot>, CheckpointStoreError> {
+        let mut guard = self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(run) = guard.get_mut(run_id) else {
+            return Ok(None);
+        };
+        let Some(latest) = run.latest.clone() else {
+            return Ok(None);
+        };
+        if latest.status != WorkflowRunStatus::Suspended {
+            return Ok(None);
+        }
+        let now = now_unix_ms();
+        let cancel_seq = run.next_seq;
+        run.next_seq = run.next_seq.saturating_add(1);
+        run.events.push(WorkflowEvent {
+            seq: cancel_seq,
+            kind: WorkflowEventKind::Cancelled,
+            ts_ms: now,
+            payload: json!({
+                "reason": reason,
+                "nodeId": latest.current_node,
+            }),
+        });
+        let snap_seq = run.next_seq;
+        run.next_seq = run.next_seq.saturating_add(1);
+        let mut next_snapshot = latest;
+        next_snapshot.seq = snap_seq;
+        next_snapshot.status = WorkflowRunStatus::Cancelled;
+        next_snapshot.resume_token = None;
+        next_snapshot.suspend_record = None;
+        next_snapshot.updated_at_ms = now;
+        let snap_payload = serde_json::to_value(&next_snapshot).map_err(|err| {
+            CheckpointStoreError::Serialization {
+                reason: err.to_string(),
+            }
+        })?;
+        run.events.push(WorkflowEvent {
+            seq: snap_seq,
+            kind: WorkflowEventKind::Snapshot,
+            ts_ms: now,
+            payload: snap_payload,
+        });
+        run.latest = Some(next_snapshot.clone());
+        Ok(Some(next_snapshot))
     }
 }

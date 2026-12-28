@@ -65,7 +65,10 @@ impl From<WorkflowError> for HttpError {
             WorkflowError::RunNotFound { .. } | WorkflowError::NodeNotFound { .. } => {
                 Self::NotFound(err.to_string())
             }
-            WorkflowError::RunNotSuspended { .. } | WorkflowError::InvalidResumeToken { .. } => {
+            WorkflowError::RunNotSuspended { .. }
+            | WorkflowError::InvalidResumeToken { .. }
+            | WorkflowError::Cancelled { .. }
+            | WorkflowError::RunAlreadyTerminal { .. } => {
                 Self::Conflict(err.to_string())
             }
             WorkflowError::HookDenied { .. } | WorkflowError::HookTerminated { .. } => Self::Forbidden(err.to_string()),

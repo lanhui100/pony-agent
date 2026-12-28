@@ -206,6 +206,16 @@ pub trait PostgresQueryExecutor: Send + Sync {
     fn query_optional_text(&self, sql: &str, params: &[SqlParam]) -> Result<Option<String>, String>;
     fn query_text_column(&self, sql: &str, params: &[SqlParam]) -> Result<Vec<String>, String>;
     fn execute(&self, sql: &str, params: &[SqlParam]) -> Result<u64, String>;
+
+    /// 在单个数据库连接事务内执行多条语句，闭包返回 `Err` 时自动回滚。
+    ///
+    /// 该方法为强制实现项（不提供基于普通 `execute("BEGIN"/"COMMIT")` 的不安全默认实现），
+    /// 以确保真实连接池驱动（`tokio-postgres`/`sqlx`）将闭包内全部查询绑定到同一条独占连接/事务对象，
+    /// 避免跨连接池分派破坏 ACID 语义。
+    fn run_in_transaction(
+        &self,
+        f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+    ) -> Result<(), String>;
 }
 
 /// 基于 `PostgresSqlContract` + `PostgresQueryExecutor` 的 `SessionSnapshotPort` 实现。
@@ -490,5 +500,46 @@ impl PostgresQueryExecutor for InMemoryPostgresExecutor {
             return Ok(u64::from(rows.remove(id).is_some()));
         }
         Err(format!("unexpected execute SQL contract: {sql}"))
+    }
+
+    fn run_in_transaction(
+        &self,
+        f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut ready_guard = self
+            .schema_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut rows_guard = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let staged = InMemoryPostgresExecutor {
+            schema_ready: Mutex::new(*ready_guard),
+            rows: Mutex::new(rows_guard.clone()),
+            executed_sql: Mutex::new(Vec::new()),
+        };
+        let res = f(&staged);
+        match res {
+            Ok(()) => {
+                let mut log_guard = self
+                    .executed_sql
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                log_guard.extend(
+                    staged
+                        .executed_sql
+                        .into_inner()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+                *ready_guard = staged
+                    .schema_ready
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *rows_guard = staged
+                    .rows
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 }

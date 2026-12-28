@@ -101,6 +101,7 @@ mod batch_plan;
 mod blocked_records;
 mod builder;
 mod limits;
+pub use limits::{active_runtime_limits, with_runtime_limits, RuntimeLimitsOverride};
 mod otel_bridge;
 mod planner_patches;
 mod step_events;
@@ -228,6 +229,7 @@ pub struct AgentRuntime {
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
     /// 实例级团队编排状态注册表（支持多 `AgentRuntime` 完全隔离，不再强制共享全局单例）。
     team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
+    isolation_scope: Option<Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
     /// 初始化阶段传入的不可变系统提示词（设置后锁定首段 prefix，禁止 Hook 改写，动态上下文一律经 `BeforeModelCall` Hook append-only 追加）。
     immutable_system_prompt: Option<Arc<str>>,
     /// 统一 Hook 调度器（支持 `InProcess` / `RemoteHttp` / `Subprocess` 传输）。
@@ -260,6 +262,23 @@ impl AgentRuntime {
     /// 在本运行时的 `TeamRegistry` 隔离作用域内执行编排闭包。
     pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
         crate::agent::orchestration_registry::with_team_registry(Arc::clone(&self.team_registry), f)
+    }
+
+    #[must_use]
+    pub fn isolation_scope(
+        &self,
+    ) -> Option<&Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>> {
+        self.isolation_scope.as_ref()
+    }
+
+    /// 在当前线程激活本实例的隔离作用域（若已显式配置 `RuntimeIsolationScope` 则进入全量隔离，
+    /// 否则回退到仅绑定 `team_registry` 以保持既有单体兼容行为）。
+    pub fn with_isolation_scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        if let Some(scope) = self.isolation_scope.as_ref() {
+            scope.enter_arc(f)
+        } else {
+            self.with_team_registry(f)
+        }
     }
 
     /// 当前运行时锁定的不可变系统提示词（若已通过 `AgentRuntimeBuilder::system_prompt` 注入）。
@@ -376,6 +395,7 @@ impl AgentRuntime {
             preset_persona_prompt: None,
             assembled_capabilities: None,
             team_registry: Arc::new(crate::agent::orchestration_registry::TeamRegistry::new()),
+            isolation_scope: None,
             immutable_system_prompt: None,
             unified_hooks: Arc::new(crate::agent::hook_executors::UnifiedHookDispatcher::new()),
         }

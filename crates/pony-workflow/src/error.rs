@@ -4,6 +4,8 @@ use std::fmt;
 
 use pony_protocol::unified_hooks::HookError;
 
+use crate::state::WorkflowRunStatus;
+
 /// 检查点与事件日志存储错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointStoreError {
@@ -109,6 +111,14 @@ pub enum WorkflowError {
     InvalidPatch {
         reason: String,
     },
+    Cancelled {
+        run_id: String,
+        reason: String,
+    },
+    RunAlreadyTerminal {
+        run_id: String,
+        status: WorkflowRunStatus,
+    },
     Store(CheckpointStoreError),
 }
 
@@ -158,6 +168,12 @@ impl fmt::Display for WorkflowError {
                 reason,
             } => write!(f, "workflow terminated by hook `{hook_id}` ({code:?}): {reason}"),
             Self::InvalidPatch { reason } => write!(f, "invalid workflow hook patch: {reason}"),
+            Self::Cancelled { run_id, reason } => {
+                write!(f, "workflow `{run_id}` cancelled: {reason}")
+            }
+            Self::RunAlreadyTerminal { run_id, status } => {
+                write!(f, "workflow `{run_id}` is already in terminal status `{status:?}`")
+            }
             Self::Store(err) => write!(f, "workflow store error: {err}"),
         }
     }

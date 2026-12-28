@@ -15,7 +15,7 @@
 //!   * `HarnessMode::Minimal` 不包含 `memory` 与 `delegation_pool`，因此直接旁路本冻结层。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::agent::context::LongTermMemoryEntry;
 
@@ -48,7 +48,7 @@ struct FrozenPrefixEntry {
     last_access_tick: u64,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct FrozenPrefixRegistry {
     tick: u64,
     entries: HashMap<String, FrozenPrefixEntry>,
@@ -75,9 +75,58 @@ impl FrozenPrefixRegistry {
     }
 }
 
-fn registry() -> &'static Mutex<FrozenPrefixRegistry> {
-    static REGISTRY: OnceLock<Mutex<FrozenPrefixRegistry>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(FrozenPrefixRegistry::default()))
+/// 实例级会话前缀冻结注册表。
+#[derive(Debug, Default)]
+pub struct SessionPrefixFreezeRegistry {
+    inner: Mutex<FrozenPrefixRegistry>,
+}
+
+impl SessionPrefixFreezeRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+static DEFAULT_FROZEN_PREFIX_REGISTRY: LazyLock<Arc<SessionPrefixFreezeRegistry>> =
+    LazyLock::new(|| Arc::new(SessionPrefixFreezeRegistry::new()));
+
+std::thread_local! {
+    static SCOPED_FROZEN_PREFIX_REGISTRY: std::cell::RefCell<Option<Arc<SessionPrefixFreezeRegistry>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct FrozenPrefixScopeGuard {
+    previous: Option<Arc<SessionPrefixFreezeRegistry>>,
+}
+
+impl Drop for FrozenPrefixScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_FROZEN_PREFIX_REGISTRY.with(|cell| {
+            *cell.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// 在当前线程作用域内将会话前缀冻结缓存绑定到指定实例注册表。
+pub(crate) fn with_frozen_prefix_registry<R>(
+    registry: Arc<SessionPrefixFreezeRegistry>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let previous = SCOPED_FROZEN_PREFIX_REGISTRY.with(|cell| cell.borrow_mut().replace(registry));
+    let _guard = FrozenPrefixScopeGuard { previous };
+    f()
+}
+
+/// 返回当前活跃的会话前缀冻结注册表（优先线程作用域绑定，否则回落全局默认槽位）。
+#[must_use]
+pub(crate) fn active_frozen_prefix_registry() -> Arc<SessionPrefixFreezeRegistry> {
+    SCOPED_FROZEN_PREFIX_REGISTRY.with(|cell| {
+        cell.borrow().as_ref().map_or_else(
+            || Arc::clone(&DEFAULT_FROZEN_PREFIX_REGISTRY),
+            Arc::clone,
+        )
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +186,8 @@ pub(crate) fn resolve_frozen_session_prefix(
         .map(str::to_string);
     let live_keys: Vec<MemoryEntryKey> = live_memory_entries.iter().map(MemoryEntryKey::from).collect();
 
-    let mut guard = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reg = active_frozen_prefix_registry();
+    let mut guard = reg.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tick = guard.next_tick();
 
     // 同压缩纪元且 turn_count 未回退（含同轮重复调用如 Prefix-Fork 压缩或重试）=> 复用冻结基线。
