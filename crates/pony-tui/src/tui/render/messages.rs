@@ -543,7 +543,7 @@ pub(crate) fn collect_window_lines(
 /// 正文绝对渲染行的纯文本（与 `rendered_lines_text` 同源，但按需只拼一行，
 /// 避免为一次点击重建全量文本）。缓存未就绪时返回 `None`，调用方回退到原始列。
 pub(crate) fn chat_line_plain_text(state: &TuiState, abs_line: usize) -> Option<String> {
-    if state.studio.last_frame_rendered_studio {
+    if state.bots.last_frame_rendered_bots {
         return state.rendered_lines_text.get(abs_line).cloned();
     }
     let mut offset = 0usize;

@@ -85,12 +85,12 @@ fn route_background_session_stream(
     if ctx.state.session_live_views.len() > MAX_CACHED_SESSION_LIVE_VIEWS {
         prune_inactive_live_views(&mut ctx.state.session_live_views, MAX_CACHED_SESSION_LIVE_VIEWS);
     }
-    // 工坊模式（网格或详情）卡片摘要来自各会话实时视图，后台事件必须触发重绘；
+    // Bots 模式（网格或详情）卡片摘要来自各会话实时视图，后台事件必须触发重绘；
     // 其他模式仍按原口径（仅抽屉/详情）避免无谓刷新。
-    let studio_shows_agents = ctx.state.studio.mode == crate::tui::studio::ViewMode::Studio
-        || ctx.state.studio.is_in_detail();
+    let bots_shows_agents = ctx.state.bots.mode == crate::tui::bots::ViewMode::Bots
+        || ctx.state.bots.is_in_detail();
     if changed
-        && (is_terminal_or_suspended || ctx.state.task_center.is_some() || studio_shows_agents)
+        && (is_terminal_or_suspended || ctx.state.task_center.is_some() || bots_shows_agents)
     {
         if is_terminal_or_suspended {
             ctx.mark_immediate();

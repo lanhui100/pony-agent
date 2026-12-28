@@ -15,7 +15,7 @@
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
+use crate::tui::bots::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::theme;
 
 /// 头像逻辑点阵宽度（列，Braille 每字符格水平 2 点：`6 × 2 = 12`）。
@@ -619,9 +619,9 @@ mod tests {
     #[test]
     fn zero_blue_palette_invariant() {
         let colors = [
-            theme::STUDIO_PROG_TRACK,
-            theme::STUDIO_PROG_FILL,
-            theme::STUDIO_BADGE_BG,
+            theme::BOTS_PROG_TRACK,
+            theme::BOTS_PROG_FILL,
+            theme::BOTS_BADGE_BG,
             theme::AVATAR_JADE_1,
             theme::AVATAR_JADE_2,
             theme::AVATAR_JADE_3,

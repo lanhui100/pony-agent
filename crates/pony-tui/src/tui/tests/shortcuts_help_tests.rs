@@ -120,7 +120,7 @@ fn shortcut_tokens_stay_in_sync_with_predicates() {
     let predicates: [(&str, fn(KeyCode, KeyModifiers) -> bool); 3] = [
         ("Ctrl+H", shortcuts::is_shortcuts_help_shortcut),
         ("Ctrl+G", shortcuts::is_goal_panel_shortcut),
-        ("Ctrl+L", input::is_studio_layout_shortcut),
+        ("Ctrl+L", input::is_bots_layout_shortcut),
     ];
     for (token, predicate) in predicates {
         let items = flat_items();

@@ -278,7 +278,7 @@ mod table;
 #[path = "tui/splash.rs"]
 mod splash;
 pub mod i18n;
-pub mod studio;
+pub mod bots;
 pub use self::splash::*;
 // 模型面板统一导航空间（ADR 0100）：优选栏前置 + 全部模型，索引 ↔ 渲染行。
 #[path = "tui/model_panel.rs"]
