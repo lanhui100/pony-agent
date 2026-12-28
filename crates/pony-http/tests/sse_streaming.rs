@@ -693,6 +693,13 @@ async fn http_cancel_enforces_tenant_closes_waiting_sse_and_rejects_completed() 
     .unwrap();
     assert_eq!(repeat_body["status"], json!("cancelled"));
     assert_eq!(repeat_body["reason"], json!("user_clicked_stop"));
+}
+
+#[tokio::test]
+async fn http_cancel_handles_auth_not_found_empty_body_and_completed_conflict() {
+    let engine = build_suspend_resume_engine(None);
+    let state = PonyHttpState::new().with_workflow_engine(DEFAULT_WORKFLOW_ID, Arc::clone(&engine));
+    let app = router(state).layer(PrincipalHeaderLayer::new());
 
     // 1) 未认证请求必须 401
     let unauth = app

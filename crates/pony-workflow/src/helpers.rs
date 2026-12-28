@@ -553,20 +553,30 @@ mod agent_helper {
             if self.cancel_flag.load(Ordering::SeqCst) || self.cancel_token.is_cancelled() {
                 return;
             }
-            if let Ok(seq) = bridge.store.append_event(
+            match bridge.store.append_event(
                 &self.run_id,
                 WorkflowEventKind::NodeDelta,
                 ev_payload.clone(),
             ) {
-                bridge.event_bus.publish(
-                    &self.run_id,
-                    WorkflowEvent {
-                        seq,
-                        kind: WorkflowEventKind::NodeDelta,
-                        ts_ms: now_unix_ms(),
-                        payload: ev_payload,
-                    },
-                );
+                Ok(seq) => {
+                    bridge.event_bus.publish(
+                        &self.run_id,
+                        WorkflowEvent {
+                            seq,
+                            kind: WorkflowEventKind::NodeDelta,
+                            ts_ms: now_unix_ms(),
+                            payload: ev_payload,
+                        },
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        run_id = %self.run_id,
+                        node_id = %self.node_id,
+                        error = %err,
+                        "failed to append workflow node delta event"
+                    );
+                }
             }
         }
     }
@@ -686,6 +696,31 @@ mod agent_helper {
         }
     }
 
+    fn spawn_cancel_bridge(
+        cancel_flag: &Arc<AtomicBool>,
+    ) -> (Arc<CancellationToken>, Arc<AtomicBool>, CancelBridgeGuard) {
+        let cancel_token = Arc::new(CancellationToken::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag_watch = Arc::clone(cancel_flag);
+        let token_watch = Arc::clone(&cancel_token);
+        let finished_watch = Arc::clone(&finished);
+        let watcher = tokio::spawn(async move {
+            while !finished_watch.load(Ordering::SeqCst) {
+                if flag_watch.load(Ordering::SeqCst) {
+                    token_watch.cancel();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let guard = CancelBridgeGuard {
+            cancel_token: Arc::clone(&cancel_token),
+            finished: Arc::clone(&finished),
+            watcher,
+        };
+        (cancel_token, finished, guard)
+    }
+
     struct AgentTurnOutcome {
         assistant_message: String,
         event_id: Option<String>,
@@ -754,25 +789,7 @@ mod agent_helper {
 
                 // 流式与非流式统一经由 `start_turn_stream_with_control` + `CancellationToken` + `CancelBridgeGuard`，
                 // 确保无论是否启用 `with_stream_bridge`，在 `tokio::select!` 取消或丢弃 future 时都能即时中断底层 turn 并释放锁。
-                let cancel_token = Arc::new(CancellationToken::new());
-                let finished = Arc::new(AtomicBool::new(false));
-                let flag_watch = Arc::clone(&cancel_flag);
-                let token_watch = Arc::clone(&cancel_token);
-                let finished_watch = Arc::clone(&finished);
-                let watcher = tokio::spawn(async move {
-                    while !finished_watch.load(Ordering::SeqCst) {
-                        if flag_watch.load(Ordering::SeqCst) {
-                            token_watch.cancel();
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                });
-                let guard_bridge = CancelBridgeGuard {
-                    cancel_token: Arc::clone(&cancel_token),
-                    finished: Arc::clone(&finished),
-                    watcher,
-                };
+                let (cancel_token, finished, guard_bridge) = spawn_cancel_bridge(&cancel_flag);
 
                 let turn_id = format!("wf-{run_id}-step-{step_index}-{node_id}");
                 let run_id_for_sink = run_id.clone();

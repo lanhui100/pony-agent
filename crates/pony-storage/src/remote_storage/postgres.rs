@@ -517,18 +517,18 @@ impl PostgresQueryExecutor for InMemoryPostgresExecutor {
             executed_sql: Mutex::new(Vec::new()),
         };
         let res = f(&staged);
-        let mut log_guard = self
-            .executed_sql
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        log_guard.extend(
-            staged
-                .executed_sql
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
         match res {
             Ok(()) => {
+                let mut log_guard = self
+                    .executed_sql
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                log_guard.extend(
+                    staged
+                        .executed_sql
+                        .into_inner()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
                 *ready_guard = staged
                     .schema_ready
                     .into_inner()

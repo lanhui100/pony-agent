@@ -59,6 +59,43 @@ impl ProviderSelectionResolver for LocalMockResolver {
     }
 }
 
+fn parse_content_length(headers: &str) -> usize {
+    for line in headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                return v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    0
+}
+
+fn read_http_request_body(stream: &mut std::net::TcpStream) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let headers = String::from_utf8_lossy(&raw[..pos]);
+                content_len = parse_content_length(&headers);
+            }
+        }
+        if let Some(end) = header_end {
+            if raw.len() >= end + content_len {
+                return raw[end..].to_vec();
+            }
+        }
+    }
+    header_end.map_or_else(Vec::new, |end| raw[end..].to_vec())
+}
+
 /// 启动本地 OpenAI Chat Completions 桩服务器（同时支持非流式 JSON 与流式 SSE，并记录收到的 `messages` 列表）。
 fn spawn_local_openai_mock(
     expected_requests: usize,
@@ -74,39 +111,8 @@ fn spawn_local_openai_mock(
                 break;
             };
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let mut header_end = None;
-            let mut content_len = 0usize;
-            loop {
-                match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        raw.extend_from_slice(&buf[..n]);
-                        if header_end.is_none() {
-                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                                header_end = Some(pos + 4);
-                                let headers = String::from_utf8_lossy(&raw[..pos]);
-                                for line in headers.lines() {
-                                    if let Some((k, v)) = line.split_once(':') {
-                                        if k.eq_ignore_ascii_case("content-length") {
-                                            content_len = v.trim().parse().unwrap_or(0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(end) = header_end {
-                            if raw.len() >= end + content_len {
-                                break;
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            let body_slice = header_end.map_or(&raw[..], |end| &raw[end..]);
-            let req_json: Value = serde_json::from_slice(body_slice).unwrap_or(Value::Null);
+            let body_slice = read_http_request_body(&mut stream);
+            let req_json: Value = serde_json::from_slice(&body_slice).unwrap_or(Value::Null);
             let is_stream = req_json
                 .get("stream")
                 .and_then(Value::as_bool)

@@ -1779,6 +1779,39 @@ pub fn send_message_in_workspace_for_host(
     })
 }
 
+fn run_teammate_drive_loop(
+    drive_target: String,
+    owner: Option<std::path::PathBuf>,
+    guard: DrivingGuard,
+    inherited_scope: Option<std::sync::Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
+    inherited_depth: u32,
+    inherited_parent_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+) {
+    let _scope_ctx = inherited_scope
+        .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
+    let _depth_ctx = crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
+    let _policy_ctx =
+        crate::agent::subagent_runtime::enter_parent_execution_policy(inherited_parent_policy);
+    let mut active_guard = Some(guard);
+    while let Some(mut guard) = active_guard.take() {
+        let loop_res = drive_loop_in(&drive_target, owner.as_deref());
+        guard.disarm();
+        drop(guard);
+        match loop_res {
+            Ok(()) => {
+                // 消除「drain 返回空 → drop(guard)」窗口内的并发入队丢唤醒竞态。
+                if inbox_pending_len(&drive_target) > 0 && !is_teammate_interrupted(&drive_target) {
+                    active_guard = begin_driving(&drive_target);
+                }
+            }
+            Err(err) => {
+                eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
+                break;
+            }
+        }
+    }
+}
+
 fn send_message_in_workspace_inner<F>(
     args: SendMessageArgs,
     workspace_root: Option<&std::path::Path>,
@@ -1807,33 +1840,14 @@ where
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
                 let run_driver = move || {
-                let _scope_ctx = inherited_scope
-                    .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
-                let _depth_ctx =
-                    crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
-                let _policy_ctx = crate::agent::subagent_runtime::enter_parent_execution_policy(
-                    inherited_parent_policy,
-                );
-                let mut active_guard = Some(guard);
-                while let Some(mut guard) = active_guard.take() {
-                    let loop_res = drive_loop_in(&drive_target, owner.as_deref());
-                    guard.disarm();
-                    drop(guard);
-                    match loop_res {
-                        Ok(()) => {
-                            // 消除「drain 返回空 → drop(guard)」窗口内的并发入队丢唤醒竞态。
-                            if inbox_pending_len(&drive_target) > 0
-                                && !is_teammate_interrupted(&drive_target)
-                            {
-                                active_guard = begin_driving(&drive_target);
-                            }
-                        }
-                        Err(err) => {
-                            eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
-                            break;
-                        }
-                    }
-                }
+                    run_teammate_drive_loop(
+                        drive_target,
+                        owner,
+                        guard,
+                        inherited_scope,
+                        inherited_depth,
+                        inherited_parent_policy,
+                    );
                 };
                 if let Some(iso) = inherited_isolation {
                     iso.enter_arc(run_driver);

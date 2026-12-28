@@ -109,7 +109,7 @@ impl Drop for FrozenPrefixScopeGuard {
 }
 
 /// 在当前线程作用域内将会话前缀冻结缓存绑定到指定实例注册表。
-pub fn with_frozen_prefix_registry<R>(
+pub(crate) fn with_frozen_prefix_registry<R>(
     registry: Arc<SessionPrefixFreezeRegistry>,
     f: impl FnOnce() -> R,
 ) -> R {
@@ -120,7 +120,7 @@ pub fn with_frozen_prefix_registry<R>(
 
 /// 返回当前活跃的会话前缀冻结注册表（优先线程作用域绑定，否则回落全局默认槽位）。
 #[must_use]
-pub fn active_frozen_prefix_registry() -> Arc<SessionPrefixFreezeRegistry> {
+pub(crate) fn active_frozen_prefix_registry() -> Arc<SessionPrefixFreezeRegistry> {
     SCOPED_FROZEN_PREFIX_REGISTRY.with(|cell| {
         cell.borrow().as_ref().map_or_else(
             || Arc::clone(&DEFAULT_FROZEN_PREFIX_REGISTRY),

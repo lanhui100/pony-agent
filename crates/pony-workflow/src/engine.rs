@@ -608,6 +608,23 @@ impl WorkflowEngine {
         self.run_loop(ctx, Some(resume_state)).await
     }
 
+    fn record_node_failure_and_save(
+        &self,
+        ctx: &WorkflowContext,
+        error: String,
+    ) -> Result<(), WorkflowError> {
+        let _ = self.record_event(
+            &ctx.run_id,
+            WorkflowEventKind::NodeFailed,
+            json!({
+                "nodeId": ctx.current_node,
+                "stepIndex": ctx.step_index,
+                "error": error,
+            }),
+        );
+        self.save_terminal_snapshot(ctx, WorkflowRunStatus::Failed)
+    }
+
     async fn run_loop(
         &self,
         mut ctx: WorkflowContext,
@@ -623,16 +640,10 @@ impl WorkflowEngine {
                 });
             }
             if ctx.step_index >= self.config.max_steps {
-                let _ = self.record_event(
-                    &ctx.run_id,
-                    WorkflowEventKind::NodeFailed,
-                    json!({
-                        "nodeId": ctx.current_node,
-                        "stepIndex": ctx.step_index,
-                        "error": format!("max steps exceeded ({})", self.config.max_steps),
-                    }),
-                );
-                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
+                self.record_node_failure_and_save(
+                    &ctx,
+                    format!("max steps exceeded ({})", self.config.max_steps),
+                )?;
                 return Err(WorkflowError::MaxStepsExceeded {
                     run_id: ctx.run_id,
                     max_steps: self.config.max_steps,
@@ -640,16 +651,10 @@ impl WorkflowEngine {
                 });
             }
             let Some(node) = self.nodes.get(&ctx.current_node).cloned() else {
-                let _ = self.record_event(
-                    &ctx.run_id,
-                    WorkflowEventKind::NodeFailed,
-                    json!({
-                        "nodeId": ctx.current_node,
-                        "stepIndex": ctx.step_index,
-                        "error": format!("node not found: {}", ctx.current_node),
-                    }),
-                );
-                self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
+                self.record_node_failure_and_save(
+                    &ctx,
+                    format!("node not found: {}", ctx.current_node),
+                )?;
                 return Err(WorkflowError::NodeNotFound {
                     node_id: ctx.current_node,
                 });

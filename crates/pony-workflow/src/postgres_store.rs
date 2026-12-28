@@ -82,6 +82,8 @@ fn status_to_sql(status: WorkflowRunStatus) -> &'static str {
 /// PostgreSQL 工作流三表参数化 SQL 契约。
 #[derive(Debug, Clone)]
 pub struct PostgresWorkflowSqlContract {
+    schema: String,
+    table_prefix: String,
     snapshots_table: String,
     events_table: String,
     tokens_table: String,
@@ -92,10 +94,17 @@ impl PostgresWorkflowSqlContract {
         validate_sql_identifier(schema, "schema", 63)?;
         validate_sql_identifier(table_prefix, "table_prefix", MAX_TABLE_PREFIX_LEN)?;
         Ok(Self {
+            schema: schema.to_string(),
+            table_prefix: table_prefix.to_string(),
             snapshots_table: format!("\"{schema}\".\"{table_prefix}_snapshots\""),
             events_table: format!("\"{schema}\".\"{table_prefix}_events\""),
             tokens_table: format!("\"{schema}\".\"{table_prefix}_consumed_tokens\""),
         })
+    }
+
+    #[must_use]
+    pub fn lock_key(&self, run_id: &str) -> String {
+        format!("{}:{}:{run_id}", self.schema, self.table_prefix)
     }
 
     #[must_use]
@@ -132,11 +141,11 @@ impl PostgresWorkflowSqlContract {
         ]
     }
 
-    /// 在事务内按 `run_id` 获取 PostgreSQL 事务级咨询锁，串行化同一 run 的并发序号分配与状态跃迁，
-    /// 避免 `READ COMMITTED` 下多副本并发读取 `MAX(seq) + 1` 触发主键冲突或交错写入。
+    /// 在事务内按 `schema:table_prefix:run_id` 获取 PostgreSQL 64 位事务级咨询锁，串行化同一 run 的并发序号分配与状态跃迁，
+    /// 避免 `READ COMMITTED` 下多副本并发读取 `MAX(seq) + 1` 触发主键冲突或交错写入，并消除多前缀锁碰撞。
     #[must_use]
     pub fn lock_run_tx_sql(&self) -> String {
-        "SELECT pg_advisory_xact_lock(hashtext($1))".to_string()
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))".to_string()
     }
 
     #[must_use]
@@ -289,7 +298,7 @@ impl PostgresWorkflowCheckpointStore {
     ) -> Result<(), CheckpointStoreError> {
         exec.execute(
             &self.contract.lock_run_tx_sql(),
-            &[SqlParam::Text(run_id.to_string())],
+            &[SqlParam::Text(self.contract.lock_key(run_id))],
         )
         .map(|_| ())
         .map_err(|reason| CheckpointStoreError::Io {
@@ -895,8 +904,8 @@ fn eval_execute(
     sql: &str,
     params: &[SqlParam],
 ) -> Result<u64, String> {
-    if sql == "SELECT pg_advisory_xact_lock(hashtext($1))" {
-        let _run_id = expect_text(params, 0)?;
+    if sql == "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))" {
+        let _lock_key = expect_text(params, 0)?;
         return Ok(0);
     }
     if sql.starts_with("CREATE TABLE IF NOT EXISTS ") {

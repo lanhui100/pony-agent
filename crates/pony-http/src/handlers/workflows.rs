@@ -417,6 +417,59 @@ async fn emit_deduped_events(
     Ok(saw_terminal)
 }
 
+async fn verify_run_tenant_ownership_async(
+    state: &PonyHttpState,
+    workflow_id: &str,
+    engine: &std::sync::Arc<WorkflowEngine>,
+    run_id: &str,
+    caller_tenant: &str,
+) -> Result<WorkflowSnapshot, HttpError> {
+    let state_bg = state.clone();
+    let wf_id_bg = workflow_id.to_string();
+    let engine_bg = std::sync::Arc::clone(engine);
+    let run_id_bg = run_id.to_string();
+    let tenant_bg = caller_tenant.to_string();
+    tokio::task::spawn_blocking(move || {
+        verify_run_tenant_ownership(&state_bg, &wf_id_bg, &engine_bg, &run_id_bg, &tenant_bg)
+    })
+    .await
+    .map_err(|err| HttpError::Internal(format!("workflow ownership check task failed: {err}")))?
+}
+
+async fn load_latest_snapshot_blocking(
+    engine: &std::sync::Arc<WorkflowEngine>,
+    run_id: &str,
+) -> Result<Option<WorkflowSnapshot>, pony_workflow::WorkflowError> {
+    let engine_bg = std::sync::Arc::clone(engine);
+    let run_id_bg = run_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        engine_bg
+            .store()
+            .load_latest(&run_id_bg)
+            .map_err(pony_workflow::WorkflowError::Store)
+    })
+    .await
+    .map_err(|err| pony_workflow::WorkflowError::NodeFailed {
+        node_id: "store".to_string(),
+        message: format!("load_latest task join failed: {err}"),
+    })?
+}
+
+async fn list_events_blocking(
+    engine: &std::sync::Arc<WorkflowEngine>,
+    run_id: &str,
+    query: EventQuery,
+) -> Result<Vec<WorkflowEvent>, pony_workflow::WorkflowError> {
+    let engine_bg = std::sync::Arc::clone(engine);
+    let run_id_bg = run_id.to_string();
+    tokio::task::spawn_blocking(move || engine_bg.list_events(&run_id_bg, query))
+        .await
+        .map_err(|err| pony_workflow::WorkflowError::NodeFailed {
+            node_id: "store".to_string(),
+            message: format!("list_events task join failed: {err}"),
+        })?
+}
+
 /// `GET /v1/workflows/runs/{run_id}/events`
 ///
 /// 领域无关的 SSE 实时事件流端点：
@@ -433,13 +486,14 @@ pub async fn stream_workflow_events(
 ) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>, HttpError> {
     let after_seq = parse_last_event_id(&headers, query.last_event_id.as_deref())?;
     let (workflow_id, engine) = resolve_engine(&state, query.workflow_id.as_deref())?;
-    let snapshot = verify_run_tenant_ownership(
+    let snapshot = verify_run_tenant_ownership_async(
         &state,
         &workflow_id,
         &engine,
         &run_id,
         &principal.tenant_id,
-    )?;
+    )
+    .await?;
 
     let already_terminal = snapshot.status.is_terminal();
     // 先声明 prune_guard、再创建 live_rx（且位于 list_events 之前）：
@@ -451,7 +505,7 @@ pub async fn stream_workflow_events(
     // 终态运行无需分配实时广播通道；非终态严格「先订阅后回放」消除竞态空洞。
     let live_rx = (!already_terminal).then(|| engine.subscribe(&run_id));
     let replay_query = after_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
-    let initial_events = engine.list_events(&run_id, replay_query)?;
+    let initial_events = list_events_blocking(&engine, &run_id, replay_query).await?;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let engine_bg = engine;
@@ -474,10 +528,10 @@ pub async fn stream_workflow_events(
 
         // 消除 load_latest 与 subscribe 之间的终态 TOCTOU（尤其是高 Last-Event-ID 重连场景）：
         // 若回放完毕后运行已进入终态，补做一次最终追平并立即结束流，避免永久挂起等待广播。
-        if let Ok(Some(latest)) = engine_bg.store().load_latest(&run_id_bg) {
+        if let Ok(Some(latest)) = load_latest_snapshot_blocking(&engine_bg, &run_id_bg).await {
             if latest.status.is_terminal() {
                 let final_q = last_sent_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
-                if let Ok(tail) = engine_bg.list_events(&run_id_bg, final_q) {
+                if let Ok(tail) = list_events_blocking(&engine_bg, &run_id_bg, final_q).await {
                     let _ = emit_deduped_events(tail, &mut last_sent_seq, &tx).await;
                 }
                 return;
@@ -505,7 +559,9 @@ pub async fn stream_workflow_events(
                 }
                 Err(RecvError::Lagged(_)) => {
                     let catchup_query = last_sent_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
-                    let Ok(missed) = engine_bg.list_events(&run_id_bg, catchup_query) else {
+                    let Ok(missed) =
+                        list_events_blocking(&engine_bg, &run_id_bg, catchup_query).await
+                    else {
                         return;
                     };
                     let Ok(is_term) = emit_deduped_events(missed, &mut last_sent_seq, &tx).await
@@ -515,12 +571,16 @@ pub async fn stream_workflow_events(
                     if is_term {
                         return;
                     }
-                    if let Ok(Some(latest)) = engine_bg.store().load_latest(&run_id_bg) {
+                    if let Ok(Some(latest)) =
+                        load_latest_snapshot_blocking(&engine_bg, &run_id_bg).await
+                    {
                         if latest.status.is_terminal() {
                             // 终态退出前补做一次追平，消除 list_events 与 load_latest 之间的窗口。
                             let final_q =
                                 last_sent_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
-                            if let Ok(tail) = engine_bg.list_events(&run_id_bg, final_q) {
+                            if let Ok(tail) =
+                                list_events_blocking(&engine_bg, &run_id_bg, final_q).await
+                            {
                                 let _ = emit_deduped_events(tail, &mut last_sent_seq, &tx).await;
                             }
                             return;
@@ -565,13 +625,14 @@ pub async fn cancel_workflow_run(
 ) -> Result<Json<CancelWorkflowResponse>, HttpError> {
     let req = body.map(|Json(v)| v).unwrap_or_default();
     let (workflow_id, engine) = resolve_engine(&state, req.workflow_id.as_deref())?;
-    let snapshot = verify_run_tenant_ownership(
+    let snapshot = verify_run_tenant_ownership_async(
         &state,
         &workflow_id,
         &engine,
         &run_id,
         &principal.tenant_id,
-    )?;
+    )
+    .await?;
     if matches!(
         snapshot.status,
         WorkflowRunStatus::Completed | WorkflowRunStatus::Failed
@@ -587,12 +648,19 @@ pub async fn cancel_workflow_run(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("cancelled by {}", principal.subject));
     if snapshot.status == WorkflowRunStatus::Cancelled {
-        let existing_reason = engine
-            .cancellation()
-            .is_cancelled(&run_id)
-            .ok()
-            .flatten()
-            .unwrap_or(requested_reason);
+        let engine_bg = std::sync::Arc::clone(&engine);
+        let run_id_bg = run_id.clone();
+        let fallback = requested_reason.clone();
+        let existing_reason = tokio::task::spawn_blocking(move || {
+            engine_bg
+                .cancellation()
+                .is_cancelled(&run_id_bg)
+                .ok()
+                .flatten()
+                .unwrap_or(fallback)
+        })
+        .await
+        .map_err(|err| HttpError::Internal(format!("cancel reason lookup task failed: {err}")))?;
         return Ok(Json(CancelWorkflowResponse {
             run_id,
             workflow_id,
@@ -600,7 +668,12 @@ pub async fn cancel_workflow_run(
             reason: existing_reason,
         }));
     }
-    engine.cancel_run(&run_id, requested_reason.clone())?;
+    let engine_bg = std::sync::Arc::clone(&engine);
+    let run_id_bg = run_id.clone();
+    let reason_bg = requested_reason.clone();
+    tokio::task::spawn_blocking(move || engine_bg.cancel_run(&run_id_bg, reason_bg))
+        .await
+        .map_err(|err| HttpError::Internal(format!("cancel workflow task failed: {err}")))??;
     Ok(Json(CancelWorkflowResponse {
         run_id,
         workflow_id,

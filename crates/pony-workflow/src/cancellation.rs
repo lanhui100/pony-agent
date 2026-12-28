@@ -96,12 +96,11 @@ impl CancellationCoordinator for InMemoryCancellationCoordinator {
             .notifiers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        Some(
+        Some(Arc::clone(
             guard
                 .entry(run_id.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
-                .clone(),
-        )
+                .or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
+        ))
     }
 }
 

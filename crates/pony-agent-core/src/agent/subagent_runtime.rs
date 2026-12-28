@@ -298,6 +298,7 @@ pub fn subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
 /// - **唯一槽**（后注册者替换先注册者），与 `SUBAGENT_ENGINE` 同属进程级单点；
 /// - 观察者缺失时转发路径零开销（只读一次锁后立刻返回）；
 /// - 转发在**锁外**执行（先 clone Arc 再释放锁），避免持锁回调引发死锁。
+///
 /// 观察者句柄类型别名：`TurnEventSink` 本身不带 `Send + Sync` 约束，
 /// 但静态槽要求 `Sync`，故在此收窄为 `Arc<dyn TurnEventSink + Send + Sync>`。
 pub type SubagentEventObserver = Arc<dyn crate::agent::turn_flow::TurnEventSink + Send + Sync>;
@@ -1182,25 +1183,17 @@ impl HostTurnEngine {
             None,
             Arc::clone(&turn_cancel),
         );
-        let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let child_execution_policy = derive_child_execution_policy(
-            request,
-            effective_write_scopes.as_deref(),
-            max_tool_followups,
-            max_tokens,
+            request, effective_write_scopes.as_deref(), max_tool_followups, max_tokens,
         );
         let subagent_recipe = if request.is_teammate {
-            crate::agent::recipes::Recipe::for_teammate(
-                request.role_preset,
-                &child_execution_policy,
-            )
+            crate::agent::recipes::Recipe::for_teammate(request.role_preset, &child_execution_policy)
         } else {
-            crate::agent::recipes::Recipe::for_subagent(
-                request.role_preset,
-                &child_execution_policy,
-            )
+            crate::agent::recipes::Recipe::for_subagent(request.role_preset, &child_execution_policy)
         };
-        if let (Some(p), Some(s)) = (request.preset, shared_sessions.as_ref()) { if let Ok(st) = s.read() { st.record_subagent_preset_bound(&session_id, &turn_id, &p.id); } }
+        if let (Some(p), Some(s)) = (request.preset, shared_sessions.as_ref()) {
+            if let Ok(st) = s.read() { st.record_subagent_preset_bound(&session_id, &turn_id, &p.id); }
+        }
         let inherited_isolation = crate::agent::runtime_isolation::active_isolation_scope();
         let inherited_team = crate::agent::orchestration_registry::active_team_registry();
         let worker_spec = SubagentWorkerSpec {
@@ -1209,23 +1202,10 @@ impl HostTurnEngine {
             execution_policy: child_execution_policy, preset_persona: request.preset.and_then(crate::agent::subagent_preset::format_preset_persona_prompt),
             isolation_scope: inherited_isolation.clone(),
         };
-        let worker = std::thread::spawn(move || {
-            let run_worker = move || {
-                let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
-                let _depth_guard = enter_subagent_depth(child_depth);
-                if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) || worker_turn_cancel.is_cancelled() {
-                    let _ = tx.send(Err("subagent_cancelled".to_string()));
-                    return;
-                }
-                let _inflight = inflight;
-                let _ = tx.send(run_subagent_worker_turn(worker_spec));
-            };
-            if let Some(iso) = inherited_isolation {
-                iso.enter_arc(run_worker);
-            } else {
-                crate::agent::orchestration_registry::with_team_registry(inherited_team, run_worker);
-            }
-        });
+        let (worker, rx) = crate::agent::subagent_fork::spawn_scoped_worker_thread(
+            child_depth, worker_scope, worker_cancel_token, worker_turn_cancel,
+            inflight, inherited_isolation, inherited_team, move || run_subagent_worker_turn(worker_spec),
+        );
 
         let outcome_res = self.await_subagent_worker_outcome(AwaitWorkerCtx {
             session_id: &session_id,

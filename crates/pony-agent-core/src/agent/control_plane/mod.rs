@@ -2961,11 +2961,7 @@ fn append_tool_aggregates(
     tools: &mut std::collections::BTreeMap<String, ToolAggregate>,
 ) {
     for activity in &trace.tool_activities {
-        let key = activity.name.clone();
-        tools
-            .entry(key.clone())
-            .or_insert_with(|| ToolAggregate::new(key.clone(), activity.name.clone()))
-            .add_activity(activity);
+        tools.entry(activity.name.clone()).or_insert_with(|| ToolAggregate::new(activity.name.clone(), activity.name.clone())).add_activity(activity);
     }
 }
 
@@ -2977,7 +2973,7 @@ fn append_hook_class_aggregates(
         let key = query_commands::hook_class_key(&hook_trace.hook_class).to_string();
         hook_classes
             .entry(key.clone())
-            .or_insert_with(|| HookAggregate::new(key.clone(), key.clone()))
+            .or_insert_with(|| HookAggregate::new(key.clone(), key))
             .add_trace(hook_trace);
     }
 }
@@ -2987,10 +2983,11 @@ fn append_hook_aggregates(
     hooks: &mut std::collections::BTreeMap<String, HookAggregate>,
 ) {
     for hook_trace in &trace.hook_trace_records {
-        let key = hook_trace.hook_name.clone();
         hooks
-            .entry(key.clone())
-            .or_insert_with(|| HookAggregate::new(key.clone(), hook_trace.hook_name.clone()))
+            .entry(hook_trace.hook_name.clone())
+            .or_insert_with(|| {
+                HookAggregate::new(hook_trace.hook_name.clone(), hook_trace.hook_name.clone())
+            })
             .add_trace(hook_trace);
     }
 }
