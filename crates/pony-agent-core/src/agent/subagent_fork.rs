@@ -962,7 +962,10 @@ mod tests {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "worker thread forwards independent scope, cancellation, permit, and isolation handles"
+)]
 pub(crate) fn spawn_scoped_worker_thread<T, G, F>(
     child_depth: u32,
     worker_scope: Option<std::sync::Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,

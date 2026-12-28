@@ -1780,8 +1780,8 @@ pub fn send_message_in_workspace_for_host(
 }
 
 fn run_teammate_drive_loop(
-    drive_target: String,
-    owner: Option<std::path::PathBuf>,
+    drive_target: &str,
+    owner: Option<&std::path::Path>,
     guard: DrivingGuard,
     inherited_scope: Option<std::sync::Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
     inherited_depth: u32,
@@ -1794,14 +1794,14 @@ fn run_teammate_drive_loop(
         crate::agent::subagent_runtime::enter_parent_execution_policy(inherited_parent_policy);
     let mut active_guard = Some(guard);
     while let Some(mut guard) = active_guard.take() {
-        let loop_res = drive_loop_in(&drive_target, owner.as_deref());
+        let loop_res = drive_loop_in(drive_target, owner);
         guard.disarm();
         drop(guard);
         match loop_res {
             Ok(()) => {
                 // 消除「drain 返回空 → drop(guard)」窗口内的并发入队丢唤醒竞态。
-                if inbox_pending_len(&drive_target) > 0 && !is_teammate_interrupted(&drive_target) {
-                    active_guard = begin_driving(&drive_target);
+                if inbox_pending_len(drive_target) > 0 && !is_teammate_interrupted(drive_target) {
+                    active_guard = begin_driving(drive_target);
                 }
             }
             Err(err) => {
@@ -1841,8 +1841,8 @@ where
             std::thread::spawn(move || {
                 let run_driver = move || {
                     run_teammate_drive_loop(
-                        drive_target,
-                        owner,
+                        &drive_target,
+                        owner.as_deref(),
                         guard,
                         inherited_scope,
                         inherited_depth,

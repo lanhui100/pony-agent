@@ -611,7 +611,7 @@ impl WorkflowEngine {
     fn record_node_failure_and_save(
         &self,
         ctx: &WorkflowContext,
-        error: String,
+        error: &str,
     ) -> Result<(), WorkflowError> {
         let _ = self.record_event(
             &ctx.run_id,
@@ -642,7 +642,7 @@ impl WorkflowEngine {
             if ctx.step_index >= self.config.max_steps {
                 self.record_node_failure_and_save(
                     &ctx,
-                    format!("max steps exceeded ({})", self.config.max_steps),
+                    &format!("max steps exceeded ({})", self.config.max_steps),
                 )?;
                 return Err(WorkflowError::MaxStepsExceeded {
                     run_id: ctx.run_id,
@@ -653,7 +653,7 @@ impl WorkflowEngine {
             let Some(node) = self.nodes.get(&ctx.current_node).cloned() else {
                 self.record_node_failure_and_save(
                     &ctx,
-                    format!("node not found: {}", ctx.current_node),
+                    &format!("node not found: {}", ctx.current_node),
                 )?;
                 return Err(WorkflowError::NodeNotFound {
                     node_id: ctx.current_node,
