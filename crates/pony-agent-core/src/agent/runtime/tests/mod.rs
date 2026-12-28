@@ -2866,6 +2866,7 @@ fn parallel_batch_turn_input(message: &str, session_id: &str) -> TurnInput {
 #[path = "tests_interrupted_cleanup.rs"]
 mod tests_interrupted_cleanup;
 
+mod batch_scoped_failure;
 mod cancel_and_recovery;
 mod context_and_compaction;
 mod core_and_regression;

@@ -60,9 +60,19 @@ pub(crate) fn ask_lifecycle_state(
 /// `request_id` alone cannot prove both sides are talking about the same conversation. The desktop
 /// store always sends it (`openSession` scope). A call without it is rejected with the stable
 /// `ask_scope_required` code (mapped to the shared Chinese notice by `isStaleAskError`).
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri 命令入参由 IPC 反序列化注入（AppHandle/State 必须按值接收），函数内只借用"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC 命令需同时接收 AppHandle、两个 State 与五个序列化入参，参数列表由前端调用契约冻结"
+)]
 #[tauri::command]
 pub(crate) fn ask_answer(
+    app: AppHandle,
     control_plane: State<'_, HostControlPlane>,
+    authorization_modes: State<'_, goal_resume::SessionAuthorizationModes>,
     request_id: String,
     version: Option<u64>,
     expected_version: Option<u64>,
@@ -73,7 +83,39 @@ pub(crate) fn ask_answer(
         .or(version)
         .ok_or_else(|| "missing required key `expected_version` or `version`".to_string())?;
     let scope = require_ask_scope(session_id.as_deref())?;
-    control_plane.answer_ask_in_session(scope, &request_id, ver, answer)
+    let mut answered = control_plane.answer_ask_in_session(scope, &request_id, ver, answer)?;
+    // Layer 2：当答案经 `session_injection` 落点（无 ask_wait 绑定，如 timed ask 超时后作答）：
+    // - 若会话仍有活跃 turn：绝不并发拉起新轮，仅标记 `turnActive: true`；
+    // - 若会话已 Idle：自动拉起一轮 `AskResume` 消费队列中的回答注入。
+    if matches!(answered.get("landed").and_then(Value::as_str), Some("queue" | "session_injection")) {
+        let run_id = answered
+            .get("request")
+            .and_then(|req| req.get("runId"))
+            .and_then(Value::as_str)
+            .or_else(|| answered.get("runId").and_then(Value::as_str));
+        let turn_active = control_plane.is_session_turn_active(scope, run_id);
+        let idle_triggered = if turn_active {
+            false
+        } else {
+            match goal_resume::trigger_idle_ask_injection_turn(
+                &app,
+                &control_plane,
+                scope,
+                &authorization_modes,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("[pony-agent] idle ask injection turn failed: {error}");
+                    false
+                }
+            }
+        };
+        if let Some(obj) = answered.as_object_mut() {
+            obj.insert("turnActive".to_string(), Value::Bool(turn_active));
+            obj.insert("idleTurnTriggered".to_string(), Value::Bool(idle_triggered));
+        }
+    }
+    Ok(answered)
 }
 
 /// Approve an Approval control request by stable `request_id` and compare-and-swap `version` (or `expected_version`).

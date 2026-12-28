@@ -71,4 +71,28 @@ describe("PermissionElevationCard.vue", () => {
     expect(wrapper.emitted("rejected")).toBeTruthy();
     expect(wrapper.emitted("rejected")?.[0]).toEqual(["/outside/project/file.txt"]);
   });
+
+  it("discloses read-write effective scope when request scope is write", async () => {
+    vi.mocked(tauri.safeInvoke).mockResolvedValueOnce({
+      path: "/outside/project/write-target.txt",
+      grantedAtMs: 123456,
+    });
+
+    const wrapper = mount(PermissionElevationCard, {
+      props: {
+        request: {
+          id: "req-write",
+          path: "/outside/project/write-target.txt",
+          scope: "write",
+        },
+      },
+    });
+
+    expect(wrapper.text()).toContain("读写权限 (Read & Write，含读取)");
+    await wrapper.find("button.bg-emerald-600").trigger("click");
+    expect(tauri.safeInvoke).toHaveBeenCalledWith("authorize_path", {
+      path: "/outside/project/write-target.txt",
+      scope: "read-write",
+    });
+  });
 });

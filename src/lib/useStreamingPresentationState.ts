@@ -1,4 +1,4 @@
-import { shallowReactive, type ComputedRef, type Ref } from "vue";
+import { getCurrentScope, onScopeDispose, shallowReactive, type ComputedRef, type Ref } from "vue";
 import type { ChatMessage } from "@/types/runtime";
 import {
   DEFAULT_REVEAL_BUDGET,
@@ -45,6 +45,22 @@ export function useStreamingPresentationState(messages: ComputedRef<ChatMessage[
   const streamReasoningFadeTextByMessageId = shallowReactive<Record<string, string>>({});
   const streamReasoningFadeKeyByMessageId = shallowReactive<Record<string, number>>({});
 
+  const hasReactiveScope = Boolean(getCurrentScope());
+  let cachedRevealBudget = resolveRevealBudget();
+
+  function refreshCachedRevealBudget() {
+    cachedRevealBudget = resolveRevealBudget();
+  }
+
+  if (hasReactiveScope && typeof window !== "undefined") {
+    window.addEventListener("storage", refreshCachedRevealBudget);
+    window.addEventListener("streaming-render-config-changed", refreshCachedRevealBudget);
+    onScopeDispose(() => {
+      window.removeEventListener("storage", refreshCachedRevealBudget);
+      window.removeEventListener("streaming-render-config-changed", refreshCachedRevealBudget);
+    });
+  }
+
   const PRESENTATION_MAPS = [
     streamRevealStateByMessageId,
     streamSnapshotReasoningByMessageId,
@@ -88,7 +104,7 @@ export function useStreamingPresentationState(messages: ComputedRef<ChatMessage[
 
     if (pendingAssistants.length === 0) return;
 
-    const budget = resolveRevealBudget();
+    const budget = hasReactiveScope ? cachedRevealBudget : resolveRevealBudget();
     const reduceMotion = prefersReducedMotion();
 
     for (const message of pendingAssistants) {

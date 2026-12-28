@@ -237,12 +237,12 @@ use super::*;
         let endpoint = format!("http://{address}/v1/chat/completions");
         let body = serde_json::json!({});
 
-        let first = manager.post_openai_json(&endpoint, &body);
+        let first = manager.post_openai_json(&endpoint, &body, None);
         assert!(first.is_err(), "首次 429 必须返回 Err");
         let after_first = requests.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(after_first, 1, "首次 429 只应发 1 次 HTTP");
 
-        let second = manager.post_openai_json(&endpoint, &body);
+        let second = manager.post_openai_json(&endpoint, &body, None);
         let after_second = requests.load(std::sync::atomic::Ordering::SeqCst);
         let error = second.expect_err("冷却窗口内必须直接返回可读失败");
         assert_eq!(

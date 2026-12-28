@@ -68,11 +68,12 @@ pub fn handle_studio_top_level_shortcut(
     // Ctrl+O：工坊专属 —— 切换左栏「目标与任务（含团队任务）」视图
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
         let opened = state.studio.toggle_goal_tasks();
+        state.mouse_selection.clear();
         if opened {
             projection::sync_drawer_sources(state, control_plane);
             state.set_status_notice("左栏已切换至目标与任务（Ctrl+O 返回对话）");
         } else {
-            state.set_status_notice("左栏已返回主理对话");
+            state.set_status_notice("左栏已返回主管对话");
         }
         return true;
     }
@@ -864,8 +865,8 @@ mod tests {
         state.is_streaming = true;
         assert!(tick_studio_avatar_animation(&mut state, 600, 120, 32));
         assert_eq!(state.studio.avatar_frame, 1);
-        assert!(!tick_studio_avatar_animation(&mut state, 900, 120, 32));
-        assert!(tick_studio_avatar_animation(&mut state, 1100, 120, 32));
+        assert!(!tick_studio_avatar_animation(&mut state, 800, 120, 32));
+        assert!(tick_studio_avatar_animation(&mut state, 900, 120, 32));
         assert_eq!(state.studio.avatar_frame, 2);
 
         assert!(!tick_studio_avatar_animation(&mut state, 2000, 80, 32));

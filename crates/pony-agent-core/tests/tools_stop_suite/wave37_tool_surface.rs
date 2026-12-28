@@ -387,7 +387,7 @@ fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }
 }
 

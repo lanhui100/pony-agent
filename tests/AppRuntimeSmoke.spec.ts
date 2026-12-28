@@ -12,6 +12,7 @@ const tauriMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/tauri", () => ({
+  isNativeDesktop: () => true,
   safeInvoke: tauriMocks.mockSafeInvoke,
   safeListen: tauriMocks.mockSafeListen,
   isTauriAvailable: tauriMocks.mockIsTauriAvailable

@@ -19,7 +19,7 @@
 //! 这里继承；**无记录时 fail-closed 取 `read_only`**，绝不回落 Allow。
 
 use pony_agent_core::agent::control_plane::{
-    ContinueGraphRunStreamCommand, GraphRunQuery, HostControlPlane,
+    ContinueGraphRunStreamCommand, GraphRunQuery, HostControlPlane, StartGraphRunStreamCommand,
 };
 use pony_agent_core::agent::goal::{
     self, GoalRoundGateDecision, GoalRoundGateInput, GoalRoundStopReason,
@@ -160,6 +160,48 @@ pub(crate) fn resume_goal_rounds_after_host_answer(
             input,
         },
     )?;
+    crate::tauri_adapter::register_turn_sink(app, &prepared.turn_id);
+    crate::tauri_adapter::spawn_graph_run_stream(app, prepared)
+}
+
+/// Layer 2：桌面端在 `session_injection` 落点且当前会话处于 Idle（无活跃 turn）时，
+/// 自动拉起一轮 `TurnKind::AskResume` 以消费排队中的回答注入。
+pub(crate) fn trigger_idle_ask_injection_turn(
+    app: &AppHandle,
+    control_plane: &HostControlPlane,
+    session_id: &str,
+    authorization_modes: &SessionAuthorizationModes,
+) -> Result<(), String> {
+    let scoped = session_id.trim();
+    if scoped.is_empty() {
+        return Err("session_id is empty".to_string());
+    }
+    let prompt = pony_agent_core::agent::session::ASK_RESUME_CONTINUATION_PROMPT.to_string();
+    let input = TurnInput {
+        message: prompt.clone(),
+        display_message: Some(prompt.clone()),
+        provider_id: None,
+        model_id: None,
+        reasoning_effort: None,
+        workspace_mode: None,
+        tool_authorization_mode: Some(authorization_modes.mode_for(scoped)),
+        session_id: Some(scoped.to_string()),
+        node_id: None,
+        history: Vec::new(),
+        images: Vec::new(),
+        workspace_id: None,
+        harness_mode: None,
+    };
+    let turn_id = format!("turn-ask-injection-{}", now_ms());
+    let (_, mut prepared) = control_plane.prepare_start_graph_run_stream(
+        StartGraphRunStreamCommand {
+            turn_id,
+            run_id: None,
+            goal: prompt,
+            input,
+        },
+    )?;
+    prepared.turn_kind = Some(pony_agent_core::agent::dispatcher::TurnKind::AskResume);
     crate::tauri_adapter::register_turn_sink(app, &prepared.turn_id);
     crate::tauri_adapter::spawn_graph_run_stream(app, prepared)
 }

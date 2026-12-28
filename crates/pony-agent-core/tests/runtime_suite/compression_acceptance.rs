@@ -48,6 +48,7 @@ fn test_ac01_threshold_tokens_calculation_with_headroom_and_reserved() {
         reserved_completion_tokens: 4096,
         retain_ratio: 0.16,
         summary_role: "user".to_string(),
+        max_threshold_tokens: None,
     };
 
     // Case A: context_window = 200,000
@@ -80,6 +81,7 @@ fn test_ac02_retain_ratio_and_turn_boundary_split() {
         reserved_completion_tokens: 500,
         retain_ratio: 0.2,
         summary_role: "user".to_string(),
+        max_threshold_tokens: None,
     };
 
     let mut history = Vec::new();

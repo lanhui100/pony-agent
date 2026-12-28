@@ -149,12 +149,12 @@ defineExpose({
               <span
                 v-for="protocol in provider.supportedProtocols"
                 :key="protocol"
-                class="rounded-[0.2rem] bg-white/40 px-1.5 py-[1px] font-mono text-[9px] leading-[1.4] text-stone-400/80"
+                class="rounded-[0.2rem] bg-white/40 px-1.5 py-[1px] font-mono text-[10px] leading-[1.4] text-stone-400/80"
                 :title="protocol"
               >
                 {{ protocolBadgeLabel(protocol) }}
               </span>
-              <span class="inline-flex items-center justify-center rounded-full bg-stone-200/60 px-1.5 text-[9px] font-medium leading-[1.4] text-stone-400">
+              <span class="inline-flex items-center justify-center rounded-full bg-stone-200/60 px-1.5 text-[10px] font-medium leading-[1.4] text-stone-400">
                 {{ provider.models.length }}
               </span>
             </span>
@@ -875,7 +875,7 @@ defineExpose({
                             </span>
                           </span>
                           <span class="mt-0.5 block truncate font-mono text-[11px] text-stone-500">
-                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}<template v-if="model.note"> · {{ model.note }}</template>
+                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}
                           </span>
                         </span>
                       </button>

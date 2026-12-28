@@ -248,15 +248,17 @@ def _extract_llm_metrics(envelope, trace):
             ctx = _as_float(attrs.get("llm.context.ratio"))
             if ctx is not None and ctx >= 0.0:
                 context_ratios.append(ctx)
-            cache = _as_float(attrs.get("llm.context.cache_hit_ratio"))
-            if cache is not None and 0.0 <= cache <= 1.0:
-                cache_ratios.append(cache)
+            toks = None
             if str(obs.get("type") or "").upper() == "GENERATION":
                 toks = _extract_obs_tokens(obs)
                 if toks is not None:
                     obs_in += toks[0]
                     obs_out += toks[1]
                     saw_usage = True
+            cache = _as_float(attrs.get("llm.context.cache_hit_ratio"))
+            if cache is not None and 0.0 <= cache <= 1.0:
+                weight = toks[0] if (toks is not None and toks[0] > 0) else 1
+                cache_ratios.append((cache, weight))
         if saw_usage:
             total_tokens = obs_in + obs_out
 
@@ -270,10 +272,14 @@ def _extract_llm_metrics(envelope, trace):
             if not cache_ratios and i_tok is not None and i_tok > 0:
                 c_tok = _as_float(usage.get("cache_hit_input_tokens"))
                 if c_tok is not None and 0.0 <= c_tok <= i_tok:
-                    cache_ratios.append(c_tok / i_tok)
+                    cache_ratios.append((c_tok / i_tok, i_tok))
 
     context_peak = max(context_ratios) if context_ratios else None
-    cache_avg = (sum(cache_ratios) / len(cache_ratios)) if cache_ratios else None
+    if cache_ratios:
+        total_weight = sum(w for _, w in cache_ratios)
+        cache_avg = (sum(r * w for r, w in cache_ratios) / total_weight) if total_weight > 0 else None
+    else:
+        cache_avg = None
     return context_peak, cache_avg, total_tokens
 
 
@@ -499,10 +505,16 @@ def _run_verify_command(cmd, workspace_dir, isolated_workspace):
         return False, f"verify.command 可执行文件不在白名单内({exe})"
     if not isolated_workspace or not workspace_dir or not os.path.isdir(workspace_dir):
         return False, "verify.command 仅允许在独立隔离夹具目录(fixture_dir)内执行"
+    safe_env_keys = (
+        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL",
+        "RUSTUP_HOME", "CARGO_HOME", "TERM", "CI", "USER", "SYSTEMROOT",
+    )
+    sanitized_env = {k: v for k, v in os.environ.items() if k in safe_env_keys}
     try:
         proc = subprocess.run(
             cmd,
             cwd=workspace_dir,
+            env=sanitized_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=VERIFY_COMMAND_TIMEOUT_SECS,

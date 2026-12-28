@@ -65,3 +65,4 @@ mod wave_plan_goal_acceptance;
 mod non_tauri_harness_test;
 mod phase3_cassette_replay_contract;
 mod phase3_projection_parity_contract;
+mod prompt_cache_e2e_wire_contract;

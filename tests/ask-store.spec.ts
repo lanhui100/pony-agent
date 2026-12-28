@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { ASK_SETTLED_NOTICES, ASK_STALE_MESSAGE, isStaleAskError, useAskStore } from "@/stores/ask";
+import { ASK_INJECTION_IDLE_NOTICE, ASK_INJECTION_RUNNING_NOTICE, ASK_SETTLED_NOTICES, ASK_STALE_MESSAGE, isStaleAskError, useAskStore } from "@/stores/ask";
 import type { PendingAsk } from "@/types/ask-plan";
 
 const tauriMocks = vi.hoisted(() => ({
@@ -494,5 +494,57 @@ describe("ask store", () => {
     expect(isStaleAskError("ask_scope_required: session scope is required for this call")).toBe(true);
     // 契约 §4 稳定错误码是**唯一**可归因面；不带错误码的普通网络故障不得被误判为失效。
     expect(isStaleAskError("network down")).toBe(false);
+  });
+
+  it("sets idle continuation notice and skips resumeGraphAsk on idle session_injection landing", async () => {
+    const ask = createPendingAsk({ requestId: "ask-idle-inj", version: 1, runId: "run-idle" });
+    tauriMocks.mockSafeInvoke.mockImplementation((command: string) => {
+      if (command === "ask_list_pending") {
+        return Promise.resolve([ask]);
+      }
+      if (command === "ask_answer") {
+        return Promise.resolve({
+          requestId: "ask-idle-inj",
+          landed: "queue",
+          turnActive: false,
+          idleTurnTriggered: true
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const store = useAskStore();
+    await store.openSession("session-1");
+    const result = await store.answer(ask, "ok");
+
+    expect(result).toMatchObject({ landed: "queue", idleTurnTriggered: true });
+    expect(store.statusNotice).toBe(ASK_INJECTION_IDLE_NOTICE);
+    expect(tauriMocks.mockSafeInvoke).not.toHaveBeenCalledWith("graph_list_ask_waits", expect.anything());
+  });
+
+  it("sets running confirmation notice and skips resumeGraphAsk on running session_injection landing", async () => {
+    const ask = createPendingAsk({ requestId: "ask-run-inj", version: 1, runId: "run-active" });
+    tauriMocks.mockSafeInvoke.mockImplementation((command: string) => {
+      if (command === "ask_list_pending") {
+        return Promise.resolve([ask]);
+      }
+      if (command === "ask_answer") {
+        return Promise.resolve({
+          requestId: "ask-run-inj",
+          landed: "queue",
+          turnActive: true,
+          idleTurnTriggered: false
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const store = useAskStore();
+    await store.openSession("session-1");
+    const result = await store.answer(ask, "ok");
+
+    expect(result).toMatchObject({ landed: "queue", turnActive: true });
+    expect(store.statusNotice).toBe(ASK_INJECTION_RUNNING_NOTICE);
+    expect(tauriMocks.mockSafeInvoke).not.toHaveBeenCalledWith("graph_list_ask_waits", expect.anything());
   });
 });

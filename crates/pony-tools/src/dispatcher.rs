@@ -25,8 +25,8 @@
 use pony_storage::ask_persistence::{AskPersistenceStore, PersistedAsk};
 use pony_protocol::budget::{BudgetLedger, CancellationToken, DispatchBudgetConfig};
 use crate::child_dispatch::{
-    check_budget_gates, ChildDispatch, ChildDispatchContext, ChildDispatchRequest,
-    ChildDispatchRunner, PreflightedChild,
+    check_budget_gates, is_child_cancelled, ChildDispatch, ChildDispatchContext,
+    ChildDispatchRequest, ChildDispatchRunner, PreflightedChild,
 };
 use crate::timed_ask::TimedAskSignal;
 use crate::tool_runtime::{
@@ -556,6 +556,7 @@ pub struct Inner {
     pre_dispatch_hooks: Mutex<Vec<Arc<dyn PreDispatchHook>>>,
     policy_evaluator: RwLock<Arc<dyn ToolPolicyEvaluator>>,
     sandbox_backend: RwLock<Option<Arc<dyn SandboxBackend>>>,
+    sandbox_allow_network: std::sync::atomic::AtomicBool,
     lifecycle_observers: Mutex<Vec<Arc<dyn DispatchLifecycleObserver>>>,
     pending_requests: Mutex<BTreeMap<String, PendingControlRequest>>,
     timed_ask_signal: TimedAskSignal,
@@ -608,6 +609,9 @@ impl GovernedDispatcher {
             pre_dispatch_hooks: Mutex::new(Vec::new()),
             policy_evaluator: RwLock::new(Arc::new(DescriptorPolicyEvaluator)),
             sandbox_backend: RwLock::new(None),
+            sandbox_allow_network: std::sync::atomic::AtomicBool::new(
+                crate::app_settings::resolve_sandbox_allow_network(None),
+            ),
             lifecycle_observers: Mutex::new(Vec::new()),
             pending_requests: Mutex::new(BTreeMap::new()),
             timed_ask_signal: TimedAskSignal::new(),
@@ -910,6 +914,31 @@ impl GovernedDispatcher {
             .inner
             .sandbox_backend
             .write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(backend);
+    }
+
+    /// 配置预检阶段 `SandboxRequest.allow_network` 的生效值（与 `ToolRouter` 保持同源）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+    pub fn set_sandbox_allow_network(&self, allow_network: bool) {
+        self.inner
+            .sandbox_allow_network
+            .store(allow_network, Ordering::Relaxed);
+    }
+
+    /// 返回当前已注册沙箱后端与网络开关的权威执行边界摘要（单一真相源，零子进程开销）。
+    pub fn execution_boundary_summary(&self) -> String {
+        let allow_network = self.inner.sandbox_allow_network.load(Ordering::Relaxed);
+        let guard = self
+            .inner
+            .sandbox_backend
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_deref() {
+            Some(backend) => crate::sandbox::execution_boundary_summary(backend, allow_network),
+            None => crate::sandbox::execution_boundary_summary(
+                &crate::sandbox::NoSandboxBackend,
+                allow_network,
+            ),
+        }
     }
 
     /// Register an exactly-once lifecycle observer.
@@ -1452,7 +1481,7 @@ impl Inner {
                             .workspace_root
                             .clone()
                             .unwrap_or_else(|| ".".to_string()),
-                        allow_network: false,
+                        allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
                         environment_allowlist: Vec::new(),
                         isolate_environment: true,
                     };
@@ -1678,6 +1707,10 @@ impl Inner {
         cancellation: &CancellationToken,
         turn_cancelled: &impl Fn() -> bool,
     ) -> Result<ToolOutcome, DispatchError> {
+        // Cancelled before persisting: fail closed and never solidify a pending control request.
+        if cancellation.is_cancelled() || turn_cancelled() {
+            return Err(DispatchError::cancelled("tool invocation cancelled"));
+        }
         if !context.host_control_available {
             return Err(DispatchError::new(
                 "interaction_unavailable",
@@ -1720,7 +1753,12 @@ impl Inner {
         let now = self.clock.now_ms();
         let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let ask_wait_mode = if matches!(ready.decision.verdict, PermissionVerdict::WaitingHost) {
-            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, config.default_ask_timeout_seconds)
+            let effective_default_timeout =
+                crate::timed_ask::effective_default_ask_timeout_seconds(
+                    context,
+                    config.default_ask_timeout_seconds,
+                );
+            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, effective_default_timeout)
                 .map_err(|msg| DispatchError::new("invalid_arguments", msg))?
         } else {
             pony_protocol::AskWaitMode::HardWait
@@ -1804,6 +1842,16 @@ impl Inner {
                 }
             }
         }
+        // Facts needed to unwind a Timed ask if cancellation interrupts the wait.
+        let timed_ask_cleanup = (
+            pending.request_kind == PendingControlRequestKind::Interaction,
+            pending
+                .session_id
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            pending.version,
+            pending.nonce.clone(),
+        );
         self.pending_requests
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(request_id.clone(), pending);
@@ -1812,13 +1860,39 @@ impl Inner {
                 Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
             }
             pony_protocol::AskWaitMode::Timed { timeout_secs } => {
-                self.timed_ask_signal.wait_for_answer(
+                let result = self.timed_ask_signal.wait_for_answer(
                     &request_id,
                     &request.call_id,
                     timeout_secs,
                     cancellation,
                     turn_cancelled,
-                )
+                );
+                if result.is_err() {
+                    // Cancelled while waiting: remove the in-memory mirror and close the durable
+                    // Ask record so cancellation never leaves a phantom pending request.
+                    self.pending_requests
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&request_id);
+                    if timed_ask_cleanup.0 {
+                        let store = self
+                            .ask_store
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
+                        if let Some(store) = store {
+                            let _ = store.transition_scoped(
+                                &timed_ask_cleanup.1,
+                                &request_id,
+                                timed_ask_cleanup.2,
+                                &timed_ask_cleanup.3,
+                                pony_storage::ask_persistence::AskLifecycleState::Pending,
+                                pony_storage::ask_persistence::AskLifecycleState::Cancelled,
+                            );
+                        }
+                    }
+                }
+                result
             }
         }
     }
@@ -2163,6 +2237,10 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
         request: &ChildDispatchRequest,
         ready: PreflightedChild,
     ) -> ToolOutcome {
+        if is_child_cancelled(ctx) {
+            return DispatchError::cancelled("tool invocation cancelled")
+                .into_outcome(&request.descriptor_id);
+        }
         if let Err(error) = check_budget_gates(&ctx.cancellation, &ctx.ledger, ctx.clock.as_ref())
         {
             return error.into_outcome(&request.descriptor_id);
@@ -2194,11 +2272,21 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
             )
             .into_outcome(&request.descriptor_id);
         };
-        match handler.execute(&PrimitiveToolHandlerRequest::from_dispatch_context(
-            ready.descriptor.identity.descriptor_id.clone(),
-            ready.final_arguments.clone(),
-            &ctx.context,
-        )) {
+        let handler_result = handler
+            .execute(&PrimitiveToolHandlerRequest::from_dispatch_context(
+                ready.descriptor.identity.descriptor_id.clone(),
+                ready.final_arguments.clone(),
+                &ctx.context,
+            ))
+            .map_err(handler_failure);
+        if is_child_cancelled(ctx) {
+            return match handler_result {
+                Err(error) if error.cancelled => error.into_outcome(&request.descriptor_id),
+                _ => DispatchError::cancelled("tool invocation cancelled")
+                    .into_outcome(&request.descriptor_id),
+            };
+        }
+        match handler_result {
             Ok(value) => {
                 let output = render_output(&value);
                 if let Err(message) = ctx.ledger.reserve_bytes(output.len() as u64) {
@@ -2212,9 +2300,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
                     duration_ms: started.elapsed().as_millis() as u64,
                 })
             }
-            Err(message) => {
-                DispatchError::new("handler_error", message).into_outcome(&request.descriptor_id)
-            }
+            Err(error) => error.into_outcome(&request.descriptor_id),
         }
     }
 
@@ -2230,7 +2316,20 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
             call_id: request.call_id.clone(),
             arguments: ready.final_arguments.clone(),
         };
-        match self.persist_pending_request(&ctx.context, &top_request, &ready, &self.surface, &ctx.cancellation, &|| false) {
+        let turn_cancellation = ctx.context.turn_cancellation.clone();
+        let turn_cancelled = move || {
+            turn_cancellation
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled())
+        };
+        match self.persist_pending_request(
+            &ctx.context,
+            &top_request,
+            &ready,
+            &self.surface,
+            &ctx.cancellation,
+            &turn_cancelled,
+        ) {
             Ok(outcome) => outcome,
             Err(error) => error.into_outcome(&request.descriptor_id),
         }

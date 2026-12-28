@@ -1159,7 +1159,7 @@ fn build_turn_trace_guard(
     slot: Option<ActiveTurnSlot>,
     trace_id: Option<String>,
     turn_started_at: Option<std::time::Instant>,
-    is_child_span: bool,
+    trace_scope: TurnTraceScope,
 ) -> TurnTraceGuard {
     TurnTraceGuard {
         span,
@@ -1175,9 +1175,9 @@ fn build_turn_trace_guard(
         turn_started_at,
         turn_speed_recorded: false,
         turn_timing_recorded: false,
+        trace_scope,
         input_preview: None,
         output_preview: None,
-        is_child_span,
     }
 }
 
@@ -1190,12 +1190,12 @@ pub fn begin_turn_trace_with_parent(
     // 契约：session_id / turn_id 缺失（空串）⇒ **不创建** turn span。
     // 绝不用占位值伪造会话——那会在 Langfuse 侧造出不存在的 session，污染数据。
     if session_id.trim().is_empty() || turn_id.trim().is_empty() {
-        return build_turn_trace_guard(None, None, None, None, false);
+        return build_turn_trace_guard(None, None, None, None, TurnTraceScope::Child);
     }
     // W3 trace：合法父 traceparent ⇒ 该 turn 的 root span 挂到宿主 turn span 之下（同一 trace）；
     // 非法/缺失 ⇒ 空 Context（root trace，行为逐字不变）。
     let parent_span_context = parent_traceparent.and_then(traceparent_to_span_context);
-    let is_child_span = parent_span_context.is_some();
+    let trace_scope = if parent_span_context.is_some() { TurnTraceScope::Child } else { TurnTraceScope::Root };
     let parent_context = parent_span_context
         .as_ref()
         .map(|span_context| Context::new().with_remote_span_context(span_context.clone()));
@@ -1213,24 +1213,14 @@ pub fn begin_turn_trace_with_parent(
                 prompt_preview: None,
                 response_preview: None,
             }));
-            if is_child_span {
-                // T-2：子 turn span（teammate/subagent）绝不写 trace 级 Langfuse 属性，
-                // 避免覆盖父 trace 的 sessionId / name / release / tags；改写 pony.child_session.id。
-                attributes.retain(|kv| {
-                    kv.key.as_str() != ATTR_LANGFUSE_SESSION_ID
-                        && kv.key.as_str() != ATTR_LANGFUSE_TRACE_NAME
-                });
-                attributes.push(KeyValue::new(
-                    ATTR_PONY_CHILD_SESSION_ID,
-                    session_id.to_string(),
-                ));
-            } else {
+            if trace_scope.is_root() {
                 // ADR 0055：trace.release 需 span 属性显式给出（resource `service.version` 只填 version）。
-                attributes.push(KeyValue::new(
-                    ATTR_LANGFUSE_RELEASE,
-                    current_release_version(),
-                ));
+                attributes.push(KeyValue::new(ATTR_LANGFUSE_RELEASE, current_release_version()));
                 push_surface_tag_attribute(&mut attributes);
+            } else {
+                // T-2：子 turn 跳过 trace 级属性，避免覆盖父 trace；改写 pony.child_session.id。
+                attributes.retain(|kv| !matches!(kv.key.as_str(), ATTR_LANGFUSE_SESSION_ID | ATTR_LANGFUSE_TRACE_NAME));
+                attributes.push(KeyValue::new(ATTR_PONY_CHILD_SESSION_ID, session_id.to_string()));
             }
             let parent = parent_context.clone().unwrap_or_else(Context::new);
             let mut span = state.tracer.build_with_context(
@@ -1250,13 +1240,13 @@ pub fn begin_turn_trace_with_parent(
                     // Wave-6：登记 turn 级导出态 trace_id，供跨上下文失败上报精确回查。
                     register_turn_exported_trace_id(turn_id, trace_id);
                 }
-                let slot = register_active_turn(turn_id, session_id, span_context, exported, is_child_span);
+                let slot = register_active_turn(turn_id, session_id, sequence, trace_scope.is_root(), span_context, exported);
                 return build_turn_trace_guard(
                     Some(span),
                     slot,
                     trace_id,
                     Some(std::time::Instant::now()),
-                    is_child_span,
+                    trace_scope,
                 );
             }
             drop(span);
@@ -1267,13 +1257,14 @@ pub fn begin_turn_trace_with_parent(
     // 契约：`exported = false` ⇒ 永不作子 span 的 parent、永不作 issue/前端跳转的 trace_id。
     // W3 trace：有合法父头时沿用其 trace_id（新本地 span_id），保证无导出后端时
     // teammate turn 的日志 trace_id / 出网 traceparent 仍与宿主同一 trace。
+    let is_root = trace_scope.is_root();
     let span_context = match parent_span_context {
         Some(parent) => local_child_span_context(parent),
         None => local_span_context(),
     };
     let trace_id = span_context.trace_id().to_string();
-    let slot = register_active_turn(turn_id, session_id, span_context, false, is_child_span);
-    build_turn_trace_guard(None, slot, Some(trace_id), Some(std::time::Instant::now()), is_child_span)
+    let slot = register_active_turn(turn_id, session_id, sequence, is_root, span_context, false);
+    build_turn_trace_guard(None, slot, Some(trace_id), Some(std::time::Instant::now()), trace_scope)
 }
 
 /// turn trace 守卫（`Drop` 时补 phase 属性并结束 span）。
@@ -1297,12 +1288,13 @@ pub struct TurnTraceGuard {
     /// 是否由调用方**显式**记录过速度 / timing（显式优先，不因派生覆盖）。
     turn_speed_recorded: bool,
     turn_timing_recorded: bool,
-    /// P0-1：整轮用户输入预览（Drop 时双轨写入 span + `langfuse.trace.input`）。
+    /// 是否为根 turn（无父 traceparent）：仅根 turn 写入 `langfuse.trace.input/output`，
+    /// 避免嵌套子代理/队友 turn 结束时覆盖宿主 trace 的顶层摘要。
+    trace_scope: TurnTraceScope,
+    /// P0-1：整轮用户输入预览（根 turn 写入 span + `langfuse.trace.input`，子 turn 仅写 observation）。
     input_preview: Option<String>,
     /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
     output_preview: Option<String>,
-    /// T-2：是否为继承父 traceparent 的子 turn span（true 时禁止写入 `langfuse.trace.*`）。
-    is_child_span: bool,
 }
 
 impl TurnTraceGuard {
@@ -1391,12 +1383,17 @@ impl TurnTraceGuard {
         self.turn_timing_recorded = true;
     }
 
-    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储）。
+    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储；立即可写到 span 防早退丢失）。
     pub fn record_input_preview(&mut self, prompt: &str) {
         if self.span.is_some()
             && capture_llm_payloads_enabled()
             && !prompt.trim().is_empty()
         {
+            if let Some(span) = self.span.as_mut() {
+                for attr in build_turn_payload_attributes(self.trace_scope, Some(prompt), None) {
+                    span.set_attribute(attr);
+                }
+            }
             self.input_preview = Some(prompt.to_string());
         }
     }
@@ -1463,11 +1460,24 @@ impl Drop for TurnTraceGuard {
                     };
                     span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_OUTCOME, outcome));
                 }
+                (false, None) if completed_with_failures => {
+                    // Issue #5：ADR 0055 下非致命工具失败（如 `non_zero_exit`）不设根 span Error，
+                    // 但仍须与 `agent.turn.degraded=true` / `tool_failures>0` 保持 outcome 一致，
+                    // 并向 Langfuse 上报 `WARNING` 级别便于运维筛查。
+                    span.set_attribute(KeyValue::new(
+                        ATTR_AGENT_TURN_OUTCOME,
+                        TURN_OUTCOME_DEGRADED,
+                    ));
+                    span.set_attribute(KeyValue::new(
+                        ATTR_LANGFUSE_OBSERVATION_LEVEL,
+                        LANGFUSE_LEVEL_WARNING,
+                    ));
+                }
                 (false, None) => {}
             }
         }
         // wave-54 C2（L3 收口）：未显式记录速度/timing 时，由本轮各 `llm.chat` 在
-        // `record_call_timing` 时累积的真值在此结算 ⇒ 根 span 属性**不随退出点漂移**
+        // `Drop` 时累积的主循环真值在此结算 ⇒ 根 span 属性**不随退出点漂移**
         // （completed / cancelled / failed / 多跳 全部覆盖，无需逐点接线）。
         // 显式值优先（冻结契约 T2 语义不变）。
         let derived = read_active_turn_call_truth();
@@ -1589,9 +1599,9 @@ impl Drop for TurnTraceGuard {
             }
             write_turn_payload_attributes(
                 span,
+                self.trace_scope,
                 self.input_preview.as_deref(),
                 output_preview.as_deref(),
-                !self.is_child_span,
             );
         }
         if let Some(mut span) = self.span.take() {
@@ -1601,29 +1611,50 @@ impl Drop for TurnTraceGuard {
     }
 }
 
-/// 将 turn 级输入/输出预览统一脱敏截断并写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`。
-fn write_turn_payload_attributes(
-    span: &mut opentelemetry_sdk::trace::Span,
+/// 构造 turn 级输入/输出预览属性：
+/// - 根 turn（`is_root_turn == true`）：同时写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`；
+/// - 子 turn（`is_root_turn == false`）：仅写入 `gen_ai.*` 与 `langfuse.observation.*`，绝不覆盖宿主 trace 顶层摘要。
+fn build_turn_payload_attributes(
+    trace_scope: TurnTraceScope,
     input_preview: Option<&str>,
     output_preview: Option<&str>,
-    write_trace_level: bool,
+) -> Vec<KeyValue> {
+    let mut attrs = Vec::new();
+    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
+        attrs.push(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
+        attrs.push(KeyValue::new(
+            ATTR_LANGFUSE_OBSERVATION_INPUT,
+            prompt.clone(),
+        ));
+        if trace_scope.is_root() {
+            attrs.push(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
+        }
+    }
+    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
+        attrs.push(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
+        attrs.push(KeyValue::new(
+            ATTR_LANGFUSE_OBSERVATION_OUTPUT,
+            response.clone(),
+        ));
+        if trace_scope.is_root() {
+            attrs.push(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
+        }
+    }
+    attrs
+}
+
+/// 将 turn 级输入/输出预览统一脱敏截断并写入 span。
+fn write_turn_payload_attributes(
+    span: &mut opentelemetry_sdk::trace::Span,
+    trace_scope: TurnTraceScope,
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
 ) {
     if !capture_llm_payloads_enabled() {
         return;
     }
-    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
-        span.set_attribute(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_INPUT, prompt.clone()));
-        if write_trace_level {
-            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
-        }
-    }
-    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
-        span.set_attribute(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
-        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_OUTPUT, response.clone()));
-        if write_trace_level {
-            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
-        }
+    for attr in build_turn_payload_attributes(trace_scope, input_preview, output_preview) {
+        span.set_attribute(attr);
     }
 }
 
@@ -1863,10 +1894,12 @@ struct ActiveTurn {
     turn_id: String,
     /// Wave-6 K4.1：所属会话 id（子 span 下沉 `langfuse.session.id` 时读取；空串即不输出）。
     session_id: String,
+    /// 子 span 下沉 `langfuse.trace.name`（避免长 turn 尚未结束时 Langfuse 侧 trace name 为空）。
+    trace_name: String,
     span_context: opentelemetry::trace::SpanContext,
     exported: bool,
-    /// T-2：是否为继承父 traceparent 的子 turn（子 span 改写 `pony.child_session.id` 而非 `langfuse.session.id`）。
-    is_child_span: bool,
+    /// T-2：根/子 turn 作用域（子 span 改写 `pony.child_session.id` 而非 `langfuse.session.id`）。
+    trace_scope: TurnTraceScope,
     /// Wave-5 K4：本轮内各 `llm.chat` 已记录成本之和（USD；Turn span Drop 时回填属性）。
     accumulated_cost_usd: f64,
     /// 本轮内各 `llm.chat` 累积的 input tokens。
@@ -1961,17 +1994,25 @@ struct ActiveTurnSlot {
 fn register_active_turn(
     turn_id: &str,
     session_id: &str,
+    sequence: u64,
+    is_root: bool,
     span_context: opentelemetry::trace::SpanContext,
     exported: bool,
-    is_child_span: bool,
 ) -> Option<ActiveTurnSlot> {
     let trace_id = span_context.trace_id().to_string();
+    let trace_scope = if is_root { TurnTraceScope::Root } else { TurnTraceScope::Child };
+    let trace_name = if trace_scope.is_root() {
+        crate::ponysentry::sanitize(&turn_trace_name(sequence, turn_id))
+    } else {
+        String::new()
+    };
     let entry = ActiveTurn {
         turn_id: turn_id.to_string(),
         session_id: session_id.to_string(),
+        trace_name,
         span_context,
         exported,
-        is_child_span,
+        trace_scope,
         accumulated_cost_usd: 0.0,
         accumulated_input_tokens: 0,
         accumulated_output_tokens: 0,
@@ -2479,21 +2520,22 @@ pub(super) fn current_active_turn_session_id() -> Option<String> {
 }
 
 fn push_active_session_attribute(attributes: &mut Vec<KeyValue>) {
-    let Some(entry) = current_active_turn() else {
+    let Some(entry) = current_active_turn().filter(|entry| !entry.session_id.trim().is_empty())
+    else {
         return;
     };
-    if entry.session_id.trim().is_empty() {
-        return;
-    }
-    let key = if entry.is_child_span {
-        ATTR_PONY_CHILD_SESSION_ID
-    } else {
-        ATTR_LANGFUSE_SESSION_ID
-    };
+    let key = if entry.trace_scope.is_root() { ATTR_LANGFUSE_SESSION_ID } else { ATTR_PONY_CHILD_SESSION_ID };
     attributes.push(KeyValue::new(
         key,
         crate::ponysentry::sanitize(&entry.session_id),
     ));
+    if !entry.trace_name.trim().is_empty() {
+        attributes.push(KeyValue::new(
+            ATTR_LANGFUSE_TRACE_NAME,
+            entry.trace_name,
+        ));
+    }
+    push_surface_tag_attribute(attributes);
 }
 
 /// 登记 turn 的导出态 trace_id（委托 [`OtelRuntimeHandle::global`]；有界：超过 [`TURN_TRACE_ID_CAPACITY`] 清空重来）。

@@ -738,3 +738,180 @@ async fn p2_a_serve_cli_lazy_store_direct_turn_hydrates_only_target_session() {
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn p2_a_hardening_host_header_415_405_head_and_www_authenticate() {
+    // 1. Unauthenticated loopback rejects DNS rebinding Host header (403)
+    let plane_unauth = make_test_plane();
+    let handle_unauth = HttpControlPlaneServer::bind(plane_unauth, HttpServerConfig::loopback(0))
+        .await
+        .expect("bind unauth loopback");
+    let addr_unauth = handle_unauth.local_addr();
+
+    let mut stream = TcpStream::connect(addr_unauth).await.expect("connect");
+    stream
+        .write_all(b"GET /v1/sessions HTTP/1.1\r\nHost: evil.attacker.example:8080\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.starts_with("HTTP/1.1 403"),
+        "expected 403 for non-loopback Host on unauth server, got: {text}"
+    );
+    handle_unauth.shutdown().await;
+
+    // 2. Authenticated server checks: WWW-Authenticate, nosniff, HEAD /health, 405 Allow, 415 Content-Type, invalid IDs
+    let plane = make_test_plane();
+    let token = "hardening-token";
+    let handle = HttpControlPlaneServer::bind(
+        plane,
+        HttpServerConfig::loopback(0).with_bearer_token(Some(token.to_string())),
+    )
+    .await
+    .expect("bind auth server");
+    let addr = handle.local_addr();
+
+    // 401 includes WWW-Authenticate: Bearer and X-Content-Type-Options: nosniff
+    let mut s1 = TcpStream::connect(addr).await.expect("connect");
+    s1.write_all(format!("GET /v1/sessions HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes())
+        .await
+        .expect("write");
+    let mut raw1 = Vec::new();
+    s1.read_to_end(&mut raw1).await.expect("read");
+    let text1 = String::from_utf8_lossy(&raw1);
+    assert!(text1.starts_with("HTTP/1.1 401"), "expected 401: {text1}");
+    assert!(text1.to_ascii_lowercase().contains("www-authenticate: bearer"), "missing WWW-Authenticate: {text1}");
+    assert!(text1.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "missing nosniff: {text1}");
+
+    // HEAD /health returns 200 with empty body
+    let (head_status, head_body) = send_http_request(addr, "HEAD", "/health", None, None).await;
+    assert_eq!(head_status, 200);
+    assert!(head_body.is_empty(), "HEAD /health must have empty body");
+
+    // 405 Method Not Allowed includes Allow header
+    let mut s2 = TcpStream::connect(addr).await.expect("connect");
+    s2.write_all(format!("DELETE /v1/sessions HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes())
+        .await
+        .expect("write");
+    let mut raw2 = Vec::new();
+    s2.read_to_end(&mut raw2).await.expect("read");
+    let text2 = String::from_utf8_lossy(&raw2);
+    assert!(text2.starts_with("HTTP/1.1 405"), "expected 405: {text2}");
+    assert!(text2.to_ascii_lowercase().contains("allow: get, post"), "missing Allow header: {text2}");
+
+    // 415 Unsupported Media Type on non-JSON POST body
+    let mut s3 = TcpStream::connect(addr).await.expect("connect");
+    let payload = r#"{"sessionId":"s1"}"#;
+    s3.write_all(
+        format!(
+            "POST /v1/sessions HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .expect("write");
+    let mut raw3 = Vec::new();
+    s3.read_to_end(&mut raw3).await.expect("read");
+    let text3 = String::from_utf8_lossy(&raw3);
+    assert!(text3.starts_with("HTTP/1.1 415"), "expected 415: {text3}");
+
+    // Invalid dot-segment sessionId and invalid requestId
+    let (st_dot, _) = send_http_request(addr, "POST", "/v1/sessions", Some(token), Some(r#"{"sessionId":".."}"#)).await;
+    assert_eq!(st_dot, 400);
+    let (st_req_id, _) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions/sess-ok/approvals",
+        Some(token),
+        Some(r#"{"requestId":"../bad","decision":"approve"}"#),
+    )
+    .await;
+    assert_eq!(st_req_id, 400);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn p2_a_hardening_sse_active_subscriber_not_evicted_by_bogus_session_flood() {
+    let plane = make_test_plane();
+    let token = "sse-evict-token";
+    let handle = HttpControlPlaneServer::bind(
+        Arc::clone(&plane),
+        HttpServerConfig::loopback(0).with_bearer_token(Some(token.to_string())),
+    )
+    .await
+    .expect("bind");
+    let addr = handle.local_addr();
+
+    let mut sse = TcpStream::connect(addr).await.expect("connect sse");
+    sse.write_all(
+        format!(
+            "GET /v1/sessions/sess-active/events?min_tier=detail HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .expect("write sse");
+    let mut reader = BufReader::new(sse);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).await.expect("read header");
+        if line == "\r\n" {
+            break;
+        }
+    }
+
+    // Flood >256 bogus idle sessions; active subscriber must NOT be evicted
+    for idx in 0..300 {
+        plane.event_bus().publish_control_event(
+            &format!("bogus-flood-{idx}"),
+            "flood:ping",
+            &format!("flood-{idx}"),
+            EventAttentionTier::Detail,
+            &json!({"idx": idx}),
+        );
+    }
+
+    plane.event_bus().publish_control_event(
+        "sess-active",
+        "active:after_flood",
+        "evt-after-flood",
+        EventAttentionTier::Decision,
+        &json!({"ok": true}),
+    );
+
+    let mut saw_event = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        line.clear();
+        let n = tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+            .await
+            .expect("sse read timeout")
+            .expect("sse read io");
+        assert!(n > 0, "active SSE stream must not be closed by idle session flood");
+        if line.contains("evt-after-flood") {
+            saw_event = true;
+            break;
+        }
+    }
+    assert!(saw_event, "expected active subscriber to still receive events after flood");
+    drop(reader);
+    handle.shutdown().await;
+}
+
+#[test]
+fn p2_a_hardening_serve_cli_flag_validation() {
+    let bad_cases: Vec<Vec<String>> = vec![
+        vec!["pony".into(), "serve".into(), "--port=".into()],
+        vec!["pony".into(), "serve".into(), "--host".into(), "--port".into(), "8080".into()],
+        vec!["pony".into(), "serve".into(), "--token=".into()],
+    ];
+    for argv in bad_cases {
+        let code = pony_cli::serve_cli::run_serve_subcommand_if_requested(&argv, "pony");
+        assert_eq!(code, Some(2), "expected exit 2 for invalid argv: {argv:?}");
+    }
+}

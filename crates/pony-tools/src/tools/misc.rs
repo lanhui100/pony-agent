@@ -296,12 +296,10 @@ impl ToolRouter {
                 )
             }
         };
-        // 未显式提供 cwd 时，用会话 workspace root，避免回退到进程 cwd。
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_PRESENT, "present_failed", err, None),
+        };
         match present(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_PRESENT.to_string(),
@@ -317,6 +315,37 @@ impl ToolRouter {
         }
     }
 
+    /// 统一工作区锚点校验：将模型可选传入的 `args.cwd` 严格约束在会话 `workspace_root` 内部。
+    fn confine_cwd_to_workspace(
+        &self,
+        context: &ToolExecutionContext,
+        ws_id: Option<&str>,
+        requested_cwd: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let root = self
+            .resolved_workspace_root(context, ws_id)
+            .map_err(|(code, msg)| format!("Unable to resolve workspace root for cwd confinement ({code}): {msg}"))?;
+        let canonical_root = root
+            .canonicalize()
+            .map_err(|err| format!("Unable to canonicalize workspace root `{}`: {err}", root.display()))?;
+        let Some(raw) = requested_cwd.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(Some(canonical_root.display().to_string()));
+        };
+        let candidate = std::path::PathBuf::from(raw);
+        let joined = if candidate.is_absolute() {
+            candidate
+        } else {
+            canonical_root.join(candidate)
+        };
+        let canonical_target = joined
+            .canonicalize()
+            .map_err(|err| format!("Invalid cwd `{raw}`: {err}"))?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(format!("cwd `{raw}` escapes workspace root"));
+        }
+        Ok(Some(canonical_target.display().to_string()))
+    }
+
     pub(super) fn execute_find(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let mut args: FuzzyFileSearchArgs = match serde_json::from_value(call.arguments.clone()) {
@@ -330,11 +359,10 @@ impl ToolRouter {
                 )
             }
         };
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_FUZZY_FILE_SEARCH, "find_failed", err, None),
+        };
         match fuzzy_file_search(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_FUZZY_FILE_SEARCH.to_string(),
@@ -363,11 +391,10 @@ impl ToolRouter {
                 )
             }
         };
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_GIT_DIFF_REMOTE, "git_diff_failed", err, None),
+        };
         match git_diff_remote(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_GIT_DIFF_REMOTE.to_string(),
@@ -411,16 +438,34 @@ impl ToolRouter {
         let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization);
         let git_env = self.git_identity_env(owner);
         match crate::jobs::job_start_scoped_with_env(args, root.as_deref(), owner, &git_env) {
-            Ok(res) => ToolResult {
-                tool_name: TOOL_JOB_START.to_string(),
-                status: "ok".to_string(),
-                output: json_string(json!({
+            Ok(res) => {
+                let active_jobs_count = owner.map_or(1, |sid| {
+                    crate::jobs::list_active_jobs_for_session(sid).len()
+                });
+                let mut payload = json!({
                     "ok": true,
                     "tool": TOOL_JOB_START,
                     "result": res,
-                })),
-                duration_ms: 0,
-            },
+                    "execution_boundary": "host-unsandboxed",
+                    "active_jobs_count": active_jobs_count,
+                });
+                if active_jobs_count >= 2 {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert(
+                            "warning".to_string(),
+                            json!(format!(
+                                "{active_jobs_count} active background jobs in this session; poll with JobOutput or stop unused jobs with JobKill before finishing."
+                            )),
+                        );
+                    }
+                }
+                ToolResult {
+                    tool_name: TOOL_JOB_START.to_string(),
+                    status: "ok".to_string(),
+                    output: json_string(payload),
+                    duration_ms: 0,
+                }
+            }
             Err(err) => error_result(TOOL_JOB_START, "job_start_failed", err, None),
         }
     }
@@ -531,6 +576,22 @@ impl ToolRouter {
                 Some("请先查看可用技能列表中的名字，或确认该技能目录下存在 SKILL.md。".to_string()),
             );
         };
+
+        // 预设子 Agent / ExecutionPolicy 技能白黑名单硬拦截（按归一化名双重校验，防别名绕过）
+        if let Some(policy) = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+        {
+            if !policy.is_skill_allowed(name) || !policy.is_skill_allowed(&skill.name) {
+                return error_result(
+                    TOOL_SKILL_LOAD,
+                    "skill_disallowed_by_policy",
+                    format!("当前会话执行策略不允许加载技能 `{}`。", skill.name),
+                    Some("该技能不在当前预设的 allowed_skills 白名单内，或位于 disallowed_skills 黑名单中。".to_string()),
+                );
+            }
+        }
 
         // 四象限策略拦截（ISSUE-20261111-008 / PLAN-20261111-02 Step 3）：
         // summary 检查：技能声明 disable-model-invocation: true 时禁止模型端工具加载

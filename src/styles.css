@@ -1,9 +1,25 @@
 @import "tailwindcss";
+/* 当前桌面端锁定亮色主题（color-scheme: light）；将 dark: 变体显式绑定到 .dark 类，
+   防止操作系统暗色模式下局部组件残留的 dark:* 工具类意外生效造成拼贴穿帮。 */
+@custom-variant dark (&:where(.dark, .dark *));
 @import "./assets/misans-font.css";
 /* wave-pds-3 V7-4：PDS-SM 原语层必须被真正引用，否则契约 §3 的动效与 §3.5 的降级规则全都不生效。
    tokens 必须先于 primitives（后者消费前者的 --pds-* 变量）。 */
 @import "./styles/motion/tokens.css";
 @import "./styles/motion/primitives.css";
+
+@theme {
+  --color-canvas: #faf7f2;
+  --color-surface: #fbf4e8;
+  --color-surface-elevated: #ffffff;
+  --color-ink: #2f261d;
+  --color-accent-warm: #d97706;
+  --color-accent-tint: #f7e3bf;
+  --radius-control: 0.45rem;
+  --radius-card: 0.55rem;
+  --font-sans: "MiSansLatin", "MiSans", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", monospace;
+}
 
 :root {
   color-scheme: light;
@@ -62,14 +78,7 @@ select {
 
 /* --- Window resize smoothness --- */
 
-/* GPU compositing hint: main layout containers get their own layer */
-[data-testid="app-layout-shell"] {
-  will-change: width, height;
-}
-
-[data-testid="home-layout-shell"] {
-  will-change: width, height;
-}
+/* Layout containers rely on compositor-friendly sizing without permanent will-change */
 
 /* During window resize: enable transitions on layout properties */
 main.resizing [data-testid="app-layout-shell"] {
@@ -179,12 +188,10 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
 @keyframes pds-tail-hot-reveal {
   from {
     opacity: 0.12;
-    filter: blur(2.5px);
     transform: translateY(1px);
   }
   to {
     opacity: 1;
-    filter: blur(0);
     transform: none;
   }
 }
@@ -240,6 +247,13 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
   .runtime-status-slot-inner,
   .runtime-status-row {
     transition: none !important;
+  }
+
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .rollback-progress-icon {
+    animation: none !important;
   }
 }
 
@@ -299,4 +313,11 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
 [data-pds-reduce-motion="true"] .runtime-status-shimmer {
   background: none !important;
   -webkit-text-fill-color: currentColor !important;
+}
+
+[data-pds-reduce-motion="true"] .animate-spin,
+[data-pds-reduce-motion="true"] .animate-pulse,
+[data-pds-reduce-motion="true"] .animate-ping,
+[data-pds-reduce-motion="true"] .rollback-progress-icon {
+  animation: none !important;
 }

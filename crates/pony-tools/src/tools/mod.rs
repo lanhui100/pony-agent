@@ -68,7 +68,7 @@ pub use crate::terminal::{
     TerminalReadArgs, TerminalReadResult, TerminalSendArgs, TerminalSendResult,
     TerminalSignal, TerminalSignalArgs, TerminalSignalResult,
 };
-pub use crate::patch::{apply_patch, ApplyPatchArgs, ApplyPatchResult};
+pub use crate::patch::{apply_patch, apply_patch_in_workspace, ApplyPatchArgs, ApplyPatchResult};
 pub use crate::lsp::{
     lsp_definition, lsp_diagnostics, lsp_hover, lsp_references, LspDefinitionArgs,
     LspDefinitionResult, LspDiagnosticItem, LspDiagnosticsArgs, LspDiagnosticsResult,
@@ -192,6 +192,7 @@ pub struct ToolRouter {
     pub workspace_root: PathBuf,
     process_manager: ProcessManager,
     sandbox_backend: Option<Arc<dyn SandboxBackend>>,
+    sandbox_allow_network: bool,
     web_resolver: Arc<dyn WebResolver>,
     /// 路径权限判定器（PA-080）：所有文件工具的路径解析统一走 `classify_path`。
     path_checker: crate::path_permission::PathPermissionChecker,
@@ -204,6 +205,16 @@ pub struct ToolRouter {
     orchestration_bridge: Option<Arc<dyn OrchestrationToolBridge>>,
     /// 显式 DI 会话级 git 身份环境变量提供器（由 pony-agent-core 构造期注入，替代 L0 host_hooks）。
     git_identity_provider: Option<GitIdentityProviderFn>,
+    /// 会话级文件观测状态机（对齐 DeepSeek Harness `ObservedStateGate`）：
+    /// 记录各会话最近一次经 `Read`/`ReadSegment`/`Write`/`Edit` 观察到的文件 SHA-256，
+    /// 使 `Write`→`Edit` 与 `Read`→`Edit`/`Write` 无需强迫模型手动搬运 `expectedHash`，同时保留外部篡改 `cas_conflict` 防线。
+    file_observations: Arc<std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<PathBuf, FileObservation>>>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FileObservation {
+    pub(crate) content_sha256: String,
+    pub(crate) seq: u64,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -411,12 +422,14 @@ impl ToolRouter {
             ),
             process_manager: ProcessManager::new(),
             sandbox_backend: None,
+            sandbox_allow_network: crate::app_settings::resolve_sandbox_allow_network(None),
             web_resolver: Arc::new(FailClosedResolver),
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
             root_resolver: None,
             orchestration_bridge: None,
             git_identity_provider: None,
+            file_observations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 
@@ -425,12 +438,14 @@ impl ToolRouter {
             workspace_root,
             process_manager: ProcessManager::new(),
             sandbox_backend: None,
+            sandbox_allow_network: crate::app_settings::resolve_sandbox_allow_network(None),
             web_resolver: Arc::new(FailClosedResolver),
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
             root_resolver: None,
             orchestration_bridge: None,
             git_identity_provider: None,
+            file_observations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 
@@ -516,6 +531,19 @@ impl ToolRouter {
     pub fn with_sandbox_backend<B: SandboxBackend + 'static>(mut self, backend: B) -> Self {
         self.sandbox_backend = Some(Arc::new(backend));
         self
+    }
+
+    /// 显式设置沙箱是否允许网络访问（Linux `bwrap` 下控制是否附加 `--unshare-net`）。
+    #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+    pub fn with_sandbox_allow_network(mut self, allow_network: bool) -> Self {
+        self.sandbox_allow_network = allow_network;
+        self
+    }
+
+    /// 返回当前 `ToolRouter` 生效的沙箱网络放行配置。
+    pub fn sandbox_allow_network(&self) -> bool {
+        self.sandbox_allow_network
     }
 
     /// Inject a `WebResolver` for the legacy `web_fetch_url` path (design Decision 8).
@@ -610,6 +638,17 @@ impl ToolExecutor for ToolRouter {
 
     fn execute_with_context(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         ToolRouter::execute_with_context(self, call, context)
+    }
+
+    fn execution_boundary_summary(&self) -> Option<String> {
+        let backend: &dyn SandboxBackend = self
+            .sandbox_backend
+            .as_deref()
+            .unwrap_or(&NoSandboxBackend);
+        Some(crate::sandbox::execution_boundary_summary(
+            backend,
+            self.sandbox_allow_network,
+        ))
     }
 }
 

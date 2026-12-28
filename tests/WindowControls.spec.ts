@@ -1,50 +1,81 @@
-import { describe, expect, it, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import WindowControls from "@/components/WindowControls.vue";
 
-const mockMinimize = vi.fn();
-const mockToggleMaximize = vi.fn();
-const mockClose = vi.fn();
+const mockIsMaximized = vi.fn<() => Promise<boolean>>();
+const mockToggleMaximize = vi.fn<() => Promise<void>>();
+const mockMinimize = vi.fn<() => Promise<void>>();
+const mockClose = vi.fn<() => Promise<void>>();
+const mockUnlisten = vi.fn();
+let resizeCallback: (() => void) | null = null;
 
 vi.mock("@/lib/tauri", () => ({
-  isTauriAvailable: () => true
+  isTauriAvailable: () => true,
+}));
+
+vi.mock("@/lib/webTransport", () => ({
+  isWebBackendAvailable: () => false,
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    minimize: mockMinimize,
+    isMaximized: mockIsMaximized,
     toggleMaximize: mockToggleMaximize,
-    close: mockClose
-  })
+    minimize: mockMinimize,
+    close: mockClose,
+    onResized: vi.fn(async (cb: () => void) => {
+      resizeCallback = cb;
+      return mockUnlisten;
+    }),
+  }),
 }));
 
-import WindowControls from "@/components/WindowControls.vue";
-
-describe("WindowControls", () => {
-  it("renders minimize, maximize, and close buttons in desktop environment", () => {
-    const wrapper = mount(WindowControls);
-    expect(wrapper.find('[data-testid="window-controls"]').exists()).toBe(true);
-
-    const buttons = wrapper.findAll("button");
-    expect(buttons.length).toBe(3);
-    expect(buttons[0].attributes("title")).toBe("最小化");
-    expect(buttons[1].attributes("title")).toBe("最大化");
-    expect(buttons[2].attributes("title")).toBe("关闭");
+describe("WindowControls.vue", () => {
+  beforeEach(() => {
+    resizeCallback = null;
+    mockIsMaximized.mockReset().mockResolvedValue(false);
+    mockToggleMaximize.mockReset().mockResolvedValue(undefined);
+    mockMinimize.mockReset().mockResolvedValue(undefined);
+    mockClose.mockReset().mockResolvedValue(undefined);
+    mockUnlisten.mockReset();
   });
 
-  it("calls window controls API when clicked", async () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("syncs maximized/restore label on toggle and resize, and cleans up listener on unmount", async () => {
     const wrapper = mount(WindowControls);
+    await flushPromises();
+
     const buttons = wrapper.findAll("button");
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0].attributes("title")).toBe("最小化");
+    expect(buttons[2].attributes("title")).toBe("关闭");
 
     await buttons[0].trigger("click");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mockMinimize).toHaveBeenCalled();
-
-    await buttons[1].trigger("click");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mockToggleMaximize).toHaveBeenCalled();
+    await flushPromises();
+    expect(mockMinimize).toHaveBeenCalledTimes(1);
 
     await buttons[2].trigger("click");
-    await new Promise((r) => setTimeout(r, 10));
-    expect(mockClose).toHaveBeenCalled();
+    await flushPromises();
+    expect(mockClose).toHaveBeenCalledTimes(1);
+
+    const maxBtn = wrapper.get('[data-testid="window-control-maximize"]');
+    expect(maxBtn.attributes("aria-label")).toBe("最大化");
+
+    mockIsMaximized.mockResolvedValueOnce(true);
+    await maxBtn.trigger("click");
+    await flushPromises();
+    expect(mockToggleMaximize).toHaveBeenCalledTimes(1);
+    expect(maxBtn.attributes("aria-label")).toBe("还原");
+
+    mockIsMaximized.mockResolvedValueOnce(false);
+    resizeCallback?.();
+    await flushPromises();
+    expect(maxBtn.attributes("aria-label")).toBe("最大化");
+
+    wrapper.unmount();
+    expect(mockUnlisten).toHaveBeenCalledTimes(1);
   });
 });

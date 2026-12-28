@@ -341,7 +341,7 @@ impl PathPermissionChecker {
 }
 
 /// 技能正文文件名（白名单只放行技能正文本身）。
-const SKILL_BODY_FILE_NAME: &str = "SKILL.md";
+pub(crate) const SKILL_BODY_FILE_NAME: &str = "SKILL.md";
 
 /// 受信只读根（PA-149）：用户级全局根下**实际存在**的 `skills` 目录（已 canonical 化）。
 pub fn trusted_readonly_roots() -> Vec<PathBuf> {
@@ -546,6 +546,42 @@ fn is_read_within_trusted_skill_roots(
         canonical,
         &trusted_skill_roots_with_policy(workspace_root, allow_global_skill_symlink_escape),
     )
+}
+
+/// 从任意受信技能根（全局或项目级）内路径提取顶层技能目录路径与目录名（供 `Read` 技能策略门禁复用）。
+///
+/// 若路径落在某技能根下（如 `<root>/.agents/skills/deploy-prod/SKILL.md`），返回
+/// `Some((<root>/.agents/skills/deploy-prod, "deploy-prod"))`；不在任何技能根内则返回 `None`。
+#[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
+pub fn skill_target_from_trusted_skill_path(
+    lexical: &Path,
+    canonical: &Path,
+    workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
+) -> Option<(PathBuf, String)> {
+    let roots = trusted_skill_roots_with_policy(workspace_root, allow_global_skill_symlink_escape);
+    let normalized_canonical = normalize_win_prefix(canonical);
+    let normalized_lexical = normalize_win_prefix(lexical);
+    for root in &roots {
+        if let Some(canonical_root) = root.canonical_root.as_deref() {
+            let norm_root = normalize_win_prefix(canonical_root);
+            if let Ok(rel) = normalized_canonical.strip_prefix(&norm_root) {
+                if let Some(Component::Normal(first)) = rel.components().next() {
+                    return Some((norm_root.join(first), first.to_string_lossy().to_string()));
+                }
+            }
+        }
+        if root.allow_symlink_escape {
+            let norm_lex_root = normalize_win_prefix(&root.root);
+            if let Ok(rel) = normalized_lexical.strip_prefix(&norm_lex_root) {
+                if let Some(Component::Normal(first)) = rel.components().next() {
+                    return Some((norm_lex_root.join(first), first.to_string_lossy().to_string()));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// [`is_read_within_trusted_skill_roots`] 的纯函数本体（根清单注入，便于 hermetic 单测）。

@@ -132,7 +132,7 @@ onBeforeUnmount(() => {
                 </span>
                 <span
                   v-if="elapsedLabel(job)"
-                  class="shrink-0 font-mono text-[9px] text-stone-400"
+                  class="shrink-0 font-mono text-[10px] text-stone-400"
                 >
                   {{ elapsedLabel(job) }}
                 </span>

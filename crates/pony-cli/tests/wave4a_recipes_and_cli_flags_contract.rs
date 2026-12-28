@@ -260,6 +260,8 @@ fn wave4a_headless_readonly_parallel_subagent_and_write_denial_contract() {
                     profile: PermissionProfile::WorkspaceWrite,
                     allowed_tools: None,
                     disallowed_tools: Vec::new(),
+                    allowed_skills: None,
+                    disallowed_skills: Vec::new(),
                     allow_global_skill_symlink_escape: true,
                     budget: ExecutionBudget {
                         max_tool_hops: Some(50 + idx),

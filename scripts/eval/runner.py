@@ -208,7 +208,15 @@ def _run_agent_case(
     if workspace:
         argv.extend(["--workspace", workspace])
 
-    child_env = dict(os.environ)
+    _AGENT_ENV_ALLOWLIST = (
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+        "TMPDIR", "TEMP", "TMP", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "RUST_LOG", "RUST_BACKTRACE",
+        "PONY_API_KEY", "PONY_BASE_URL", "PONY_MODEL", "PONY_PROVIDER",
+        "PONY_OTEL_ENDPOINT", "PONY_OTEL_TOKEN", "PONY_OTEL_SERVICE_NAME", "PONY_OTEL_FORCE_REPORT",
+    )
+    child_env = {k: os.environ[k] for k in _AGENT_ENV_ALLOWLIST if k in os.environ}
     if force_otel:
         child_env["PONY_OTEL_FORCE_REPORT"] = "1"
 
@@ -536,6 +544,22 @@ def _cmd_run(args):
                 l2_vals = [tr["l2_passed"] for tr in trial_records if tr["l2_passed"] is not None]
                 agg_l2 = None if not l2_vals else all(v is True for v in l2_vals) and len(trial_records) == trials
                 trials_passed = sum(1 for tr in trial_records if tr["passed"])
+                agg_metrics = dict(last_tr["metrics"] or {})
+                _FLOAT_KEYS = {"duration_secs", "cache_hit_ratio", "tool_error_rate"}
+                for num_key in ("duration_secs", "total_tokens", "cache_hit_ratio", "tool_error_rate", "tool_count"):
+                    vals = [
+                        v
+                        for tr in trial_records
+                        for v in [(tr.get("metrics") or {}).get(num_key)]
+                        if isinstance(v, (int, float)) and not isinstance(v, bool)
+                    ]
+                    if vals:
+                        avg_val = sum(vals) / len(vals)
+                        agg_metrics[num_key] = (
+                            round(avg_val, 4)
+                            if (num_key in _FLOAT_KEYS or any(isinstance(v, float) for v in vals))
+                            else int(round(avg_val))
+                        )
                 case_entry = {
                     "item_id": item_id,
                     "session_id": last_tr["session_id"],
@@ -546,7 +570,7 @@ def _cmd_run(args):
                     "l1_findings": last_tr["l1_findings"],
                     "l2_passed": agg_l2,
                     "l2_reason": f"pass^{trials}={trials_passed}/{trials}; last={last_tr['l2_reason']}",
-                    "metrics": last_tr["metrics"],
+                    "metrics": agg_metrics,
                     "trials_target": trials,
                     "tool_calls": last_tr["tool_calls"],
                     "trials_run": len(trial_records),

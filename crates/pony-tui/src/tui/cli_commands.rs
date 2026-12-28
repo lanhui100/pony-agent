@@ -428,10 +428,19 @@ pub(crate) fn format_update_outcome(
 
 #[expect(clippy::fn_params_excessive_bools, reason = "保持自更新 CLI 选项参数")]
 pub(crate) fn run_update_action(check: bool, force: bool, pin: Option<String>, json: bool) -> i32 {
-    use pony_agent_core::agent::updater::{run_self_update, UpdateOptions};
+    use super::update_progress::{ProgressMode, TerminalUpdateProgress};
+    use pony_agent_core::agent::updater::{run_self_update_with_progress, UpdateOptions};
 
     let options = UpdateOptions { check, force, pin };
-    match run_self_update(&options) {
+    let mode = TerminalUpdateProgress::detect_stderr_mode(if json {
+        ProgressMode::Silent
+    } else {
+        ProgressMode::Tty
+    });
+    let mut progress = TerminalUpdateProgress::for_stderr(mode);
+    let result = run_self_update_with_progress(&options, |event| progress.on_event(&event));
+    progress.finish();
+    match result {
         Ok(outcome) => {
             println!("{}", format_update_outcome(&outcome, json));
             0

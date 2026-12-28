@@ -125,6 +125,15 @@ pub struct JobOutputResult {
     pub stdout_truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stderr_truncated: Option<bool>,
+    /// 当调用方请求的 `timeout_ms` 超出等待上限并被截断时透传原始请求值（未截断时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_timeout_ms: Option<u64>,
+    /// 发生等待超时截断时实际生效的上限毫秒数（未截断时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_timeout_ms: Option<u64>,
+    /// 当请求的 `timeout_ms` 超出上限被截断时为 `Some(true)`（未截断时省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_clamped: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,9 +351,9 @@ struct JobSession {
     /// 返回被 drop，用户 Stop 就再也停不下这条命令；watcher 线程改由此字段判定取消。
     cancel: Option<Arc<CancellationToken>>,
     kind: JobKind,
+    /// C19：Owned 作业的 Job Object 句柄（kill/timeout 时 `TerminateJobObject` + drop 走 kill-on-close）。
     #[cfg(windows)]
-    #[allow(dead_code)]
-    job: Option<std::os::windows::io::OwnedHandle>,
+    job: Mutex<Option<std::os::windows::io::OwnedHandle>>,
 }
 
 impl JobSession {
@@ -402,12 +411,27 @@ impl JobSession {
         // Check if deadline passed
         if let Some(dl) = self.deadline {
             if Instant::now() >= dl {
-                // Timeout reached, kill process
-                let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.kill_internal_locked(&mut child_guard, &mut status_guard, Some("timeout"));
+                // Timeout reached: mark "killing" and take child under short lock, then terminate unlocked
+                // so concurrent job_list / non-blocking job_output calls never stall during the grace period.
+                *status_guard = "killing".to_string();
+                self.is_alive.store(false, Ordering::Release);
+                let child = self
+                    .child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                drop(status_guard);
+
+                let code = self.terminate_owned_child_unlocked(child, resolve_kill_grace_duration());
+                let mut status_guard = self
+                    .status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *self
+                    .exit_code
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                 *status_guard = "failed".to_string();
-                let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                drop(child_guard);
                 drop(status_guard);
                 self.wait_for_pipes_drained(Duration::from_millis(250));
                 self.emit_settlement_if_needed("timeout", code);
@@ -497,7 +521,7 @@ impl JobSession {
         // `kill_if_exists` 可能仍走「running ⇒ 保留条目」分支，导致条目泄漏（CI Windows 实测
         // `tracked=true`）。故做有界重试；最终仍失败只 warn，不改变作业语义。
         let mut released = false;
-        for _ in 0..20 {
+        for _ in 0..5 {
             if let Err(error) = manager.kill_if_exists(session_id, handle) {
                 tracing::error!(target: "pony_core", error = %error, "[jobs] promoted entry release failed for `{handle}`");
             }
@@ -644,8 +668,13 @@ impl JobSession {
             if *status_guard != "running" {
                 return false;
             }
-            let _ = manager.cancel(session_id, handle);
-            // 取一次终态与残余输出作证据（进程已被终止；错误忽略，状态由下面强制收敛）。
+            if let Err(error) = manager.cancel(session_id, handle) {
+                if manager.is_tracked(session_id, handle) {
+                    tracing::error!(target: "pony_core", error = %error, "[jobs] promoted job cancel failed for `{handle}`");
+                    return false;
+                }
+            }
+            // 取一次终态与残余输出作证据（进程已被终止；状态由下面收敛）。
             if let Ok(result) = manager.poll(session_id, handle) {
                 self.append_poll_output(&result);
                 *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = result.exit_code;
@@ -660,71 +689,78 @@ impl JobSession {
             return true;
         }
 
+        self.kill_owned_with_grace(reason, resolve_kill_grace_duration())
+    }
+
+    fn kill_owned_with_grace(&self, _reason: Option<&str>, grace: Duration) -> bool {
         // 与 update_status 保持严格一致的加锁顺序：先 status，再 child（消除 AB-BA 死锁）。
+        // 短持锁切换到 "killing" 并取走 Child，释放锁后再执行宽限期等待，避免阻塞 job_list / 非阻塞 job_output。
         let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *status_guard != "running" {
             return false;
         }
-        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let killed = self.kill_internal_locked(&mut child_guard, &mut status_guard, reason);
-        let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        drop(child_guard);
+        *status_guard = "killing".to_string();
+        self.is_alive.store(false, Ordering::Release);
+        let child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         drop(status_guard);
-        if killed {
-            self.emit_settlement_if_needed("killed", code);
+
+        let code = self.terminate_owned_child_unlocked(child, grace);
+
+        let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
+        if *status_guard == "killing" {
+            *status_guard = "killed".to_string();
         }
-        killed
+        drop(status_guard);
+        self.emit_settlement_if_needed("killed", code);
+        true
     }
 
-    fn kill_internal_locked(
-        &self,
-        child_guard: &mut Option<Child>,
-        status_guard: &mut String,
-        _reason: Option<&str>,
-    ) -> bool {
-        self.is_alive.store(false, Ordering::Release);
-
+    fn terminate_owned_child_unlocked(&self, child: Option<Child>, grace: Duration) -> Option<i32> {
         #[cfg(unix)]
         {
-            let pgid = self.pid as i32;
-            unsafe {
-                let _ = libc::killpg(pgid, libc::SIGKILL);
-                let _ = libc::kill(self.pid as i32, libc::SIGKILL);
-            }
+            let mut child_opt = child;
+            terminate_unix_process_tree(self.pid as i32, &mut child_opt, grace)
         }
 
         #[cfg(windows)]
         {
-            if let Some(child) = child_guard.as_mut() {
-                let _ = child.kill();
-            }
-        }
-
-        if let Some(mut child) = child_guard.take() {
-            let _ = child.kill();
-            // Reap with bounded wait to avoid hanging if process or group termination has delay
-            let start = Instant::now();
-            let timeout = Duration::from_millis(500);
-            let mut reaped = false;
-            while start.elapsed() < timeout {
-                if let Ok(Some(status)) = child.try_wait() {
-                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.code().or(Some(137));
-                    reaped = true;
-                    break;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            let _ = grace;
+            // C19：先整体终止 Job（含孙进程），再 drop 句柄走 kill-on-close 兜底。
+            let job_handle = self
+                .job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(job_handle) = job_handle {
+                // SAFETY: `job_handle` 是本会话持有的有效作业对象句柄（刚刚 take 出来、尚未 drop），
+                // `TerminateJobObject` 只对该句柄管理的进程生效；失败以返回值表示，不会产生 UB。
+                unsafe {
+                    let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                drop(job_handle);
             }
-            if !reaped {
+            if let Some(mut child) = child {
+                let _ = child.kill();
+                let start = Instant::now();
+                let timeout = Duration::from_millis(500);
+                while start.elapsed() < timeout {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        return status.code().or(Some(137));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let _ = child.kill();
                 let status = child.wait().ok();
-                *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.and_then(|s| s.code()).or(Some(137));
+                return status.and_then(|s| s.code()).or(Some(137));
             }
+            None
         }
-
-        if *status_guard == "running" {
-            *status_guard = "killed".to_string();
-        }
-        true
     }
 }
 
@@ -908,6 +944,402 @@ fn resolve_cwd_anchor(workspace_root: Option<&Path>) -> Result<(PathBuf, PathBuf
     Ok((current_dir, canonical_workspace))
 }
 
+/// C19/C20：创建带 kill-on-close 的私有 Job Object；创建或配置失败一律 fail-closed。
+#[cfg(windows)]
+fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // SAFETY: 两个参数都是 `null`，Windows 会创建匿名（未命名）作业对象；失败时返回
+    // null 或 INVALID_HANDLE_VALUE，下面立即判空并返回 Err，不把无效句柄传给后续调用。
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Failed to create job object: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `raw` 已在上一行确认为有效的非空、非 INVALID_HANDLE_VALUE 句柄，且本函数独占
+    // 其所有权（没有任何其它地方持有同一 raw），交给 `OwnedHandle` 后由它负责关闭。
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 是 POD 结构体，全零位模式合法
+    // （对应「所有 LimitFlags 关闭、所有计数为 0」的默认作业配置）。
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
+    // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
+    let configured = unsafe {
+        SetInformationJobObject(
+            handle.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if configured == 0 {
+        return Err(format!(
+            "Failed to configure job object: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(handle)
+}
+
+/// C20：Assign/resume 失败后的 fail-closed 清理：终止整个 Job，再 kill + reap 直系子进程。
+#[cfg(windows)]
+fn kill_and_reap_job_child(
+    job: std::os::windows::io::RawHandle,
+    child: &mut Child,
+) -> String {
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+    let mut failures = Vec::new();
+    // SAFETY: `job` 是本模块 `create_job_object()` 返回并持有所有权的有效作业对象句柄，
+    // 调用期间调用方仍持有该句柄（未关闭）；退出码 1 由 Windows 写入被终止进程。
+    if unsafe { TerminateJobObject(job, 1) } == 0 {
+        failures.push(format!(
+            "TerminateJobObject failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if let Err(error) = child.kill() {
+        failures.push(format!("child kill failed: {error}"));
+    }
+    match child.wait() {
+        Ok(status) => failures.push(format!("reaped status={status}")),
+        Err(error) => failures.push(format!("child wait failed: {error}")),
+    }
+    failures.join("; ")
+}
+
+
+const INTERACTIVE_SHELLS: &[&str] = &[
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "dash",
+    "ash",
+    "ksh",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
+    "cmd",
+];
+
+fn is_bare_interactive_shell_invocation(cmd_args: &[String]) -> bool {
+    let non_empty: Vec<&str> = cmd_args
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return true;
+    }
+    // All arguments are shell flags (no script path or command payload) and explicitly request interactive mode (e.g. `-i`, `-il`, `--interactive`).
+    let all_flags = non_empty.iter().all(|a| a.starts_with('-'));
+    if !all_flags {
+        return false;
+    }
+    non_empty.iter().any(|a| {
+        *a == "-i"
+            || *a == "--interactive"
+            || (a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].contains('i')
+                && !a[1..].contains('c'))
+    })
+}
+
+fn validate_job_start_args(args: &JobStartArgs) -> Result<(), String> {
+    let raw_basename = Path::new(&args.command)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&args.command)
+        .to_ascii_lowercase();
+    let basename = raw_basename.strip_suffix(".exe").unwrap_or(&raw_basename);
+    let cmd_args = args.args.as_deref().unwrap_or(&[]);
+    if INTERACTIVE_SHELLS.contains(&basename) && is_bare_interactive_shell_invocation(cmd_args) {
+        return Err(format!(
+            "Refusing to start interactive shell `{}` without a command or script because stdin is null; pass `-c \"<command>\"` (or script path) in `args`.",
+            args.command
+        ));
+    }
+    if matches!(args.timeout_ms, Some(0)) {
+        return Err(
+            "Invalid `timeout_ms`: must be > 0 (omit `timeout_ms` to run without a timeout)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+const DEFAULT_KILL_GRACE_MS: u64 = 2_000;
+#[cfg(unix)]
+const FINAL_REAP_TIMEOUT_MS: u64 = 500;
+
+fn resolve_kill_grace_duration() -> Duration {
+    let ms = std::env::var("PONY_JOB_KILL_GRACE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(DEFAULT_KILL_GRACE_MS, |v| v.clamp(50, 30_000));
+    Duration::from_millis(ms)
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProcIdentity {
+    pid: i32,
+    start_time_ticks: Option<u64>,
+    pgid: i32,
+}
+
+#[cfg(unix)]
+#[inline]
+fn is_safe_target_pid(pid: i32, self_pid: u32) -> bool {
+    pid > 1 && u32::try_from(pid).is_ok_and(|p| p != self_pid)
+}
+
+#[cfg(unix)]
+#[inline]
+fn is_safe_target_pgid(pgid: i32, self_pgid: i32) -> bool {
+    pgid > 1 && pgid != self_pgid
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+struct LinuxProcStat {
+    pid: i32,
+    ppid: i32,
+    pgid: i32,
+    state: char,
+    start_time_ticks: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_proc_stat(pid: i32) -> Option<LinuxProcStat> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = raw.rfind(')')?;
+    let after = raw.get(rparen + 2..)?;
+    let mut parts = after.split_whitespace();
+    let state = parts.next()?.chars().next()?;
+    let parent_id = parts.next()?.parse::<i32>().ok()?;
+    let group_id = parts.next()?.parse::<i32>().ok()?;
+    // Fields after ") ": 0=state, 1=ppid, 2=pgrp, ..., 19=starttime (field 22 overall).
+    let start_time_ticks = parts.nth(16)?.parse::<u64>().ok()?;
+    Some(LinuxProcStat {
+        pid,
+        ppid: parent_id,
+        pgid: group_id,
+        state,
+        start_time_ticks,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_descendants(root_pid: i32) -> Vec<ProcIdentity> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut by_ppid: HashMap<i32, Vec<LinuxProcStat>> = HashMap::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        if let Some(st) = read_linux_proc_stat(pid) {
+            by_ppid.entry(st.ppid).or_default().push(st);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut visited = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([root_pid]);
+    while let Some(cur) = queue.pop_front() {
+        if let Some(children) = by_ppid.get(&cur) {
+            for st in children {
+                if visited.insert(st.pid) {
+                    out.push(ProcIdentity {
+                        pid: st.pid,
+                        start_time_ticks: Some(st.start_time_ticks),
+                        pgid: st.pgid,
+                    });
+                    queue.push_back(st.pid);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn snapshot_descendants(_root_pid: i32) -> Vec<ProcIdentity> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn proc_identity_still_alive(id: ProcIdentity) -> bool {
+    let Some(st) = read_linux_proc_stat(id.pid) else {
+        return false;
+    };
+    if st.state == 'Z' {
+        return false;
+    }
+    id.start_time_ticks.is_none_or(|ticks| st.start_time_ticks == ticks)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn proc_identity_still_alive(id: ProcIdentity) -> bool {
+    // SAFETY: `id.pid > 1` is verified and signal 0 only probes process existence without sending a signal.
+    id.pid > 1 && unsafe { libc::kill(id.pid, 0) == 0 }
+}
+
+#[cfg(target_os = "linux")]
+fn pgid_has_live_members(pgid: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        // SAFETY: `pgid > 1` is verified and signal 0 only probes process-group existence.
+        return pgid > 1 && unsafe { libc::killpg(pgid, 0) == 0 };
+    };
+    for entry in entries.flatten() {
+        let Some(entry_pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        if let Some(st) = read_linux_proc_stat(entry_pid) {
+            if st.pgid == pgid && st.state != 'Z' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn pgid_has_live_members(pgid: i32) -> bool {
+    // SAFETY: `pgid > 1` is verified and signal 0 only probes process-group existence.
+    pgid > 1 && unsafe { libc::killpg(pgid, 0) == 0 }
+}
+
+/// 对照 deepseek-harness `subprocess-local`：Unix 两阶段级联终止（`SIGTERM` → 宽限期轮询 → `SIGKILL`），
+/// 配合 Linux `/proc` 后代树快照与 `(pid, starttime)` 防 PID 复用守卫，兼顾优雅清理（`tilt`/`docker run`）
+/// 与脱离 PGID 的孙进程兜底清理。
+#[cfg(unix)]
+fn terminate_unix_process_tree(
+    root_pid: i32,
+    child_guard: &mut Option<Child>,
+    grace: Duration,
+) -> Option<i32> {
+    use std::collections::HashMap;
+    use std::os::unix::process::ExitStatusExt;
+
+    let self_pid = std::process::id();
+    // SAFETY: `getpgrp()` is a read-only POSIX syscall with no preconditions.
+    let own_group = unsafe { libc::getpgrp() };
+    let target_pgid = root_pid;
+
+    // 1. 先快照后代树，避免父进程先退出后脱离原 PGID 的孙进程被 reparent 到 PID 1 失联。
+    let mut tracked: HashMap<(i32, Option<u64>), ProcIdentity> = HashMap::new();
+    for desc in snapshot_descendants(root_pid) {
+        tracked.insert((desc.pid, desc.start_time_ticks), desc);
+    }
+
+    // 2. 第一阶段：SIGTERM（先发给进程组，再补发给脱离原 PGID 的后代）。
+    if is_safe_target_pgid(target_pgid, own_group) {
+        // SAFETY: `target_pgid > 1` and `target_pgid != own_group` are verified by `is_safe_target_pgid`.
+        unsafe {
+            let _ = libc::killpg(target_pgid, libc::SIGTERM);
+        }
+    }
+    for desc in tracked.values() {
+        if desc.pgid != target_pgid
+            && is_safe_target_pid(desc.pid, self_pid)
+            && proc_identity_still_alive(*desc)
+        {
+            // SAFETY: `desc.pid` is verified safe and identity-checked via `(pid, starttime)`.
+            unsafe {
+                let _ = libc::kill(desc.pid, libc::SIGTERM);
+            }
+        }
+    }
+
+    // 3. 宽限期轮询：正常响应 SIGTERM 的进程 <20ms 即退出并立刻返回。
+    let mut child = child_guard.take();
+    let mut exit_code: Option<i32> = None;
+    let grace_start = Instant::now();
+    let mut sleep_ms = 10u64;
+    while grace_start.elapsed() < grace {
+        if let Some(ref mut ch) = child {
+            if let Ok(Some(status)) = ch.try_wait() {
+                exit_code = status
+                    .code()
+                    .or_else(|| status.signal().map(|sig| 128 + sig));
+                child = None;
+            }
+        }
+        let group_alive = is_safe_target_pgid(target_pgid, own_group) && pgid_has_live_members(target_pgid);
+        let detached_alive = tracked
+            .values()
+            .any(|d| d.pgid != target_pgid && is_safe_target_pid(d.pid, self_pid) && proc_identity_still_alive(*d));
+        if child.is_none() && !group_alive && !detached_alive {
+            return exit_code.or(Some(143));
+        }
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+        sleep_ms = (sleep_ms * 2).min(50);
+    }
+
+    // 4. 第二阶段：宽限期满仍有存活成员 → 仅在主子进程尚未被收割（root_pid 不可复用）时重扫后代树并强杀 root_pid。
+    if child.is_some() {
+        for desc in snapshot_descendants(root_pid) {
+            tracked.entry((desc.pid, desc.start_time_ticks)).or_insert(desc);
+        }
+    }
+    if is_safe_target_pgid(target_pgid, own_group)
+        && (child.is_some() || pgid_has_live_members(target_pgid))
+    {
+        // SAFETY: `target_pgid > 1` and `target_pgid != own_group` are verified by `is_safe_target_pgid`.
+        unsafe {
+            let _ = libc::killpg(target_pgid, libc::SIGKILL);
+        }
+    }
+    if child.is_some() && is_safe_target_pid(root_pid, self_pid) {
+        // SAFETY: `child` is still unreaped (no PID reuse) and `root_pid` is verified safe.
+        unsafe {
+            let _ = libc::kill(root_pid, libc::SIGKILL);
+        }
+    }
+    for desc in tracked.values() {
+        if is_safe_target_pid(desc.pid, self_pid) && proc_identity_still_alive(*desc) {
+            // SAFETY: `desc.pid` is verified safe and identity-checked via `(pid, starttime)`.
+            unsafe {
+                let _ = libc::kill(desc.pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    // 5. 有界收割主子进程，避免极端 D 状态阻塞。
+    if let Some(mut ch) = child {
+        let _ = ch.kill();
+        let reap_start = Instant::now();
+        let reap_budget = Duration::from_millis(FINAL_REAP_TIMEOUT_MS);
+        while reap_start.elapsed() < reap_budget {
+            if let Ok(Some(status)) = ch.try_wait() {
+                exit_code = status
+                    .code()
+                    .or_else(|| status.signal().map(|sig| 128 + sig))
+                    .or(Some(137));
+                return exit_code;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    exit_code.or(Some(137))
+}
+
 pub fn job_start(args: JobStartArgs) -> Result<JobStartResult, String> {
     job_start_with_workspace_root(args, None)
 }
@@ -948,6 +1380,7 @@ pub fn job_start_scoped_with_env(
     owner: Option<&str>,
     extra_env: &[(String, String)],
 ) -> Result<JobStartResult, String> {
+    validate_job_start_args(&args)?;
     let cwd = validate_and_resolve_cwd_with_root(args.cwd.as_deref(), workspace_root)?;
 
     let mut command = Command::new(&args.command);
@@ -972,9 +1405,16 @@ pub fn job_start_scoped_with_env(
         command.env(key, value);
     }
 
-    // Windows 弹窗修复：控制台子进程不得弹出可见控制台窗口（与 Run/ProcessManager 一致）。
+    // Windows：P2-1/C20 以 CREATE_SUSPENDED 创建子进程，使 Job 纳管严格先于子进程执行，
+    // 并同时带 CREATE_NO_WINDOW（无可见控制台窗口，与 Run/ProcessManager 一致）。
     #[cfg(windows)]
-    crate::process::hide_console_window(&mut command);
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+                | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+        );
+    }
 
     #[cfg(unix)]
     unsafe {
@@ -986,43 +1426,38 @@ pub fn job_start_scoped_with_env(
     }
 
     #[cfg(windows)]
-    let job = {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, SetInformationJobObject,
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use std::os::windows::io::FromRawHandle;
-
-        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            unsafe {
-                SetInformationJobObject(
-                    raw,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-            }
-            Some(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) })
-        } else {
-            None
-        }
-    };
+    let job = create_job_object()?;
 
     let mut child = command
         .spawn()
         .map_err(|e| format!("Failed to spawn `{}`: {e}", args.command))?;
     let pid = child.id();
 
+    // C20：检查 AssignProcessToJobObject 返回值；纳管或恢复失败一律 fail-closed
+    // （TerminateJobObject + kill + reap + 返回 Err），绝不静默继续。
     #[cfg(windows)]
-    if let Some(job_handle) = &job {
+    {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        unsafe {
-            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle());
+        // SAFETY: `job` 与 `child` 两个句柄在本次调用期间都有效（`job` 由本函数持有、
+        // `child` 刚刚 spawn 且以 CREATE_SUSPENDED 启动尚未执行用户代码），因此纳管先于子进程运行；
+        // 返回值为 0 表示失败，下面按 fail-closed 清理。
+        let assign_ok = unsafe {
+            AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle())
+        };
+        if assign_ok == 0 {
+            let assign_error = std::io::Error::last_os_error();
+            let cleanup = kill_and_reap_job_child(job.as_raw_handle(), &mut child);
+            return Err(format!(
+                "Failed to assign `{}` to job object: {assign_error}; cleanup={cleanup}",
+                args.command
+            ));
+        }
+        if let Err(resume_error) = crate::process::resume_process(child.as_raw_handle()) {
+            let cleanup = kill_and_reap_job_child(job.as_raw_handle(), &mut child);
+            return Err(format!(
+                "Failed to resume suspended child for `{}`: {resume_error}; cleanup={cleanup}",
+                args.command
+            ));
         }
     }
 
@@ -1120,7 +1555,7 @@ pub fn job_start_scoped_with_env(
         cancel: None,
         kind: JobKind::Owned,
         #[cfg(windows)]
-        job,
+        job: Mutex::new(Some(job)),
     });
 
     registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), Arc::clone(&session));
@@ -1272,7 +1707,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
             handle: spec.handle,
         },
         #[cfg(windows)]
-        job: None,
+        job: Mutex::new(None),
     });
 
     registry()
@@ -1376,17 +1811,31 @@ pub fn job_output_scoped(
     // 显式传入正数 timeout_ms 且未显式指定 wait=false 时默认开启阻塞等待，
     // 避免模型只传 timeoutMs 期望等待却触发 0ms 空返轮询；
     // 同时对隐式/显式等待分别施加硬上限，避免超大 timeoutMs 长时间卡住工具线程。
+    if matches!(args.wait, Some(true)) && matches!(args.timeout_ms, Some(0)) {
+        return Err(
+            "Invalid `timeout_ms`: must be > 0 when `wait=true` (omit `wait` or pass `wait=false` for an immediate non-blocking snapshot)."
+                .to_string(),
+        );
+    }
     let implicit_wait = args.wait.is_none() && args.timeout_ms.is_some_and(|ms| ms > 0);
     let should_wait = args.wait.unwrap_or(implicit_wait);
     let max_wait_ms: u64 = if implicit_wait { 30_000 } else { 300_000 };
-    let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000).min(max_wait_ms));
+    let requested_ms = args.timeout_ms.unwrap_or(30_000);
+    let effective_ms = requested_ms.min(max_wait_ms);
+    let (requested_timeout_ms, effective_timeout_ms, timeout_clamped) =
+        if should_wait && args.timeout_ms.is_some_and(|ms| ms > max_wait_ms) {
+            (Some(requested_ms), Some(effective_ms), Some(true))
+        } else {
+            (None, None, None)
+        };
+    let timeout = Duration::from_millis(effective_ms);
     let offset = args.offset.unwrap_or(0);
     let start = Instant::now();
 
     loop {
         let (status, exit_code) = session.update_status();
 
-        let is_running = status == "running";
+        let is_running = status == "running" || status == "killing";
 
         if !should_wait || !is_running || start.elapsed() >= timeout {
             // Drain output
@@ -1410,6 +1859,9 @@ pub fn job_output_scoped(
                 exit_code,
                 stdout_truncated,
                 stderr_truncated,
+                requested_timeout_ms,
+                effective_timeout_ms,
+                timeout_clamped,
             });
         }
 
@@ -1515,12 +1967,22 @@ pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
 /// - `caller = Some(session)`：严格只保留 `owner == Some(session)` 的作业（无归属或空白 caller 不暴露）；
 /// - `caller = None`：内部无作用域直调（`job_list`），返回全部作业。
 pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobListResult, String> {
-    let sessions = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list();
+    // 遵循与 `has_running_jobs_for_session` 一致的锁序：先在注册表锁内按归属收集 Arc，
+    // 释放全局锁后再逐个调用 `update_status()`，避免持锁回调外部 ProcessManager 或 settlement 钩子。
+    let sessions: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            // 契约 B012：非本会话归属的作业**直接过滤掉**（列表接口泄露存在性同样算泄露），
+            // 而不是返回错误 —— 错误会让调用方区分「不存在」与「存在但无权」。
+            .filter(|session| is_visible_to_list_caller(session, caller))
+            .collect()
+    };
     let jobs = sessions
         .into_iter()
-        // 契约 B012：非本会话归属的作业**直接过滤掉**（列表接口泄露存在性同样算泄露），
-        // 而不是返回错误 —— 错误会让调用方区分「不存在」与「存在但无权」。
-        .filter(|session| is_visible_to_list_caller(session, caller))
         .map(|session| {
             let (status, _) = session.update_status();
             JobListItem {
@@ -1535,6 +1997,44 @@ pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobLi
         })
         .collect();
     Ok(JobListResult { jobs })
+}
+
+/// 供 Compaction Checkpoint 与 Volatile `<system-reminder>` 使用的活跃后台作业快照：
+/// - 严格按 `owner == Some(session_id)` 隔离（空串/空白 fail-closed 返回空）；
+/// - 仅返回 `running` / `killing` 状态的作业；
+/// - 按 `(started_at, job_id)` 稳定排序，避免 HashMap 遍历抖动破坏 KV-Cache 前缀去重。
+pub fn list_active_jobs_for_session(session_id: &str) -> Vec<JobListItem> {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let sessions: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            .filter(|session| is_visible_to_list_caller(session, Some(target)))
+            .collect()
+    };
+    let mut active: Vec<JobListItem> = Vec::new();
+    for session in sessions {
+        let (status, _) = session.update_status();
+        if matches!(status.as_str(), "running" | "killing") {
+            active.push(JobListItem {
+                job_id: session.job_id.clone(),
+                command: session.command_line.clone(),
+                status,
+                pid: session.pid,
+                started_at: session.started_at,
+                kind: session.kind.label().to_string(),
+                description: session.description.clone(),
+            });
+        }
+    }
+    active.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.job_id.cmp(&b.job_id)));
+    active
 }
 
 #[cfg(test)]
@@ -2170,4 +2670,76 @@ mod registry_handle_isolation_tests {
             start.elapsed()
         );
     }
+
 }
+
+#[cfg(test)]
+mod audit_issue2_tests {
+    use super::*;
+
+    #[test]
+    fn audit_issue2_job_start_rejects_empty_interactive_shell_and_zero_timeout() {
+        for shell in ["bash", "/bin/sh", "zsh", "fish", "dash"] {
+            let err = job_start(JobStartArgs {
+                command: shell.to_string(),
+                args: None,
+                cwd: None,
+                timeout_ms: None,
+                description: None,
+            })
+            .expect_err("bare interactive shell with no args must be rejected");
+            assert!(err.contains("-c"), "error should guide `-c`: {err}");
+        }
+
+        let err_zero = job_start(JobStartArgs {
+            command: "echo".to_string(),
+            args: Some(vec!["hi".to_string()]),
+            cwd: None,
+            timeout_ms: Some(0),
+            description: None,
+        })
+        .expect_err("timeout_ms=0 must be rejected");
+        assert!(err_zero.contains("timeout_ms"), "unexpected error: {err_zero}");
+    }
+
+    #[test]
+    fn audit_issue2_job_output_exposes_timeout_clamping_only_when_clamped() {
+        let started = job_start(JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "echo done".to_string()]),
+            cwd: None,
+            timeout_ms: Some(5_000),
+            description: None,
+        })
+        .expect("start short job");
+
+        let normal = job_output(JobOutputArgs {
+            job_id: started.job_id.clone(),
+            offset: None,
+            wait: Some(true),
+            timeout_ms: Some(5_000),
+        })
+        .expect("normal job_output");
+        assert_eq!(normal.timeout_clamped, None);
+        assert_eq!(normal.requested_timeout_ms, None);
+        assert_eq!(normal.effective_timeout_ms, None);
+        let serialized_normal = serde_json::to_string(&normal).expect("serialize");
+        assert!(!serialized_normal.contains("timeout_clamped"));
+
+        let clamped = job_output(JobOutputArgs {
+            job_id: started.job_id,
+            offset: None,
+            wait: Some(true),
+            timeout_ms: Some(600_000),
+        })
+        .expect("clamped job_output");
+        assert_eq!(clamped.timeout_clamped, Some(true));
+        assert_eq!(clamped.requested_timeout_ms, Some(600_000));
+        assert_eq!(clamped.effective_timeout_ms, Some(300_000));
+    }
+
+}
+
+#[cfg(test)]
+#[path = "jobs_audit_tests.rs"]
+mod jobs_audit_tests;

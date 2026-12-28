@@ -22,6 +22,7 @@ pub mod context;
 pub(crate) mod context_compaction_prefix;
 pub use pony_tools::system_prompt_template;
 pub(crate) mod turn_prompt_content;
+pub(crate) mod volatile_reminder_diff;
 pub(crate) mod context_window;
 pub mod control_plane;
 pub mod cost;
@@ -148,7 +149,9 @@ pub mod governed_executor {
 }
 pub mod headless;
 pub use pony_tools::hook_commands;
+pub mod hook_executors;
 pub use pony_protocol::hooks;
+pub use pony_protocol::unified_hooks;
 pub use pony_tools::image_artifact;
 pub use pony_protocol::input;
 pub use pony_tools::instruction_touch;
@@ -182,6 +185,8 @@ pub mod model_selection;
 pub use model_selection::{ModelSelection, ModelSelectionState, SessionModelSelectionRegistry};
 pub use pony_provider::model_window;
 pub mod orchestration;
+pub mod orchestration_registry;
+pub mod history_agents;
 pub use pony_observability::otel;
 pub mod planner;
 pub use pony_tools::plugin_host;
@@ -211,6 +216,7 @@ pub use pony_protocol::spill;
 pub(crate) mod session_prefix_freeze;
 mod subagent_fork;
 pub mod subagent_runtime;
+pub mod subagent_preset;
 pub mod sse_adapter;
 pub mod star_node;
 pub use pony_tools::stop_escalation;
@@ -236,3 +242,7 @@ pub use pony_tools::web_access;
 pub use pony_tools::workspace;
 pub use pony_tools::workspace_hotloader;
 pub(crate) mod tools_orchestration;
+
+#[cfg(test)]
+#[path = "history_agents_tests.rs"]
+mod history_agents_tests;

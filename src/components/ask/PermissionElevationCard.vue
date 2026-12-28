@@ -23,23 +23,25 @@ const emit = defineEmits<{
 const isSubmitting = ref(false);
 const errorMsg = ref<string | null>(null);
 
+const effectiveScope = computed<"read" | "read-write">(() =>
+  props.request.scope === "read" ? "read" : "read-write"
+);
+
 const scopeLabel = computed(() => {
-  switch (props.request.scope) {
-    case "read-write":
-      return "读写权限 (Read & Write)";
-    case "write":
-      return "写入权限 (Write)";
-    case "read":
-    default:
-      return "读取权限 (Read)";
+  if (props.request.scope === "write") {
+    return "读写权限 (Read & Write，含读取)";
   }
+  if (effectiveScope.value === "read-write") {
+    return "读写权限 (Read & Write)";
+  }
+  return "读取权限 (Read)";
 });
 
 async function handleAuthorize() {
   isSubmitting.value = true;
   errorMsg.value = null;
   try {
-    const scopeToGrant = props.request.scope === "read" ? "read" : "read-write";
+    const scopeToGrant = effectiveScope.value;
     await safeInvoke("authorize_path", {
       path: props.request.path,
       scope: scopeToGrant,

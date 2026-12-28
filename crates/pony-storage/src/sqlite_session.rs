@@ -1661,7 +1661,7 @@ impl SqliteSessionBackend {
         observation_ref: &str,
     ) -> Option<pony_protocol::provider_types::BuildContextObservation> {
         let slot = self.connection().ok()?;
-        let conn = slot.as_ref()?;
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in load_index_store"); return None; };
         let payload: String = conn
             .query_row(
                 "SELECT payload_json FROM build_context_observations
@@ -2469,7 +2469,7 @@ impl SqliteSessionBackend {
             self.db_path.display()
         );
         let slot = self.connection().ok()?;
-        let conn = slot.as_ref()?;
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in load_index_store"); return None; };
         // PA-089 阶段 5：切读——若迁移 phase 为 observing/retired，从规范化表重建。
         let phase: String = conn
             .query_row(
@@ -2580,7 +2580,7 @@ impl SessionBackend for SqliteSessionBackend {
     /// ADR 0099 阶段 0（I2）：读单会话版本（CAS 期望版本的来源；`None` = 行不存在/无 version 列）。
     fn session_version(&self, session_id: &str) -> Option<u64> {
         let slot = self.connection().ok()?;
-        let conn = slot.as_ref()?;
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in load_index_store"); return None; };
         if !commit::version_column_state(conn).ok()? {
             return None;
         }
@@ -2797,7 +2797,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return false;
             }
         };
-        let Some(conn) = slot.as_ref() else { return false; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in upsert_session"); return false; };
         // ADR 0107 §5 P1：多进程可写之后，`upsert_session` 也可能与另一个进程的写事务
         // 撞车。旧实现是 DEFERRED 事务 + **无重试**（有全局锁时不会并发，故从未暴露）：
         // 现在必须 `BEGIN IMMEDIATE`（一开始就拿写锁，避免读→写升级时 `database is locked`）
@@ -2856,7 +2856,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return false;
             }
         };
-        let Some(conn) = slot.as_ref() else { return false; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in delete_session"); return false; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
@@ -2946,7 +2946,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendTraceLoadResult::Loaded(Vec::new());
             }
         };
-        let Some(conn) = slot.as_mut() else { return SessionBackendTraceLoadResult::Loaded(Vec::new()); };
+        let Some(conn) = slot.as_mut() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in load_session_traces"); return SessionBackendTraceLoadResult::Loaded(Vec::new()); };
         match self.read_session_traces(conn, session_id) {
             Ok(traces) => SessionBackendTraceLoadResult::Loaded(traces),
             Err(error) => {
@@ -3008,7 +3008,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return Vec::new();
             }
         };
-        let Some(conn) = slot.as_ref() else { return Vec::new(); };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in load_turn_events"); return Vec::new(); };
         let sql = match up_to_seq {
             Some(upper) => format!(
                 "SELECT seq, branch_id, payload FROM turn_events
@@ -3079,7 +3079,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return 0;
             }
         };
-        let Some(conn) = slot.as_ref() else { return 0; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized in last_turn_event_seq"); return 0; };
         let counter_key = format!("turn_event_seq:{session_id}");
         conn.query_row(
             "SELECT value FROM store_metadata WHERE key = ?1",
@@ -3109,7 +3109,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendMutationResult::Failed;
             }
         };
-        let Some(conn) = slot.as_ref() else { return SessionBackendMutationResult::Failed; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized"); return SessionBackendMutationResult::Failed; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
@@ -3141,7 +3141,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendMutationResult::Failed;
             }
         };
-        let Some(conn) = slot.as_ref() else { return SessionBackendMutationResult::Failed; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized"); return SessionBackendMutationResult::Failed; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
@@ -3187,7 +3187,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendMutationResult::Failed;
             }
         };
-        let Some(conn) = slot.as_ref() else { return SessionBackendMutationResult::Failed; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized"); return SessionBackendMutationResult::Failed; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
@@ -3234,7 +3234,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendMutationResult::Failed;
             }
         };
-        let Some(conn) = slot.as_ref() else { return SessionBackendMutationResult::Failed; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized"); return SessionBackendMutationResult::Failed; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
@@ -3278,7 +3278,7 @@ impl SessionBackend for SqliteSessionBackend {
                 return SessionBackendMutationResult::Failed;
             }
         };
-        let Some(conn) = slot.as_ref() else { return SessionBackendMutationResult::Failed; };
+        let Some(conn) = slot.as_ref() else { tracing::error!(target: "pony_core", "[pony-agent][session] SQLite connection not initialized"); return SessionBackendMutationResult::Failed; };
         let tx = match conn.unchecked_transaction() {
             Ok(tx) => tx,
             Err(error) => {
