@@ -136,6 +136,16 @@ impl RuntimeIsolationScope {
         self.enter_registries(f)
     }
 
+    /// 派生一个自动继承当前 `Arc<RuntimeIsolationScope>` 的子线程，避免在异步/多线程切换边界丢失作用域。
+    pub fn spawn_scoped_thread<F, T>(self: &Arc<Self>, f: F) -> std::thread::JoinHandle<T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let scope = Arc::clone(self);
+        std::thread::spawn(move || scope.enter_arc(f))
+    }
+
     /// 在当前线程作用域内激活本隔离上下文（panic 安全，退出时自动恢复先前的绑定）。
     pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
         let arc = Arc::new(self.clone());

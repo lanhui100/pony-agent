@@ -337,6 +337,12 @@ impl pony_storage::remote_storage::PostgresQueryExecutor for FaultInjectingPostg
                 }
                 self.tx.execute(sql, params)
             }
+            fn run_in_transaction(
+                &self,
+                f: &mut dyn FnMut(&dyn pony_storage::remote_storage::PostgresQueryExecutor) -> Result<(), String>,
+            ) -> Result<(), String> {
+                self.tx.run_in_transaction(f)
+            }
         }
         self.event_inserts_in_tx.store(0, std::sync::atomic::Ordering::SeqCst);
         self.inner.run_in_transaction(&mut |tx| {
@@ -495,4 +501,213 @@ async fn concurrent_cancel_and_resume_never_corrupts_snapshot_or_overwrites_comp
         }
         other => panic!("unexpected terminal status after cancel/resume race: {other:?}"),
     }
+}
+
+#[test]
+fn postgres_store_emits_advisory_xact_lock_before_next_seq_in_all_write_txs() {
+    let exec = Arc::new(InMemoryWorkflowPostgresExecutor::new());
+    let store = PostgresWorkflowCheckpointStore::with_defaults(Arc::clone(&exec) as _)
+        .expect("build pg store");
+    store.ensure_schema().expect("ensure schema");
+
+    let snap = pony_workflow::WorkflowSnapshot {
+        run_id: "run-lock-1".to_string(),
+        workflow_id: "wf-lock".to_string(),
+        seq: 0,
+        status: WorkflowRunStatus::Suspended,
+        current_node: Some("gate".to_string()),
+        resume_token: Some("tok-lock-1".to_string()),
+        suspend_record: None,
+        state: WorkflowState::default(),
+        step_index: 0,
+        depth: 0,
+        updated_at_ms: 1000,
+    };
+    store.save_snapshot(&snap).expect("save_snapshot");
+    store
+        .append_event("run-lock-1", pony_workflow::WorkflowEventKind::NodeDelta, json!({"k": 1}))
+        .expect("append_event");
+    store
+        .consume_resume_token("run-lock-1", "tok-lock-1", json!({"ok": true}))
+        .expect("consume_resume_token");
+
+    // 重新挂起再测 cancel_if_suspended
+    let snap2 = pony_workflow::WorkflowSnapshot {
+        status: WorkflowRunStatus::Suspended,
+        resume_token: Some("tok-lock-2".to_string()),
+        ..snap
+    };
+    store.save_snapshot(&snap2).expect("save_snapshot 2");
+    store
+        .cancel_if_suspended("run-lock-1", "stop")
+        .expect("cancel_if_suspended");
+
+    let log = exec.executed_sql_log();
+    let lock_sql = store.contract().lock_run_tx_sql();
+    let next_seq_sql = store.contract().select_next_seq_sql();
+
+    let lock_positions: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (*s == lock_sql).then_some(i))
+        .collect();
+    let next_seq_positions: Vec<usize> = log
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (*s == next_seq_sql).then_some(i))
+        .collect();
+
+    assert_eq!(lock_positions.len(), 5, "expected 5 advisory locks for 5 write txs");
+    assert_eq!(next_seq_positions.len(), 5, "expected 5 next_seq queries");
+    for (lock_idx, seq_idx) in lock_positions.iter().zip(next_seq_positions.iter()) {
+        assert!(
+            lock_idx < seq_idx,
+            "advisory lock ({lock_idx}) must precede next_seq ({seq_idx})"
+        );
+    }
+}
+
+#[test]
+fn postgres_save_snapshot_stale_upsert_rolls_back_without_orphan_events() {
+    use pony_storage::remote_storage::{PostgresQueryExecutor, SqlParam};
+
+    let exec = Arc::new(InMemoryWorkflowPostgresExecutor::new());
+    let store = PostgresWorkflowCheckpointStore::with_defaults(Arc::clone(&exec) as _)
+        .expect("build pg store");
+    store.ensure_schema().expect("ensure schema");
+
+    // 手动预置一条 seq=10 的高序号快照行，但 events 表为空（模拟并发写入导致 next_seq=0 <= existing.seq=10）
+    let stale_existing = pony_workflow::WorkflowSnapshot {
+        run_id: "run-stale-1".to_string(),
+        workflow_id: "wf-stale".to_string(),
+        seq: 10,
+        status: WorkflowRunStatus::Running,
+        current_node: Some("n1".to_string()),
+        resume_token: None,
+        suspend_record: None,
+        state: WorkflowState::default(),
+        step_index: 1,
+        depth: 0,
+        updated_at_ms: 1000,
+    };
+    let existing_json = serde_json::to_string(&stale_existing).unwrap();
+    exec.execute(
+        &store.contract().upsert_snapshot_sql(),
+        &[
+            SqlParam::Text("run-stale-1".to_string()),
+            SqlParam::BigInt(10),
+            SqlParam::Text("running".to_string()),
+            SqlParam::Text(String::new()),
+            SqlParam::Text(existing_json),
+            SqlParam::BigInt(1000),
+        ],
+    )
+    .expect("seed higher seq snapshot");
+
+    let err = store
+        .save_snapshot(&stale_existing)
+        .expect_err("stale upsert (0 rows affected) must fail with Locked");
+    assert!(
+        matches!(err, pony_workflow::CheckpointStoreError::Locked { .. }),
+        "expected Locked error on stale upsert, got {err:?}"
+    );
+
+    let events = store
+        .list_events("run-stale-1", pony_workflow::EventQuery::All)
+        .expect("list events");
+    assert!(
+        events.is_empty(),
+        "rolled-back stale save_snapshot must leave zero orphan Snapshot events, got {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn resume_aborts_before_on_resume_hook_when_cancel_signal_is_set() {
+    use pony_protocol::unified_hooks::{
+        HookDecision, HookError, HookEvent, HookExecutor, HookPoint, HookTransport,
+    };
+    use pony_workflow::CancellationCoordinator;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingOnResumeHook {
+        calls: Arc<AtomicUsize>,
+        transport: HookTransport,
+    }
+    impl HookExecutor for CountingOnResumeHook {
+        fn id(&self) -> &str {
+            "counting-on-resume"
+        }
+        fn transport(&self) -> &HookTransport {
+            &self.transport
+        }
+        fn supported_points(&self) -> &[HookPoint] {
+            &[HookPoint::OnResume]
+        }
+        fn invoke<'a>(
+            &'a self,
+            _event: &'a HookEvent,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<HookDecision, HookError>> + Send + 'a>>
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(HookDecision::Allow) })
+        }
+    }
+
+    let store: Arc<dyn WorkflowCheckpointStore> = Arc::new(pony_workflow::InMemoryCheckpointStore::new());
+    let cancel: Arc<dyn CancellationCoordinator> = Arc::new(pony_workflow::InMemoryCancellationCoordinator::new());
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+
+    let mut engine = WorkflowEngine::new(WorkflowConfig {
+        workflow_id: "wf-pre-cancel-resume".to_string(),
+        ..WorkflowConfig::default()
+    })
+        .with_store(Arc::clone(&store))
+        .with_cancellation(Arc::clone(&cancel));
+    engine
+        .register_node(Arc::new(FnNode::new("gate", |ctx| {
+            let has_resume = ctx.resume_payload.is_some();
+            Box::pin(async move {
+                if has_resume {
+                    Ok(NodeOutcome::Completed { output: json!({"done": true}) })
+                } else {
+                    Ok(NodeOutcome::Suspended {
+                        reason: "wait".to_string(),
+                        resume_token: "tok-cancel-before-resume".to_string(),
+                        payload: json!({}),
+                    })
+                }
+            })
+        })))
+        .expect("reg");
+    engine.register_hook(Arc::new(CountingOnResumeHook {
+        calls: Arc::clone(&hook_calls),
+        transport: HookTransport::InProcess,
+    }));
+
+    let res = engine
+        .start("run-pre-cancel-resume", "gate", WorkflowState::default())
+        .await
+        .expect("start suspended");
+    assert!(matches!(res, WorkflowRunResult::Suspended { .. }));
+
+    // 仅写入取消协调器信号（模拟跨实例取消刚写入协调器、尚未翻转 store）
+    cancel
+        .request_cancel("run-pre-cancel-resume", "external_abort")
+        .expect("request cancel");
+
+    let err = engine
+        .resume("run-pre-cancel-resume", "tok-cancel-before-resume", json!({}))
+        .await
+        .expect_err("resume must abort when cancelled");
+    assert!(matches!(err, WorkflowError::Cancelled { .. }));
+    assert_eq!(
+        hook_calls.load(Ordering::SeqCst),
+        0,
+        "OnResume hook must NOT execute on a cancelled run"
+    );
+    let latest = store
+        .load_latest("run-pre-cancel-resume")
+        .expect("load latest")
+        .expect("snapshot exists");
+    assert_eq!(latest.status, WorkflowRunStatus::Cancelled);
 }

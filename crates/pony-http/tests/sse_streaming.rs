@@ -827,3 +827,82 @@ async fn http_cancel_enforces_tenant_closes_waiting_sse_and_rejects_completed() 
         .unwrap();
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn sse_high_last_event_id_on_terminal_run_closes_promptly_without_hanging() {
+    let engine = build_suspend_resume_engine(None);
+    let state = PonyHttpState::new().with_workflow_engine(DEFAULT_WORKFLOW_ID, Arc::clone(&engine));
+    let app = router(state).layer(PrincipalHeaderLayer::new());
+
+    // 启动并恢复至 Completed 终态
+    let start_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/workflows/runs")
+                .header(HEADER_TENANT_ID, "tenant-high-id")
+                .header(HEADER_SUBJECT, "user-1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "entryNode": "gate",
+                        "runId": "run-high-id-1"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::OK);
+
+    let resume_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/workflows/runs/run-high-id-1/resume")
+                .header(HEADER_TENANT_ID, "tenant-high-id")
+                .header(HEADER_SUBJECT, "user-1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "resumeToken": "tok-sse-1",
+                        "payload": {}
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), StatusCode::OK);
+
+    // 携带高于所有已落盘 seq 的 Last-Event-ID 重连，SSE 流必须在超时前干净闭合（返回空体，绝不挂死）
+    let sse_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/workflows/runs/run-high-id-1/events")
+                .header(HEADER_TENANT_ID, "tenant-high-id")
+                .header(HEADER_SUBJECT, "user-1")
+                .header("Last-Event-ID", "99999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+
+    let body_bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_resp.into_body().collect(),
+    )
+    .await
+    .expect("SSE stream with high Last-Event-ID on terminal run must close promptly")
+    .unwrap()
+    .to_bytes();
+    let frames = parse_sse_frames(std::str::from_utf8(&body_bytes).unwrap());
+    assert!(frames.is_empty());
+}

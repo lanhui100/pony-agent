@@ -442,16 +442,47 @@ pub(crate) fn log_gesture_warnings(session_id: &str, warnings: &[String]) {
     }
 }
 
-/// 实例级 `skill/invocation_miss` 单发去重注册表。
+const MAX_SKILL_INVOCATION_MISS_ENTRIES: usize = 4_096;
+
+#[derive(Debug, Default)]
+struct BoundedSkillMissSet {
+    entries: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl BoundedSkillMissSet {
+    fn insert_bounded(&mut self, key: String) -> bool {
+        if !self.entries.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.entries.len() > MAX_SKILL_INVOCATION_MISS_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        true
+    }
+}
+
+/// 实例级 `skill/invocation_miss` 单发去重注册表（带容量上限与 FIFO 淘汰，防止长驻服务内存无界增长）。
 #[derive(Debug, Default)]
 pub struct SkillInvocationMissRegistry {
-    emitted: std::sync::Mutex<std::collections::HashSet<String>>,
+    emitted: std::sync::Mutex<BoundedSkillMissSet>,
 }
 
 impl SkillInvocationMissRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn record_once(&self, key: String) -> bool {
+        self.emitted
+            .lock()
+            .map(|mut state| state.insert_bounded(key))
+            .unwrap_or(false)
     }
 }
 
@@ -536,12 +567,8 @@ pub(crate) fn emit_invocation_miss_once(
         return;
     }
     let registry_arc = active_skill_invocation_miss_registry();
-    let registry = &registry_arc.emitted;
     let key = format!("{session_id}\u{1f}{turn_id}");
-    let inserted = registry
-        .lock()
-        .map(|mut emitted| emitted.insert(key))
-        .unwrap_or(false);
+    let inserted = registry_arc.record_once(key);
     if !inserted {
         return;
     }

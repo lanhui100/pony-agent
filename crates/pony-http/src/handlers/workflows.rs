@@ -442,12 +442,14 @@ pub async fn stream_workflow_events(
     )?;
 
     let already_terminal = snapshot.status.is_terminal();
+    // 先声明 prune_guard、再创建 live_rx（且位于 list_events 之前）：
+    // 按 Rust 逆序 Drop 规则，即使 list_events 提前返回 Err，live_rx 也会先释放再由 prune_guard 回收空闲通道。
+    let prune_guard = (!already_terminal).then(|| BusPruneGuard {
+        bus: std::sync::Arc::clone(engine.event_bus()),
+        run_id: run_id.clone(),
+    });
     // 终态运行无需分配实时广播通道；非终态严格「先订阅后回放」消除竞态空洞。
-    let live_rx = if already_terminal {
-        None
-    } else {
-        Some(engine.subscribe(&run_id))
-    };
+    let live_rx = (!already_terminal).then(|| engine.subscribe(&run_id));
     let replay_query = after_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
     let initial_events = engine.list_events(&run_id, replay_query)?;
 
@@ -456,12 +458,8 @@ pub async fn stream_workflow_events(
     let run_id_bg = run_id;
 
     tokio::spawn(async move {
-        // 先声明 _prune_guard、再绑定 live_rx：按 Rust 逆序 Drop 规则，
-        // 保证 live_rx 先释放（receiver_count 归零），随后 _prune_guard 立即回收空闲通道。
-        let _prune_guard = live_rx.as_ref().map(|_| BusPruneGuard {
-            bus: std::sync::Arc::clone(engine_bg.event_bus()),
-            run_id: run_id_bg.clone(),
-        });
+        // 先绑定 _prune_guard、再绑定 live_rx：保证退出时 live_rx 先释放，随后 _prune_guard 回收空闲通道。
+        let _prune_guard = prune_guard;
         let mut live_rx = live_rx;
 
         let mut last_sent_seq = after_seq;
@@ -472,6 +470,18 @@ pub async fn stream_workflow_events(
 
         if already_terminal || saw_terminal {
             return;
+        }
+
+        // 消除 load_latest 与 subscribe 之间的终态 TOCTOU（尤其是高 Last-Event-ID 重连场景）：
+        // 若回放完毕后运行已进入终态，补做一次最终追平并立即结束流，避免永久挂起等待广播。
+        if let Ok(Some(latest)) = engine_bg.store().load_latest(&run_id_bg) {
+            if latest.status.is_terminal() {
+                let final_q = last_sent_seq.map_or(EventQuery::All, EventQuery::AfterSeq);
+                if let Ok(tail) = engine_bg.list_events(&run_id_bg, final_q) {
+                    let _ = emit_deduped_events(tail, &mut last_sent_seq, &tx).await;
+                }
+                return;
+            }
         }
 
         let Some(ref mut rx_bus) = live_rx else {

@@ -58,8 +58,8 @@ fn validate_run_id(run_id: &str) -> Result<(), CheckpointStoreError> {
     if run_id.is_empty()
         || run_id.len() > 256
         || run_id
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(CheckpointStoreError::InvalidRunId {
             run_id: run_id.to_string(),
@@ -130,6 +130,13 @@ impl PostgresWorkflowSqlContract {
                 self.tokens_table
             ),
         ]
+    }
+
+    /// 在事务内按 `run_id` 获取 PostgreSQL 事务级咨询锁，串行化同一 run 的并发序号分配与状态跃迁，
+    /// 避免 `READ COMMITTED` 下多副本并发读取 `MAX(seq) + 1` 触发主键冲突或交错写入。
+    #[must_use]
+    pub fn lock_run_tx_sql(&self) -> String {
+        "SELECT pg_advisory_xact_lock(hashtext($1))".to_string()
     }
 
     #[must_use]
@@ -275,6 +282,21 @@ impl PostgresWorkflowCheckpointStore {
         Ok(())
     }
 
+    fn lock_run_on(
+        &self,
+        exec: &dyn PostgresQueryExecutor,
+        run_id: &str,
+    ) -> Result<(), CheckpointStoreError> {
+        exec.execute(
+            &self.contract.lock_run_tx_sql(),
+            &[SqlParam::Text(run_id.to_string())],
+        )
+        .map(|_| ())
+        .map_err(|reason| CheckpointStoreError::Io {
+            reason: format!("postgres advisory xact lock failed: {reason}"),
+        })
+    }
+
     fn next_seq_on(
         &self,
         exec: &dyn PostgresQueryExecutor,
@@ -389,6 +411,7 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
     fn save_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<u64, CheckpointStoreError> {
         validate_run_id(&snapshot.run_id)?;
         self.run_tx(|tx| {
+            self.lock_run_on(tx, &snapshot.run_id)?;
             let seq = self.next_seq_on(tx, &snapshot.run_id)?;
             let mut stored = snapshot.clone();
             stored.seq = seq;
@@ -402,6 +425,29 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
                     reason: err.to_string(),
                 }
             })?;
+            let seq_i64 = i64::try_from(seq).map_err(|_| CheckpointStoreError::Serialization {
+                reason: format!("snapshot seq {seq} exceeds i64::MAX"),
+            })?;
+            let updated = tx
+                .execute(
+                    &self.contract.upsert_snapshot_sql(),
+                    &[
+                        SqlParam::Text(stored.run_id.clone()),
+                        SqlParam::BigInt(seq_i64),
+                        SqlParam::Text(status_to_sql(stored.status).to_string()),
+                        SqlParam::Text(stored.resume_token.clone().unwrap_or_default()),
+                        SqlParam::Text(snapshot_json),
+                        SqlParam::BigInt(stored.updated_at_ms),
+                    ],
+                )
+                .map_err(|reason| CheckpointStoreError::Io {
+                    reason: format!("postgres upsert_snapshot failed: {reason}"),
+                })?;
+            if updated == 0 {
+                return Err(CheckpointStoreError::Locked {
+                    run_id: stored.run_id.clone(),
+                });
+            }
             let ev = WorkflowEvent {
                 seq,
                 kind: WorkflowEventKind::Snapshot,
@@ -409,23 +455,6 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
                 payload,
             };
             self.insert_event_on(tx, &stored.run_id, &ev)?;
-            let seq_i64 = i64::try_from(seq).map_err(|_| CheckpointStoreError::Serialization {
-                reason: format!("snapshot seq {seq} exceeds i64::MAX"),
-            })?;
-            tx.execute(
-                &self.contract.upsert_snapshot_sql(),
-                &[
-                    SqlParam::Text(stored.run_id.clone()),
-                    SqlParam::BigInt(seq_i64),
-                    SqlParam::Text(status_to_sql(stored.status).to_string()),
-                    SqlParam::Text(stored.resume_token.clone().unwrap_or_default()),
-                    SqlParam::Text(snapshot_json),
-                    SqlParam::BigInt(stored.updated_at_ms),
-                ],
-            )
-            .map_err(|reason| CheckpointStoreError::Io {
-                reason: format!("postgres upsert_snapshot failed: {reason}"),
-            })?;
             Ok(seq)
         })
     }
@@ -443,6 +472,7 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
     ) -> Result<u64, CheckpointStoreError> {
         validate_run_id(run_id)?;
         self.run_tx(|tx| {
+            self.lock_run_on(tx, run_id)?;
             let seq = self.next_seq_on(tx, run_id)?;
             let ev = WorkflowEvent {
                 seq,
@@ -508,6 +538,7 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
         }
 
         self.run_tx(|tx| {
+            self.lock_run_on(tx, run_id)?;
             // 1. 先检查该 token 是否已被历史消费过。
             let already_consumed = tx
                 .query_optional_text(
@@ -578,9 +609,33 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
                     reason: format!("postgres cas_consume_resume_snapshot failed: {reason}"),
                 })?;
             if updated == 0 {
-                return Err(CheckpointStoreError::ResumeAlreadyConsumed {
+                let consumed_now = tx
+                    .query_optional_text(
+                        &self.contract.select_consumed_token_sql(),
+                        &[
+                            SqlParam::Text(run_id.to_string()),
+                            SqlParam::Text(resume_token.to_string()),
+                        ],
+                    )
+                    .map_err(|reason| CheckpointStoreError::Io {
+                        reason: format!("postgres re-check consumed token failed: {reason}"),
+                    })?
+                    .is_some();
+                if consumed_now {
+                    return Err(CheckpointStoreError::ResumeAlreadyConsumed {
+                        run_id: run_id.to_string(),
+                        token: resume_token.to_string(),
+                    });
+                }
+                let Some(current) = self.load_latest_on(tx, run_id)? else {
+                    return Err(CheckpointStoreError::NotFound {
+                        run_id: run_id.to_string(),
+                    });
+                };
+                return Err(CheckpointStoreError::ResumeTokenMismatch {
                     run_id: run_id.to_string(),
-                    token: resume_token.to_string(),
+                    expected: current.resume_token,
+                    provided: resume_token.to_string(),
                 });
             }
 
@@ -643,6 +698,7 @@ impl WorkflowCheckpointStore for PostgresWorkflowCheckpointStore {
     ) -> Result<Option<WorkflowSnapshot>, CheckpointStoreError> {
         validate_run_id(run_id)?;
         self.run_tx(|tx| {
+            self.lock_run_on(tx, run_id)?;
             let Some(latest) = self.load_latest_on(tx, run_id)? else {
                 return Ok(None);
             };
@@ -735,16 +791,26 @@ struct InMemoryWorkflowPgState {
     consumed_tokens: HashSet<(String, String)>,
 }
 
-/// 进程内 PostgreSQL 工作流 SQL 契约执行器（忠实实现三表参数化 SQL、行级 CAS 与事务回滚语义）。
+/// 进程内 PostgreSQL 工作流 SQL 契约执行器（忠实实现三表参数化 SQL、事务级咨询锁、行级 CAS 与事务回滚语义）。
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryWorkflowPostgresExecutor {
     state: Arc<Mutex<InMemoryWorkflowPgState>>,
+    sql_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl InMemoryWorkflowPostgresExecutor {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 返回按执行顺序记录的 SQL 契约日志（用于测试验证事务锁与语句顺序）。
+    #[must_use]
+    pub fn executed_sql_log(&self) -> Vec<String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -829,11 +895,11 @@ fn eval_execute(
     sql: &str,
     params: &[SqlParam],
 ) -> Result<u64, String> {
-    if sql.starts_with("CREATE TABLE IF NOT EXISTS ")
-        || sql == "BEGIN"
-        || sql == "COMMIT"
-        || sql == "ROLLBACK"
-    {
+    if sql == "SELECT pg_advisory_xact_lock(hashtext($1))" {
+        let _run_id = expect_text(params, 0)?;
+        return Ok(0);
+    }
+    if sql.starts_with("CREATE TABLE IF NOT EXISTS ") {
         return Ok(0);
     }
     if sql.contains("_events\"") && sql.starts_with("INSERT INTO ") {
@@ -929,37 +995,83 @@ fn eval_execute(
 
 struct InMemoryTxExecutor {
     staged: Mutex<InMemoryWorkflowPgState>,
+    sql_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl PostgresQueryExecutor for InMemoryTxExecutor {
     fn query_optional_text(&self, sql: &str, params: &[SqlParam]) -> Result<Option<String>, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let guard = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
         eval_query_optional_text(&guard, sql, params)
     }
 
     fn query_text_column(&self, sql: &str, params: &[SqlParam]) -> Result<Vec<String>, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let guard = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
         eval_query_text_column(&guard, sql, params)
     }
 
     fn execute(&self, sql: &str, params: &[SqlParam]) -> Result<u64, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let mut guard = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
         eval_execute(&mut guard, sql, params)
+    }
+
+    fn run_in_transaction(
+        &self,
+        f: &mut dyn FnMut(&dyn PostgresQueryExecutor) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut guard = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        let nested = InMemoryTxExecutor {
+            staged: Mutex::new(guard.clone()),
+            sql_log: Arc::clone(&self.sql_log),
+        };
+        match f(&nested) {
+            Ok(()) => {
+                *guard = nested
+                    .staged
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
 impl PostgresQueryExecutor for InMemoryWorkflowPostgresExecutor {
     fn query_optional_text(&self, sql: &str, params: &[SqlParam]) -> Result<Option<String>, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         eval_query_optional_text(&guard, sql, params)
     }
 
     fn query_text_column(&self, sql: &str, params: &[SqlParam]) -> Result<Vec<String>, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         eval_query_text_column(&guard, sql, params)
     }
 
     fn execute(&self, sql: &str, params: &[SqlParam]) -> Result<u64, String> {
+        self.sql_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sql.to_string());
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         eval_execute(&mut guard, sql, params)
     }
@@ -971,6 +1083,7 @@ impl PostgresQueryExecutor for InMemoryWorkflowPostgresExecutor {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = InMemoryTxExecutor {
             staged: Mutex::new(guard.clone()),
+            sql_log: Arc::clone(&self.sql_log),
         };
         match f(&tx) {
             Ok(()) => {

@@ -360,6 +360,7 @@ impl WorkflowCheckpointStore for SessionLogCheckpointStore {
         writer
             .append(&[cancelled_ev, snap_ev])
             .map_err(|err| map_log_error(run_id, err))?;
+        guard.remove(run_id);
 
         Ok(Some(next_snapshot))
     }

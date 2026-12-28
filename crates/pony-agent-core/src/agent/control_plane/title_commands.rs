@@ -6,16 +6,49 @@ use crate::agent::runtime::{
 };
 use crate::agent::session::DEFAULT_SESSION_ID;
 
-/// 实例级自动标题去重注册表（保留 `HostControlPlane` 零额外字段，同时支持多实例作用域隔离）。
+const MAX_AUTO_TITLE_ATTEMPT_ENTRIES: usize = 4_096;
+
+#[derive(Debug, Default)]
+struct BoundedAttemptSet {
+    entries: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl BoundedAttemptSet {
+    fn insert_bounded(&mut self, key: String) -> bool {
+        if !self.entries.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.entries.len() > MAX_AUTO_TITLE_ATTEMPT_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        true
+    }
+}
+
+/// 实例级自动标题去重注册表（保留 `HostControlPlane` 零额外字段，带容量上限与 FIFO 淘汰，防止长驻服务内存无界增长）。
 #[derive(Debug, Default)]
 pub struct AutoTitleAttemptRegistry {
-    attempted: std::sync::Mutex<std::collections::HashSet<String>>,
+    attempted: std::sync::Mutex<BoundedAttemptSet>,
 }
 
 impl AutoTitleAttemptRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 首次记录该 `session_key` 返回 `true`，已记录过返回 `false`。
+    pub(crate) fn record_attempt(&self, key: String) -> bool {
+        let mut guard = self
+            .attempted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert_bounded(key)
     }
 }
 
@@ -146,13 +179,7 @@ impl HostControlPlane {
             .is_some_and(|k| !k.trim().is_empty());
 
         if !has_key {
-            let already_attempted = {
-                let mut attempted = auto_title_registry
-                    .attempted
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                !attempted.insert(session_key.to_string())
-            };
+            let already_attempted = !auto_title_registry.record_attempt(session_key.to_string());
             if !already_attempted {
                 tracing::debug!(
                     target: "control_plane",
@@ -170,13 +197,7 @@ impl HostControlPlane {
             Err(error) if error.starts_with(TITLE_NO_USER_MESSAGE_ERROR_CODE) => None,
             Err(error) => {
                 if error.contains("missing API key") {
-                    let already_attempted = {
-                        let mut attempted = auto_title_registry
-                            .attempted
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        !attempted.insert(session_key.to_string())
-                    };
+                    let already_attempted = !auto_title_registry.record_attempt(session_key.to_string());
                     if !already_attempted {
                         tracing::debug!(
                             target: "control_plane",

@@ -73,7 +73,7 @@ impl WorkflowEngine {
             store: Arc::new(InMemoryCheckpointStore::new()),
             event_bus: Arc::new(WorkflowEventBus::new()),
             cancellation: Arc::new(InMemoryCancellationCoordinator::new()),
-            cancel_poll_interval: Duration::from_millis(50),
+            cancel_poll_interval: Duration::from_millis(100),
         }
     }
 
@@ -159,6 +159,30 @@ impl WorkflowEngine {
         reason: &str,
         cancelled_snap: &WorkflowSnapshot,
     ) {
+        let query = if cancelled_snap.seq >= 2 {
+            EventQuery::AfterSeq(cancelled_snap.seq - 2)
+        } else {
+            EventQuery::All
+        };
+        if let Ok(events) = self.store.list_events(run_id, query) {
+            let tail: Vec<WorkflowEvent> = events
+                .into_iter()
+                .filter(|ev| {
+                    ev.seq <= cancelled_snap.seq
+                        && matches!(
+                            ev.kind,
+                            WorkflowEventKind::Cancelled | WorkflowEventKind::Snapshot
+                        )
+                })
+                .collect();
+            if !tail.is_empty() {
+                for ev in tail {
+                    self.event_bus.publish(run_id, ev);
+                }
+                self.event_bus.prune_if_idle(run_id);
+                return;
+            }
+        }
         let cancelled_seq = cancelled_snap.seq.saturating_sub(1);
         self.event_bus.publish(
             run_id,
@@ -200,12 +224,26 @@ impl WorkflowEngine {
     }
 
     async fn wait_for_cancellation(&self, run_id: &str, cancel_flag: &Arc<AtomicBool>) -> String {
+        if let Some(notify) = self.cancellation.cancel_notifier(run_id) {
+            loop {
+                // 先 pin 并 enable 注册到 Notify 等待队列，再检查状态，彻底消除丢失唤醒窗口。
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Ok(Some(reason)) = self.cancellation.is_cancelled(run_id) {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    return reason;
+                }
+                notified.await;
+            }
+        }
         let mut backoff = self.cancel_poll_interval;
         let max_backoff = Duration::from_secs(2);
         loop {
             let coordinator = Arc::clone(&self.cancellation);
             let run_id_owned = run_id.to_string();
-            let poll = tokio::task::spawn_blocking(move || coordinator.is_cancelled(&run_id_owned)).await;
+            let poll =
+                tokio::task::spawn_blocking(move || coordinator.is_cancelled(&run_id_owned)).await;
             match poll {
                 Ok(Ok(Some(reason))) => {
                     cancel_flag.store(true, Ordering::SeqCst);
@@ -222,8 +260,8 @@ impl WorkflowEngine {
         }
     }
 
-    fn finalize_cancelled(&self, ctx: &WorkflowContext, reason: &str) {
-        let _ = self.record_event(
+    fn finalize_cancelled(&self, ctx: &WorkflowContext, reason: &str) -> Result<(), WorkflowError> {
+        self.record_event(
             &ctx.run_id,
             WorkflowEventKind::Cancelled,
             json!({
@@ -231,8 +269,9 @@ impl WorkflowEngine {
                 "stepIndex": ctx.step_index,
                 "reason": reason,
             }),
-        );
-        let _ = self.save_terminal_snapshot(ctx, WorkflowRunStatus::Cancelled);
+        )?;
+        self.save_terminal_snapshot(ctx, WorkflowRunStatus::Cancelled)?;
+        Ok(())
     }
 
     /// 订阅指定 `run_id` 的实时工作流事件流（配合 [`Self::list_events`] 实现零丢事件重放 + 实时推送）。
@@ -284,6 +323,29 @@ impl WorkflowEngine {
         resume_payload: &Value,
         resumed_snap: &WorkflowSnapshot,
     ) {
+        let query = if resumed_snap.seq >= 2 {
+            EventQuery::AfterSeq(resumed_snap.seq - 2)
+        } else {
+            EventQuery::All
+        };
+        if let Ok(events) = self.store.list_events(run_id, query) {
+            let tail: Vec<WorkflowEvent> = events
+                .into_iter()
+                .filter(|ev| {
+                    ev.seq <= resumed_snap.seq
+                        && matches!(
+                            ev.kind,
+                            WorkflowEventKind::Resumed | WorkflowEventKind::Snapshot
+                        )
+                })
+                .collect();
+            if !tail.is_empty() {
+                for ev in tail {
+                    self.event_bus.publish(run_id, ev);
+                }
+                return;
+            }
+        }
         let resumed_seq = resumed_snap.seq.saturating_sub(1);
         self.event_bus.publish(
             run_id,
@@ -416,6 +478,17 @@ impl WorkflowEngine {
         resume_token: &str,
         mut resume_payload: Value,
     ) -> Result<WorkflowRunResult, WorkflowError> {
+        // 0. 恢复前先检查跨实例取消信号：若已取消则直接落盘 Cancelled 并中止，避免执行 OnResume 副作用。
+        if let Some(reason) = self.check_cancelled_async(run_id).await? {
+            if let Some(cancelled_snap) = self.store.cancel_if_suspended(run_id, &reason)? {
+                self.publish_cancelled_events(run_id, &reason, &cancelled_snap);
+            }
+            return Err(WorkflowError::Cancelled {
+                run_id: run_id.to_string(),
+                reason,
+            });
+        }
+
         // 1. 先只读检查快照与挂起记录，避免 OnResume 拒绝时误消费 token。
         let Some(latest) = self.store.load_latest(run_id)? else {
             return Err(WorkflowError::RunNotFound {
@@ -478,7 +551,7 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
-                self.finalize_cancelled(&ctx, &reason);
+                self.finalize_cancelled(&ctx, &reason)?;
                 return Err(WorkflowError::HookTerminated {
                     hook_id,
                     code,
@@ -543,13 +616,22 @@ impl WorkflowEngine {
         loop {
             if let Some(reason) = self.check_cancelled_async(&ctx.run_id).await? {
                 ctx.cancel_flag.store(true, Ordering::SeqCst);
-                self.finalize_cancelled(&ctx, &reason);
+                self.finalize_cancelled(&ctx, &reason)?;
                 return Err(WorkflowError::Cancelled {
                     run_id: ctx.run_id,
                     reason,
                 });
             }
             if ctx.step_index >= self.config.max_steps {
+                let _ = self.record_event(
+                    &ctx.run_id,
+                    WorkflowEventKind::NodeFailed,
+                    json!({
+                        "nodeId": ctx.current_node,
+                        "stepIndex": ctx.step_index,
+                        "error": format!("max steps exceeded ({})", self.config.max_steps),
+                    }),
+                );
                 self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
                 return Err(WorkflowError::MaxStepsExceeded {
                     run_id: ctx.run_id,
@@ -558,6 +640,15 @@ impl WorkflowEngine {
                 });
             }
             let Some(node) = self.nodes.get(&ctx.current_node).cloned() else {
+                let _ = self.record_event(
+                    &ctx.run_id,
+                    WorkflowEventKind::NodeFailed,
+                    json!({
+                        "nodeId": ctx.current_node,
+                        "stepIndex": ctx.step_index,
+                        "error": format!("node not found: {}", ctx.current_node),
+                    }),
+                );
                 self.save_terminal_snapshot(&ctx, WorkflowRunStatus::Failed)?;
                 return Err(WorkflowError::NodeNotFound {
                     node_id: ctx.current_node,
@@ -605,7 +696,7 @@ impl WorkflowEngine {
                 let exec_res = tokio::select! {
                     biased;
                     reason = self.wait_for_cancellation(&run_id_for_cancel, &cancel_flag) => {
-                        self.finalize_cancelled(&ctx, &reason);
+                        self.finalize_cancelled(&ctx, &reason)?;
                         return Err(WorkflowError::Cancelled {
                             run_id: ctx.run_id,
                             reason,
@@ -736,6 +827,17 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
+                let _ = self.record_event(
+                    &ctx.run_id,
+                    WorkflowEventKind::NodeFailed,
+                    json!({
+                        "nodeId": ctx.current_node,
+                        "stepIndex": ctx.step_index,
+                        "hookId": hook_id,
+                        "code": code,
+                        "error": reason,
+                    }),
+                );
                 self.save_terminal_snapshot(ctx, WorkflowRunStatus::Failed)?;
                 Err(WorkflowError::HookDenied {
                     hook_id,
@@ -748,7 +850,7 @@ impl WorkflowEngine {
                 code,
                 reason,
             } => {
-                self.finalize_cancelled(ctx, &reason);
+                self.finalize_cancelled(ctx, &reason)?;
                 Err(WorkflowError::HookTerminated {
                     hook_id,
                     code,
@@ -895,6 +997,10 @@ impl WorkflowEngine {
         ctx: &WorkflowContext,
         status: WorkflowRunStatus,
     ) -> Result<(), WorkflowError> {
+        let step_index = match status {
+            WorkflowRunStatus::Completed => ctx.step_index.saturating_add(1),
+            _ => ctx.step_index,
+        };
         let snapshot = WorkflowSnapshot {
             run_id: ctx.run_id.clone(),
             workflow_id: self.config.workflow_id.clone(),
@@ -904,7 +1010,7 @@ impl WorkflowEngine {
             resume_token: None,
             suspend_record: None,
             state: ctx.state.clone(),
-            step_index: ctx.step_index.saturating_add(1),
+            step_index,
             depth: ctx.depth,
             updated_at_ms: now_unix_ms(),
         };

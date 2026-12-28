@@ -26,12 +26,18 @@ pub trait CancellationCoordinator: Send + Sync + fmt::Debug {
 
     /// 清理指定 `run_id` 的取消信号（幂等）。
     fn clear_cancel(&self, run_id: &str) -> Result<(), CheckpointStoreError>;
+
+    /// 可选的进程内即时取消通知器（用于免轮询唤醒执行中的节点；远端协调器默认返回 `None` 走定时轮询）。
+    fn cancel_notifier(&self, _run_id: &str) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
 }
 
-/// 进程内线程安全取消协调器（默认实现，零外部依赖）。
+/// 进程内线程安全取消协调器（默认实现，零外部依赖，支持 `tokio::sync::Notify` 免轮询即时唤醒）。
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryCancellationCoordinator {
     cancelled: Arc<Mutex<HashMap<String, String>>>,
+    notifiers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
 }
 
 impl InMemoryCancellationCoordinator {
@@ -44,11 +50,22 @@ impl InMemoryCancellationCoordinator {
 impl CancellationCoordinator for InMemoryCancellationCoordinator {
     fn request_cancel(&self, run_id: &str, reason: &str) -> Result<(), CheckpointStoreError> {
         validate_run_id_for_cancel(run_id)?;
-        let mut guard = self
-            .cancelled
+        {
+            let mut guard = self
+                .cancelled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.insert(run_id.to_string(), sanitize_cancel_reason(reason));
+        }
+        let notifier = self
+            .notifiers
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.insert(run_id.to_string(), sanitize_cancel_reason(reason));
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run_id)
+            .cloned();
+        if let Some(notify) = notifier {
+            notify.notify_waiters();
+        }
         Ok(())
     }
 
@@ -63,12 +80,28 @@ impl CancellationCoordinator for InMemoryCancellationCoordinator {
 
     fn clear_cancel(&self, run_id: &str) -> Result<(), CheckpointStoreError> {
         validate_run_id_for_cancel(run_id)?;
+        self.cancelled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run_id);
+        self.notifiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run_id);
+        Ok(())
+    }
+
+    fn cancel_notifier(&self, run_id: &str) -> Option<Arc<tokio::sync::Notify>> {
         let mut guard = self
-            .cancelled
+            .notifiers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.remove(run_id);
-        Ok(())
+        Some(
+            guard
+                .entry(run_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+                .clone(),
+        )
     }
 }
 
@@ -91,8 +124,8 @@ fn validate_run_id_for_cancel(run_id: &str) -> Result<(), CheckpointStoreError> 
     if run_id.is_empty()
         || run_id.len() > 256
         || run_id
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(CheckpointStoreError::InvalidRunId {
             run_id: run_id.to_string(),
