@@ -112,6 +112,7 @@ impl AgentRuntime {
         let mut current_assistant_reasoning_value = first_decision.reasoning_content_value.clone();
         let mut all_tools_ok = true;
         let mut completed_hops = 0usize;
+        let mut convergence_reminder = super::convergence_reminder::ConvergenceReminderTracker::from_env();
         let mut accumulated_fallback_reason = first_decision.fallback_reason.clone();
         let mut accumulated_token_usage = first_decision.token_usage.clone();
         let first_token_latency = Rc::new(Cell::new(initial_turn_first_token_latency_ms));
@@ -672,37 +673,6 @@ impl AgentRuntime {
                     );
                     return;
                 }
-                // P1-3 第二道闸：同一工具连续失败（忽略入参/错误码差异）。既有指纹闸要求三元组
-                // 完全一致，模型换参数或换错误码即可绕过——实测 JobOutput 连续失败 5 次未停。
-                if consecutive_failures.same_tool_count()
-                    >= same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode)
-                {
-                    self.fail_stream_turn_gated_dispatch(
-                        sink,
-                        control,
-                        input.session_id.as_deref(),
-                        turn_id,
-                        persisted_display.as_str(),
-                        Some(provider_meta),
-                        Some(context_observation.clone()),
-                        self.telemetry_builder.failed_trace_after_tool(false),
-                        tool_activities.clone(),
-                        provider_call_records.clone(),
-                        hook_trace_records.clone(),
-                        first_token_latency.get(),
-                        Some(turn_started_at.elapsed().as_millis() as u64),
-                        completed_hops,
-                        build_same_tool_consecutive_failure_error(
-                            same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode),
-                            &current_tool_call.name,
-                            tool_result.output.as_str(),
-                        ),
-                        // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        Some(accumulated_turn_text.clone()),
-                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
-                    );
-                    return;
-                }
 
                 // 逐调用记录（供批后**一次**回填）：同签名计数亦按 per-call 口径在**执行点**记账
                 // （闸点只读；被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
@@ -711,7 +681,7 @@ impl AgentRuntime {
                     &current_tool_call,
                     &tool_result,
                 );
-                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
+                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result); if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。
@@ -740,6 +710,7 @@ impl AgentRuntime {
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
+            consecutive_failures.begin_batch();
             stream_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、发工具事件、跑 ToolCallStart hook。
@@ -798,6 +769,25 @@ impl AgentRuntime {
                     break;
                 }
             }
+            // P1-3 第二道闸（批边界分级结算）：先无条件提交本批状态（防并发 steer 丢账），再按分级策略判定硬停/软提醒。
+            consecutive_failures.finish_batch();
+            if !control.has_pending_steer(turn_id) && !super::turn_runner::should_cancel_turn(control, turn_id) {
+                if let super::failure_gate::BatchGateOutcome::HardFail { tool_name, limit } = super::failure_gate::apply_batch_failure_gate(
+                    &mut consecutive_failures, &executed_calls, &mut executed_results, governed_context, input.session_id.as_deref(), input.harness_mode,
+                ) {
+                    let last_output = executed_results.last().map_or("", |r| r.output.as_str());
+                    self.fail_stream_turn_gated_dispatch(
+                        sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                        Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(false),
+                        tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                        first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
+                        build_same_tool_consecutive_failure_error(limit, &tool_name, last_output),
+                        Some(accumulated_turn_text.clone()),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
+                    );
+                    return;
+                }
+            }
 
             // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1；位置取工具段之后，因为用户正在那段窗口里切模型）──
             hop_rebind.rebind_if_needed(HopBoundaryCtx {
@@ -818,9 +808,32 @@ impl AgentRuntime {
             let provider_meta: &ProviderEventMeta = hop_rebind.meta();
 
             // ── 2) 批后**一次** followup：N==1 逐字走既有 1:1 流式入口，N>1 走 D2 批量入口 ──
-            let followup_model_hook_trace_records = self
-                .dispatch_hook_trace_records(TurnHookPoint::ModelCallStart)
-                .trace_records;
+            let followup_model_hook_outcome = self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
+            let followup_model_hook_trace_records = followup_model_hook_outcome.trace_records.clone();
+            hook_trace_records.extend(followup_model_hook_trace_records.clone());
+            if let Some(error) = followup_model_hook_outcome.fail_turn_error {
+                let transcript = failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail);
+                self.fail_stream_turn_gated_dispatch(
+                    sink,
+                    control,
+                    input.session_id.as_deref(),
+                    turn_id,
+                    persisted_display.as_str(),
+                    Some(provider_meta),
+                    Some(context_observation.clone()),
+                    self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                    tool_activities.clone(),
+                    provider_call_records.clone(),
+                    hook_trace_records.clone(),
+                    first_token_latency.get(),
+                    Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    completed_hops,
+                    error,
+                    Some(accumulated_turn_text.clone()),
+                    transcript,
+                );
+                return;
+            }
             // PA-095 #4：followup call 的 step/start——payload.step 携带即将发起
             // 的 hop 索引（completed_hops 在循环头已自增，初始 call=0、首个
             // followup=1），经 build_step_start_event 映射为 StepStart 事件。
@@ -894,6 +907,7 @@ impl AgentRuntime {
                 turn_id,
                 &mut executed_results,
             );
+            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops())); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
             self.prepare_hop_boundary_compaction(hop_rebind.rebind_trim(), input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &executed_calls, &executed_results, &mut followup_compaction_state);
             let context_obs_snapshot = context_observation.clone();
             let response = loop {
@@ -969,7 +983,7 @@ impl AgentRuntime {
                 );
                 match followup_outcome {
                     Ok(response) if !control.has_pending_steer(turn_id) => break response,
-                    Ok(_) => { super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation); let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
+                    Ok(_) => { super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation); let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
                     Err((error, tagged)) => {
                         if self.should_cancel_turn(control, turn_id) {
                             self.cancel_stream_turn(
@@ -984,7 +998,7 @@ impl AgentRuntime {
                         if control.has_pending_steer(turn_id) {
                             super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation);
                             let steers = control.take_pending_steers(turn_id);
-                            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers);
+                            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
                             super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers);
                             continue;
                         }
@@ -1185,8 +1199,8 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                let recovery_reason = if completed_hops >= self.effective_max_tool_followups() {
-                    Some(build_tool_followup_limit_error(self.effective_max_tool_followups()))
+                let recovery_trigger = if completed_hops >= self.effective_max_tool_followups() {
+                    Some((next_tool_call.clone(), true, build_tool_followup_limit_error(self.effective_max_tool_followups()), None))
                 } else if completed_hops >= self.effective_max_tool_hops() {
                     self.fail_stream_turn_gated_dispatch(
                         sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
@@ -1201,21 +1215,20 @@ impl AgentRuntime {
                     );
                     return;
                 } else {
-                    // 同签名重复闸（契约矩阵 C3）：**只读**判定（不记账、不改状态），
-                    // 命中后走恢复式收尾而不是继续 follow-up。
                     let next_signature = tool_call_signature(&next_tool_call);
                     let same_signature_limit = max_same_signature_occurrences_per_turn();
                     if same_signatures.is_exhausted(&next_signature, same_signature_limit) {
                         let occurrences = same_signatures.occurrence_count(&next_signature) + 1;
-                        Some(build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit))
-                    } else {
-                        None
-                    }
+                        Some((next_tool_call.clone(), true, build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit), None))
+                    } else if !control.has_pending_steer(turn_id) {
+                        super::failure_gate::match_exploratory_recovery_trigger(&consecutive_failures, &next_tool_calls, governed_context, input.session_id.as_deref(), input.harness_mode)
+                            .map(|m| (m.blocked_call, next_tool_calls.len() == 1, m.reason, Some(super::failure_gate::SAME_TOOL_EXPLORATORY_RECOVERY_FALLBACK_REASON)))
+                    } else { None }
                 };
-                if let Some(reason) = recovery_reason {
+                if let Some((blocked_call, preserve_assistant_msg, reason, extra_fallback)) = recovery_trigger {
                     let recovery = match recover_tool_followup_completion_stream(
                         sink, control, provider, &planning_request, &mut accumulated_messages,
-                        &hop_records, &next_tool_call, response.assistant_message.as_ref(),
+                        &hop_records, &blocked_call, if preserve_assistant_msg { response.assistant_message.as_ref() } else { None },
                         &reason, &context_observation, turn_id, input.session_id.clone(),
                         &first_token_latency, turn_started_at,
                     ) {
@@ -1235,6 +1248,7 @@ impl AgentRuntime {
                     };
                     provider_call_records.push(recovery.provider_call_record);
                     accumulated_token_usage = merge_token_usage(accumulated_token_usage, recovery.response.token_usage.as_ref());
+                    accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, extra_fallback.map(str::to_string));
                     accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone());
                     response = recovery.response;
                 } else {
@@ -2870,9 +2884,7 @@ impl AgentRuntime {
                 .load_checkpoint(Some(turn_id.as_str()), input.session_id.as_deref())
                 .map(|checkpoint| checkpoint.status)
                 .unwrap_or_default();
-            otel_turn_scope.set_phase(super::otel_bridge::resolve_delegated_turn_phase(
-                &otel_delegated_status,
-            ));
+            super::otel_bridge::finish_delegated_turn_scope(&mut otel_turn_scope, &otel_delegated_status, &provider_call_records, &turn_started_at);
             return;
         }
 

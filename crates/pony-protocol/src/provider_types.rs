@@ -95,6 +95,22 @@ pub struct ProviderRequest {
     pub max_output_tokens: u32,
 }
 
+impl ProviderRequest {
+    #[must_use]
+    pub fn with_structured_output(
+        mut self,
+        spec: crate::structured_output::StructuredOutputSpec,
+    ) -> Self {
+        self.observation.structured_output = Some(spec);
+        self
+    }
+
+    #[must_use]
+    pub fn structured_output(&self) -> Option<&crate::structured_output::StructuredOutputSpec> {
+        self.observation.structured_output.as_ref()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRequestObservation {
@@ -115,6 +131,9 @@ pub struct ProviderRequestObservation {
     /// 供 OpenAI / DeepSeek / Responses 上游做 KV Cache 副本亲和路由的确定性键（≤64 ASCII 字符）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// 结构化输出请求规格（由 `ProviderRequest::with_structured_output` 注入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<crate::structured_output::StructuredOutputSpec>,
 }
 
 /// 由 `session_id` 派生确定性、≤64 字符的 ASCII `prompt_cache_key`（防止多跳/多轮发生上游副本漂移）。

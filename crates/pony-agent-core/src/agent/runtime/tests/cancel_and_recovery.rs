@@ -349,8 +349,8 @@ fn same_tool_consecutive_failures_stop_turn_even_with_different_arguments() {
                     "ok": false,
                     "tool": call.name,
                     "error": {
-                        "code": "invalid_path",
-                        "message": "目标路径不存在，请检查后重试。"
+                        "code": "invalid_job_id",
+                        "message": "任务句柄无效或权限受限，无法继续读取。"
                     }
                 })
                 .to_string(),

@@ -541,6 +541,7 @@ const asideClass = computed(() =>
 );
 
 function toggleCollapsed() {
+  if (props.forceCollapsed) return;
   collapsed.value = !collapsed.value;
   if (typeof window !== "undefined") {
     window.localStorage.setItem(SESSION_SIDEBAR_STORAGE_KEY, collapsed.value ? "1" : "0");
@@ -602,12 +603,15 @@ function confirmPopoverProps(
         </button>
 
         <button
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.35rem] bg-transparent text-stone-500 transition hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900"
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.35rem] bg-transparent text-stone-500 transition hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-stone-500"
           type="button"
           data-testid="session-sidebar-collapse"
+          :disabled="forceCollapsed"
+          :title="forceCollapsed ? '窗口过窄，侧边栏已自动收起' : sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-label="forceCollapsed ? '窗口过窄，侧边栏已自动收起' : sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           @click="toggleCollapsed"
         >
-          <ChevronLeft v-if="!collapsed" class="h-3.5 w-3.5" />
+          <ChevronLeft v-if="!sidebarCollapsed" class="h-3.5 w-3.5" />
           <ChevronRight v-else class="h-3.5 w-3.5" />
         </button>
       </div>

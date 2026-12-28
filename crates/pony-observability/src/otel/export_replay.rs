@@ -175,6 +175,7 @@ fn replay_single_turn_record(
     if capture_llm_payloads_enabled() {
         write_turn_payload_attributes(
             &mut span,
+            super::TurnTraceScope::Root,
             record.input_text.as_deref(),
             record.output_text.as_deref(),
         );

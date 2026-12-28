@@ -484,6 +484,18 @@ if ctx.state.mode == InteractionMode::PermissionApproval {
 
 // 1f. AskUserQuestion 问答弹窗按键处理
 if ctx.state.mode == InteractionMode::AskUserQuestion {
+    if key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('a' | 'A'))
+    {
+        if crate::tui::degrade_active_ask_to_pending_banner(
+            &mut ctx.state,
+            crate::tui::ASK_MINIMIZED_NOTICE,
+        ) {
+            ctx.dirty = true;
+        }
+        return KeyFlow::ContinueLoop;
+    }
     if let Some(flow) = handle_plan_review_key(ctx, key) {
         return flow;
     }

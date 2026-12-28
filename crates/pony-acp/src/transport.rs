@@ -449,20 +449,7 @@ impl AcpTransport {
             .name("acp-stderr".to_string())
             .spawn({
                 let tail = Arc::clone(&stderr_tail);
-                move || {
-                    let mut reader = BufReader::new(stderr);
-                    let mut line = String::new();
-                    loop {
-                        match read_bounded_line(&mut reader, MAX_ACP_STDERR_LINE_BYTES, true, &mut line) {
-                            Ok(BoundedLineStatus::Eof) | Err(_) => break,
-                            Ok(BoundedLineStatus::Line) => push_bounded(&tail, line.clone()),
-                            Ok(BoundedLineStatus::ExceededLimit) => {
-                                line.push_str("…[truncated]");
-                                push_bounded(&tail, line.clone());
-                            }
-                        }
-                    }
-                }
+                move || drain_stderr_bounded(stderr, tail)
             });
         let stderr_reader = match stderr_reader {
             Ok(handle) => handle,
@@ -933,7 +920,12 @@ fn read_loop(
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
-        match read_bounded_line(&mut reader, MAX_ACP_STDOUT_LINE_BYTES, false, &mut line) {
+        match read_bounded_line(
+            &mut reader,
+            MAX_ACP_STDOUT_LINE_BYTES,
+            OversizePolicy::FailClosed,
+            &mut line,
+        ) {
             // EOF：agent 自行退出/崩溃（挂起的请求由 `request` 以管道断开报错）。
             Ok(BoundedLineStatus::Eof) | Err(_) => break,
             Ok(BoundedLineStatus::Line) => {}
@@ -1310,6 +1302,27 @@ mod tests {
     }
 }
 
+/// 有界排空 stderr 诊断流，只保留尾部 [`STDERR_TAIL_LINES`] 行。
+fn drain_stderr_bounded(stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<String>>>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    loop {
+        match read_bounded_line(
+            &mut reader,
+            MAX_ACP_STDERR_LINE_BYTES,
+            OversizePolicy::DrainAndTruncate,
+            &mut line,
+        ) {
+            Ok(BoundedLineStatus::Eof) | Err(_) => break,
+            Ok(BoundedLineStatus::Line) => push_bounded(&tail, line.clone()),
+            Ok(BoundedLineStatus::ExceededLimit) => {
+                line.push_str("…[truncated]");
+                push_bounded(&tail, line.clone());
+            }
+        }
+    }
+}
+
 /// S-P2-4：有界单行读取状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BoundedLineStatus {
@@ -1318,23 +1331,32 @@ enum BoundedLineStatus {
     ExceededLimit,
 }
 
+/// S-P2-4：单行超限处理策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OversizePolicy {
+    /// stdout 协议通道：不丢弃同行余量，由调用方立即 fail-closed。
+    FailClosed,
+    /// stderr 诊断通道：截断并丢弃同行余量直至换行或 EOF。
+    DrainAndTruncate,
+}
+
 /// 以 `max_bytes` 为硬上限读取一行（含 `\n` 截断与丢弃同行余量），避免无换行超长输入导致 OOM。
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     max_bytes: usize,
-    drain_rest: bool,
+    oversize_policy: OversizePolicy,
     out: &mut String,
 ) -> std::io::Result<BoundedLineStatus> {
     out.clear();
     let mut raw = Vec::new();
-    let cap = max_bytes.saturating_add(1) as u64;
+    let cap = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
     let n = std::io::Read::take(&mut *reader, cap).read_until(b'\n', &mut raw)?;
     if n == 0 {
         return Ok(BoundedLineStatus::Eof);
     }
     if raw.len() > max_bytes && !raw.ends_with(b"\n") {
-        if drain_rest {
-            // 仅在 stderr 诊断路径丢弃同行余量直至换行或 EOF；stdout 传 false 立即 fail-closed。
+        if oversize_policy == OversizePolicy::DrainAndTruncate {
+            // 仅在 stderr 诊断路径丢弃同行余量直至换行或 EOF；stdout 传 FailClosed 立即 fail-closed。
             loop {
                 let buf = match reader.fill_buf() {
                     Ok(buf) => buf,
@@ -1358,13 +1380,6 @@ fn read_bounded_line<R: BufRead>(
             .to_string();
         return Ok(BoundedLineStatus::ExceededLimit);
     }
-    if raw.len() > max_bytes {
-        raw.truncate(max_bytes);
-        *out = String::from_utf8_lossy(&raw)
-            .trim_end_matches(&['\r', '\n'][..])
-            .to_string();
-        return Ok(BoundedLineStatus::ExceededLimit);
-    }
     *out = String::from_utf8_lossy(&raw)
         .trim_end_matches(&['\r', '\n'][..])
         .to_string();
@@ -1380,11 +1395,38 @@ mod wave3_bounded_line_tests {
     fn read_bounded_line_reads_normal_lines_and_eof() {
         let mut reader = BufReader::new(Cursor::new(b"hello\nworld".as_slice()));
         let mut line = String::new();
-        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(
+            read_bounded_line(
+                &mut reader,
+                16,
+                OversizePolicy::DrainAndTruncate,
+                &mut line,
+            )
+            .unwrap(),
+            BoundedLineStatus::Line
+        );
         assert_eq!(line, "hello");
-        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(
+            read_bounded_line(
+                &mut reader,
+                16,
+                OversizePolicy::DrainAndTruncate,
+                &mut line,
+            )
+            .unwrap(),
+            BoundedLineStatus::Line
+        );
         assert_eq!(line, "world");
-        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Eof);
+        assert_eq!(
+            read_bounded_line(
+                &mut reader,
+                16,
+                OversizePolicy::DrainAndTruncate,
+                &mut line,
+            )
+            .unwrap(),
+            BoundedLineStatus::Eof
+        );
     }
 
     #[test]
@@ -1395,11 +1437,45 @@ mod wave3_bounded_line_tests {
         let mut reader = BufReader::new(Cursor::new(payload));
         let mut line = String::new();
         assert_eq!(
-            read_bounded_line(&mut reader, 16, true, &mut line).unwrap(),
+            read_bounded_line(
+                &mut reader,
+                16,
+                OversizePolicy::DrainAndTruncate,
+                &mut line,
+            )
+            .unwrap(),
             BoundedLineStatus::ExceededLimit
         );
         assert_eq!(line.len(), 16);
-        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(
+            read_bounded_line(
+                &mut reader,
+                16,
+                OversizePolicy::DrainAndTruncate,
+                &mut line,
+            )
+            .unwrap(),
+            BoundedLineStatus::Line
+        );
         assert_eq!(line, "next");
+    }
+
+    #[test]
+    fn read_bounded_line_accepts_exact_limit_with_trailing_newline() {
+        let mut payload = vec![b'b'; 16];
+        payload.push(b'\n');
+        payload.extend_from_slice(b"after\n");
+        let mut reader = BufReader::new(Cursor::new(payload));
+        let mut line = String::new();
+        assert_eq!(
+            read_bounded_line(&mut reader, 16, OversizePolicy::FailClosed, &mut line).unwrap(),
+            BoundedLineStatus::Line
+        );
+        assert_eq!(line.len(), 16);
+        assert_eq!(
+            read_bounded_line(&mut reader, 16, OversizePolicy::FailClosed, &mut line).unwrap(),
+            BoundedLineStatus::Line
+        );
+        assert_eq!(line, "after");
     }
 }

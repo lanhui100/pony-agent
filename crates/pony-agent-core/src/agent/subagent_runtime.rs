@@ -106,6 +106,8 @@ pub struct SubagentRunRequest<'a> {
     pub parent_execution_policy: Option<&'a pony_protocol::execution_policy::ExecutionPolicy>,
     /// 是否由 `spawn_teammate` 驱动的队友回合（为 true 时挂载 `TeammateCollaborationModule`）。
     pub is_teammate: bool,
+    /// 可选预设子智能体规格（提供角色提示词与技能白/黑名单边界）。
+    pub preset: Option<&'a pony_protocol::subagent_preset::SubagentPresetSpec>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -137,6 +139,7 @@ impl<'a> SubagentRunRequest<'a> {
             peer_write_scopes: None,
             parent_execution_policy: None,
             is_teammate: false,
+            preset: None,
         }
     }
 }
@@ -267,9 +270,8 @@ pub trait SubagentTurnEngine: Send + Sync {
     }
 
     /// 请求按子会话 id 取消正在运行的子智能体 turn；命中活跃或级联取消目标时返回 `true`。
-    fn cancel_session(&self, _session_id: &str) -> bool {
-        false
-    }
+    fn cancel_session(&self, _session_id: &str) -> bool { false }
+    fn bound_preset_id(&self, _session_id: &str) -> Option<String> { None }
 }
 
 static SUBAGENT_ENGINE: OnceLock<Arc<dyn SubagentTurnEngine>> = OnceLock::new();
@@ -1206,13 +1208,11 @@ impl HostTurnEngine {
                 &child_execution_policy,
             )
         };
+        if let (Some(p), Some(s)) = (request.preset, shared_sessions.as_ref()) { if let Ok(st) = s.read() { st.record_subagent_preset_bound(&session_id, &turn_id, &p.id); } }
         let worker_spec = SubagentWorkerSpec {
-            workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe,
-            turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
-            max_tool_followups, max_tokens,
-            cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
-            prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
-            execution_policy: child_execution_policy,
+            workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe, turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
+            max_tool_followups, max_tokens, cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent, prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
+            execution_policy: child_execution_policy, preset_persona: request.preset.and_then(crate::agent::subagent_preset::format_preset_persona_prompt),
         };
         let worker = std::thread::spawn(move || {
             let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
@@ -1387,6 +1387,7 @@ struct SubagentWorkerSpec {
     forked_native_transcript: Vec<serde_json::Value>,
     workspace_id: Option<String>,
     execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
+    preset_persona: Option<String>,
 }
 
 #[derive(Default)]
@@ -1556,6 +1557,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             .max_tool_followups(spec.execution_policy.budget.max_tool_followups)
             .max_tokens(spec.execution_policy.budget.max_tokens)
             .enable_env_sanitization()
+            .preset_persona_prompt(spec.preset_persona)
             .recipe_with_policy(spec.recipe, spec.execution_policy.clone())
             .map_err(|err| format!("subagent_recipe_assembly_failed: {err}"))?;
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
@@ -2165,6 +2167,9 @@ impl SubagentTurnEngine for HostTurnEngine {
         self.run_turn_with_request(request, root)
     }
 
+    fn bound_preset_id(&self, session_id: &str) -> Option<String> {
+        self.shared_sessions.as_ref().and_then(|s| s.read().ok().and_then(|st| st.bound_subagent_preset_id(session_id)))
+    }
     fn cancel_session(&self, session_id: &str) -> bool {
         let trimmed = session_id.trim();
         if trimmed.is_empty() {
@@ -2952,6 +2957,8 @@ pub fn derive_child_execution_policy(
         profile,
         allowed_tools,
         disallowed_tools,
+        allowed_skills: request.preset.and_then(|p| p.allowed_skills.clone()),
+        disallowed_skills: request.preset.map(|p| p.disallowed_skills.clone()).unwrap_or_default(),
         allow_global_skill_symlink_escape: false,
         budget: ExecutionBudget {
             timeout_secs: Some((request.timeout_ms / 1000).max(1)),

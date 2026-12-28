@@ -170,22 +170,153 @@ impl SandboxBackend for HostApprovedUnsandboxedBackend {
     }
 }
 
+/// Linux bubblewrap (`bwrap`) 强制隔离命令包装计划（Phase 2A）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BwrapCommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// 真实探测 Linux `bwrap` 是否具备可执行且内核允许 unprivileged user namespace 的强制隔离能力。
+///
+/// 诚实性（T2-2）：不仅检查 PATH 中是否存在同名文件，而是真实运行 `bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net -- /bin/true`。
+/// 任意失败（无 bwrap、无执行权限、容器禁用 userns）一律返回 `false`。
+#[cfg(target_os = "linux")]
+pub fn probe_linux_bwrap() -> bool {
+    std::process::Command::new("bwrap")
+        .args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-net",
+            "--",
+            "/bin/true",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn probe_linux_bwrap() -> bool {
+    false
+}
+
+/// 生成单行、确定性的执行边界摘要（无动态时间戳，KV-Cache 稳定），基于实际注册的 `SandboxBackend` 与
+/// `allow_network` 配置如实向模型区分 `Run` 沙箱与 `JobStart` 宿主边界。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+pub fn execution_boundary_summary(backend: &dyn SandboxBackend, allow_network: bool) -> String {
+    let net = if allow_network { "host" } else { "isolated" };
+    if cfg!(target_os = "linux") && backend.enforces_os_sandbox() {
+        return format!(
+            "Run=bwrap-sandbox(ro-root,rw-workspace,tmpfs=/tmp,unshare-pid/ipc,net={net}); JobStart=host-unsandboxed."
+        );
+    }
+    match backend.availability() {
+        SandboxAvailability::Available => {
+            // 非 Linux 或未启用 OS 级包装器的后端仅执行策略预检，不实施网络/文件系统 OS 隔离，绝不虚报 net=isolated。
+            "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed.".to_string()
+        }
+        SandboxAvailability::HostApprovedUnsandboxed => {
+            "Run=host-unsandboxed(approved); JobStart=host-unsandboxed.".to_string()
+        }
+        SandboxAvailability::Unavailable => {
+            "Run=unavailable(fail-closed); JobStart=host-unsandboxed.".to_string()
+        }
+    }
+}
+
+/// 将任意命令包装为 Linux `bwrap` 隔离执行计划：
+/// - 根文件系统只读挂载（`--ro-bind / /`）
+/// - 仅将规范化后的 `workspace_root` 以可写绑定挂载（`--bind <ws> <ws>`）
+/// - 独立 `/tmp` tmpfs、`--die-with-parent`、以及在 `!allow_network` 时 `--unshare-net`
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
+pub fn wrap_command_with_bwrap(
+    program: &str,
+    args: &[String],
+    workspace_root: &std::path::Path,
+    allow_network: bool,
+) -> Result<BwrapCommandSpec, String> {
+    if program.trim().is_empty() {
+        return Err("bwrap program must not be empty".to_string());
+    }
+    let canonical_ws = workspace_root
+        .canonicalize()
+        .map_err(|err| format!("canonicalize sandbox workspace `{}` failed: {err}", workspace_root.display()))?;
+    let ws_str = canonical_ws.to_string_lossy().into_owned();
+    let mut bwrap_args = vec![
+        "--ro-bind".to_string(),
+        "/".to_string(),
+        "/".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+        "--tmpfs".to_string(),
+        "/tmp".to_string(),
+        "--bind".to_string(),
+        ws_str.clone(),
+        ws_str.clone(),
+        "--unshare-pid".to_string(),
+        "--unshare-ipc".to_string(),
+        "--die-with-parent".to_string(),
+        "--chdir".to_string(),
+        ws_str,
+    ];
+    if !allow_network {
+        bwrap_args.push("--unshare-net".to_string());
+    }
+    bwrap_args.push("--".to_string());
+    bwrap_args.push(program.to_string());
+    bwrap_args.extend(args.iter().cloned());
+    Ok(BwrapCommandSpec {
+        program: "bwrap".to_string(),
+        args: bwrap_args,
+    })
+}
+
 /// 平台原生沙箱探活与门禁后端
 #[derive(Clone, Debug)]
 pub struct NativeSandboxBackend {
     availability: SandboxAvailability,
+    sandbox_root: Option<std::path::PathBuf>,
 }
 
 impl NativeSandboxBackend {
-    /// 依据当前平台支持能力与系统工具探活
+    /// 依据当前平台支持能力与系统工具做**真实能力探活**（Phase 2A）：
+    /// Linux 上仅当 `probe_linux_bwrap()` 真实跑通内核命名空间隔离时声明 `Available`；
+    /// 其余平台或探活失败一律 fail-closed 返回 `Unavailable`。
     pub fn detect() -> Self {
-        // 诚实性（T2-2）：`Available` 在本项目的语义是**「已强制隔离」**，不是
-        // 「本机存在某个同名二进制」。本 build 内没有任何代码用 `bwrap` / `sandbox-exec` /
-        // Windows Job Object 去 wrap 待执行命令（真正的强制实现属后续工作），
-        // 因此这里恒报 `Unavailable`：上层据此 fail-closed，绝不静默降级成
-        // 「看起来隔离了、其实直接跑」。等真实 wrap 落地后才允许按真实探活声明 `Available`。
+        let availability = if probe_linux_bwrap() {
+            SandboxAvailability::Available
+        } else {
+            SandboxAvailability::Unavailable
+        };
         Self {
-            availability: SandboxAvailability::Unavailable,
+            availability,
+            sandbox_root: None,
+        }
+    }
+
+    /// 绑定工作区根目录的原生沙箱探活（用于宿主执行器校验绝对路径 workspace_root）。
+    pub fn detect_for_workspace(workspace_root: std::path::PathBuf) -> Self {
+        let availability = if probe_linux_bwrap() {
+            SandboxAvailability::Available
+        } else {
+            SandboxAvailability::Unavailable
+        };
+        Self {
+            availability,
+            sandbox_root: Some(workspace_root),
         }
     }
 }
@@ -195,10 +326,14 @@ impl SandboxBackend for NativeSandboxBackend {
         self.availability.clone()
     }
 
+    fn enforces_os_sandbox(&self) -> bool {
+        self.availability == SandboxAvailability::Available
+    }
+
     fn validate(&self, request: &SandboxRequest) -> Result<(), String> {
         match self.availability {
             SandboxAvailability::Available => {
-                validate_workspace_root(&request.workspace_root, None)
+                validate_workspace_root(&request.workspace_root, self.sandbox_root.as_deref())
             }
             SandboxAvailability::Unavailable => {
                 Err("Native sandbox backend is unavailable on this host system".to_string())
@@ -250,6 +385,14 @@ fn validate_workspace_root(
     };
     let candidate = normalize_lexically(&candidate)?;
     if candidate.starts_with(&normalized_root) {
+        // 防御符号链接逃逸：当路径与根目录均存在时，额外校验 canonical 真实路径仍落于 sandbox_root 内。
+        if let (Ok(canon_root), Ok(canon_cand)) = (root.canonicalize(), candidate.canonicalize()) {
+            if !canon_cand.starts_with(&canon_root) {
+                return Err(format!(
+                    "Sandbox security policy violation: workspace root `{workspace_root}` escapes sandbox root via symlink"
+                ));
+            }
+        }
         Ok(())
     } else {
         Err(format!(
@@ -423,5 +566,208 @@ mod tests {
             enforce_sandbox(&TestSandboxBackend::host_approved_unsandboxed(), &request).is_ok()
         );
         assert!(enforce_sandbox(&TestSandboxBackend::rejecting("denied"), &request).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_enforces_readonly_root_and_writable_workspace() {
+        if !probe_linux_bwrap() {
+            return;
+        }
+        let unique = format!(
+            "pony-bwrap-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let ws = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&ws).expect("create temp ws");
+
+        // 1. Writing inside workspace must succeed
+        let ok_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "echo ok > inside.txt".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap ok spec");
+        let st_ok = std::process::Command::new(&ok_spec.program)
+            .args(&ok_spec.args)
+            .status()
+            .expect("run bwrap inside write");
+        assert!(st_ok.success(), "write inside workspace should succeed");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("inside.txt")).unwrap().trim(),
+            "ok"
+        );
+
+        // 2. Writing outside workspace (/usr or /etc) must fail with read-only filesystem
+        let deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "touch /etc/pony_bwrap_escape_test".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap deny spec");
+        let st_deny = std::process::Command::new(&deny_spec.program)
+            .args(&deny_spec.args)
+            .status()
+            .expect("run bwrap escape test");
+        assert!(!st_deny.success(), "write outside workspace must be blocked by bwrap");
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn wrap_command_with_bwrap_toggles_unshare_net_flag() {
+        let ws = std::env::temp_dir();
+        let allow_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "true".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap allow_network=true");
+        assert!(
+            !allow_spec.args.iter().any(|a| a == "--unshare-net"),
+            "allow_network=true must omit --unshare-net: {:?}",
+            allow_spec.args
+        );
+        assert!(allow_spec.args.iter().any(|a| a == "--ro-bind"));
+        assert!(allow_spec.args.iter().any(|a| a == "--unshare-pid"));
+        assert!(allow_spec.args.iter().any(|a| a == "--unshare-ipc"));
+
+        let deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "true".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap allow_network=false");
+        assert!(
+            deny_spec.args.iter().any(|a| a == "--unshare-net"),
+            "allow_network=false must include --unshare-net: {:?}",
+            deny_spec.args
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_allow_network_shares_host_netns_while_keeping_fs_readonly() {
+        if !probe_linux_bwrap() {
+            return;
+        }
+        let host_netns = std::fs::read_link("/proc/self/ns/net").expect("read host netns");
+        let unique = format!(
+            "pony-bwrap-net-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let ws = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&ws).expect("create temp ws");
+
+        // 1. allow_network=true shares host network namespace
+        let allow_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "readlink /proc/self/ns/net".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap allow_network=true");
+        let out_allow = std::process::Command::new(&allow_spec.program)
+            .args(&allow_spec.args)
+            .output()
+            .expect("run bwrap allow_network=true");
+        assert!(out_allow.status.success());
+        let child_netns_allow = String::from_utf8_lossy(&out_allow.stdout).trim().to_string();
+        assert_eq!(
+            child_netns_allow,
+            host_netns.to_string_lossy(),
+            "allow_network=true must keep host netns"
+        );
+
+        // 2. allow_network=true still blocks writes outside workspace
+        let fs_deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "touch /etc/pony_bwrap_net_escape_test".to_string()],
+            &ws,
+            true,
+        )
+        .expect("wrap fs deny with allow_network=true");
+        let st_fs_deny = std::process::Command::new(&fs_deny_spec.program)
+            .args(&fs_deny_spec.args)
+            .status()
+            .expect("run bwrap fs deny");
+        assert!(
+            !st_fs_deny.success(),
+            "allow_network=true must still block writes outside workspace"
+        );
+
+        // 3. allow_network=false isolates into a new network namespace
+        let deny_spec = wrap_command_with_bwrap(
+            "/bin/sh",
+            &["-c".to_string(), "readlink /proc/self/ns/net".to_string()],
+            &ws,
+            false,
+        )
+        .expect("wrap allow_network=false");
+        let out_deny = std::process::Command::new(&deny_spec.program)
+            .args(&deny_spec.args)
+            .output()
+            .expect("run bwrap allow_network=false");
+        assert!(out_deny.status.success());
+        let child_netns_deny = String::from_utf8_lossy(&out_deny.stdout).trim().to_string();
+        assert_ne!(
+            child_netns_deny,
+            host_netns.to_string_lossy(),
+            "allow_network=false must isolate into a separate netns"
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn audit_issue6_execution_boundary_summary_covers_all_modes() {
+        let bwrap_like = NativeSandboxBackend {
+            availability: SandboxAvailability::Available,
+            sandbox_root: None,
+        };
+        let summary_net_host = execution_boundary_summary(&bwrap_like, true);
+        let summary_net_iso = execution_boundary_summary(&bwrap_like, false);
+        assert!(summary_net_host.contains("JobStart=host-unsandboxed."));
+        if cfg!(target_os = "linux") {
+            assert!(summary_net_host.contains("Run=bwrap-sandbox("));
+            assert!(summary_net_host.contains("net=host"));
+            assert!(summary_net_iso.contains("net=isolated"));
+        } else {
+            assert_eq!(
+                summary_net_iso,
+                "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed."
+            );
+        }
+
+        // 未启用 OS 沙箱包装的 Available 后端不得虚报 net=isolated
+        let non_os_available = TestSandboxBackend::available();
+        assert_eq!(
+            execution_boundary_summary(&non_os_available, false),
+            "Run=policy-validated(no-os-sandbox); JobStart=host-unsandboxed."
+        );
+
+        let host_approved = HostApprovedUnsandboxedBackend::new();
+        assert_eq!(
+            execution_boundary_summary(&host_approved, true),
+            "Run=host-unsandboxed(approved); JobStart=host-unsandboxed."
+        );
+
+        let no_sandbox = NoSandboxBackend;
+        assert_eq!(
+            execution_boundary_summary(&no_sandbox, false),
+            "Run=unavailable(fail-closed); JobStart=host-unsandboxed."
+        );
     }
 }

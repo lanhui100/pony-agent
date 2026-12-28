@@ -1297,6 +1297,7 @@ fn run_early_intercept_subcommand(argv: &[String], program_name: &str) -> Option
         .or_else(|| run_maintenance_subcommand_if_requested(argv, program_name))
         .or_else(|| run_acp_subcommand_if_requested(argv, program_name))
         .or_else(|| crate::serve_cli::run_serve_subcommand_if_requested(argv, program_name))
+        .or_else(|| crate::web_cli::run_web_subcommand_if_requested(argv, program_name))
         .or_else(|| crate::acp_server::run_acp_server_subcommand_if_requested(argv, program_name))
         .or_else(|| crate::plugin_cli::run_plugin_subcommand_if_requested(argv, program_name))
         .or_else(|| crate::node_cli::run_node_subcommand_if_requested(argv, program_name))

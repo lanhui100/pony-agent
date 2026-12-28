@@ -952,12 +952,14 @@ async function executeRollback(turnId: string, action: CheckpointRollbackAction)
       entry: entry ? { nodeId: entry.nodeId, turnId: entry.turnId, isLatest: entry.isLatest } : null,
       checkpointEntryByTurnIdKeys: [...checkpointEntryByTurnId.value.keys()]
     });
+    runtimeStore.setSessionNotice("无法定位撤回节点，请刷新后重试");
     return;
   }
 
   // Capture the user's message content before truncation. When rolling
   // back to a previous turn, restore that content into the draft so it
   // can be edited and resent; initial-state rollback keeps the draft empty.
+  const previousDraft = draftMessage.value;
   const sourceTurn = turns.value.find(t => t.turnId === turnId);
   const nextDraft = checkoutNodeResetsToInitialState(nodeId) ? "" : sourceTurn?.user?.content ?? "";
 
@@ -965,6 +967,7 @@ async function executeRollback(turnId: string, action: CheckpointRollbackAction)
   draftMessage.value = nextDraft;
   runtimeStore.setDraftMessage(nextDraft);
   const rollbackStartedAt = Date.now();
+  let rollbackSucceeded = false;
 
   try {
     // Optimistically hide the rolled-back tail immediately while the backend
@@ -995,8 +998,10 @@ async function executeRollback(turnId: string, action: CheckpointRollbackAction)
         runtimeStore.rollbackToInitialState();
       }
     }
+    rollbackSucceeded = true;
   } catch (err) {
     console.error("[rollback] checkoutHistoryNode failed:", err);
+    runtimeStore.setSessionNotice("撤回失败，已恢复原草稿，请稍后重试");
   } finally {
     const remainingProgressMs = ROLLBACK_PROGRESS_MIN_VISIBLE_MS - (Date.now() - rollbackStartedAt);
     if (remainingProgressMs > 0) {
@@ -1007,9 +1012,10 @@ async function executeRollback(turnId: string, action: CheckpointRollbackAction)
     rollbackInFlight.value = null;
     rollbackExitingTurnIds.value = new Set();
 
-    // Ensure the draft survives regardless of success/failure path
-    draftMessage.value = nextDraft;
-    runtimeStore.setDraftMessage(nextDraft);
+    // 成功时恢复目标轮次文案；失败时还原本轮撤回前的原草稿，避免静默丢失用户输入
+    const finalDraft = rollbackSucceeded ? nextDraft : previousDraft;
+    draftMessage.value = finalDraft;
+    runtimeStore.setDraftMessage(finalDraft);
   }
 }
 

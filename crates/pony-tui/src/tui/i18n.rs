@@ -68,7 +68,7 @@ pub struct UiStrings {
 
 const ZH_CN_STRINGS: UiStrings = UiStrings {
     roles: RoleStrings {
-        lead: "主理",
+        lead: "主管",
         teammate: "搭档",
         subagent: "外援",
     },
@@ -118,7 +118,7 @@ pub const fn ui_strings(locale: Locale) -> &'static UiStrings {
 /// 将常见内置英文默认角色词映射为中文展示名（仅作用于展示层，绝不改动内部路由键）。
 fn builtin_role_zh(token: &str) -> Option<&'static str> {
     match token {
-        "lead" | "coordinator" | "orchestrator" => Some("主理"),
+        "lead" | "coordinator" | "orchestrator" => Some("主管"),
         "architect" => Some("架构师"),
         "researcher" | "explorer" => Some("研究员"),
         "reviewer" | "auditor" => Some("审查员"),
@@ -137,7 +137,7 @@ fn builtin_role_zh(token: &str) -> Option<&'static str> {
     }
 }
 
-/// 返回当前语言区域下的主理角色展示名（中文「主理」/ 英文 `Lead`）。
+/// 返回当前语言区域下的主管角色展示名（中文「主管」/ 英文 `Lead`）。
 #[must_use]
 pub fn localize_lead_name(locale: Locale) -> String {
     ui_strings(locale).roles.lead.to_string()
@@ -196,7 +196,7 @@ mod tests {
     fn localize_agent_name_maps_lead_and_builtin_roles_without_clobbering_custom_names() {
         assert_eq!(
             localize_lead_name(Locale::ZhCn),
-            "主理"
+            "主管"
         );
         assert_eq!(
             localize_lead_name(Locale::EnUs),

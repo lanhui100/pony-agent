@@ -16,7 +16,9 @@ import sys
 
 REDACT_RULES = [
     (re.compile(r"\b(?:sk|pk)-[A-Za-z0-9_-]{8,}\b"), "[REDACTED_SECRET]"),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{12,}\b"), "[REDACTED_SECRET]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED_SECRET]"),
+    (re.compile(r"\b(?:AIza[0-9A-Za-z_-]{35,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,})\b"), "[REDACTED_SECRET]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_SECRET]"),
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{8,}\b"), "Bearer [REDACTED_SECRET]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
     (re.compile(r"(?:/Users/|/home/)[^/\s'\"`]+"), "[REDACTED_HOME]"),
@@ -26,8 +28,41 @@ REDACT_RULES = [
 PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 
 
+def _redact_pem_blocks(text: str) -> str:
+    # Linear-time PEM private key redaction (prevents O(N^2) backtracking on unmatched BEGINs)
+    out_parts = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        start = text.find("-----BEGIN ", pos)
+        if start == -1:
+            out_parts.append(text[pos:])
+            break
+        line_end = text.find("-----", start + 11)
+        if line_end == -1:
+            out_parts.append(text[pos:])
+            break
+        header = text[start:line_end + 5]
+        if "PRIVATE KEY-----" not in header:
+            out_parts.append(text[pos:line_end + 5])
+            pos = line_end + 5
+            continue
+        end_marker = text.find("-----END ", line_end + 5)
+        if end_marker == -1:
+            out_parts.append(text[pos:])
+            break
+        end_close = text.find("PRIVATE KEY-----", end_marker + 9)
+        if end_close == -1:
+            out_parts.append(text[pos:])
+            break
+        out_parts.append(text[pos:start])
+        out_parts.append("[REDACTED_PRIVATE_KEY]")
+        pos = end_close + len("PRIVATE KEY-----")
+    return "".join(out_parts)
+
+
 def redact_text(value):
-    text = str(value or "")
+    text = _redact_pem_blocks(str(value or ""))
     for pattern, repl in REDACT_RULES:
         text = pattern.sub(repl, text)
     return text

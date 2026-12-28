@@ -49,8 +49,11 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
       submitTurn: vi.fn(async () => {}),
       stopTurn: vi.fn(async () => {}),
       messages: [] as Array<Record<string, unknown>>,
+      queueDeliveryMode: "steer" as "queue" | "steer",
       enqueueMessage: vi.fn(),
-      toggleQueueDeliveryMode: vi.fn(),
+      toggleQueueDeliveryMode: vi.fn(function (this: { queueDeliveryMode: "queue" | "steer" }) {
+        this.queueDeliveryMode = this.queueDeliveryMode === "queue" ? "steer" : "queue";
+      }),
       recallLastUserMessage: vi.fn(() => "prev msg"),
     };
 
@@ -172,5 +175,29 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
     expect(runtimeStore.stopTurn).not.toHaveBeenCalled();
     api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(runtimeStore.stopTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("enqueues message in queue mode and catches steerRuntimeTurn rejection without losing draft", async () => {
+    const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, mode: "responding" });
+
+    api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true }));
+    expect(runtimeStore.queueDeliveryMode).toBe("queue");
+    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith(
+      "已切换为排队模式（运行中发送将进入队列）"
+    );
+
+    draftMessage.value = "排队发送内容";
+    await api.handlePrimaryAction();
+    expect(runtimeStore.enqueueMessage).toHaveBeenCalledWith("排队发送内容", "queue");
+    expect(draftMessage.value).toBe("");
+    expect(steerRuntimeTurn).not.toHaveBeenCalled();
+
+    api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true }));
+    expect(runtimeStore.queueDeliveryMode).toBe("steer");
+    vi.mocked(steerRuntimeTurn).mockRejectedValueOnce(new Error("ipc timeout"));
+    draftMessage.value = "插队失败应保留草稿";
+    await api.handlePrimaryAction();
+    expect(draftMessage.value).toBe("插队失败应保留草稿");
+    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith("插队发送失败，请稍后重试");
   });
 });

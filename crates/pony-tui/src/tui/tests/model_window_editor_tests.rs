@@ -340,6 +340,15 @@ fn editor_panel_render_makes_the_choice_explicit() {
     for preset in ["256K", "512K", "1M"] {
         assert!(text.contains(preset), "缺少规格 {preset}：{text}");
     }
+    for preset in ["32K", "64K", "128K", "256K", "512K"] {
+        assert!(text.contains(preset), "缺少最大输出规格 {preset}：{text}");
+    }
+    for removed_preset in [" 4K ", " 8K ", " 16K ", "[4K]", "[8K]", "[16K]"] {
+        assert!(
+            !text.contains(removed_preset),
+            "最大输出不应再展示旧规格 `{removed_preset}`：{text}"
+        );
+    }
     for label in ["多模态输入", "多模态输出", "最大输出", "能力等级", "简短备注"] {
         assert!(text.contains(label), "缺少字段 {label}：{text}");
     }
@@ -511,15 +520,18 @@ fn max_output_edit_without_freezing_custom_preset_or_touching_temperature() {
     for _ in 0..3 {
         state.handle_model_window_editor_key(&key(KeyCode::Up));
     }
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
-    assert_eq!(
-        state
-            .model_window_edit
-            .as_ref()
-            .expect("edit")
-            .max_output_buffer,
-        "128K"
-    );
+    // 原值 64000 → 按 → 依次经过 128K → 256K → 512K → 回绕 32K → 64K → 128K
+    for expected in ["128K", "256K", "512K", "32K", "64K", "128K"] {
+        state.handle_model_window_editor_key(&key(KeyCode::Right));
+        assert_eq!(
+            state
+                .model_window_edit
+                .as_ref()
+                .expect("edit")
+                .max_output_buffer,
+            expected
+        );
+    }
 
     assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
 
@@ -600,6 +612,13 @@ fn tier_and_note_edit_and_persist_in_capability_editor() {
     let model = &raw["providers"][0]["models"][0];
     assert_eq!(model["tier"], serde_json::json!("flagship"));
     assert_eq!(model["note"], serde_json::json!("编码快、单测稳"));
+
+    // 模型列表行不得展示简短备注
+    let panel_text = all_text(&screen(&mut state, 120, 30));
+    assert!(
+        !panel_text.contains("编码快、单测稳"),
+        "模型列表不应显示简短备注：{panel_text}"
+    );
 }
 
 
@@ -869,4 +888,3 @@ fn cross_provider_same_model_alias_does_not_leak_and_discovery_preserves_alias()
     assert_eq!(prov_a.models[0].alias.as_deref(), Some("A主力"));
     assert_eq!(prov_a.models[1].alias, None);
 }
-

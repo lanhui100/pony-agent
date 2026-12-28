@@ -1,7 +1,7 @@
 //! O1-A（B1795745933149）：`ask_user` timed 形态前台等待协调器。
 //!
 //! 契约：
-//! - `timeoutSeconds == -1`（或未配置默认超时）：走既有 `WaitingHost` 挂起路径；
+//! - `timeoutSeconds == -1`（或未配置默认超时 / 非 Goal 普通对话缺省）：走既有 `WaitingHost` 挂起路径；
 //! - `timeoutSeconds >= 0`（`0..=3600`）：先持久化 `PendingControlRequest`（确保问题始终可答），
 //!   再在 `TimedAskSignal` 上有界等待；
 //!   - 超时前收到 `answer_ask` => 直接返回 `{ pending: false, answered: true, callId, requestId, answer }`；
@@ -20,6 +20,35 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const WAIT_POLL_SLICE: Duration = Duration::from_millis(50);
+
+/// Layer 1（Goal vs. 非 Goal 默认等待模式分层）：
+/// - 非 Goal 普通对话：缺省走 `HardWait`（返回 `None`），保留 `ask_wait` 绑定无限等待，
+///   避免 120 秒后用户点击无反应；
+/// - Goal 模式（`TurnKind::GoalRound` 或会话存在活跃 `Armed` Goal）：沿用宿主配置的
+///   `configured_default`（生产为 `Some(120)`）；
+/// - 任何模式下模型显式传入 `timeoutSeconds`（`-1` 或 `0..=3600`）仍由 `parse_ask_wait_mode` 优先遵守。
+pub(crate) fn effective_default_ask_timeout_seconds(
+    context: &crate::dispatcher::DispatchContext,
+    configured_default: Option<i64>,
+) -> Option<i64> {
+    let configured = configured_default?;
+    if is_goal_mode_context(context) {
+        Some(configured)
+    } else {
+        None
+    }
+}
+
+fn is_goal_mode_context(context: &crate::dispatcher::DispatchContext) -> bool {
+    if context.turn_kind.is_goal_round() {
+        return true;
+    }
+    context
+        .session_id
+        .as_deref()
+        .and_then(pony_storage::goal::active_goal_for_session)
+        .is_some()
+}
 
 /// 进程内 timed ask 唤醒协调器（与 `pending_requests` 锁严格分离，遵循单锁纪律）。
 #[derive(Default)]

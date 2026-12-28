@@ -2923,7 +2923,7 @@ mod wave3_provider_ipc_redaction_tests {
                   "protocol": "openai",
                   "base_url": "https://api.example.com/v1",
                   "api_key_env_var": "",
-                  "api_key_value": "sk-live-super-secret-token-12345",
+                  "api_key_value": "sk-test-redaction-placeholder",
                   "models": []
                 }
               ],

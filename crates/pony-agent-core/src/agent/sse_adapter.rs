@@ -277,7 +277,18 @@ impl ControlPlaneEventBus {
     ) -> &'a mut SessionBusEntry {
         if !guard.by_session.contains_key(session_id) {
             if guard.by_session.len() >= MAX_REPLAY_SESSIONS {
-                if let Some(evicted) = guard.session_order.pop_front() {
+                // 优先淘汰无活跃订阅者的最旧会话，防止伪造/空会话扫描驱逐正在订阅的活跃流。
+                let evict_idx = guard
+                    .session_order
+                    .iter()
+                    .position(|sid| {
+                        guard
+                            .by_session
+                            .get(sid)
+                            .is_none_or(|entry| entry.tx.receiver_count() == 0)
+                    })
+                    .unwrap_or(0);
+                if let Some(evicted) = guard.session_order.remove(evict_idx) {
                     guard.by_session.remove(&evicted);
                 }
             }
@@ -288,8 +299,8 @@ impl ControlPlaneEventBus {
         }
         guard
             .by_session
-            .entry(session_id.to_string())
-            .or_insert_with(SessionBusEntry::new)
+            .get_mut(session_id)
+            .expect("session entry just ensured")
     }
 
     fn record_and_broadcast(&self, envelope: SseEventEnvelope) {
