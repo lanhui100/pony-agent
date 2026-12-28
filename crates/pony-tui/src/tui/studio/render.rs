@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::tui::protocol::{TuiTask, TuiTaskStatus};
 use crate::tui::render::CHAT_BOTTOM_GAP;
-use crate::tui::render::composer::composer_display_text;
+use crate::tui::render::composer::project_composer_display;
 use crate::tui::render::messages::{MessageRenderCtx, message_lines_and_meta_with_ctx};
 use crate::tui::selection::{LineBreakKind, LineCopyMeta, apply_selection_highlight};
 use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
@@ -206,7 +206,12 @@ fn render_left_column(
     }
 
     // 3. 动态多行输入框高度（1..=4 行正文 + 上下各 1 行内边距）
-    let display = composer_display_text(state);
+    let composer_proj = project_composer_display(
+        &state.input_buffer,
+        state.input_cursor,
+        &state.collapsed_pastes,
+    );
+    let display = composer_proj.display_text;
     let inner_w = usize::from(area.width).saturating_sub(4).max(4);
     let wrapped_lines = layout_input(&display, inner_w);
     let max_composer_h = bottom_y.saturating_sub(cursor_y).max(3);
@@ -282,7 +287,7 @@ fn render_left_column(
         width: area.width,
         height: composer_h,
     };
-    render_studio_composer(f, composer_rect, &display, &wrapped_lines, state.input_cursor);
+    render_studio_composer(f, composer_rect, &display, &wrapped_lines, composer_proj.display_cursor);
 }
 
 fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProgress) {

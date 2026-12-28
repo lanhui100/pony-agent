@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { usePlanStore } from "./plan";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { AppSettings, HarnessMode, WorkspaceMode } from "@/types/settings";
 
@@ -121,6 +122,15 @@ export const useSettingsStore = defineStore("settings", {
 
       if (this.error) {
         this.settings.harnessMode = previous;
+        return;
+      }
+
+      // S-P2-3：切换到 minimal 模式时自动退出活跃的 Plan 模式，避免极简工具面与 Plan 状态冲突。
+      if (mode === "minimal") {
+        const planStore = usePlanStore();
+        if (planStore.mode.active && planStore.mode.sessionId.trim()) {
+          await planStore.setMode(planStore.mode.sessionId, false);
+        }
       }
     },
     async setAgentTraceReporting(enabled: boolean) {
