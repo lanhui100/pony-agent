@@ -337,6 +337,15 @@ mod tests {
     }
 
     #[test]
+    fn view_mode_toggle_labels_flip_between_stream_and_bots() {
+        assert_eq!(ViewMode::default(), ViewMode::Stream);
+        assert_eq!(ViewMode::Stream.toggled(), ViewMode::Bots);
+        assert_eq!(ViewMode::Bots.toggled(), ViewMode::Stream);
+        assert_eq!(ViewMode::Stream.toggle_target_label(), "Bots");
+        assert_eq!(ViewMode::Bots.toggle_target_label(), "消息流");
+    }
+
+    #[test]
     fn narrow_terminal_falls_back_to_stream_mode() {
         let mut s = BotsState::default();
         assert!(!s.is_active_for_width(140));
