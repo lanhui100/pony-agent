@@ -1,6 +1,6 @@
 [package]
 name = "pony-workflow"
-version = "0.1.189"
+version = "0.1.190"
 edition = "2021"
 description = "Minimal generic workflow engine (Node + Route + Macro Hooks + SessionLog persistence) for pony-agent."
 
