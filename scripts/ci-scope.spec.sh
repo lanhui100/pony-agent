@@ -172,6 +172,14 @@ assert_flag "N3 底层 pony-protocol 传递触发 needs_cli=true" "$BASE_SHA" "$
 assert_flag "N4 底层 pony-protocol 传递触发 needs_tauri=true" "$BASE_SHA" "$HEAD_PROTO" needs_tauri true
 assert_flag "N5 底层 pony-protocol 不触发 needs_frontend" "$BASE_SHA" "$HEAD_PROTO" needs_frontend false
 
+HEAD_WORKFLOW="$(commit_case workflow-only crates/pony-workflow/src/lib.rs)"
+assert_flag "N6 pony-workflow 命中核心面 needs_core=true" "$BASE_SHA" "$HEAD_WORKFLOW" needs_core true
+assert_flag "N7 pony-workflow 不误触发 needs_frontend" "$BASE_SHA" "$HEAD_WORKFLOW" needs_frontend false
+
+HEAD_HTTP="$(commit_case http-only crates/pony-http/src/lib.rs)"
+assert_flag "N8 pony-http 命中核心面 needs_core=true" "$BASE_SHA" "$HEAD_HTTP" needs_core true
+assert_flag "N9 pony-http 不误触发 needs_frontend" "$BASE_SHA" "$HEAD_HTTP" needs_frontend false
+
 assert_flag "O no-base fail-safe -> needs_tui=true" "0000000000000000000000000000000000000000" HEAD needs_tui true
 assert_flag "P docs-only -> needs_frontend=false" "$BASE_SHA" "$HEAD_DOCS" needs_frontend false
 

@@ -1,4 +1,5 @@
 use pony_protocol::telemetry::CapabilityInvocationRecord;
+use pony_protocol::tool_contract::ToolDescriptorSource;
 use crate::tools::{
     canonical_tool_name, ToolCall, ToolDescriptor, ToolPermissionFacts, ToolRegistrySnapshot,
     ToolResult,
@@ -169,6 +170,7 @@ impl CapabilityToolExecutionResult {
 pub struct CapabilityRegistry {
     sources: BTreeMap<String, CapabilitySourceView>,
     capabilities: BTreeMap<String, CapabilityView>,
+    dynamic_tool_aliases: BTreeMap<String, String>,
     skill_sources: BTreeMap<String, SkillSourceView>,
     skills: BTreeMap<String, SkillDescriptor>,
 }
@@ -389,6 +391,7 @@ impl CapabilityRegistry {
     ) -> Result<CapabilityToolAction, CapabilityFailureKind> {
         let action = candidate_builtin_capability_ids(&tool_call.name)
             .into_iter()
+            .chain(self.dynamic_tool_aliases.get(tool_call.name.trim()).cloned())
             .chain(self.capabilities.values().filter_map(|capability| {
                 // 既有行为（冻结用例锁定）：capability 侧仍可按 `label` 命中，用于**失败诊断**
                 // 与来源元数据（例如把 MCP 来源不可用升格为分源错误码）。
@@ -922,6 +925,55 @@ impl CapabilityRegistry {
                 .insert(capability.capability_id.clone(), capability);
         }
     }
+
+    /// 将实例级 `AssembledCapabilities` 中挂载的 `RecipeExtension`（`ToolDescriptorSource::Dynamic`）
+    /// 同步登记进 `CapabilityRegistry`，使运行时工具路由可解析 `GitLog`/`GitShow` 等配方扩展工具，
+    /// 同时保留其 `handler_provenance.source_id`（不冒充 `builtin-tools`）。
+    pub fn register_assembled_extensions(
+        &mut self,
+        assembled: &crate::capabilities::AssembledCapabilities,
+    ) {
+        for descriptor in &assembled.snapshot.descriptors {
+            if descriptor.identity.source != ToolDescriptorSource::Dynamic {
+                continue;
+            }
+            let source_id = descriptor.handler_provenance.source_id.as_str();
+            self.sources
+                .entry(source_id.to_string())
+                .or_insert_with(|| CapabilitySourceView {
+                    source_id: source_id.to_string(),
+                    source_kind: CapabilitySourceKind::Builtin,
+                    display_name: format!("Recipe Extension ({source_id})"),
+                    transport_kind: "in_process".to_string(),
+                    server_identity: format!("pony-agent:{source_id}"),
+                    availability: CapabilityAvailability::Available,
+                    declared_capabilities: vec![CapabilityKind::Tool],
+                    permission_profile: "recipe-extension".to_string(),
+                    updated_at_ms: now_timestamp_ms(),
+                    last_ingress_observation: None,
+                });
+
+            let capability = capability_from_recipe_extension_descriptor(descriptor);
+            let capability_id = capability.capability_id.clone();
+            self.capabilities.insert(capability_id.clone(), capability);
+
+            for alias in [
+                descriptor.identity.descriptor_id.as_str(),
+                descriptor.identity.model_name.as_str(),
+                descriptor.identity.canonical_name.as_str(),
+                descriptor.identity.primitive_name.as_str(),
+            ]
+            .into_iter()
+            .chain(descriptor.aliases.iter().map(String::as_str))
+            {
+                let trimmed = alias.trim();
+                if !trimmed.is_empty() {
+                    self.dynamic_tool_aliases
+                        .insert(trimmed.to_string(), capability_id.clone());
+                }
+            }
+        }
+    }
 }
 
 fn map_capability_failure_to_skill_failure(failure: CapabilityFailureKind) -> SkillFailureLayer {
@@ -963,6 +1015,28 @@ fn capability_from_tool_descriptor(source_id: &str, descriptor: &ToolDescriptor)
         permission_scope: permission
             .permission_scope
             .clone()
+            .unwrap_or_else(|| "none".to_string()),
+    }
+}
+
+fn capability_from_recipe_extension_descriptor(descriptor: &ToolDescriptor) -> CapabilityView {
+    let permission = descriptor.permission_declaration.contract_facts();
+    CapabilityView {
+        capability_id: descriptor.identity.descriptor_id.clone(),
+        source_id: descriptor.handler_provenance.source_id.clone(),
+        source_kind: CapabilitySourceKind::Builtin,
+        kind: CapabilityKind::Tool,
+        label: descriptor.identity.primitive_name.clone(),
+        description: descriptor.description.clone(),
+        invocation_mode: CapabilityInvocationMode::DirectToolCall,
+        input_schema_summary: summarize_input_schema(&descriptor.input_schema),
+        safety_class: descriptor.kind.as_str().to_string(),
+        visibility: descriptor.exposure.as_str().to_string(),
+        observability_tags: vec!["recipe_extension".to_string(), "tool".to_string()],
+        requires_approval: permission.requires_approval.unwrap_or(false),
+        host_mediated: permission.host_mediated.unwrap_or(false),
+        permission_scope: permission
+            .permission_scope
             .unwrap_or_else(|| "none".to_string()),
     }
 }
