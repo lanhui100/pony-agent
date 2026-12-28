@@ -21,9 +21,13 @@ import {
 import Tooltip from "@/components/ui/Tooltip.vue";
 import ErrorBoundary from "@/components/common/ErrorBoundary.vue";
 import { addBreadcrumb } from "@/lib/telemetry";
+import { useGoalStore } from "@/stores/goal";
+import { useJobsStore } from "@/stores/jobs";
+import { usePlanStore } from "@/stores/plan";
 import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useSettingsStore } from "@/stores/settings";
+import { useTeamStore } from "@/stores/team";
 import { useUpdateStore } from "@/stores/update";
 import type { ConfigTab, SidebarNavigationPage } from "@/types/config";
 
@@ -47,9 +51,13 @@ const startupStageText = ref("正在加载工作区与模型引擎...");
 const configTab = ref<ConfigTab>("general");
 const rightSidebarPreferredOpen = ref(false);
 const windowWidth = ref(typeof window !== "undefined" ? window.innerWidth : Number.POSITIVE_INFINITY);
+const goalStore = useGoalStore();
+const jobsStore = useJobsStore();
+const planStore = usePlanStore();
 const providerStore = useProviderStore();
 const runtimeStore = useRuntimeStore();
 const settingsStore = useSettingsStore();
+const teamStore = useTeamStore();
 // PA-099：更新检测 store（initialize 只水合缓存，网络检查在内部 void 后台化）。
 const updateStore = useUpdateStore();
 const isResizing = ref(false);
@@ -62,6 +70,17 @@ let longTaskObserver: PerformanceObserver | null = null;
 const forceCloseRightSidebar = computed(() => windowWidth.value < AUTO_CLOSE_RIGHT_SIDEBAR_WIDTH);
 const forceCollapseLeftSidebar = computed(() => windowWidth.value < AUTO_COLLAPSE_LEFT_SIDEBAR_WIDTH);
 const rightSidebarOpen = computed(() => rightSidebarPreferredOpen.value && !forceCloseRightSidebar.value);
+const hasActiveRightSidebarContent = computed(
+  () =>
+    goalStore.hasGoal ||
+    planStore.mode.active ||
+    Boolean(planStore.mode.plan) ||
+    planStore.todos.length > 0 ||
+    teamStore.members.some((m) => m.role !== "lead") ||
+    teamStore.subagentRuns.length > 0 ||
+    teamStore.tasks.length > 0 ||
+    jobsStore.jobs.length > 0
+);
 
 // ADR 0013：左栏一级键高亮跟随派生导航态。观测页（telemetry）入口已移至右栏
 // 浮动按钮，不经左栏——派生高亮为空；config 页仅 general tab 对应"设置"键。
@@ -322,6 +341,11 @@ watch(rightSidebarPreferredOpen, (value) => {
                   >
                   <ChevronRight v-if="rightSidebarOpen" class="h-4 w-4" />
                   <ChevronLeft v-else class="h-4 w-4" />
+                  <span
+                    v-if="!rightSidebarOpen && hasActiveRightSidebarContent"
+                    class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[#fdfbf9]"
+                    data-testid="right-sidebar-active-dot"
+                  />
                 </button>
               </div>
 
