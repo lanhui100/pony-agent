@@ -254,12 +254,10 @@ impl AgentRuntime {
                 }
                 // 逐调用记录（供批后一次性回填）+ 同签名计数在**执行点**记账（闸点只读；
                 // 被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
-                empty_search_guard.observe_and_annotate(tool_call, &mut tool_result); if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
-                record_tool_execution_for_same_signature(
-                    &mut same_signatures,
-                    tool_call,
-                    &tool_result,
-                );
+                empty_search_guard.observe_and_annotate(tool_call, &mut tool_result);
+                record_tool_execution_for_same_signature(&mut same_signatures, tool_call, &tool_result);
+                annotate_repeat_tool_soft_reminder(&same_signatures, tool_call, &mut tool_result, max_same_signature_occurrences_per_turn());
+                if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
                 executed_results.push(tool_result.clone());
                 executed_calls.push(tool_call.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。

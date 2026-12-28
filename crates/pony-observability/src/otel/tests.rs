@@ -1804,8 +1804,14 @@ fn child_spans_propagate_trace_name_and_surface_tags_from_active_turn() {
     assert!(
         child_attrs
             .iter()
-            .any(|pair| pair.key.as_str() == ATTR_LANGFUSE_SESSION_ID),
-        "child turn still propagates langfuse.session.id"
+            .all(|pair| pair.key.as_str() != ATTR_LANGFUSE_SESSION_ID),
+        "child turn must NOT emit langfuse.session.id (would overwrite host trace)"
+    );
+    assert!(
+        child_attrs
+            .iter()
+            .any(|pair| pair.key.as_str() == ATTR_PONY_CHILD_SESSION_ID),
+        "child turn emits pony.child_session.id"
     );
     assert!(
         child_attrs
@@ -1933,4 +1939,22 @@ fn child_turn_payload_attributes_do_not_overwrite_root_langfuse_trace_io() {
     );
     drop(child_turn);
     drop(root_turn);
+}
+
+#[test]
+fn wave2_child_turn_uses_pony_child_session_id_instead_of_langfuse_session_id() {
+    let _guard = test_lock();
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let _turn = begin_turn_trace_with_parent("child-sess-99", "turn-child-1", 1, Some(parent));
+    let mut attrs = Vec::new();
+    push_active_session_attribute(&mut attrs);
+    assert!(
+        attrs.iter().all(|kv| kv.key.as_str() != ATTR_LANGFUSE_SESSION_ID),
+        "child turn must never emit langfuse.session.id on child spans"
+    );
+    let child_attr = attrs
+        .iter()
+        .find(|kv| kv.key.as_str() == ATTR_PONY_CHILD_SESSION_ID)
+        .expect("child turn must emit pony.child_session.id");
+    assert_eq!(child_attr.value.as_str().as_ref(), "child-sess-99");
 }

@@ -681,7 +681,14 @@ impl AgentRuntime {
                     &current_tool_call,
                     &tool_result,
                 );
-                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result); if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
+                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
+                annotate_repeat_tool_soft_reminder(
+                    &same_signatures,
+                    &current_tool_call,
+                    &mut tool_result,
+                    max_same_signature_occurrences_per_turn(),
+                );
+                if let Some(last) = hop_records.last_mut() { last.tool_result = tool_result.clone(); }
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。
