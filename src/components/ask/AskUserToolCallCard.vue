@@ -176,6 +176,7 @@ async function answerWithOption(value: string) {
 
 function handleTypedEnter(event: KeyboardEvent) {
   if (isImeComposingEvent(event)) return;
+  if (!typedAnswer.value.trim()) return;
   event.preventDefault();
   void answerTyped();
 }

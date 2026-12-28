@@ -84,6 +84,7 @@ function rowStyle(index: number): Record<string, string> {
       @mouseleave="isHovered = false"
       @focusin="isHovered = true"
       @focusout="handleFocusOut"
+      @keydown.escape="isPinnedOpen = false; isHovered = false"
     >
       <div class="relative flex flex-col items-end">
         <!-- 折叠态堆叠数量徽标（n > 1 时展示，可点击/键盘展开） -->
@@ -97,6 +98,17 @@ function rowStyle(index: number): Record<string, string> {
           @click="isPinnedOpen = true"
         >
           +{{ messages.length - 1 }}
+        </button>
+        <button
+          v-else-if="messages.length > 1 && isPinnedOpen"
+          type="button"
+          class="mb-1 cursor-pointer rounded-full border border-stone-200/80 bg-white/90 px-2 py-0.5 text-[10px] font-medium text-stone-500 shadow-xs transition hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+          data-testid="queue-stack-collapse"
+          :aria-expanded="true"
+          aria-label="收起排队消息"
+          @click="isPinnedOpen = false; isHovered = false"
+        >
+          收起 ({{ messages.length }})
         </button>
 
         <div
@@ -130,7 +142,7 @@ function rowStyle(index: number): Record<string, string> {
 
             <!-- 右侧操作栏：折叠态仅 index 0 可操作，堆叠边缘不可操作 -->
             <div
-              v-if="isHovered || index === 0"
+              v-if="isExpanded || index === 0"
               class="flex shrink-0 items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100"
             >
               <TooltipRoot :delay-duration="200">

@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, effectScope, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
 import type { ChatMessage } from "@/types/runtime";
@@ -204,5 +204,26 @@ describe("useStreamingPresentationState", () => {
 
     expect(state.assistantDisplayContent(userMsg)).toBe("hello");
     expect(state.assistantDisplayStableContent(userMsg)).toBe("hello");
+  });
+
+  it("caches reveal budget inside an effectScope, refreshes on custom/storage events, and detaches on dispose", () => {
+    window.localStorage.setItem("pony-agent.stream-render.release-chars", "2");
+    const messages = ref<ChatMessage[]>([createAssistantMessage("abcdefghij")]);
+    const scope = effectScope();
+    const state = scope.run(() => useStreamingPresentationState(computed(() => messages.value)))!;
+
+    state.syncStreamingPresentationState();
+    expect(state.assistantDisplayContent(messages.value[0]!)).toHaveLength(2);
+
+    // Update storage and fire streaming-render-config-changed to refresh cached budget
+    window.localStorage.setItem("pony-agent.stream-render.release-chars", "5");
+    window.dispatchEvent(new Event("streaming-render-config-changed"));
+    state.syncStreamingPresentationState();
+    expect(state.assistantDisplayContent(messages.value[0]!)).toHaveLength(7);
+
+    // Cleanup on scope dispose should not throw on subsequent events
+    scope.stop();
+    window.dispatchEvent(new Event("streaming-render-config-changed"));
+    window.dispatchEvent(new Event("storage"));
   });
 });

@@ -53,6 +53,11 @@ describe("P2-2 plugin UI slot security & rendering", () => {
     ).toBe("allow-scripts");
     expect(sanitizeSandboxPolicy("allow-same-origin")).toBe("allow-scripts allow-forms");
     expect(sanitizeSandboxPolicy(undefined)).toBe("allow-scripts allow-forms");
+    // Fail-closed allowlist: reject unknown/non-allowlisted tokens, normalize case/whitespace & deduplicate
+    expect(
+      sanitizeSandboxPolicy("  ALLOW-SCRIPTS  allow-modals allow-pointer-lock allow-popups allow-downloads allow-scripts ")
+    ).toBe("allow-scripts allow-popups allow-downloads");
+    expect(sanitizeSandboxPolicy("allow-modals allow-pointer-lock")).toBe("allow-scripts allow-forms");
   });
 
   it("renders sandboxed iframe with sanitized policy and blocks unsafe URLs", () => {

@@ -22,6 +22,7 @@ const hoveredTurnIndex = ref<number | null>(null);
 const scrollerRef = ref<HTMLElement | null>(null);
 const previewTop = ref<number>(0);
 const isHovering = ref(false);
+const isPointerInside = ref(false);
 
 const summaries = computed<TurnDialSummary[]>(() => {
   return props.turns.map((turn, index) => formatTurnSummary(turn, index + 1));
@@ -45,12 +46,22 @@ function handleTickClick(turnId: string) {
 }
 
 function handlePointerEnterTick(index: number, event: MouseEvent | FocusEvent) {
+  if (event.type === "pointerenter") {
+    isPointerInside.value = true;
+  }
   hoveredTurnIndex.value = index;
   isHovering.value = true;
   updatePreviewPosition(event.currentTarget as HTMLElement);
 }
 
 function handlePointerLeaveDial() {
+  isPointerInside.value = false;
+  hoveredTurnIndex.value = null;
+  isHovering.value = false;
+}
+
+function handleTickBlur() {
+  if (isPointerInside.value) return;
   hoveredTurnIndex.value = null;
   isHovering.value = false;
 }
@@ -60,8 +71,12 @@ function updatePreviewPosition(targetEl: HTMLElement | null) {
   const scrollerRect = scrollerRef.value.getBoundingClientRect();
   const targetRect = targetEl.getBoundingClientRect();
   const rawTop = targetRect.top - scrollerRect.top + targetRect.height / 2;
+  if (scrollerRect.height <= 72) {
+    previewTop.value = scrollerRect.height / 2;
+    return;
+  }
   const minTop = 36;
-  const maxTop = Math.max(minTop, scrollerRect.height - 36);
+  const maxTop = scrollerRect.height - 36;
   previewTop.value = Math.min(Math.max(rawTop, minTop), maxTop);
 }
 
@@ -134,7 +149,7 @@ watch(activeIndex, (newIdx) => {
           @click="handleTickClick(turn.turnId)"
           @pointerenter="handlePointerEnterTick(index, $event)"
           @focus="handlePointerEnterTick(index, $event)"
-          @blur="handlePointerLeaveDial"
+          @blur="handleTickBlur"
         >
           <span class="tick-line" />
         </button>

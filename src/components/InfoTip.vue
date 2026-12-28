@@ -1,3 +1,7 @@
+<script lang="ts">
+let infoTipCounter = 0;
+</script>
+
 <script setup lang="ts">
 import { CircleHelp } from "lucide-vue-next";
 import { nextTick, onBeforeUnmount, ref } from "vue";
@@ -6,7 +10,7 @@ const props = defineProps<{
   text: string;
 }>();
 
-const tooltipId = `infotip-${Math.random().toString(36).slice(2, 9)}`;
+const tooltipId = `infotip-${++infoTipCounter}`;
 const bubbleRef = ref<HTMLElement | null>(null);
 const triggerRef = ref<HTMLElement | null>(null);
 const isOpen = ref(false);
@@ -14,7 +18,8 @@ const top = ref(0);
 const left = ref(0);
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && isOpen.value) {
+    event.stopPropagation();
     closeTip();
   }
 }

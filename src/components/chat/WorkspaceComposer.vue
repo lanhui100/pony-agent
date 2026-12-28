@@ -557,6 +557,7 @@ function handleMenuEscape(event: KeyboardEvent) {
     modelMenuOpen.value = false;
     reasoningMenuOpen.value = false;
     authMenuOpen.value = false;
+    event.stopImmediatePropagation();
     event.stopPropagation();
   }
 }
@@ -863,7 +864,7 @@ async function ignoreActiveAsk() {
 
 onMounted(() => {
   window.addEventListener("click", handleClickOutside);
-  window.addEventListener("keydown", handleMenuEscape);
+  window.addEventListener("keydown", handleMenuEscape, true);
   window.addEventListener("resize", updateFloatingMenuPosition);
   window.addEventListener("scroll", updateFloatingMenuPosition, true);
   // 首屏的未决 Ask 由上面的 `runtimeStore.sessionId` watcher（immediate）经 `openSession` 拉取，
@@ -879,7 +880,7 @@ onBeforeUnmount(() => {
     clearTimeout(modelSearchDebounceTimer);
   }
   window.removeEventListener("click", handleClickOutside);
-  window.removeEventListener("keydown", handleMenuEscape);
+  window.removeEventListener("keydown", handleMenuEscape, true);
   window.removeEventListener("resize", updateFloatingMenuPosition);
   window.removeEventListener("scroll", updateFloatingMenuPosition, true);
 });

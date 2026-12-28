@@ -102,4 +102,35 @@ describe("TurnDial Utils", () => {
     expect(summary.prompt).toBe("Hello assistant");
     expect(summary.response).toBe("");
   });
+
+  it("shows preview card on keyboard focus and hides on blur", async () => {
+    const turns: TurnBucket[] = [
+      {
+        turnId: "t1",
+        user: { id: "u1", role: "user", content: "First question", turnId: "t1" } as any,
+        assistant: { id: "a1", role: "assistant", content: "First answer", turnId: "t1" } as any,
+        tools: [],
+        mergedTools: []
+      },
+      {
+        turnId: "t2",
+        user: { id: "u2", role: "user", content: "Second question", turnId: "t2" } as any,
+        assistant: { id: "a2", role: "assistant", content: "Second answer", turnId: "t2" } as any,
+        tools: [],
+        mergedTools: []
+      }
+    ];
+    const wrapper = mount(TurnDial, {
+      props: { turns, activeTurnId: "t1" }
+    });
+    const firstTick = wrapper.get('[data-turn-index="0"]');
+    expect(wrapper.find('[data-testid="turn-preview-card"]').exists()).toBe(false);
+
+    await firstTick.trigger("focus");
+    expect(wrapper.find('[data-testid="turn-preview-card"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="turn-preview-card"]').text()).toContain("First question");
+
+    await firstTick.trigger("blur");
+    expect(wrapper.find('[data-testid="turn-preview-card"]').exists()).toBe(false);
+  });
 });
