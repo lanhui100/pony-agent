@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "gate": "l3a",
+  "verdict": "FAIL",
+  "reviewed_commit": "7c8e01aa",
+  "reviewed_state": "git diff main...HEAD on fix/tools-hooks-audit (red 1222c852 + green 7c8e01aa), read-only review, perspective A concurrency/scheduling/state-flow",
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "pa_01a29398-bd8e-7d30-b59b-bfb9832c1e09",
+    "fresh_context": true,
+    "lens": "A / concurrency-scheduling-state-flow"
+  },
+  "executed_by": "pa_01a29398-bd8e-7d30-b59b-bfb9832c1e09",
+  "attestation": {
+    "self_signed": false,
+    "note": "Independent L3 adversarial reviewer (perspective A only). Read-only static review of the branch diff; no source files modified except this review JSON."
+  },
+  "lint": {
+    "command": "python3 /home/dm/.agents/skills/dev-team/scripts/dev-review-lint.py .dev-team/review-concurrency.json --scopes \"crates/pony-tools/src,crates/pony-agent-core/src\"",
+    "exit_code": 0,
+    "output": "[PASS] dev-review-lint 校验通过: .dev-team/review-concurrency.json"
+  },
+  "audited_scopes": [
+    "crates/pony-tools/src",
+    "crates/pony-agent-core/src",
+    "crates/pony-tools/src,crates/pony-agent-core/src",
+    "crates/pony-tools/src/child_dispatch.rs",
+    "crates/pony-tools/src/hook_commands.rs",
+    "crates/pony-tools/src/dispatcher.rs",
+    "crates/pony-tools/src/jobs.rs",
+    "crates/pony-tools/src/terminal.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_stream.rs",
+    "crates/pony-agent-core/src/agent/runtime/ingress_mediation.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_runner.rs",
+    "crates/pony-agent-core/src/agent/runtime/mod.rs",
+    "crates/pony-agent-core/src/agent/runtime/builder.rs"
+  ],
+  "checklist": {
+    "1_child_dispatch": "FAIL: slots 在所有返回路径都填满（expect 不会 panic）；is_child_cancelled 在 preflight 前后已闭合，取消后全部子调用均已 emit；但 dispatch_many 完全不检查共享 context.suspended（仅用局部 first_pending），跨调用/并发下 suspended=true 仍会启动子调用 —— 见 findings[0]。",
+    "2_hook_commands": "PARTIAL: Option<JoinHandle> 仅在 take() 后 join，无二次 join、无 take 后使用；但正常退出路径与等待循环共用同一个绝对 deadline，子进程在 deadline 边界退出时读线程没有剩余预算，正常退出输出可被误判为『输出管道未超时预算内结束』—— 见 findings[1]。",
+    "3_turn_stream": "PASS: followup 的 fail_turn_error 经 fail_stream_turn_gated_dispatch（claim_failed_terminal terminal-once 闸门）收口，followup trace 已并入 hook_trace_records 且随 turn:failed 持久化，无重复 span/事件；仅初始路径会先额外 emit 一条 calling_model 的 turn:trace 事件，followup 失败路径不发（属既有差异，无 trace 落账缺失）。",
+    "4_ingress_mediation": "PASS: [Allow, Deny] 顺序正确（Allow 记入 records 后继续，Deny 设 fail_turn_error 并 break）；ToolCallStart、ToolCallEnd、ModelCallStart（含 followup）、CheckpointPersistEnd、TurnFinalizeEnd 五个点位均消费 fail_turn_error 并终止回合。",
+    "5_terminal": "PASS: acquire 超限时直接 Err 不占位；未 commit 的 Err/panic 路径均由 Drop 归还 reserved 计数；commit 内 insert 后才减计数并置 committed；锁序统一 registry→reserved，无死锁与槽位泄漏。",
+    "6_jobs": "PASS: job Mutex 仅在 kill_internal_locked 内按 status→child→job 锁序获取（唯一取用点，无反向锁序）；OwnedHandle 被 take() 后只调用 TerminateJobObject 再 drop，不存在关闭后再次使用或二次终止已回收句柄；child.kill() 重复调用为幂等无害错误。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-tools/src/child_dispatch.rs",
+      "line": 155,
+      "rule": "CONTRACT_BREAK",
+      "severity": "BLOCKING",
+      "counterexample_cmd": "同一 ChildDispatch 上先调用 children.dispatch(approval_child)（返回 pending 并把共享 context.suspended 置 true），再调用 children.dispatch_many(vec![allowed_child])：dispatch_many 入口(155-186)、Pass 1 循环(193-210)、Pass 2 线程(300-320) 均不检查 self.context.suspended，allowed_child 被 preflight 并以 started=true 启动执行；同一请求改走 children.dispatch(allowed_child) 则返回 not_started。复现单测：在 dispatch_governance_audit_fix_test.rs 的 c13 夹具中先 dispatch 一次 approval 子调用，再 dispatch_many(allowed)。",
+      "note": "dispatch_many 忽略共享的 context.suspended 状态，审批挂起后跨调用或并发 dispatch_many 仍会启动未开始兄弟，违反 Decision 2 的 no-un-started-sibling-may-run 契约；应在 dispatch_many 入口及 Pass 2 前按 dispatch() 同口径返回 not_started（该缺口在 main 已存在，本分支 C13 只修了批内 first_pending 顺序）。"
+    },
+    {
+      "file": "crates/pony-tools/src/hook_commands.rs",
+      "line": 553,
+      "rule": "TIMEOUT",
+      "severity": "ADVISORY",
+      "counterexample_cmd": "HookSpec::shell(\"sleep 4.995; printf '{\\\"decision\\\":\\\"allow\\\"}'\").with_timeout_ms(5000) 重复执行：try_wait 的 10ms 轮询在子进程已正常退出(Ok(Some))时 Instant::now() 已越过 deadline(515)，join_reader_until(stdout_reader, deadline) 在 reader 线程尚未 is_finished 时于 785 行直接返回 None，进入 555-572 错误分支报『输出管道未在超时预算内结束』并杀进程组——即使子进程退出码 0 且 stdout 是合法 JSON。",
+      "note": "正常退出路径复用了等待循环的绝对 deadline，读线程收尾没有独立预算；应给正常退出 drain 单独的有界宽限（或 deadline 之外加 KILLED_READER_DRAIN_BUDGET 量级余量）后再判定管道未关闭。"
+    },
+    {
+      "file": "crates/pony-tools/src/dispatcher.rs",
+      "line": 1807,
+      "rule": "CONCURRENCY",
+      "severity": "ADVISORY",
+      "counterexample_cmd": "子调用为 WaitingHost 且 timeoutSeconds=5（Timed ask）时，另一线程在 wait_for_answer 等待期间 cancel turn 令牌：timed_ask.rs:77-78 立即返回 Err(cancelled)，子调用 outcome 为 Cancelled；但 pending 已在 dispatcher.rs:1807 插入 pending_requests、ask_store 也已 upsert，persist_pending_request 既不前置检查 turn_cancelled 也不回滚。复现单测：把 c15 夹具改为在 dispatch_many 阻塞于 timed ask 等待期间再 cancel token，随后 dispatcher.pending_requests() 非空（与 c15 期望的空相反）。",
+      "note": "本分支新增的 turn_cancelled 闭包(2237-2249)只在 Timed ask 轮询分支被消费；取消与 pending 落盘非原子，取消发生在 is_child_cancelled 检查之后或有 timed 等待时仍固化 pending，留下孤儿审批请求。"
+    },
+    {
+      "file": "crates/pony-tools/src/dispatcher.rs",
+      "line": 2206,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "counterexample_cmd": "自定义 PrimitiveToolHandler 在 execute() 内取消 turn 令牌后返回 Ok(json!({\"ok\":true}))：子调用路径 execute_primitive 在 dispatcher.rs:2206-2217 直接把结果封成 status=ok 返回（无 turn_cancelled 复核），而同一 handler 走顶层路径会在 finalize_execution(dispatcher.rs:1596-1600) 按取消优先重编码为 Cancelled。",
+      "note": "子调用缺少顶层 finalize_execution 的取消优先收口：已在运行中的子调用在 turn 取消后仍以 ok 写入生命周期记录并返回给复合处理器，与父路径同场景的 Cancelled 语义不一致。"
+    }
+  ]
+}

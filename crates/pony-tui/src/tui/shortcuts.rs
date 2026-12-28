@@ -107,6 +107,7 @@ pub const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
     ShortcutSection {
         title: "面板与会话",
         items: &[
+            ShortcutItem { keys: "Alt+A / /ask", description: "暂存或唤回待回答的提问面板（超时降级后可随时恢复作答）" },
             ShortcutItem { keys: "Ctrl+T / /panel", description: "任务抽屉（Goal/Tasks/Agents/Jobs · 抽屉内 Tab 切页签 · ↑↓ 滚动 · Esc 关闭；流式期同样可用）" },
             ShortcutItem { keys: "Ctrl+R", description: "模型面板，拉取并切换模型（面板内 w 改上下文窗口；流式期同样可用）" },
             ShortcutItem { keys: "Ctrl+M", description: "同 Ctrl+R（仅 kitty 协议终端可上报）" },

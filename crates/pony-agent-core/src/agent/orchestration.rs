@@ -1,218 +1,18 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::agent::config::{ProviderRegistryStore, ResolvedProviderSelection};
 
-/// 团队编排进程内状态的**唯一持有者**（B1795831358484）。
-///
-/// 为什么是「一个结构体」而不是 11 个散落 `static Mutex`：
-/// - **单一归属**：此前团队/子代理状态分散在 11 个独立 `static Mutex`，读代码时无法回答
-///   「进程里到底有哪些团队状态、谁改它们」；散落声明必然伴随散落的锁中毒策略
-///   （`.unwrap()` 会 panic、`.ok()` 会静默吞掉状态、`PoisonError::into_inner` 又恢复 ——
-///   同一次 panic 在三条路径上结果不同）。
-/// - **锁策略单点**：所有字段经访问器取锁，中毒统一走 `into_inner` 恢复（团队状态是进程内
-///   缓存，恢复比让后续调用全部 panic 安全）。
-/// - **可整体复位**：状态聚成一个值后，[`reset_for_tests`] 才有唯一实现点。
-///
-/// **锁粒度刻意保持字段级**（不是一把大锁包住所有字段）：现有调用路径普遍「取 A、释放、
-/// 再取 B」，且 `is_driving()` 等判定会在取另一把锁之前被调用；合并成一把锁会把顺序依赖
-/// 变成自锁死。故本结构只收敛**归属与策略**，不改变并发语义。
 pub(crate) type DeliveryDedupEntry = (HashMap<String, String>, VecDeque<String>);
-type DeliveryDedupMap = HashMap<String, DeliveryDedupEntry>;
 
-struct TeamState {
-    /// 正在被驱动的 target 集合（进程级单飞标记）。
-    ///
-    /// 语义：同一 target 同时最多只有**一个**驱动循环；后续 `send_message` 只入队，由在跑的
-    /// 循环消费（detached fan-out 会让同 target 并发多驱动、状态抖动）。
-    driving: Mutex<Option<HashSet<String>>>,
-    /// 被 `interrupt_agent` 标记为中断的 target（一次性消费）。
-    ///
-    /// 中断语义不能用「status == Inactive」表达：收口（turn 正常结束）同样会把状态置回
-    /// `Inactive`，两者混用会让驱动循环把「本轮刚结束」误判成「被中断」而提前退出，导致 turn
-    /// 在途期间到达的消息滞留（C10-A2 缺陷）。故用独立的一次性标记。
-    interrupted: Mutex<Option<HashSet<String>>>,
-    /// 每个在飞 teammate turn 的真取消令牌（`interrupt_agent` 触发时立刻取消，不再等到 turn 自然结束）。
-    teammate_cancel_tokens: Mutex<Option<HashMap<String, std::sync::Arc<pony_protocol::budget::CancellationToken>>>>,
-    tasks: Mutex<Option<HashMap<String, TeamTaskItem>>>,
-    teammates: Mutex<Option<HashMap<String, TeammateMember>>>,
-    /// 每个 Teammate 对应的优先级双端信箱（双端队列支持普通排队 `push_back` 与插队
-    /// `push_front`）。
-    inboxes: Mutex<Option<HashMap<String, VecDeque<QueuedMessage>>>>,
-    /// 每个 teammate target 派生时解析出的 provider 选择（驱动其 turn 时消费）。
-    ///
-    /// 与名册/信箱同源：派生即登记，重生（同名 target 再次派生）即覆盖；无条目 ⇒ 旧行为
-    /// （`run_turn_in`，由引擎自行解析 provider）。
-    teammate_providers: Mutex<Option<HashMap<String, ResolvedProviderSelection>>>,
-    /// 每个 teammate target **最近一次成功 turn** 产生的子会话 id。
-    ///
-    /// 纯进程内可见性缓存（不改 session schema、不新建子会话）：`drive_teammate_turn_in` 在队友
-    /// turn 成功返回后写入；TUI `/agents` 面板据此展示会话尾号，并允许进入该队友子会话。
-    teammate_sessions: Mutex<Option<HashMap<String, String>>>,
-    /// 每个 teammate target 派生于哪个宿主会话（`None` 值不写入）。
-    ///
-    /// 为什么需要：`teammates` / `tasks` 是进程全局表，同一进程里的多个 TUI 会话会互相看到
-    /// 对方的队友与任务（跨会话串话）。本表记录归属，TUI 侧据此过滤。
-    teammate_host_sessions: Mutex<Option<HashMap<String, String>>>,
-    /// 每个 team task 由哪个宿主会话创建（`None` 值不写入）。
-    team_task_host_sessions: Mutex<Option<HashMap<String, String>>>,
-    /// 每个 teammate target 派发时捕获的**宿主 turn traceparent**。
-    ///
-    /// 用途：`drive_teammate_turn_in`（在后台线程/另一 turn 上执行）已经离开宿主 turn 的活动
-    /// 上下文，必须靠这份快照把宿主 trace 延续到队友 turn（否则队友 trace 会另起 root）。
-    teammate_traceparents: Mutex<Option<HashMap<String, String>>>,
-    subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
-    /// 按父宿主会话分区的后台子智能体结算通知队列（供 TUI 自动唤醒父会话消费）。
-    subagent_settlements: Mutex<Option<HashMap<String, VecDeque<SubagentSettlementNotice>>>>,
-    /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
-    delivery_dedups: Mutex<Option<DeliveryDedupMap>>,
-    /// 每个 teammate target 派生时声明的工作区写域白名单（`None` 条目 = 继承父工作区全写权限）。
-    teammate_write_scopes: Mutex<Option<HashMap<String, Vec<String>>>>,
-    /// 每个 teammate target 派生时声明的工具白名单（`None` 条目 = 沿用默认裁剪工具面）。
-    teammate_allowed_tools: Mutex<Option<HashMap<String, Vec<String>>>>,
-    /// P2-5：每个 teammate target 派生时是否声明独立 Git Worktree（缺条目 = 共享工作区）。
-    teammate_use_worktree: Mutex<Option<HashMap<String, bool>>>,
-    /// 每个 teammate 最近一次开始/结束运行态的时间戳（供并发写域活性窗判定）。
-    teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
-    /// Wave 2：每个 teammate target 派生时捕获的父级 `ExecutionPolicy`，确保异步驱动单调收紧。
-    teammate_parent_policies:
-        Mutex<Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>,
-}
-
-impl TeamState {
-    const fn new() -> Self {
-        Self {
-            driving: Mutex::new(None),
-            interrupted: Mutex::new(None),
-            teammate_cancel_tokens: Mutex::new(None),
-            tasks: Mutex::new(None),
-            teammates: Mutex::new(None),
-            inboxes: Mutex::new(None),
-            teammate_providers: Mutex::new(None),
-            teammate_sessions: Mutex::new(None),
-            teammate_host_sessions: Mutex::new(None),
-            team_task_host_sessions: Mutex::new(None),
-            teammate_traceparents: Mutex::new(None),
-            subagent_runs: Mutex::new(None),
-            subagent_settlements: Mutex::new(None),
-            delivery_dedups: Mutex::new(None),
-            teammate_write_scopes: Mutex::new(None),
-            teammate_allowed_tools: Mutex::new(None),
-            teammate_use_worktree: Mutex::new(None),
-            teammate_last_active_ms: Mutex::new(None),
-            teammate_parent_policies: Mutex::new(None),
-        }
-    }
-
-    fn driving(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
-        recover(&self.driving)
-    }
-
-    fn interrupted(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
-        recover(&self.interrupted)
-    }
-
-    fn teammate_cancel_tokens(
-        &self,
-    ) -> MutexGuard<'_, Option<HashMap<String, std::sync::Arc<pony_protocol::budget::CancellationToken>>>> {
-        recover(&self.teammate_cancel_tokens)
-    }
-
-    fn tasks(&self) -> MutexGuard<'_, Option<HashMap<String, TeamTaskItem>>> {
-        recover(&self.tasks)
-    }
-
-    fn teammates(&self) -> MutexGuard<'_, Option<HashMap<String, TeammateMember>>> {
-        recover(&self.teammates)
-    }
-
-    fn inboxes(&self) -> MutexGuard<'_, Option<HashMap<String, VecDeque<QueuedMessage>>>> {
-        recover(&self.inboxes)
-    }
-
-    fn teammate_providers(
-        &self,
-    ) -> MutexGuard<'_, Option<HashMap<String, ResolvedProviderSelection>>> {
-        recover(&self.teammate_providers)
-    }
-
-    fn teammate_sessions(&self) -> MutexGuard<'_, Option<HashMap<String, String>>> {
-        recover(&self.teammate_sessions)
-    }
-
-    fn teammate_host_sessions(&self) -> MutexGuard<'_, Option<HashMap<String, String>>> {
-        recover(&self.teammate_host_sessions)
-    }
-
-    fn team_task_host_sessions(&self) -> MutexGuard<'_, Option<HashMap<String, String>>> {
-        recover(&self.team_task_host_sessions)
-    }
-
-    fn teammate_traceparents(&self) -> MutexGuard<'_, Option<HashMap<String, String>>> {
-        recover(&self.teammate_traceparents)
-    }
-
-    fn subagent_runs(&self) -> MutexGuard<'_, Option<VecDeque<SubagentRunRecord>>> {
-        recover(&self.subagent_runs)
-    }
-
-    fn subagent_settlements(
-        &self,
-    ) -> MutexGuard<'_, Option<HashMap<String, VecDeque<SubagentSettlementNotice>>>> {
-        recover(&self.subagent_settlements)
-    }
-
-    fn delivery_dedups(&self) -> MutexGuard<'_, Option<DeliveryDedupMap>> {
-        recover(&self.delivery_dedups)
-    }
-
-    fn teammate_write_scopes(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
-        recover(&self.teammate_write_scopes)
-    }
-
-    fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
-        recover(&self.teammate_allowed_tools)
-    }
-
-    fn teammate_parent_policies(
-        &self,
-    ) -> MutexGuard<'_, Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>
-    {
-        recover(&self.teammate_parent_policies)
-    }
-
-    fn teammate_use_worktree(&self) -> MutexGuard<'_, Option<HashMap<String, bool>>> {
-        recover(&self.teammate_use_worktree)
-    }
-
-    fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
-        recover(&self.teammate_last_active_ms)
-    }
-
-    /// 把**本实例**复位为「全新未建表」。
-    ///
-    /// 语义是整值替换（`*self = TeamState::new()`）而不是逐字段置 `None`：逐字段写法要求
-    /// 未来每加一张表都记得来补一行，漏一行的后果是同进程测试互染（最难查的一类失败）；
-    /// 整值替换天然覆盖新增字段，零遗漏。
-    ///
-    /// 为什么挂在**实例**上而不是全局函数：清空的是进程级状态，全局清零函数一旦被某条用例
-    /// 调用，就会与 `cargo test --lib` 同进程并行运行的其他用例互染。挂在实例上则只有
-    /// 局部 `TeamState::new()` 能被复位，生产路径（`static TEAM_STATE`，不可变借用）不暴露该能力。
-    #[cfg(test)]
-    fn reset_fields(&mut self) {
-        *self = TeamState::new();
-    }
-}
-
-/// 锁中毒策略的**唯一实现点**：团队状态是进程内缓存，恢复比 panic 安全。
-fn recover<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-static TEAM_STATE: TeamState = TeamState::new();
+pub use crate::agent::orchestration_registry::{default_team_registry, TeamRegistry};
+#[cfg(test)]
+type TeamState = TeamRegistry;
+#[cfg(test)]
+pub(crate) use crate::agent::orchestration_registry::DEFAULT_TEAM_REGISTRY as TEAM_STATE;
 
 // ==========================================
 // 1. Subagent (子智能体) 契约
@@ -254,6 +54,8 @@ pub struct SubagentArgs {
     pub required_capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +142,8 @@ pub struct TeammateMember {
     /// 最近一轮驱动结束时刻（Unix 毫秒；运行中为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,6 +178,8 @@ pub struct SpawnTeammateArgs {
     pub required_capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,7 +287,8 @@ impl Drop for DrivingGuard {
     fn drop(&mut self) {
         let mut recovered_panic = false;
         if !self.disarmed {
-            let mut teammates = TEAM_STATE.teammates();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut teammates = team_reg.teammates();
             if let Some(member) = teammates.as_mut().and_then(|m| m.get_mut(&self.target)) {
                 if member.status == TeammateStatus::Running {
                     apply_teammate_status_transition(member, TeammateStatus::Failed);
@@ -493,7 +300,8 @@ impl Drop for DrivingGuard {
             }
         }
         {
-            let mut lock = TEAM_STATE.driving();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut lock = team_reg.driving();
             if let Some(set) = lock.as_mut() {
                 set.remove(&self.target);
             }
@@ -507,14 +315,15 @@ impl Drop for DrivingGuard {
 
 fn is_teammate_interrupted(target: &str) -> bool {
     let target = normalize_target(target);
-    TEAM_STATE.interrupted().as_ref().is_some_and(|set| set.contains(&target))
-        || TEAM_STATE.teammates().as_ref().and_then(|m| m.get(&target)).is_some_and(|m| m.status == TeammateStatus::Interrupted)
+    crate::agent::orchestration_registry::active_team_registry().interrupted().as_ref().is_some_and(|set| set.contains(&target))
+        || crate::agent::orchestration_registry::active_team_registry().teammates().as_ref().and_then(|m| m.get(&target)).is_some_and(|m| m.status == TeammateStatus::Interrupted)
 }
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
 fn begin_driving(target: &str) -> Option<DrivingGuard> {
     let inserted = {
-        let mut lock = TEAM_STATE.driving();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.driving();
         let set = lock.get_or_insert_with(std::collections::HashSet::new);
         set.insert(target.to_string())
     };
@@ -532,13 +341,14 @@ fn begin_driving(target: &str) -> Option<DrivingGuard> {
 /// 固定锁序：`interrupted` → `teammate_cancel_tokens`，消除与 `TeammateCancelGuard::register` 的 TOCTOU 竞态，
 /// 并在释放全部锁后再调用 `token.cancel()`。
 fn mark_interrupted(target: &str) {
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
     let active_token = {
-        let mut interrupted = TEAM_STATE.interrupted();
+        let mut interrupted = team_reg.interrupted();
         interrupted
             .get_or_insert_with(std::collections::HashSet::new)
             .insert(target.to_string());
-        let tokens = TEAM_STATE.teammate_cancel_tokens();
-        tokens.as_ref().and_then(|map| map.get(target).cloned())
+        let tokens = team_reg.teammate_cancel_tokens();
+        tokens.as_ref().and_then(|map| map.get(target).map(std::sync::Arc::clone))
     };
     if let Some(token) = active_token {
         token.cancel();
@@ -553,12 +363,13 @@ struct TeammateCancelGuard {
 impl TeammateCancelGuard {
     fn register(target: &str) -> Self {
         let token = std::sync::Arc::new(pony_protocol::budget::CancellationToken::new());
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
         let already_interrupted = {
-            let interrupted = TEAM_STATE.interrupted();
-            let mut tokens = TEAM_STATE.teammate_cancel_tokens();
+            let interrupted = team_reg.interrupted();
+            let mut tokens = team_reg.teammate_cancel_tokens();
             tokens
                 .get_or_insert_with(HashMap::new)
-                .insert(target.to_string(), token.clone());
+                .insert(target.to_string(), std::sync::Arc::clone(&token));
             interrupted
                 .as_ref()
                 .is_some_and(|set| set.contains(target))
@@ -575,7 +386,9 @@ impl TeammateCancelGuard {
 
 impl Drop for TeammateCancelGuard {
     fn drop(&mut self) {
-        if let Some(map) = TEAM_STATE.teammate_cancel_tokens().as_mut() {
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut tokens = team_reg.teammate_cancel_tokens();
+        if let Some(map) = tokens.as_mut() {
             if map
                 .get(&self.target)
                 .is_some_and(|existing| std::sync::Arc::ptr_eq(existing, &self.token))
@@ -588,7 +401,7 @@ impl Drop for TeammateCancelGuard {
 
 /// 消费中断标记：返回 `true` 表示该 target 已被中断且标记 hereby 清除。
 fn take_interrupted(target: &str) -> bool {
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .interrupted()
         .as_mut()
         .is_some_and(|set| set.remove(target))
@@ -596,7 +409,7 @@ fn take_interrupted(target: &str) -> bool {
 
 /// 该 target 是否已有驱动在跑（观测用）。
 pub fn is_driving(target: &str) -> bool {
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .driving()
         .as_ref()
         .is_some_and(|set| set.contains(target))
@@ -604,7 +417,8 @@ pub fn is_driving(target: &str) -> bool {
 
 /// Wave-61 C10.2：把整批消息按**原顺序**放回收件箱队首（失败补偿，绝不丢消息）。
 fn requeue_messages(target: &str, messages: &[QueuedMessage]) {
-    let mut inbox_lock = TEAM_STATE.inboxes();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut inbox_lock = team_reg.inboxes();
     let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
     let deque = inbox_map
         .entry(target.to_string())
@@ -763,7 +577,7 @@ const DEFAULT_SUBAGENT_TURN_TIMEOUT_MS: u64 = 0;
 const LEAD_TARGET: &str = "lead";
 /// W2：登记某 teammate 实际生效的 provider 选择（派生阶段调用）。
 fn set_teammate_provider(target: &str, selection: ResolvedProviderSelection) {
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_providers()
         .get_or_insert_with(HashMap::new)
         .insert(target.to_string(), selection);
@@ -771,7 +585,8 @@ fn set_teammate_provider(target: &str, selection: ResolvedProviderSelection) {
 
 /// W2：读取某 teammate 的 provider 选择（驱动阶段调用）；无登记 ⇒ `None`（旧行为）。
 pub(crate) fn teammate_provider_selection(target: &str) -> Option<ResolvedProviderSelection> {
-    let lock = TEAM_STATE.teammate_providers();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_providers();
     lock.as_ref()?.get(target).cloned()
 }
 
@@ -785,7 +600,7 @@ fn set_teammate_session(target: &str, session_id: &str) {
     if target == LEAD_TARGET || session_id.is_empty() {
         return;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_sessions()
         .get_or_insert_with(HashMap::new)
         .insert(target, session_id.to_string());
@@ -799,7 +614,8 @@ pub fn teammate_session_id(target: &str) -> Option<String> {
     if target == LEAD_TARGET {
         return None;
     }
-    let lock = TEAM_STATE.teammate_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_sessions();
     lock.as_ref()?.get(&target).cloned()
 }
 
@@ -812,7 +628,8 @@ pub fn teammate_target_for_session(session_id: &str) -> Option<String> {
     if session_id.is_empty() {
         return None;
     }
-    let lock = TEAM_STATE.teammate_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_sessions();
     let map = lock.as_ref()?;
     map.iter()
         .find(|(_, registered)| registered.as_str() == session_id)
@@ -830,7 +647,8 @@ pub fn set_teammate_host_session(target: &str, host_session_id: &str) {
     if target.is_empty() || host_session_id.is_empty() || target == LEAD_TARGET {
         return;
     }
-    let mut lock = TEAM_STATE.teammate_host_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.teammate_host_sessions();
     let map = lock.get_or_insert_with(HashMap::new);
     map.insert(target, host_session_id.to_string());
 }
@@ -838,7 +656,8 @@ pub fn set_teammate_host_session(target: &str, host_session_id: &str) {
 /// 读取 teammate 的宿主会话；无登记 ⇒ `None`（旧记录 / 库层直调）。
 pub fn teammate_host_session(target: &str) -> Option<String> {
     let target = normalize_target(target);
-    let lock = TEAM_STATE.teammate_host_sessions();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_host_sessions();
     lock.as_ref()?.get(&target).cloned()
 }
 
@@ -882,7 +701,7 @@ fn set_teammate_traceparent(target: &str, traceparent: Option<&str>) {
     if target == LEAD_TARGET {
         return;
     }
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .teammate_traceparents()
         .get_or_insert_with(HashMap::new)
         .insert(target.to_string(), traceparent.to_string());
@@ -893,7 +712,8 @@ pub(crate) fn teammate_traceparent(target: &str) -> Option<String> {
     if target == LEAD_TARGET {
         return None;
     }
-    let lock = TEAM_STATE.teammate_traceparents();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.teammate_traceparents();
     lock.as_ref()?.get(target).cloned()
 }
 
@@ -950,6 +770,8 @@ pub struct SubagentRunRecord {
     /// 该子智能体实际使用的模型名（来自路由解析结果）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 }
 
 /// 子智能体运行记录的保留上限：超出后淘汰**最早的非运行中**记录。
@@ -975,10 +797,11 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         error: None,
         finished_at_ms: None,
         output_preview: None,
-        model: None,
+        model: None, preset_id: None,
     };
     {
-        let mut lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         let runs = lock.get_or_insert_with(VecDeque::new);
         if let Some(existing) = runs.iter_mut().find(|r| r.session_id == session_id) {
             let preserved_parent = existing.parent_session_id.clone().or(record.parent_session_id);
@@ -1011,7 +834,8 @@ pub fn set_subagent_run_model(session_id: &str, model: Option<&str>) {
     }
     let mut changed = false;
     {
-        let mut lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(record) = lock
             .as_mut()
             .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
@@ -1033,7 +857,8 @@ pub fn subagent_run_status(session_id: &str) -> Option<SubagentRunStatus> {
     if target.is_empty() {
         return None;
     }
-    let lock = TEAM_STATE.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_runs();
     lock.as_ref()
         .and_then(|runs| runs.iter().find(|run| run.session_id == target))
         .map(|run| run.status)
@@ -1062,7 +887,8 @@ pub fn finish_subagent_run_with_output(
     }
     let mut updated = false;
     {
-        let mut lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(runs) = lock.as_mut() {
             if let Some(record) = runs.iter_mut().find(|run| run.session_id == session_id) {
                 record.status = status;
@@ -1094,7 +920,8 @@ pub fn rebind_subagent_run(from_session_id: &str, to_session_id: &str) {
     if from.is_empty() || to.is_empty() || from == to {
         return;
     }
-    let mut lock = TEAM_STATE.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.subagent_runs();
     let Some(runs) = lock.as_mut() else {
         return;
     };
@@ -1116,7 +943,8 @@ pub(crate) fn settle_subagent_run_ok(
     let mut result = (SubagentRunStatus::Completed, "completed", None);
     let mut updated = false;
     {
-        let mut lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.subagent_runs();
         if let Some(runs) = lock.as_mut() {
             let record = if !from.is_empty() && !to.is_empty() && from != to {
                 if let Some(rec) = runs.iter_mut().find(|run| run.session_id == from) {
@@ -1171,7 +999,8 @@ pub fn list_subagent_runs_for_session(parent_session_id: &str) -> Vec<SubagentRu
     if target.is_empty() {
         return Vec::new();
     }
-    let lock = TEAM_STATE.subagent_runs();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let lock = team_reg.subagent_runs();
     lock.as_ref()
         .map(|runs| {
             runs.iter()
@@ -1330,7 +1159,7 @@ fn emit_teammate_settlement(
     let Some(host) = teammate_host_session(target) else {
         return;
     };
-    let desc = TEAM_STATE
+    let desc = crate::agent::orchestration_registry::active_team_registry()
         .teammates()
         .as_ref()
         .and_then(|m| m.get(target))
@@ -1365,22 +1194,21 @@ pub fn subagent_in_workspace_with_cancellation(
             crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
-    // 写域白名单校验前置（fail-fast，绝不先起线程或占许可再报错）。
-    let normalized_write_scopes = args.write_scopes.map(normalize_write_scopes).transpose()?;
-    let use_worktree = args.use_worktree.unwrap_or(false);
     let plan = crate::agent::subagent_fork::plan_subagent_session_target(
-        args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, use_worktree,
+        args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, args.use_worktree.unwrap_or(false),
     )?;
-    { let lock = TEAM_STATE.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; } }
-    let (subagent_id, fork_from_session_id, worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
-    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools);
-    let denied_tools = default_subagent_denied_tools();
-
-    // W2 失败前置：**先解析**，解析失败立即返回 —— 绝不先起后台线程再异步失败。
+    let in_mem_bound_preset = { let team_reg = crate::agent::orchestration_registry::active_team_registry(); let lock = team_reg.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; runs.iter().find(|r| r.session_id == plan.session_id).and_then(|r| r.preset_id.clone()) } else { None } };
+    let (subagent_id, fork_from_session_id, mut worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
+    let resume_bound_preset = if resume_existing { in_mem_bound_preset.or_else(|| crate::agent::subagent_runtime::active_subagent_engine().and_then(|e| e.bound_preset_id(&subagent_id))) } else { None };
+    let call_mode = if fork_from_session_id.is_some() { crate::agent::subagent_preset::SubagentCallMode::Fork } else if resume_existing { crate::agent::subagent_preset::SubagentCallMode::Resume { bound_preset_id: resume_bound_preset.as_deref() } } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
+    let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), call_mode)?;
+    let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes, use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools), model: args.model, tier: args.tier, reasoning_effort: args.reasoning_effort, max_tool_followups: None })?;
+    let (normalized_write_scopes, use_worktree, normalized_allowed_tools, denied_tools, effective_max_followups) = (merged.write_scopes, merged.use_worktree, merged.allowed_tools, merged.denied_tools, merged.max_tool_followups);
+    if resume_existing { worktree_reuse = use_worktree; }
     let default_policy = if fork_from_session_id.is_some() || resume_existing { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
     let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
-        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
+        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
     })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
@@ -1415,6 +1243,7 @@ pub fn subagent_in_workspace_with_cancellation(
     let run_description = args.description.clone();
     register_subagent_run(&subagent_id, &run_description, parent_session_id);
     set_subagent_run_model(&subagent_id, resolved_model.as_deref());
+    if let Some(p) = resolved_preset.as_ref() { if let Some(runs) = crate::agent::orchestration_registry::active_team_registry().subagent_runs().as_mut() { if let Some(r) = runs.iter_mut().find(|r| r.session_id == subagent_id) { r.preset_id = Some(p.id.clone()); } } }
 
     if is_bg {
         let bg_id = subagent_id.clone();
@@ -1453,14 +1282,14 @@ pub fn subagent_in_workspace_with_cancellation(
                 write_scopes: bg_write_scopes.as_deref(),
                 allowed_tools: bg_allowed_tools.as_deref(),
                 denied_tools: Some(bg_denied_tools.as_slice()),
-                max_tool_followups: None,
+                max_tool_followups: effective_max_followups,
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
                 worktree_reuse,
                 role_preset: None,
                 peer_write_scopes: None,
-                parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false,
+                parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false, preset: resolved_preset.as_ref(),
             };
             let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
@@ -1478,6 +1307,7 @@ pub fn subagent_in_workspace_with_cancellation(
 
     // 同步路径：许可 guard 活到本次调用结束（仅非自持引擎会携带 Some）。
     let _gate = gate;
+    let sync_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
     let request = crate::agent::subagent_runtime::SubagentRunRequest {
         prompt: &args.prompt,
         timeout_ms: effective_timeout_ms,
@@ -1495,14 +1325,14 @@ pub fn subagent_in_workspace_with_cancellation(
         write_scopes: normalized_write_scopes.as_deref(),
         allowed_tools: normalized_allowed_tools.as_deref(),
         denied_tools: Some(denied_tools.as_slice()),
-        max_tool_followups: None,
+        max_tool_followups: effective_max_followups,
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
         worktree_reuse,
         role_preset: None,
         peer_write_scopes: None,
-        parent_execution_policy: None, is_teammate: false,
+        parent_execution_policy: sync_parent_policy.as_ref(), is_teammate: false, preset: resolved_preset.as_ref(),
     };
     match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {
@@ -1605,7 +1435,7 @@ fn resolve_optional_teammate_provider_selection(
     resolve_teammate_provider_selection(host_selection, provider_id, model_id).map(Some)
 }
 
-pub fn workflow(args: WorkflowArgs) -> Result<WorkflowResult, String> {
+pub fn workflow(_args: WorkflowArgs) -> Result<WorkflowResult, String> {
     if crate::agent::subagent_runtime::current_subagent_depth()
         >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
     {
@@ -1614,16 +1444,10 @@ pub fn workflow(args: WorkflowArgs) -> Result<WorkflowResult, String> {
             crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
-    let workflow_id = format!("workflow-{}", Uuid::new_v4());
-    let mut executed = Vec::new();
-    for step in args.steps {
-        executed.push(step.id);
-    }
-    Ok(WorkflowResult {
-        workflow_id,
-        executed_steps: executed,
-        status: "success".to_string(),
-    })
+    Err(
+        "workflow_unimplemented: legacy workflow stub has been disabled; use pony-workflow crate instead"
+            .to_string(),
+    )
 }
 
 /// 派生队友（**纯登记**，不含投递/驱动）。
@@ -1707,17 +1531,14 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
             crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
-    let normalized_write_scopes = match args.write_scopes.clone() {
-        Some(scopes) => Some(normalize_write_scopes(scopes)?),
-        None => None,
-    };
-    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools.clone());
-
-    // 1) 失败前置：先解析（fresh 队友在已配置智选池时默认优先路由至主力池 workhorse；fork 队友保留宿主前缀缓存）。
+    let tm_mode = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { crate::agent::subagent_preset::SubagentCallMode::Fork } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
+    let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), tm_mode)?;
+    let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes.clone(), use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools.clone()), model: args.model.clone(), tier: args.tier.clone(), reasoning_effort: args.reasoning_effort.clone(), max_tool_followups: None })?;
+    let (normalized_write_scopes, normalized_allowed_tools) = (merged.write_scopes, merged.allowed_tools);
     let default_policy = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
     let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
-        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
+        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
     })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
@@ -1733,7 +1554,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
     let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
     let captured_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
-    let declared_use_worktree = args.use_worktree;
+    let declared_use_worktree = if merged.use_worktree { Some(true) } else { args.use_worktree };
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
@@ -1852,12 +1673,13 @@ fn register_teammate(
         last_error: None,
         model: None,
         started_at_ms: None,
-        finished_at_ms: None,
+        finished_at_ms: None, preset_id: args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
     {
-        let mut lock = TEAM_STATE.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.get_or_insert_with(HashMap::new);
         map.entry(LEAD_TARGET.to_string()).or_insert_with(|| TeammateMember {
             target: LEAD_TARGET.to_string(),
@@ -1869,7 +1691,7 @@ fn register_teammate(
             last_error: None,
             model: None,
             started_at_ms: None,
-            finished_at_ms: None,
+            finished_at_ms: None, preset_id: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1889,7 +1711,8 @@ fn register_teammate(
     //    Wave-61 C7：同时为 `lead` 建箱 —— 队友 turn 的回执与错误都要投递到 lead 收件箱，
     //    `lead` 是建队时必定存在的伪成员（与 `list_agents` 同源），其收件箱必须同源初始化。
     {
-        let mut inbox_lock = TEAM_STATE.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         inbox_map
             .entry(LEAD_TARGET.to_string())
@@ -1898,7 +1721,8 @@ fn register_teammate(
     }
     // P1-B：同名重建队友并重置收件箱时，同步清空旧生命周期的 delivery_id 去重记录。
     {
-        let mut dedup_lock = TEAM_STATE.delivery_dedups();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut dedup_lock = team_reg.delivery_dedups();
         if let Some(map) = dedup_lock.as_mut() {
             map.remove(&target);
         }
@@ -1930,7 +1754,8 @@ fn register_teammate(
 }
 
 pub fn list_agents() -> Result<ListAgentsResult, String> {
-    let mut lock = TEAM_STATE.teammates();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut lock = team_reg.teammates();
     if lock.is_none() {
         let mut map = HashMap::new();
         map.insert(
@@ -1945,7 +1770,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 last_error: None,
                 model: None,
                 started_at_ms: None,
-                finished_at_ms: None,
+                finished_at_ms: None, preset_id: None,
             },
         );
         *lock = Some(map);
@@ -2063,7 +1888,8 @@ where
 /// P1-B：单次持锁原子预占 `(target, delivery_id)` 幂等槽。
 /// 返回 `Err(existing_msg_id)` 表示命中历史重复投递；返回 `Ok(())` 表示已成功占位。
 fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Result<(), String> {
-    let mut guard = TEAM_STATE.delivery_dedups();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut guard = team_reg.delivery_dedups();
     let map = guard.get_or_insert_with(HashMap::new);
     let (entries, order) = map.entry(target.to_string()).or_default();
     if let Some(existing) = entries.get(delivery_id) {
@@ -2081,7 +1907,8 @@ fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Re
 
 /// P1-B：入队失败时回滚先前占位的 `delivery_id`，避免失败调用永久污染重试。
 fn rollback_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) {
-    let mut guard = TEAM_STATE.delivery_dedups();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut guard = team_reg.delivery_dedups();
     if let Some(map) = guard.as_mut() {
         if let Some((entries, order)) = map.get_mut(target) {
             if entries.get(delivery_id).map(String::as_str) == Some(claimed_msg_id) {
@@ -2110,7 +1937,8 @@ pub fn send_message_with_options_in_workspace(
         ));
     }
     {
-        let lock = TEAM_STATE.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.teammates();
         let map = lock.as_ref().ok_or_else(|| "No active team".to_string())?;
         if !map.contains_key(&normalized_target) {
             return Err(format!("Teammate target not found: {normalized_target}"));
@@ -2129,7 +1957,8 @@ pub fn send_message_with_options_in_workspace(
     if let Some(ref did) = delivery_id {
         if let Err(existing_id) = claim_team_dedup(&normalized_target, did, &msg_id) {
             let pending = {
-                let inbox_lock = TEAM_STATE.inboxes();
+                let team_reg = crate::agent::orchestration_registry::active_team_registry();
+                let inbox_lock = team_reg.inboxes();
                 inbox_lock
                     .as_ref()
                     .and_then(|m| m.get(&normalized_target))
@@ -2148,7 +1977,8 @@ pub fn send_message_with_options_in_workspace(
 
     if opts.silent {
         let push_res: Result<usize, String> = {
-            let mut inbox_lock = TEAM_STATE.inboxes();
+            let team_reg = crate::agent::orchestration_registry::active_team_registry();
+            let mut inbox_lock = team_reg.inboxes();
             let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
             let deque = inbox_map
                 .entry(normalized_target.clone())
@@ -2199,7 +2029,8 @@ pub fn send_message_with_options_in_workspace(
     ) {
         Ok(res) => {
             if let Some(ref did) = delivery_id {
-                let mut guard = TEAM_STATE.delivery_dedups();
+                let team_reg = crate::agent::orchestration_registry::active_team_registry();
+                let mut guard = team_reg.delivery_dedups();
                 if let Some((entries, _)) = guard.as_mut().and_then(|m| m.get_mut(&normalized_target)) {
                     entries.insert(did.clone(), res.message_id.clone());
                 }
@@ -2283,7 +2114,8 @@ fn enqueue_message_unchecked(
 
     // 1. 检验目标并更新状态，立即释放 `TEAM_STATE.teammates` 锁
     {
-        let mut lock = TEAM_STATE.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.as_mut().ok_or_else(|| "No active team".to_string())?;
         let member = map
             .get_mut(&args.target)
@@ -2313,7 +2145,8 @@ fn enqueue_message_unchecked(
 
     // 2. 独立获取 `TEAM_STATE.inboxes` 锁并推入队列，绝不与 `TEAM_STATE.teammates` 双重嵌套
     let len = {
-        let mut inbox_lock = TEAM_STATE.inboxes();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut inbox_lock = team_reg.inboxes();
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map
             .entry(args.target.clone())
@@ -2427,7 +2260,7 @@ fn set_teammate_error(target: &str, error: Option<String>) {
 /// （`wait_agent` 的边沿等待依赖它）。
 fn update_teammate(target: &str, mutate: impl FnOnce(&mut TeammateMember) -> bool) {
     let mut changed = false;
-    if let Some(map) = TEAM_STATE.teammates().as_mut() {
+    if let Some(map) = crate::agent::orchestration_registry::active_team_registry().teammates().as_mut() {
         if let Some(member) = map.get_mut(target) {
             changed = mutate(member);
         }
@@ -2442,7 +2275,8 @@ fn update_teammate(target: &str, mutate: impl FnOnce(&mut TeammateMember) -> boo
 /// 锁序：先取 `TEAM_STATE.teammates` 克隆后**释放**，再取 `TEAM_STATE.driving` —— 与
 /// `interrupt_agent_as`「先 is_driving 再 teammates」的既有顺序一起保证永不嵌套。
 fn teammate_snapshot(target: &str) -> Option<TeammateMember> {
-    let mut member = TEAM_STATE.teammates().as_ref()?.get(target).cloned()?;
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let mut member = team_reg.teammates().as_ref()?.get(target).cloned()?;
     member.is_driving = is_driving(target);
     Some(member)
 }
@@ -2507,7 +2341,8 @@ fn interrupt_agent_inner(
     // subagent 分支与队友分支共用**同一归一化口径**（此前 subagent 用未归一化的 raw_target，
     // 同一 target 文本在两条分支匹配结果可能不一致）。
     let matched_subagent: Option<(String, bool, Option<String>)> = {
-        let lock = TEAM_STATE.subagent_runs();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.subagent_runs();
         lock.as_ref().and_then(|runs| {
             runs.iter()
                 .find(|run| {
@@ -2578,7 +2413,8 @@ fn interrupt_agent_inner(
     let inflight_drive = is_driving(&args.target);
 
     let (prev, new_status) = {
-        let mut lock = TEAM_STATE.teammates();
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut lock = team_reg.teammates();
         let map = lock.as_mut().ok_or_else(|| "No active team".to_string())?;
         let member = map
             .get_mut(&args.target)
@@ -2610,13 +2446,15 @@ pub fn drain_inbox(args: ReadInboxArgs) -> Result<ReadInboxResult, String> {
     // 完全不认识的 target 仍保持原错误语义（fail-closed，不放宽到任意字符串）。
     let known_member = {
         // 独立作用域持 `teammates` 字段锁，绝不与收件箱锁嵌套（防锁序反转）。
-        TEAM_STATE
+        crate::agent::orchestration_registry::active_team_registry()
             .teammates()
             .as_ref()
             .is_some_and(|map| map.contains_key(&args.target))
     };
 
-    let mut inbox_lock = TEAM_STATE.inboxes();
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+
+    let mut inbox_lock = team_reg.inboxes();
     let inbox_map = inbox_lock
         .as_mut()
         .ok_or_else(|| "No inboxes".to_string())?;
@@ -2646,7 +2484,7 @@ pub fn drain_inbox(args: ReadInboxArgs) -> Result<ReadInboxResult, String> {
 /// 供外部观察者（测试 / UI / 观测）等待"收件箱已空"而**不**像 [`drain_inbox`] 那样
 /// 破坏性消费消息 —— 后者会把驱动循环应消费的消息抢走（C7d 的竞态根因）。
 pub fn inbox_pending_len(target: &str) -> usize {
-    TEAM_STATE
+    crate::agent::orchestration_registry::active_team_registry()
         .inboxes()
         .as_ref()
         .and_then(|map| map.get(target))
@@ -2781,6 +2619,129 @@ pub fn drive_teammate_turn(target: &str) -> Result<Option<String>, String> {
     drive_teammate_turn_in(target, None)
 }
 
+fn execute_teammate_turn_with_engine(
+    engine: &dyn crate::agent::subagent_runtime::SubagentTurnEngine,
+    target: &str,
+    workspace_root: Option<&std::path::Path>,
+    combined_prompt: &str,
+    selection: Option<&ResolvedProviderSelection>,
+    parent_traceparent: Option<&str>,
+    drained_messages: &[QueuedMessage],
+) -> Result<Option<String>, String> {
+    // 会话延续：复用 register_teammate 预分配的固定 session_id。引擎以同一 id 建栈/续写
+    // ⇒ 队友跨轮保留上下文；该 id 也已登记，turn 内工具调用可按 session 反查成员身份。
+    let teammate_session = teammate_session_id(target);
+    let persisted_write_scopes = teammate_write_scopes(target);
+    let persisted_allowed_tools = teammate_allowed_tools(target);
+    let effective_parent_policy = match (
+        teammate_parent_policy(target),
+        crate::agent::subagent_runtime::current_parent_execution_policy(),
+    ) {
+        (Some(a), Some(b)) => Some(a.narrow(&b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let tm_preset_id = team_reg
+        .teammates()
+        .as_ref()
+        .and_then(|m| m.get(target))
+        .and_then(|m| m.preset_id.clone());
+    let resolved_preset = match tm_preset_id
+        .as_deref()
+        .map(|id| crate::agent::subagent_preset::resolve_preset(workspace_root, id))
+        .transpose()
+    {
+        Ok(p) => p,
+        Err(err) => {
+            set_teammate_status(target, TeammateStatus::Failed);
+            set_teammate_error(target, Some(err.clone()));
+            return Err(err);
+        }
+    };
+    let mut denied_tools = default_subagent_denied_tools();
+    if let Some(p) = resolved_preset.as_ref() {
+        for t in &p.disallowed_tools {
+            if !denied_tools.contains(t) {
+                denied_tools.push(t.clone());
+            }
+        }
+    }
+    let cancel_guard = TeammateCancelGuard::register(target);
+    let request = crate::agent::subagent_runtime::SubagentRunRequest {
+        prompt: combined_prompt,
+        timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
+        workspace_root,
+        provider_selection: selection,
+        parent_traceparent,
+        session_id: teammate_session.as_deref(),
+        parent_session_id: None,
+        workspace_id: None,
+        fork_context: false,
+        fork_from_session_id: None,
+        resume_existing: false,
+        priority: crate::agent::priority_queue::SubagentPriority::Normal,
+        queue_wait: None,
+        write_scopes: persisted_write_scopes.as_deref(),
+        allowed_tools: persisted_allowed_tools.as_deref(),
+        denied_tools: Some(denied_tools.as_slice()),
+        max_tool_followups: resolved_preset.as_ref().and_then(|p| p.max_tool_followups),
+        max_tokens: None,
+        cancellation: Some(&cancel_guard.token),
+        // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
+        use_worktree: teammate_use_worktree(target),
+        worktree_reuse: true,
+        role_preset: None,
+        peer_write_scopes: None,
+        parent_execution_policy: effective_parent_policy.as_ref(),
+        is_teammate: true,
+        preset: resolved_preset.as_ref(),
+    };
+    match run_turn_request_catching_panic(engine, &request, "teammate_panicked") {
+        Ok(outcome) => {
+            // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
+            // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
+            set_teammate_session(target, &outcome.session_id);
+            Ok(Some(outcome.final_text))
+        }
+        Err(err) => {
+            if cancel_guard.token.is_cancelled() || take_interrupted(target) {
+                set_teammate_status(target, TeammateStatus::Interrupted);
+                return Ok(None);
+            }
+            // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
+            let requeued = should_requeue_on_drive_error(&err);
+            if requeued {
+                requeue_messages(target, drained_messages);
+            }
+            set_teammate_status(target, TeammateStatus::Failed);
+            set_teammate_error(target, Some(err.clone()));
+            if target != LEAD_TARGET {
+                let note = if requeued {
+                    format!("{} message(s) requeued", drained_messages.len())
+                } else {
+                    "not requeued".to_string()
+                };
+                let _ = send_message(SendMessageArgs {
+                    target: LEAD_TARGET.to_string(),
+                    message: format!("Teammate '{target}' turn failed ({note}): {err}"),
+                    mode: Some(MessageDeliveryMode::Queue),
+                });
+                if !requeued {
+                    emit_teammate_settlement(
+                        target,
+                        classify_subagent_stop_reason(Some(&err)),
+                        None,
+                        Some(err.clone()),
+                    );
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 /// Wave-61 C7 + C8.3：显式工作区根版本的队友驱动回路。
 ///
 /// 状态机（C7.2）：`Running`（进入）→ 执行 turn → `Inactive`（收口，成功与失败都收口）。
@@ -2814,7 +2775,7 @@ pub fn drive_teammate_turn_in(
         // 收件箱为空＝唯一退出条件（Wave-61 C10-A2）；仅在收件箱仍为空时把预置 Running 收口回 Inactive，
         // 避免覆盖窗口内并发 Steer 刚写入的状态。
         if inbox_pending_len(target) == 0
-            && TEAM_STATE
+            && crate::agent::orchestration_registry::active_team_registry()
                 .teammates()
                 .as_ref()
                 .and_then(|m| m.get(target))
@@ -2854,94 +2815,18 @@ pub fn drive_teammate_turn_in(
     // W3 trace：派发时捕获的宿主 traceparent 在此消费；无登记 ⇒ `None`（队友 turn 自起 root）。
     let parent_traceparent = teammate_traceparent(target);
     let final_reply = match engine {
-        Some(engine) => {
-            // 会话延续：复用 register_teammate 预分配的固定 session_id。引擎以同一 id 建栈/续写
-            // ⇒ 队友跨轮保留上下文；该 id 也已登记，turn 内工具调用可按 session 反查成员身份。
-            let teammate_session = teammate_session_id(target);
-            let persisted_write_scopes = teammate_write_scopes(target);
-            let persisted_allowed_tools = teammate_allowed_tools(target);
-            let effective_parent_policy = match (
-                teammate_parent_policy(target),
-                crate::agent::subagent_runtime::current_parent_execution_policy(),
-            ) {
-                (Some(a), Some(b)) => Some(a.narrow(&b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-            let denied_tools = default_subagent_denied_tools();
-            let cancel_guard = TeammateCancelGuard::register(target);
-            let request = crate::agent::subagent_runtime::SubagentRunRequest {
-                prompt: &combined_prompt,
-                timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
-                workspace_root,
-                provider_selection: selection.as_ref(),
-                parent_traceparent: parent_traceparent.as_deref(),
-                session_id: teammate_session.as_deref(),
-                parent_session_id: None,
-                workspace_id: None,
-                fork_context: false,
-                fork_from_session_id: None,
-                resume_existing: false,
-                priority: crate::agent::priority_queue::SubagentPriority::Normal,
-                queue_wait: None,
-                write_scopes: persisted_write_scopes.as_deref(),
-                allowed_tools: persisted_allowed_tools.as_deref(),
-                denied_tools: Some(denied_tools.as_slice()),
-                max_tool_followups: None,
-                max_tokens: None,
-                cancellation: Some(&cancel_guard.token),
-                // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
-                use_worktree: teammate_use_worktree(target),
-                worktree_reuse: true,
-                role_preset: None,
-                peer_write_scopes: None,
-                parent_execution_policy: effective_parent_policy.as_ref(),
-                is_teammate: true,
-            };
-            match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
-                Ok(outcome) => {
-                    // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
-                    // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
-                    set_teammate_session(target, &outcome.session_id);
-                    outcome.final_text
-                }
-                Err(err) => {
-                    if cancel_guard.token.is_cancelled() || take_interrupted(target) {
-                        set_teammate_status(target, TeammateStatus::Interrupted);
-                        return Ok(None);
-                    }
-                    // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
-                    let requeued = should_requeue_on_drive_error(&err);
-                    if requeued {
-                        requeue_messages(target, &result.messages);
-                    }
-                    set_teammate_status(target, TeammateStatus::Failed);
-                    set_teammate_error(target, Some(err.clone()));
-                    if target != LEAD_TARGET {
-                        let note = if requeued {
-                            format!("{} message(s) requeued", result.messages.len())
-                        } else {
-                            "not requeued".to_string()
-                        };
-                        let _ = send_message(SendMessageArgs {
-                            target: LEAD_TARGET.to_string(),
-                            message: format!("Teammate '{target}' turn failed ({note}): {err}"),
-                            mode: Some(MessageDeliveryMode::Queue),
-                        });
-                        if !requeued {
-                            emit_teammate_settlement(
-                                target,
-                                classify_subagent_stop_reason(Some(&err)),
-                                None,
-                                Some(err.clone()),
-                            );
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
+        Some(engine) => match execute_teammate_turn_with_engine(
+            engine.as_ref(),
+            target,
+            workspace_root,
+            &combined_prompt,
+            selection.as_ref(),
+            parent_traceparent.as_deref(),
+            &result.messages,
+        )? {
+            Some(reply) => reply,
+            None => return Ok(None),
+        },
         None => {
             // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
             // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
@@ -2985,7 +2870,7 @@ pub fn drive_teammate_turn_in(
             emit_teammate_settlement(
                 target,
                 "completed",
-                truncate_preview(&final_reply, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS),
+                truncate_output_preview(&final_reply, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS),
                 None,
             );
         }
@@ -3006,17 +2891,20 @@ pub use settlement::{
     format_settlement_timeline_label, format_subagent_settlement_message,
     has_pending_settlements_for_session, record_subagent_settlement,
     register_settlement_signal_listener, settlement_notices_need_lead_wakeup,
+    unregister_settlement_signal_listener,
     SettlementActorKind, SettlementSignalListener, SubagentSettlementNotice,
     is_settlement_notification_text, settlement_notification_block,
     LEGACY_SETTLEMENT_NOTICE_TEXT, SUBAGENT_SETTLEMENT_BODY_SIGNATURE, SUBAGENT_SETTLEMENT_HEADER,
 };
 use settlement::{
     classify_subagent_stop_reason, format_panic_error, record_teammate_settlement,
-    truncate_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
+    truncate_output_preview, truncate_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
 };
 #[cfg(test)]
 use settlement::format_single_settlement_line;
 mod tasks;
+#[cfg(test)]
+use tasks::normalize_write_scopes;
 pub(crate) mod delegation_bridge;
 pub use tasks::{
     set_team_task_host_session, task_write_scope_overlap_warnings,
@@ -3026,7 +2914,6 @@ pub use tasks::{
     team_task_update, team_task_update_as, team_task_update_as_for_host, TeamTaskAction,
     TeamTaskCreateArgs, TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs,
 };
-use tasks::normalize_write_scopes;
 #[cfg(test)]
 use tasks::{
     authorize_task, has_dependency_cycle, task_ready, validate_dependencies, validate_task_text,

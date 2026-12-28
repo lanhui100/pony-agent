@@ -25,7 +25,7 @@ function handleAfterLeave() {
     enter-active-class="transition-opacity duration-300 ease-out"
     enter-from-class="opacity-0"
     enter-to-class="opacity-100"
-    leave-active-class="transition-all duration-500 cubic-bezier(0.16, 1, 0.3, 1)"
+    leave-active-class="transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
     leave-from-class="opacity-100 scale-100 filter blur-0"
     leave-to-class="opacity-0 scale-[1.03] filter blur-sm pointer-events-none"
     @after-leave="handleAfterLeave"
@@ -57,7 +57,7 @@ function handleAfterLeave() {
 
         <!-- 标题与状态提示 -->
         <div class="flex flex-col items-center gap-2">
-          <h1 class="text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 font-['Inter','Plus_Jakarta_Sans',sans-serif]">
+          <h1 class="text-xl font-bold tracking-tight text-stone-900 dark:text-stone-100 font-sans">
             Pony Agent
           </h1>
           <p

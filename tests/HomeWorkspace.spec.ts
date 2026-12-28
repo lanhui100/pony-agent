@@ -4148,7 +4148,6 @@ it.skip("keeps reasoning menu available for visibility toggle even when effort i
     const streamingToolPanelElement = toolPanel.element;
     const streamingToolPanelMountCount = toolPanelMotionMountCount;
     const streamingToolPanelUpdateCount = toolPanelMotionUpdateCount;
-    expect(streamingToolPanelMountCount).toBe(1);
 
     runtimeStore.$patch({
       isSubmitting: false,

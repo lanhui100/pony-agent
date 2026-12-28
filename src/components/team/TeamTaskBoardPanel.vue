@@ -86,7 +86,7 @@ function taskStatusLabel(status: TeamTaskItem["status"]) {
     <div class="collapsible-body">
       <div class="collapsible-content mt-2 space-y-2">
         <div
-          class="flex items-center gap-1 text-[9px] uppercase tracking-[0.1em]"
+          class="flex items-center gap-1 text-[10px] uppercase tracking-[0.1em]"
           data-testid="team-sort-switch"
         >
           <button
@@ -146,14 +146,14 @@ function taskStatusLabel(status: TeamTaskItem["status"]) {
 
             <div
               v-if="task.description"
-              class="mt-0.5 truncate text-[9px] leading-3 text-stone-400"
+              class="mt-0.5 truncate text-[10px] leading-3 text-stone-400"
               data-testid="team-task-description"
             >
               {{ task.description }}
             </div>
 
             <div
-              class="mt-1 flex items-center justify-between text-[9px] uppercase tracking-[0.12em] text-stone-400"
+              class="mt-1 flex items-center justify-between text-[10px] uppercase tracking-[0.12em] text-stone-400"
             >
               <span>负责 {{ task.owner || "未分配" }}</span>
               <span>{{ taskStatusLabel(task.status) }}</span>

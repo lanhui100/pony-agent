@@ -27,7 +27,7 @@ fn test_teammate_bi_directional_communication_and_reply() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }).expect("spawn alice should succeed");
     assert_eq!(alice.member.target, "alice");
 
@@ -45,7 +45,7 @@ fn test_teammate_bi_directional_communication_and_reply() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }).expect("spawn bob should succeed");
     assert_eq!(bob.member.target, "bob");
 

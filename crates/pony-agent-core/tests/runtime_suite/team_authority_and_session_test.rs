@@ -34,7 +34,7 @@ fn spawn_args(name: &str) -> SpawnTeammateArgs {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }
 }
 

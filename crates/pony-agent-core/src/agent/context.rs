@@ -79,10 +79,7 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
     let Some(first_system_index) = messages.iter().position(is_system) else {
         return false;
     };
-    if !messages[first_system_index]
-        .content
-        .starts_with("You are Pony Agent")
-    {
+    if messages[first_system_index].content.trim().is_empty() {
         return false;
     }
     let last_system_index = messages
@@ -96,12 +93,6 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-/// 原生 transcript 送进 prompt 的**紧急上限**（条消息）。
-///
-/// 正常会话由压缩（token 预算）治理，不再靠条数滑窗：曾经的 24 条在多轮工具会话里
-/// 意味着「每次请求窗口都滑动一格」，provider 前缀缓存全灭（ADR 0007 的一等指标）；
-/// 单个 90 hop 的长轮次本身就有约 200 条消息，24 条连一轮都装不下。
-const TRANSCRIPT_CONTEXT_MESSAGE_LIMIT: usize = 400;
 const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
 
 - Trace root causes from error output and call sites before proposing fixes.
@@ -128,6 +119,8 @@ pub struct TurnContext {
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_boundary_summary: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -503,12 +496,11 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
         crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
-        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot.map(|snap| &snap.active_primitives));
+        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot);
         let base_texts = if let Some(snap) = capability_snapshot {
             let mut texts = vec![snap.rendered_base_prompt.to_string()];
-            if let Some(team) = snap.rendered_team_policy.as_ref() {
-                texts.push(team.to_string());
-            }
+            if let Some(team) = snap.rendered_team_policy.as_ref() { texts.push(team.to_string()); }
+            if let Some(persona) = snap.rendered_preset_persona.as_ref() { texts.push(persona.to_string()); }
             texts
         } else {
                 let team_policy_enabled = agent_team_policy_enabled();
@@ -519,7 +511,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 texts
         };
         let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
-            &retrieved.session_context, crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(),
+            &retrieved.session_context, crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)),
             build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
         );
         TurnPromptContent {
@@ -624,10 +616,12 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         native_domain_profile_messages = system_messages_of(&content.domain_profile);
         native_project_instruction_messages = system_messages_of(&content.semistable);
         native_memory_messages = system_messages_of(&content.memory);
-        native_volatile_context_messages = dedup_native_volatile_reminder(
-            content.native_volatile(native_transcript_note.as_deref()),
-            &native_transcript,
-        );
+        native_volatile_context_messages =
+            crate::agent::volatile_reminder_diff::diff_native_volatile_reminder(
+                &content.volatile,
+                native_transcript_note.as_deref(),
+                &native_transcript,
+            );
         native_volatile_input_messages =
             vec![native_user_input(provider, retrieved, &effective_user_message_text)];
         native_conversation_carry_messages = native_transcript;
@@ -678,35 +672,6 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     }
 }
 
-/// 仅当 `native_transcript` 中最后一条已落盘 `<system-reminder>` 与本轮完全一致时去重，
-/// 保留归一化 `request.input` 不变（后者不包含已落盘的 `RuntimeReminder`）。
-fn dedup_native_volatile_reminder(
-    candidate: Vec<Value>,
-    native_transcript: &[Value],
-) -> Vec<Value> {
-    if candidate.len() != 1 {
-        return candidate;
-    }
-    let Some(candidate_text) = candidate[0].get("content").and_then(Value::as_str) else {
-        return candidate;
-    };
-    let last_persisted = native_transcript.iter().rev().find_map(|msg| {
-        if msg.get("role").and_then(Value::as_str) != Some("user") {
-            return None;
-        }
-        let text = msg.get("content").and_then(Value::as_str)?;
-        let trimmed = text.trim();
-        (crate::agent::turn_prompt_content::is_system_reminder_message(trimmed)
-            && trimmed.ends_with(crate::agent::turn_prompt_content::SYSTEM_REMINDER_CLOSE))
-        .then_some(text)
-    });
-    if last_persisted == Some(candidate_text) {
-        Vec::new()
-    } else {
-        candidate
-    }
-}
-
 fn infer_domain_profile_prompt(_graph_name: &str, turn_context: &TurnContext) -> &'static str {
     if let Some(workspace_mode) = turn_context.workspace_mode.as_deref() {
         match workspace_mode {
@@ -753,10 +718,9 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
         {
             context_window::history_to_native_messages(&recent_history)
         } else {
-            // ADR 0123：切窗 → 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
+            // 追加只增加载（由 token 压缩与超窗预算兜底，不再用固定条数滑窗驱逐前缀）→ 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
             context_window::load_native_transcript_messages(
                 &query.session.provider_native_transcript,
-                TRANSCRIPT_CONTEXT_MESSAGE_LIMIT,
                 &recent_history,
             )
         };
@@ -777,6 +741,7 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 workspace_mode: query.workspace_mode.map(str::to_string),
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -938,7 +903,7 @@ fn provider_semistable_context_note(
     graph_name: &str,
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
-    active_primitives: Option<&std::collections::BTreeSet<String>>,
+    capability_snapshot: Option<&TurnCapabilitySnapshot>,
 ) -> SemistableContextSection {
     // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
     let mut note = format!("Session label: graph={}", graph_name);
@@ -961,11 +926,12 @@ fn provider_semistable_context_note(
             &global_homes,
             crate::agent::workspace_hotloader::InstructionBudget::default(),
             catalog_budget,
-            active_primitives,
+            capability_snapshot.map(|snap| &snap.active_primitives),
         );
     // F1-2 格式兜底：块标量描述可能多行，压平后保证「一行一个技能」。
     // 预算裁剪（D5'）已由 hotloader 完成，这里只做幂等的格式归一。
     rendered = flatten_skill_catalog_lines(&rendered);
+    rendered = crate::agent::subagent_preset::filter_rendered_skill_catalog(&rendered, capability_snapshot.and_then(|s| s.execution_policy.as_deref()));
     if !rendered.trim().is_empty() {
         note.push_str("\n\n");
         note.push_str(rendered.trim_end());
@@ -1009,16 +975,29 @@ pub(crate) struct VolatileNotes {
 
 impl VolatileNotes {
     pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self { Self { body, delta } }
-    /// 按视图渲染：`body… + truncation_note? + delta?`，与历史实现的拼接顺序逐字一致。
+    pub(crate) fn body_sections(&self) -> &[String] { &self.body }
+    pub(crate) fn delta_section(&self) -> Option<&str> { self.delta.as_deref() }
+    /// 按视图渲染：`body… + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
     pub(crate) fn render(&self, truncation_note: Option<&str>) -> String {
-        let mut notes: Vec<&str> = self.body.iter().map(String::as_str).collect();
+        let mut notes: Vec<String> = self
+            .body
+            .iter()
+            .map(|s| crate::agent::volatile_reminder_diff::normalize_section_text(s))
+            .filter(|s| !s.is_empty())
+            .collect();
         if let Some(note) = truncation_note {
-            notes.push(note);
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(note);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
         }
         if let Some(delta) = self.delta.as_deref() {
-            notes.push(delta);
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(delta);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
         }
-        notes.join(" ")
+        notes.join("\n\n")
     }
 }
 
@@ -1046,8 +1025,16 @@ fn volatile_context_notes(
         } else {
             format!(" {guidance}")
         };
+        let boundary_suffix = retrieved
+            .turn_context
+            .execution_boundary_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" Execution: {s}"))
+            .unwrap_or_default();
         body.push(format!(
-            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{} 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
+            "Environment: cwd={}, platform={}, shell={}, date={}, tz={}, {}.{}{boundary_suffix} Safety: before mutating live configs or services, run a read-only syntax/dry-run check or backup first, then verify health after applying. 工作区工具（搜索/读取/写入）仅限 cwd 目录内，依赖源码（如 ../crates）不在搜索范围内，需通过 path 参数或明确路径访问。",
             env_info.cwd,
             env_info.platform,
             shell_label,
@@ -1102,6 +1089,13 @@ fn volatile_context_notes(
         }
     }
 
+    if let Some(jobs_section) = render_active_background_jobs_section(
+        &retrieved.session_context.conversation_id,
+        None,
+    ) {
+        body.push(jobs_section);
+    }
+
     if let Some(note) = crate::agent::plan_mode::volatile_policy_note(&retrieved.session_context.conversation_id) {
         body.push(note.to_string());
     }
@@ -1123,6 +1117,10 @@ fn volatile_context_notes(
     }
 }
 
+mod runtime_state;
+pub(crate) use runtime_state::{
+    render_active_background_jobs_section, render_active_runtime_state_for_compaction,
+};
 
 fn build_memory_messages(retrieved: &RetrievedContextState) -> Vec<ProviderMessage> {
     if retrieved.long_term_memory.entries.is_empty() {
@@ -2977,6 +2975,8 @@ mod tests {
             Some(ConversationCarryMode::FullReplay)
         );
     }
+
+    mod audit_issue6_tests;
 }
 
 /// B235：宿主续轮历史行（`host` 角色）的 provider 投影回归（独立文件，避免撑大本文件）。

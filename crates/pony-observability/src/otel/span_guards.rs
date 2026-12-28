@@ -2,7 +2,8 @@ use super::{
     accumulate_active_turn_call, accumulate_active_turn_cost,
     accumulate_active_turn_tool_failure, accumulate_active_turn_usage,
     accumulate_active_turn_usage_details, capture_tool_payloads_enabled, cost_details_json,
-    llm_request_shape_attributes, llm_span_attributes_with_provider, llm_usage_detail_attributes,
+    llm_cache_prefix_attributes, llm_request_shape_attributes, llm_span_attributes_with_provider,
+    llm_usage_detail_attributes,
     mark_active_turn_error, push_active_session_attribute, push_str, push_tool_payload_preview,
     sanitize_and_truncate_llm_payload, spans_allowed, start_child_span, start_child_span_at,
     to_key_values, tool_span_attributes_with_call_id, tool_span_bounds, AttrValue, KeyValue,
@@ -65,12 +66,14 @@ pub fn start_llm_span_with_provider(
         usage_recorded: false,
         cost_recorded: false,
         request_shape_attributes: Vec::new(),
+        cache_prefix_attributes: Vec::new(),
         prompt_preview: None,
         completion_preview: None,
         completion_start_time: None,
         error_message: None,
         usage_details: None,
         anthropic_cache_read_tokens: None,
+        is_auxiliary_purpose: false,
     };
     if !spans_allowed() {
         return empty;
@@ -95,6 +98,7 @@ pub fn start_llm_span_with_provider(
     LlmSpanGuard {
         span: Some(span),
         request_shape_attributes: Vec::new(),
+        cache_prefix_attributes: Vec::new(),
         input_tokens: None,
         output_tokens: None,
         reasoning_tokens: None,
@@ -117,6 +121,7 @@ pub fn start_llm_span_with_provider(
         error_message: None,
         usage_details: None,
         anthropic_cache_read_tokens: None,
+        is_auxiliary_purpose: false,
     }
 }
 
@@ -156,6 +161,8 @@ pub struct LlmSpanGuard {
     cost_recorded: bool,
     /// 请求形状属性（模式 / 消息条数 / 是否带 system 前缀）；空 ⇒ 不输出任何键。
     request_shape_attributes: Vec<(String, AttrValue)>,
+    /// 缓存前缀诊断属性（`llm.context.*`，独立于 `request_shape_attributes`）。
+    cache_prefix_attributes: Vec<(String, AttrValue)>,
     /// P0-1：LLM 请求 Prompt 预览（`Drop` 时统一脱敏截断并双轨写出）。
     prompt_preview: Option<String>,
     /// P0-1：LLM 响应 Completion 预览（`Drop` 时统一脱敏截断并双轨写出）。
@@ -168,6 +175,8 @@ pub struct LlmSpanGuard {
     usage_details: Option<String>,
     /// Anthropic 缓存命中读取 token（不写入 `gen_ai.usage.cache_read.input_tokens`，仅用于 `cache_hit_ratio`）。
     anthropic_cache_read_tokens: Option<u64>,
+    /// 是否为辅助调用（如 `compaction`）：用于输出 Langfuse `purpose` 元数据并避免污染父 turn 速度/耗时聚合。
+    is_auxiliary_purpose: bool,
 }
 
 impl LlmSpanGuard {
@@ -306,13 +315,8 @@ impl LlmSpanGuard {
         self.call_duration_ms = rebased.duration_ms;
         self.call_ttft_ms = rebased.first_token_ms;
         self.retry_wait_ms = rebased.retry_wait_ms;
-        // wave-54 C2（L3 收口）：累加到**当前活动 turn**（同一 task/线程上下文），
-        // 这样根 span 的真值不依赖「每个终态出口都记得显式调用」——所有 provider 路径
-        // 都会经此函数，Drop 时统一结算。门禁关闭（无 span）时不累加。
-        if self.span.is_some() {
-            // turn 级累加与 span 同一口径（重基后的纯耗时），避免根 span 与子 span 对不上。
-            accumulate_active_turn_call(rebased.duration_ms, rebased.first_token_ms, self.output_tokens);
-        }
+        // Issue #5：仅暂存重基后的耗时与首包；向当前活动 turn 的真值累加移至 `Drop`，
+        // 确保无论调用方先调 `record_call_timing` 还是先调 `record_usage`，`output_tokens` 均已就位。
     }
 
     /// 记录 usage 来源（wave-54 C1/C3 契约）：映射 [`ATTR_AGENT_USAGE_ORIGIN`]
@@ -336,8 +340,40 @@ impl LlmSpanGuard {
         has_system_prefix: bool,
         transport: &'static str,
     ) {
-        self.request_shape_attributes =
+        let mut attrs =
             llm_request_shape_attributes(mode, messages, has_system_prefix, transport);
+        // 生产主对话循环模式为 `initial` / `tool_followup` / `tool_recovery`；
+        // 仅非主循环辅助调用（如 `compaction`）附加 Langfuse `purpose` 并跳过父 turn 速率累加。
+        let is_auxiliary = !mode.is_empty()
+            && !matches!(mode, "initial" | "tool_followup" | "tool_recovery" | "turn");
+        self.is_auxiliary_purpose = is_auxiliary;
+        if is_auxiliary {
+            attrs.push((
+                super::ATTR_LANGFUSE_OBSERVATION_METADATA_PURPOSE.to_string(),
+                AttrValue::Str(mode.to_string()),
+            ));
+        }
+        self.request_shape_attributes = attrs;
+    }
+
+    /// 记录本次 LLM 请求的缓存前缀诊断属性（非 PII，独立于 `record_request_shape`）。
+    ///
+    /// 门禁关闭时为空操作（零分配、零导出）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit prompt_cache_key_present flag")]
+    pub fn record_cache_prefix_diagnostics(
+        &mut self,
+        stable_prefix_hash: Option<&str>,
+        prefix_mutation_reasons: Option<&str>,
+        prompt_cache_key_present: bool,
+    ) {
+        if self.span.is_none() {
+            return;
+        }
+        self.cache_prefix_attributes = llm_cache_prefix_attributes(
+            stable_prefix_hash,
+            prefix_mutation_reasons,
+            prompt_cache_key_present,
+        );
     }
 
     /// 记录本次 LLM 请求 Prompt 预览（门禁关闭或 `PONY_AGENT_CAPTURE_LLM_PAYLOADS=0` 时零存储）。
@@ -594,6 +630,13 @@ impl Drop for LlmSpanGuard {
                     span.set_attribute(attribute);
                 }
             }
+            // 缓存前缀诊断（稳定前缀指纹/客户端变更原因/prompt_cache_key 存在性）。
+            if !self.cache_prefix_attributes.is_empty() {
+                let cache_attributes = std::mem::take(&mut self.cache_prefix_attributes);
+                for attribute in to_key_values(cache_attributes) {
+                    span.set_attribute(attribute);
+                }
+            }
             if super::capture_llm_payloads_enabled() {
                 if let Some(prompt) = self
                     .prompt_preview
@@ -620,6 +663,18 @@ impl Drop for LlmSpanGuard {
             }
             if let Some(error_message) = self.error_message.take() {
                 span.set_status(opentelemetry::trace::Status::error(error_message));
+            }
+            // Issue #5：在 Drop 时统一向当前活动 turn 累加主循环有效调用真值，彻底消除
+            // `record_call_timing` 早于 `record_usage` 调用时 `output_tokens=None` 被静默丢弃的时序缺陷；
+            // 辅助调用（如 `compaction`）不计入父 turn 速度/耗时聚合，与 `provider_call_records` 口径一致。
+            if !self.is_auxiliary_purpose
+                && (self.call_duration_ms.is_some() || self.call_ttft_ms.is_some())
+            {
+                accumulate_active_turn_call(
+                    self.call_duration_ms,
+                    self.call_ttft_ms,
+                    self.output_tokens,
+                );
             }
             span.end();
         }
@@ -812,7 +867,7 @@ pub fn begin_tool_call_span(
 pub(super) fn finish_pending_tool_span(span: &mut opentelemetry_sdk::trace::Span, input: &ToolSpanInput) {
     // Wave-6 K4.1：span 在工具执行前创建（当时不写会话归属），终态由记账入口按同一份
     // 活跃 turn 快照补写，保证与 backdate 路径的属性集一致。
-    let mut session_attributes: Vec<KeyValue> = Vec::with_capacity(1);
+    let mut session_attributes: Vec<KeyValue> = Vec::with_capacity(3);
     push_active_session_attribute(&mut session_attributes);
     for attribute in session_attributes {
         span.set_attribute(attribute);

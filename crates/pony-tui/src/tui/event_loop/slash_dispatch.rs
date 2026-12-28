@@ -242,6 +242,12 @@ if !input.is_empty() {
         ctx.state.open_reasoning_effort_selector();
         return KeyFlow::ContinueLoop;
     }
+    // Layer 3：`/ask` 唤回暂存/超时降级的待答提问面板（同 Alt+A）。
+    if known_command == Some("/ask") {
+        crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
     // `/approve`：宿主盖章入口（PA-141），无 Draft 时如实汇报。
     if known_command == Some("/approve") {
         handle_approve_command(&ctx.control_plane, &mut ctx.state);

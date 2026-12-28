@@ -333,7 +333,7 @@ async function handleComplete() {
           data-testid="goal-blocked-banner"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0 text-red-500" />
-          <span class="truncate">阻断原因：{{ currentGoal.blocked_reason }}</span>
+          <span class="break-words leading-snug">阻断原因：{{ currentGoal.blocked_reason }}</span>
         </div>
       </div>
 

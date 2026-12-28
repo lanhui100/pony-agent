@@ -261,11 +261,6 @@ describe("App", () => {
   it("lets the workspace toggle the right sidebar open state", async () => {
     const wrapper = mountApp();
 
-    expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("true");
-    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("true");
-    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-4");
-
-    await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-0");
@@ -274,6 +269,11 @@ describe("App", () => {
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("true");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("true");
     expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-4");
+
+    await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
+    expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
+    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
+    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-0");
   });
 
   it("renders the right sidebar toggle as a floating control that shifts with sidebar state", async () => {
@@ -307,15 +307,17 @@ describe("App", () => {
     const wrapper = mountApp();
 
     await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
-    expect(window.localStorage.getItem("pony-agent.ui.right-sidebar-open")).toBe("false");
+    expect(window.localStorage.getItem("pony-agent.ui.right-sidebar-open")).toBe("true");
 
     await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
-    expect(window.localStorage.getItem("pony-agent.ui.right-sidebar-open")).toBe("true");
+    expect(window.localStorage.getItem("pony-agent.ui.right-sidebar-open")).toBe("false");
   });
 
   it("adapts narrow layouts by closing the right sidebar before forcing the left sidebar collapsed", async () => {
     const originalWidth = window.innerWidth;
+    window.localStorage.setItem("pony-agent.ui.right-sidebar-open", "true");
     const wrapper = mountApp();
+    await nextTick();
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("true");
     expect(wrapper.get('[data-testid="home-session-sidebar-stub"]').attributes("data-force-collapsed")).toBe("false");

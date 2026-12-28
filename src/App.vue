@@ -9,12 +9,25 @@ import WindowControls from "@/components/WindowControls.vue";
 import TelemetryPage from "@/components/telemetry/TelemetryPage.vue";
 import ConfigPage from "@/components/config/ConfigPage.vue";
 import AppStartupScreen from "@/components/AppStartupScreen.vue";
+import WebAuthPrompt from "@/components/WebAuthPrompt.vue";
+import WebDirectoryPickerModal from "@/components/WebDirectoryPickerModal.vue";
+import { isNativeDesktop } from "@/lib/tauri";
+import {
+  bootstrapWebAuth,
+  getWebAuthState,
+  subscribeWebAuthState,
+  type WebAuthState,
+} from "@/lib/webTransport";
 import Tooltip from "@/components/ui/Tooltip.vue";
 import ErrorBoundary from "@/components/common/ErrorBoundary.vue";
 import { addBreadcrumb } from "@/lib/telemetry";
+import { useGoalStore } from "@/stores/goal";
+import { useJobsStore } from "@/stores/jobs";
+import { usePlanStore } from "@/stores/plan";
 import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useSettingsStore } from "@/stores/settings";
+import { useTeamStore } from "@/stores/team";
 import { useUpdateStore } from "@/stores/update";
 import type { ConfigTab, SidebarNavigationPage } from "@/types/config";
 
@@ -36,11 +49,15 @@ const startupStageText = ref("正在加载工作区与模型引擎...");
 // PA-096：配置页 tab 为会话内受控状态。两个一级键（模型配置/设置）本身是
 // 显式目的地，应用启动后总从 home 开始——持久化该值只会产生只写不读的死状态。
 const configTab = ref<ConfigTab>("general");
-const rightSidebarPreferredOpen = ref(true);
+const rightSidebarPreferredOpen = ref(false);
 const windowWidth = ref(typeof window !== "undefined" ? window.innerWidth : Number.POSITIVE_INFINITY);
+const goalStore = useGoalStore();
+const jobsStore = useJobsStore();
+const planStore = usePlanStore();
 const providerStore = useProviderStore();
 const runtimeStore = useRuntimeStore();
 const settingsStore = useSettingsStore();
+const teamStore = useTeamStore();
 // PA-099：更新检测 store（initialize 只水合缓存，网络检查在内部 void 后台化）。
 const updateStore = useUpdateStore();
 const isResizing = ref(false);
@@ -53,6 +70,17 @@ let longTaskObserver: PerformanceObserver | null = null;
 const forceCloseRightSidebar = computed(() => windowWidth.value < AUTO_CLOSE_RIGHT_SIDEBAR_WIDTH);
 const forceCollapseLeftSidebar = computed(() => windowWidth.value < AUTO_COLLAPSE_LEFT_SIDEBAR_WIDTH);
 const rightSidebarOpen = computed(() => rightSidebarPreferredOpen.value && !forceCloseRightSidebar.value);
+const hasActiveRightSidebarContent = computed(
+  () =>
+    goalStore.hasGoal ||
+    planStore.mode.active ||
+    Boolean(planStore.mode.plan) ||
+    planStore.todos.length > 0 ||
+    teamStore.members.some((m) => m.role !== "lead") ||
+    teamStore.subagentRuns.length > 0 ||
+    teamStore.tasks.length > 0 ||
+    jobsStore.jobs.length > 0
+);
 
 // ADR 0013：左栏一级键高亮跟随派生导航态。观测页（telemetry）入口已移至右栏
 // 浮动按钮，不经左栏——派生高亮为空；config 页仅 general tab 对应"设置"键。
@@ -136,6 +164,29 @@ function setupLongTaskObserver() {
   }
 }
 
+const webAuthState = ref<WebAuthState>(getWebAuthState());
+const showWebAuthPrompt = computed(
+  () => !isNativeDesktop() && webAuthState.value.status === "unauthenticated"
+);
+let unsubscribeWebAuth: (() => void) | null = null;
+
+async function startWorkspaceBackend() {
+  isInitializing.value = true;
+  await Promise.all([
+    runStartupTask("providerRegistry", () => providerStore.loadRegistry()),
+    runStartupTask("appSettings", () => settingsStore.loadSettings()),
+    runStartupTask("health", () => runtimeStore.fetchHealth()),
+    runStartupTask("availableTools", () => runtimeStore.fetchAvailableTools()),
+    runStartupTask("turnEvents", () => runtimeStore.initializeTurnEvents()),
+    runStartupTask("workspaces", () => runtimeStore.loadWorkspaces()),
+    // PA-099：更新角标水合（缓存恢复零网络；过期时后台补查不阻塞本链）。
+    runStartupTask("updateCheck", () => updateStore.initialize())
+  ]);
+  startupStageText.value = "正在恢复会话状态...";
+  await runStartupTask("sessions", () => runtimeStore.initializeSessions());
+  isInitializing.value = false;
+}
+
 onMounted(async () => {
   logLifecycle("mounted");
   if (typeof window !== "undefined") {
@@ -158,19 +209,20 @@ onMounted(async () => {
   window.addEventListener("resize", handleWindowResize, { passive: true });
   setupLongTaskObserver();
 
-  await Promise.all([
-    runStartupTask("providerRegistry", () => providerStore.loadRegistry()),
-    runStartupTask("appSettings", () => settingsStore.loadSettings()),
-    runStartupTask("health", () => runtimeStore.fetchHealth()),
-    runStartupTask("availableTools", () => runtimeStore.fetchAvailableTools()),
-    runStartupTask("turnEvents", () => runtimeStore.initializeTurnEvents()),
-    runStartupTask("workspaces", () => runtimeStore.loadWorkspaces()),
-    // PA-099：更新角标水合（缓存恢复零网络；过期时后台补查不阻塞本链）。
-    runStartupTask("updateCheck", () => updateStore.initialize())
-  ]);
-  startupStageText.value = "正在恢复会话状态...";
-  await runStartupTask("sessions", () => runtimeStore.initializeSessions());
-  isInitializing.value = false;
+  unsubscribeWebAuth?.();
+  unsubscribeWebAuth = subscribeWebAuthState((state) => {
+    webAuthState.value = state;
+  });
+
+  if (!isNativeDesktop()) {
+    const auth = await bootstrapWebAuth();
+    webAuthState.value = auth;
+    if (auth.status === "unauthenticated") {
+      isInitializing.value = false;
+      return;
+    }
+  }
+  await startWorkspaceBackend();
 });
 
 onBeforeUnmount(() => {
@@ -188,6 +240,8 @@ onBeforeUnmount(() => {
     clearTimeout(resizeTimer);
     resizeTimer = null;
   }
+  unsubscribeWebAuth?.();
+  unsubscribeWebAuth = null;
   longTaskObserver?.disconnect();
   longTaskObserver = null;
   logLifecycle("beforeUnmount");
@@ -239,7 +293,9 @@ watch(rightSidebarPreferredOpen, (value) => {
                 data-testid="home-layout-shell"
               >
                 <div class="flex flex-col min-h-0 min-w-0 flex-1">
-                  <HomeWorkspace :right-sidebar-open="rightSidebarOpen" class="min-h-0 flex-1" />
+                  <ErrorBoundary component-tag="HomeWorkspaceSection">
+                    <HomeWorkspace :right-sidebar-open="rightSidebarOpen" class="min-h-0 flex-1" />
+                  </ErrorBoundary>
                 </div>
                 <div
                   :class="
@@ -252,7 +308,9 @@ watch(rightSidebarPreferredOpen, (value) => {
                   data-testid="home-right-sidebar-shell"
                 >
                   <div class="h-full min-h-0 min-w-0 lg:w-[20rem] xl:w-[21rem]">
-                    <HomeSidebar />
+                    <ErrorBoundary component-tag="HomeSidebarSection">
+                      <HomeSidebar />
+                    </ErrorBoundary>
                   </div>
                 </div>
                 <!-- ADR 0013：观测入口——右栏右上角折叠按钮左侧的纯图标浮动按钮。
@@ -283,6 +341,11 @@ watch(rightSidebarPreferredOpen, (value) => {
                   >
                   <ChevronRight v-if="rightSidebarOpen" class="h-4 w-4" />
                   <ChevronLeft v-else class="h-4 w-4" />
+                  <span
+                    v-if="!rightSidebarOpen && hasActiveRightSidebarContent"
+                    class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[#fdfbf9]"
+                    data-testid="right-sidebar-active-dot"
+                  />
                 </button>
               </div>
 
@@ -303,6 +366,12 @@ watch(rightSidebarPreferredOpen, (value) => {
         :is-initializing="isInitializing"
         :stage-text="startupStageText"
       />
+      <WebAuthPrompt
+        v-if="showWebAuthPrompt"
+        :error="webAuthState.lastError"
+        @authenticated="startWorkspaceBackend"
+      />
+      <WebDirectoryPickerModal />
     </main>
   </TooltipProvider>
 </template>

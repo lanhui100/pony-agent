@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 
+use super::session_history::HistoryTeammateRow;
 use super::*;
 
 /// 抽屉页签（顺序即展示顺序：从「远处目标」到「近处执行」）。
@@ -716,13 +717,25 @@ fn history_agent_section(state: &TuiState) -> Option<Vec<Row>> {
     Some(history_agent_rows(state, snapshot))
 }
 
-/// Agents 页签的历史兜底分区（契约 2.3）：`子智能体（历史）` / `ACP 委派（历史）`。
+/// Agents 页签的历史兜底分区（契约 2.3）：`队友（历史）` / `子智能体（历史）` / `ACP 委派（历史）`。
 ///
-/// 行一律不可选中：历史子会话未必还能加载，把不可进入的行算进 `pick_index` 会让
-/// `↑↓` 与鼠标命中指到一个按了没反应的行上（键位提示也就不该出现）。
+/// 顺序固定为 队友 → 子智能体 → ACP。行一律不可选中：历史子会话未必还能加载，把不可进入的行
+/// 算进 `pick_index` 会让 `↑↓` 与鼠标命中指到一个按了没反应的行上（键位提示也就不该出现）。
 fn history_agent_rows(state: &TuiState, snapshot: &SessionHistorySnapshot) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
+    if !snapshot.teammates.is_empty() {
+        rows.push(simple_row("队友（历史）", style_muted()));
+        rows.extend(
+            snapshot
+                .teammates
+                .iter()
+                .map(|teammate| history_teammate_row(state, teammate)),
+        );
+    }
     if !snapshot.subagents.is_empty() {
+        if !rows.is_empty() {
+            rows.push(gap_row());
+        }
         rows.push(simple_row("子智能体（历史）", style_muted()));
         rows.extend(
             snapshot
@@ -739,6 +752,68 @@ fn history_agent_rows(state: &TuiState, snapshot: &SessionHistorySnapshot) -> Ve
         rows.extend(snapshot.acp.iter().map(history_acp_row));
     }
     rows
+}
+
+/// 历史队友行：风格与 [`history_subagent_row`] 同源（行首状态字形 + 描述 + role + model + 失败错误），
+/// 但**绝不含 `[当前]`**（历史行不属于当前会话）且**不画转动帧**（历史进程已结束）。
+fn history_teammate_row(state: &TuiState, teammate: &HistoryTeammateRow) -> Row {
+    let status = teammate.status.trim();
+    let (glyph, status_style) = if status.eq_ignore_ascii_case("failed") {
+        (GLYPH_CROSS, style_danger())
+    } else if status.eq_ignore_ascii_case("interrupted") {
+        ("⊘", style_warn())
+    } else if matches!(
+        status.to_ascii_lowercase().as_str(),
+        "waiting_user" | "needs_you" | "waiting_approval" | "approval"
+    ) {
+        (GLYPH_PAUSED, style_warn())
+    } else if status.eq_ignore_ascii_case("completed") || status.eq_ignore_ascii_case("done") {
+        (GLYPH_CHECK, style_ink_soft())
+    } else {
+        // running / active / provisioning / inactive / 未知：历史进程已结束，一律静态 ○。
+        ("○", style_faint())
+    };
+    let text = {
+        let description = teammate.description.trim();
+        if !description.is_empty() {
+            description.to_string()
+        } else if !teammate.name.trim().is_empty() {
+            teammate.name.trim().to_string()
+        } else {
+            teammate.target.trim().to_string()
+        }
+    };
+    let mut row = vec![
+        Span::styled(glyph, status_style),
+        Span::raw(" "),
+        Span::styled(text, select_body_style(RowSelection::Unselected)),
+    ];
+    if let Some(role) = teammate.role.as_deref().and_then(meaningful_teammate_role) {
+        row.push(Span::styled(format!("（{role}）"), style_muted()));
+    }
+    if let Some(model) = teammate
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let label = state.resolve_model_display_label(model);
+        row.push(Span::styled(format!(" {label}"), style_faint()));
+    }
+    if status.eq_ignore_ascii_case("failed") {
+        if let Some(error) = teammate
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        }
+    }
+    row
 }
 
 /// 历史子智能体行：与 live 同一套符号语法（行首图标已表达状态，行尾不再附带状态文字标签），
@@ -1422,7 +1497,7 @@ fn tasks_badge_counts(state: &TuiState) -> Option<(usize, usize)> {
 ///
 /// - live 态：剔除宿主伪成员 `lead` 与「返回主会话」导航行，统计队友 + 子智能体 + ACP 委派；
 /// - 历史态（live 三源全空时回落 `history_snapshot`）：历史进程均已结束，运行中恒为 `0`，
-///   总数为历史子智能体 + 历史 ACP 委派之和。
+///   总数为历史队友 + 历史子智能体 + 历史 ACP 委派之和。
 fn agents_badge_counts(state: &TuiState) -> Option<(usize, usize)> {
     if has_non_main_agent_sections(state) {
         let (teammates_running, teammates_total) = state
@@ -1449,7 +1524,7 @@ fn agents_badge_counts(state: &TuiState) -> Option<(usize, usize)> {
         .as_ref()
         .filter(|snapshot| snapshot.has_agent_rows())
     {
-        let total = snapshot.subagents.len() + snapshot.acp.len();
+        let total = snapshot.teammates.len() + snapshot.subagents.len() + snapshot.acp.len();
         return (total > 0).then_some((0, total));
     }
     // 兜底：首次打开抽屉尚未拉取 `agent_roster_state` 或仅构造 `task_glance` 的测试路径。

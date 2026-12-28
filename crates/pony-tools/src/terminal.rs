@@ -212,12 +212,15 @@ impl TerminalSession {
                 TerminalSignal::Sigkill => libc::SIGKILL,
                 TerminalSignal::Break => libc::SIGINT,
             };
-            // Kill entire process group
+            // Kill entire process group (guard pgid > 1 to never signal pid 0/1)
             let pgid = self.pid as i32;
+            if pgid <= 1 {
+                return Err(format!("Refusing to signal invalid terminal pid {pgid}"));
+            }
             let ret = unsafe { libc::killpg(pgid, sig_num) };
             if ret != 0 {
                 // Fallback to single process kill
-                let ret2 = unsafe { libc::kill(self.pid as i32, sig_num) };
+                let ret2 = unsafe { libc::kill(pgid, sig_num) };
                 if ret2 != 0 {
                     return Err(format!("Failed to send signal: {}", std::io::Error::last_os_error()));
                 }
@@ -257,17 +260,27 @@ impl TerminalSession {
         #[cfg(unix)]
         {
             let pgid = self.pid as i32;
-            if force {
-                let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
-                let _ = unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
-            } else {
-                let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
-                let _ = unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
+            if pgid > 1 {
+                if force {
+                    let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                    let _ = unsafe { libc::kill(pgid, libc::SIGKILL) };
+                } else {
+                    let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
+                    let _ = unsafe { libc::kill(pgid, libc::SIGTERM) };
+                }
             }
         }
 
         #[cfg(windows)]
         {
+            if let Some(job_handle) = &self.job {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+                // SAFETY: `job_handle` is a live `OwnedHandle` created via `CreateJobObjectW`.
+                unsafe {
+                    let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
+                }
+            }
             let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(child) = child_guard.as_mut() {
                 let _ = child.kill();
@@ -378,6 +391,58 @@ fn resolve_cwd_anchor(workspace_root: Option<&Path>) -> Result<(PathBuf, PathBuf
     Ok((current_dir, canonical_workspace))
 }
 
+/// C22：spawn 前占用的并发名额（统一锁序：registry → reserved）。
+static RESERVED_TERMINAL_SLOTS: OnceLock<Mutex<usize>> = OnceLock::new();
+
+fn reserved_terminal_slots() -> &'static Mutex<usize> {
+    RESERVED_TERMINAL_SLOTS.get_or_init(|| Mutex::new(0))
+}
+
+/// C22：先占位再 spawn。名额检查与占位在同一临界区完成，杜绝并发超卖与
+/// 「已 spawn 后才发现超限」的子进程泄漏；未 commit 即 Drop 时归还名额。
+struct ReservedTerminalSlot {
+    committed: bool,
+}
+
+impl ReservedTerminalSlot {
+    fn acquire() -> Result<Self, String> {
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active_count = cleanup_dead_sessions(&mut reg);
+        let mut reserved = reserved_terminal_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let occupied = active_count.saturating_add(*reserved);
+        if occupied >= MAX_ACTIVE_TERMINALS {
+            return Err(format!(
+                "Maximum active terminal limit reached ({occupied}/{MAX_ACTIVE_TERMINALS})"
+            ));
+        }
+        *reserved += 1;
+        Ok(Self { committed: false })
+    }
+
+    fn commit(mut self, terminal_id: String, session: Arc<TerminalSession>) {
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reg.insert(terminal_id, session);
+        let mut reserved = reserved_terminal_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reserved = (*reserved).saturating_sub(1);
+        self.committed = true;
+    }
+}
+
+impl Drop for ReservedTerminalSlot {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut reserved = reserved_terminal_slots()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *reserved = (*reserved).saturating_sub(1);
+        }
+    }
+}
+
 pub fn terminal_open(args: TerminalOpenArgs) -> Result<TerminalOpenResult, String> {
     terminal_open_with_workspace_root(args, None)
 }
@@ -390,16 +455,8 @@ pub fn terminal_open_with_workspace_root(
 ) -> Result<TerminalOpenResult, String> {
     let cwd = validate_and_resolve_cwd_with_root(args.cwd.as_deref(), workspace_root)?;
 
-    {
-        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active_count = cleanup_dead_sessions(&mut reg);
-        if active_count >= MAX_ACTIVE_TERMINALS {
-            return Err(format!(
-                "Maximum active terminal limit reached ({}/{})",
-                active_count, MAX_ACTIVE_TERMINALS
-            ));
-        }
-    }
+    // C22：先占位再 spawn（名额检查与占位同一临界区），失败路径由 Drop 归还名额。
+    let slot = ReservedTerminalSlot::acquire()?;
 
     let default_cmd = if cfg!(windows) { "powershell.exe" } else { "sh" };
     let cmd_str = args.command.as_deref().unwrap_or(default_cmd);
@@ -417,17 +474,22 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     crate::process::hide_console_window(&mut command);
 
-    if let Some(env_map) = &args.env {
-        for (k, v) in env_map {
-            command.env(k, v);
-        }
-    }
-    // Set terminal sizing env variables
+    // 统一收口到白名单子进程环境（env_clear + 代理 userinfo 剥离 + 拦截加载器劫持键与凭据键）。
     let cols = args.cols.unwrap_or(80);
     let rows = args.rows.unwrap_or(24);
-    command.env("COLUMNS", cols.to_string());
-    command.env("LINES", rows.to_string());
-    command.env("TERM", "xterm-256color");
+    let mut extra_env: Vec<(String, String)> = Vec::new();
+    if let Some(env_map) = &args.env {
+        for (k, v) in env_map {
+            if crate::process::is_sensitive_env_key(k) {
+                continue;
+            }
+            extra_env.push((k.clone(), v.clone()));
+        }
+    }
+    extra_env.push(("COLUMNS".to_string(), cols.to_string()));
+    extra_env.push(("LINES".to_string(), rows.to_string()));
+    extra_env.push(("TERM".to_string(), "xterm-256color".to_string()));
+    crate::plugin_host::capability::apply_child_env(&mut command, &extra_env);
 
     #[cfg(unix)]
     unsafe {
@@ -440,30 +502,37 @@ pub fn terminal_open_with_workspace_root(
 
     #[cfg(windows)]
     let job = {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, SetInformationJobObject,
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use std::os::windows::io::FromRawHandle;
-
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            unsafe {
-                SetInformationJobObject(
-                    raw,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-            }
-            Some(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) })
-        } else {
-            None
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "Failed to create Windows Job Object for terminal: {}",
+                std::io::Error::last_os_error()
+            ));
         }
+        let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "Failed to configure Windows Job Object for terminal: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Some(owned)
     };
 
     let mut child = command.spawn().map_err(|e| format!("Failed to spawn `{cmd_str}`: {e}"))?;
@@ -472,8 +541,16 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     if let Some(job_handle) = &job {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        unsafe {
-            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle());
+        let assigned = unsafe {
+            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle())
+        };
+        if assigned == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "Failed to assign terminal process to Windows Job Object: {err}"
+            ));
         }
     }
 
@@ -537,17 +614,7 @@ pub fn terminal_open_with_workspace_root(
         job,
     });
 
-    {
-        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cleanup_dead_sessions(&mut reg);
-        if reg.len() >= MAX_ACTIVE_TERMINALS {
-            return Err(format!(
-                "Maximum active terminal limit reached ({}/{})",
-                reg.len(), MAX_ACTIVE_TERMINALS
-            ));
-        }
-        reg.insert(terminal_id.clone(), session);
-    }
+    slot.commit(terminal_id.clone(), session);
 
     Ok(TerminalOpenResult { terminal_id, pid })
 }

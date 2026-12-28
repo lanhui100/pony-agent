@@ -84,6 +84,8 @@ use std::time::Instant;
 pub mod turn_runner;
 
 mod compaction_ops;
+mod convergence_reminder;
+mod failure_gate;
 mod image_normalization;
 #[cfg(test)]
 mod image_normalization_tests;
@@ -221,8 +223,15 @@ pub struct AgentRuntime {
     model_selection: Option<Arc<crate::agent::model_selection::SessionModelSelectionRegistry>>,
     /// Wave 1a：显式注入的执行策略上限（`None` = 未显式配置，由当轮 `tool_authorization_mode` 决定 profile，保持既有宿主兼容）。
     execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    preset_persona_prompt: Option<Arc<str>>,
     /// Wave 3：经 `Recipe` / `AgentAssembler` 装配的实例级能力包（`None` = 遗留全量路径）。
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
+    /// 实例级团队编排状态注册表（支持多 `AgentRuntime` 完全隔离，不再强制共享全局单例）。
+    team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
+    /// 初始化阶段传入的不可变系统提示词（设置后锁定首段 prefix，禁止 Hook 改写，动态上下文一律经 `BeforeModelCall` Hook append-only 追加）。
+    immutable_system_prompt: Option<Arc<str>>,
+    /// 统一 Hook 调度器（支持 `InProcess` / `RemoteHttp` / `Subprocess` 传输）。
+    unified_hooks: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
 }
 
 impl AgentRuntime {
@@ -240,6 +249,29 @@ impl AgentRuntime {
         &self,
     ) -> Option<&Arc<pony_tools::capabilities::AssembledCapabilities>> {
         self.assembled_capabilities.as_ref()
+    }
+
+    /// 当前运行时绑定的实例级 `TeamRegistry`。
+    #[must_use]
+    pub fn team_registry(&self) -> &Arc<crate::agent::orchestration_registry::TeamRegistry> {
+        &self.team_registry
+    }
+
+    /// 在本运行时的 `TeamRegistry` 隔离作用域内执行编排闭包。
+    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::agent::orchestration_registry::with_team_registry(Arc::clone(&self.team_registry), f)
+    }
+
+    /// 当前运行时锁定的不可变系统提示词（若已通过 `AgentRuntimeBuilder::system_prompt` 注入）。
+    #[must_use]
+    pub fn immutable_system_prompt(&self) -> Option<&str> {
+        self.immutable_system_prompt.as_deref()
+    }
+
+    /// 当前运行时挂载的统一 Hook 调度器。
+    #[must_use]
+    pub fn unified_hooks(&self) -> &Arc<crate::agent::hook_executors::UnifiedHookDispatcher> {
+        &self.unified_hooks
     }
 
     /// Wave 4a：结合 `ExecutionPolicy.budget.max_tool_hops` 与进程环境上限计算生效的 tool hop 上限（单调取小）。
@@ -341,7 +373,11 @@ impl AgentRuntime {
             sanitize_env: false,
             model_selection: None,
             execution_policy: None,
+            preset_persona_prompt: None,
             assembled_capabilities: None,
+            team_registry: Arc::new(crate::agent::orchestration_registry::TeamRegistry::new()),
+            immutable_system_prompt: None,
+            unified_hooks: Arc::new(crate::agent::hook_executors::UnifiedHookDispatcher::new()),
         }
     }
 
@@ -355,6 +391,15 @@ impl AgentRuntime {
     /// 仅在队友/子代理引擎的独立 runtime 上调用；宿主 runtime 保持 `None`（原有行为不变）。
     pub fn set_parent_traceparent(&mut self, parent_traceparent: Option<String>) {
         self.parent_traceparent = parent_traceparent;
+    }
+
+    /// P1-7：把默认 hooks 的 cwd 基准与默认配置路径绑定到会话 workspace_root
+    /// （不再依赖进程 cwd / 运行期 `PONY_WORKSPACE_ROOT` 漂移）。
+    pub(crate) fn rebind_default_hooks_workspace_root(&mut self, workspace_root: &Path) {
+        let (hook_registry, hook_executor) = crate::agent::hook_commands::
+            build_default_hooks_with_workspace_root(Some(workspace_root));
+        self.hook_registry = hook_registry;
+        self.hook_executor = hook_executor;
     }
 
     pub fn allowed_write_scopes(&self) -> Option<&[String]> {

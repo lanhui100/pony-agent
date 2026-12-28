@@ -263,7 +263,7 @@ impl AgentRuntime {
             provider,
             accumulated_messages,
         );
-        let config = CompressionConfig::default();
+        let config = CompressionConfig::from_env();
         let Some(threshold) = compression_threshold_tokens(provider, &config) else {
             return false;
         };

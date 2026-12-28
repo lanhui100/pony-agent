@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { AlertTriangle, Check, LoaderCircle, MessageSquareWarning } from "lucide-vue-next";
+import { isImeComposingEvent } from "@/lib/ime";
 import { useAskStore } from "@/stores/ask";
 import type { PendingAsk } from "@/types/ask-plan";
 
@@ -173,6 +174,13 @@ async function answerWithOption(value: string) {
   await askStore.answer(pending, value);
 }
 
+function handleTypedEnter(event: KeyboardEvent) {
+  if (isImeComposingEvent(event)) return;
+  if (!typedAnswer.value.trim()) return;
+  event.preventDefault();
+  void answerTyped();
+}
+
 async function answerTyped() {
   const pending = matchingPending.value;
   if (!pending || busy.value) {
@@ -247,8 +255,9 @@ async function cancelAsk() {
           type="text"
           data-testid="ask-user-typed-input"
           :disabled="busy"
-          :placeholder="questionText || '输入回答…'"
-          class="h-8 min-w-0 flex-1 rounded-[0.3rem] border border-stone-200 bg-white/80 px-2 text-[12px] text-stone-700 outline-none transition placeholder:text-stone-300 focus:border-amber-300 disabled:pointer-events-none disabled:opacity-50"
+          placeholder="输入回答，按 Enter 提交…"
+          class="h-8 min-w-0 flex-1 rounded-[0.3rem] border border-stone-200 bg-white/80 px-2 text-[12px] text-stone-700 outline-none transition placeholder:text-stone-400 focus:border-amber-300 disabled:pointer-events-none disabled:opacity-50"
+          @keydown.enter="handleTypedEnter"
         />
         <button
           type="button"

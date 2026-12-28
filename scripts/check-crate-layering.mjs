@@ -45,6 +45,14 @@ const LAYER_REGISTRY = {
     layer: "L4",
     forbidDeps: ["tauri"],
   },
+  "crates/pony-workflow": {
+    layer: "L4",
+    forbidDeps: ["tauri"],
+  },
+  "crates/pony-http": {
+    layer: "L5",
+    forbidDeps: ["rusqlite", "tauri"],
+  },
   "crates/pony-cli": {
     layer: "L5",
     forbidDeps: ["rusqlite", "tauri"],

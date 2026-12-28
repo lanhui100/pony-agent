@@ -981,7 +981,7 @@ fn spawn_inert_teammate(engine: Arc<ScenarioEngine>, tag: &str) -> (Arc<Scenario
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     })
     .expect("C7 前置失败：spawn_teammate 必须成功");
     assert_eq!(
@@ -1629,7 +1629,7 @@ fn run_c8_body() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     };
 
     // (1) Some(root)：父根必须逐字透传。
@@ -1784,6 +1784,7 @@ fn retrieved_state(cwd: &Path, conversation_id: &str) -> RetrievedContextState {
             workspace_mode: None,
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
+                execution_boundary_summary: None,
         },
         session_context: SessionContext {
             conversation_id: conversation_id.to_string(),

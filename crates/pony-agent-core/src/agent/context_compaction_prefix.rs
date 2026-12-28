@@ -172,5 +172,6 @@ pub(crate) fn build_request_observation_from_layered_context(
         instruction_scope_sources: context.instruction_scope_sources.clone(),
         conversation_carry_mode: context.conversation_carry_mode.clone(),
         prompt_cache_key: None,
+        structured_output: None,
     }
 }

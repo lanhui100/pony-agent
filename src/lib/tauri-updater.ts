@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isWebBackendAvailable } from "@/lib/webTransport";
 
 /**
  * PA-103 Release Gate Enabled.
@@ -110,7 +111,7 @@ export function parseSignedCandidate(value: unknown): SignedUpdateCandidate | nu
 
 const productionTauriAdapter: TauriUpdaterAdapter = {
   async check() {
-    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || !isTauriAvailable()) {
+    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || (!isTauriAvailable() || isWebBackendAvailable())) {
       return null;
     }
 
@@ -124,7 +125,7 @@ const productionTauriAdapter: TauriUpdaterAdapter = {
   },
 
   async downloadAndInstall(candidate, onProgress) {
-    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || !isTauriAvailable()) {
+    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || (!isTauriAvailable() || isWebBackendAvailable())) {
       throw unavailable();
     }
 
@@ -151,7 +152,7 @@ const productionTauriAdapter: TauriUpdaterAdapter = {
   },
 
   async relaunch() {
-    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || !isTauriAvailable()) {
+    if (!SIGNED_UPDATER_ENABLED || !import.meta.env.PROD || (!isTauriAvailable() || isWebBackendAvailable())) {
       throw unavailable();
     }
     await safeInvoke("plugin:process|restart");
@@ -164,5 +165,5 @@ export function getTauriUpdaterAdapter(): TauriUpdaterAdapter {
 }
 
 export function isSignedUpdaterAvailable(): boolean {
-  return SIGNED_UPDATER_ENABLED && import.meta.env.PROD && isTauriAvailable();
+  return SIGNED_UPDATER_ENABLED && import.meta.env.PROD && isTauriAvailable() && !isWebBackendAvailable();
 }

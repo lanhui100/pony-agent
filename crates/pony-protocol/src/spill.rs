@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 pub const DEFAULT_READ_LIMIT: usize = 8_000;
 /// 回读允许的最大长度，防止模型一次性把巨型文件拉回上下文。
 pub const MAX_READ_LIMIT: usize = 200_000;
-/// 随结果返回的预览字节上限（按字节截断并回退到字符边界）。
+/// 随结果返回的首尾预览字节上限（超限时首尾均衡保留并对齐字符边界）。
 pub const PREVIEW_BYTES: usize = 3_000;
 /// 允许落盘的最大内容体积（超出则仍然硬失败，避免无界磁盘占用）。
 pub const MAX_SPILL_BYTES: u64 = 64 * 1024 * 1024;
@@ -69,7 +69,7 @@ pub struct SpillRef {
     pub path: PathBuf,
     /// 内容字节数。
     pub bytes: u64,
-    /// 头部预览（按字节上限截断，且不切断多字节字符）。
+    /// 首尾预览（超限时按首尾均衡保留并标注省略字节数，且不切断多字节字符）。
     pub preview: String,
 }
 
@@ -120,7 +120,7 @@ pub fn content_ref_id(content: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// 按字节上限做 UTF-8 安全截断（不切断多字节字符）。
+/// 按字节上限做 UTF-8 安全截断（不切断多字节字符，仅保留头部）。
 pub fn preview_of(content: &str, max_bytes: usize) -> String {
     if content.len() <= max_bytes {
         return content.to_string();
@@ -132,6 +132,43 @@ pub fn preview_of(content: &str, max_bytes: usize) -> String {
         }
         out.push(ch);
     }
+    out
+}
+
+/// 按字节上限做 UTF-8 安全首尾保留预览（参考 DSH `retainContent` 50/50 策略）。
+///
+/// 当内容超限时，保留头部与尾部并在中间插入省略字节数标记，避免命令退出码、
+/// 最终测试汇总或错误堆栈等尾部关键信息被截断丢失；若 `max_bytes` 过小不足以容纳
+/// 标记与有意义的首尾片段，则优雅回落到 [`preview_of`]。
+pub fn head_tail_preview_of(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_string();
+    }
+    let max_marker_len = format!("\n…[truncated {} bytes]…\n", content.len()).len();
+    if max_bytes <= max_marker_len + 16 {
+        return preview_of(content, max_bytes);
+    }
+    let budget = max_bytes - max_marker_len;
+    let head_budget = budget.div_ceil(2);
+    let tail_budget = budget - head_budget;
+
+    let mut head_end = head_budget.min(content.len());
+    while head_end > 0 && !content.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+
+    let mut tail_start = content.len().saturating_sub(tail_budget);
+    while tail_start < content.len() && !content.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    tail_start = tail_start.max(head_end);
+
+    let omitted = tail_start.saturating_sub(head_end);
+    let marker = format!("\n…[truncated {omitted} bytes]…\n");
+    let mut out = String::with_capacity(head_end + marker.len() + (content.len() - tail_start));
+    out.push_str(&content[..head_end]);
+    out.push_str(&marker);
+    out.push_str(&content[tail_start..]);
     out
 }
 
@@ -238,7 +275,7 @@ pub fn spill_bytes_to(root: &Path, content: &[u8]) -> Result<SpillRef, SpillErro
         ref_id,
         path,
         bytes: content.len() as u64,
-        preview: preview_of(&preview_source, PREVIEW_BYTES),
+        preview: head_tail_preview_of(&preview_source, PREVIEW_BYTES),
     })
 }
 
@@ -504,6 +541,31 @@ mod tests {
         let preview = preview_of(&content, 9);
         assert_eq!(preview, "中文内");
         assert!(preview.len() <= 9, "预览必须按字节受控");
+    }
+
+    #[test]
+    fn head_tail_preview_preserves_both_ends_and_utf8_boundaries() {
+        let short = "hello world";
+        assert_eq!(head_tail_preview_of(short, 64), short);
+
+        let long = format!(
+            "HEADER_START: cmd=ssh preprod\n{}\nTAIL_END: exitCode=0 ok=true",
+            "x".repeat(6_000)
+        );
+        let preview = head_tail_preview_of(&long, 512);
+        assert!(preview.len() <= 512, "实际长度={}", preview.len());
+        assert!(preview.starts_with("HEADER_START: cmd=ssh preprod"));
+        assert!(preview.ends_with("TAIL_END: exitCode=0 ok=true"));
+        assert!(preview.contains("…[truncated "));
+
+        let multibyte = format!("首😀{}尾中", "中".repeat(1_000));
+        let mb_preview = head_tail_preview_of(&multibyte, 256);
+        assert!(mb_preview.len() <= 256, "多字节截断超限={}", mb_preview.len());
+        assert!(mb_preview.starts_with("首😀"));
+        assert!(mb_preview.ends_with("尾中"));
+
+        // 预算过小时优雅回落到 preview_of
+        assert_eq!(head_tail_preview_of("中文内容很长", 9), "中文内");
     }
 
     #[test]

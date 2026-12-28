@@ -390,10 +390,38 @@ pub struct LspDiagnosticsResult {
 }
 
 fn validate_and_resolve_file(file_path: &str, cwd: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
-    if file_path.contains("..") {
+    validate_and_resolve_file_in_workspace(file_path, cwd, None)
+}
+
+pub fn validate_and_resolve_file_in_workspace(
+    file_path: &str,
+    cwd: Option<&str>,
+    session_workspace_root: Option<&std::path::Path>,
+) -> Result<(PathBuf, PathBuf), String> {
+    if std::path::Path::new(file_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err(format!("Access outside workspace rejected: {}", file_path));
     }
-    let ws_root = if let Some(dir) = cwd {
+    let ws_root = if let Some(session_root) = session_workspace_root {
+        let canonical_session = session_root.canonicalize().map_err(|e| e.to_string())?;
+        if let Some(dir) = cwd {
+            let candidate = PathBuf::from(dir);
+            let joined = if candidate.is_absolute() {
+                candidate
+            } else {
+                canonical_session.join(candidate)
+            };
+            let canonical_cwd = joined.canonicalize().map_err(|e| e.to_string())?;
+            if !canonical_cwd.starts_with(&canonical_session) {
+                return Err(format!("LSP cwd escapes workspace: {dir}"));
+            }
+            canonical_cwd
+        } else {
+            canonical_session
+        }
+    } else if let Some(dir) = cwd {
         PathBuf::from(dir)
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?

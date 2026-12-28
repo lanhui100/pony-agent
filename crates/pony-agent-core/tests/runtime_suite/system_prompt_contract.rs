@@ -217,7 +217,7 @@ fn sp9_base_system_prompt_size_is_within_budget() {
 }
 
 /// SP10：层序不变量 —— 稳定层（System）必须全部排在动态层（Developer）之前，
-/// 且首个 System 消息必须以 `You are Pony Agent` 开头。
+/// 且首个 System 消息必须非空（微内核架构允许自定义宿主/无头服务注入自定义 system_prompt，不再硬编码 `You are Pony Agent` 前缀）。
 #[test]
 fn sp10_prompt_layers_are_ordered_follows_contract_table() {
     // Arrange
@@ -232,15 +232,16 @@ fn sp10_prompt_layers_are_ordered_follows_contract_table() {
         ProviderMessage::system("You are Pony Agent"),
     ];
     let no_layers: Vec<ProviderMessage> = Vec::new();
-    let system_without_identity_prefix = vec![ProviderMessage::system("hello")];
+    let custom_non_empty_system = vec![ProviderMessage::system("You are a custom domain assistant.")];
+    let blank_system = vec![ProviderMessage::system("   ")];
 
     // Act
     let result_system_then_developers = prompt_layers_are_ordered(&system_then_developers);
     let result_developer_before_system = prompt_layers_are_ordered(&developer_before_system);
     let result_no_layers = prompt_layers_are_ordered(&no_layers);
     let result_only_system = prompt_layers_are_ordered(&only_system);
-    let result_system_without_identity_prefix =
-        prompt_layers_are_ordered(&system_without_identity_prefix);
+    let result_custom_non_empty_system = prompt_layers_are_ordered(&custom_non_empty_system);
+    let result_blank_system = prompt_layers_are_ordered(&blank_system);
 
     // Assert
     assert!(
@@ -260,7 +261,11 @@ fn sp10_prompt_layers_are_ordered_follows_contract_table() {
         "SP10 违约：[System] 稳定层单一、无动态层越位，应返回 true，实际返回 false"
     );
     assert!(
-        !result_system_without_identity_prefix,
-        "SP10 违约：首条 System 内容 `hello` 不以 `You are Pony Agent` 开头，违反稳定层身份标识补充定义，应返回 false，实际返回 true"
+        result_custom_non_empty_system,
+        "SP10 违约：自定义非空 System 稳定层应被微内核层序校验接受，应返回 true，实际返回 false"
+    );
+    assert!(
+        !result_blank_system,
+        "SP10 违约：首条 System 内容为空白字符串，违反非空稳定层定义，应返回 false，实际返回 true"
     );
 }
