@@ -94,11 +94,10 @@ static RE_ENV_VAR_REF: LazyLock<Option<Regex>> =
 /// 覆盖 `otelToken` / `client_secret` / `dbPassword` / `VOLC_API_KEY` / `X-Api-Key` / `SSH_PASS` / `access_key`。
 static SENSITIVE_KEY_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(token|secret|password|passwd|passphrase|credential|api[-_]?key|apikey|access[-_]?key|authorization|cookie|private[-_]?key|signing[-_]?key|encryption[-_]?key|master[-_]?key|ssh[-_]?pass)",
+        r"(?i)(^key$|token|secret|password|passwd|passphrase|credential|api[-_]?key|apikey|service[-_]?key|access[-_]?key|authorization|cookie|private[-_]?key|signing[-_]?key|encryption[-_]?key|master[-_]?key|ssh[-_]?pass)",
     )
     .ok()
 });
-
 /// 计量/用量键**精确白名单**（Wave-4.1 H2）。
 ///
 /// 安全取向：只放行本系统自己产出的计量键名，且**值必须是数字**；
@@ -844,5 +843,20 @@ mod tests {
             let twice = sanitize(&once);
             assert_eq!(once, twice, "sanitize not idempotent on {case}: {once} vs {twice}");
         }
+    }
+
+    #[test]
+    fn bare_key_field_is_redacted_for_exa_uuid() {
+        let input = serde_json::json!({
+            "service": "exa",
+            "key": "550e8400-e29b-41d4-a716-446655440000",
+            "service_key": "svc-secret-123",
+            "service-key": "svc-secret-456"
+        });
+        let sanitized = sanitize_json_depth(&input, 0, 0);
+        assert_eq!(sanitized["service"], "exa");
+        assert_eq!(sanitized["key"], "[REDACTED_SECRET]");
+        assert_eq!(sanitized["service_key"], "[REDACTED_SECRET]");
+        assert_eq!(sanitized["service-key"], "[REDACTED_SECRET]");
     }
 }

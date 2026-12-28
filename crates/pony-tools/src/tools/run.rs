@@ -1286,7 +1286,7 @@ pub(super) fn poll_run_child(
 /// `teammate_identity::git_identity_allowlist_for_session`（宿主/未知会话 ⇒ 空表，行为不变）。
 /// 抽成模块级函数是为了让 `run_command` 不因这条注释与调用而越过文件规模基线。
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
-fn run_sandbox_request(
+pub(super) fn run_sandbox_request(
     execution_root: &Path,
     allow_network: bool,
     environment_allowlist: Vec<String>,

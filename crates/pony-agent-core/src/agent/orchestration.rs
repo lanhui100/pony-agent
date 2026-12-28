@@ -337,12 +337,66 @@ fn begin_driving(target: &str) -> Option<DrivingGuard> {
     })
 }
 
-/// 标记某队友被中断（由 `interrupt_agent` 调用）。
+/// 标记某队友被中断（由 `interrupt_agent` 调用），并立即触发该队友在飞 turn 的取消令牌。
+/// 固定锁序：`interrupted` → `teammate_cancel_tokens`，消除与 `TeammateCancelGuard::register` 的 TOCTOU 竞态，
+/// 并在释放全部锁后再调用 `token.cancel()`。
 fn mark_interrupted(target: &str) {
-    crate::agent::orchestration_registry::active_team_registry()
-        .interrupted()
-        .get_or_insert_with(std::collections::HashSet::new)
-        .insert(target.to_string());
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let active_token = {
+        let mut interrupted = team_reg.interrupted();
+        interrupted
+            .get_or_insert_with(std::collections::HashSet::new)
+            .insert(target.to_string());
+        let tokens = team_reg.teammate_cancel_tokens();
+        tokens.as_ref().and_then(|map| map.get(target).map(std::sync::Arc::clone))
+    };
+    if let Some(token) = active_token {
+        token.cancel();
+    }
+}
+
+struct TeammateCancelGuard {
+    target: String,
+    token: std::sync::Arc<pony_protocol::budget::CancellationToken>,
+}
+
+impl TeammateCancelGuard {
+    fn register(target: &str) -> Self {
+        let token = std::sync::Arc::new(pony_protocol::budget::CancellationToken::new());
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let already_interrupted = {
+            let interrupted = team_reg.interrupted();
+            let mut tokens = team_reg.teammate_cancel_tokens();
+            tokens
+                .get_or_insert_with(HashMap::new)
+                .insert(target.to_string(), std::sync::Arc::clone(&token));
+            interrupted
+                .as_ref()
+                .is_some_and(|set| set.contains(target))
+        };
+        if already_interrupted {
+            token.cancel();
+        }
+        Self {
+            target: target.to_string(),
+            token,
+        }
+    }
+}
+
+impl Drop for TeammateCancelGuard {
+    fn drop(&mut self) {
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let mut tokens = team_reg.teammate_cancel_tokens();
+        if let Some(map) = tokens.as_mut() {
+            if map
+                .get(&self.target)
+                .is_some_and(|existing| std::sync::Arc::ptr_eq(existing, &self.token))
+            {
+                map.remove(&self.target);
+            }
+        }
+    }
 }
 
 /// 消费中断标记：返回 `true` 表示该 target 已被中断且标记 hereby 清除。
@@ -2565,6 +2619,129 @@ pub fn drive_teammate_turn(target: &str) -> Result<Option<String>, String> {
     drive_teammate_turn_in(target, None)
 }
 
+fn execute_teammate_turn_with_engine(
+    engine: &dyn crate::agent::subagent_runtime::SubagentTurnEngine,
+    target: &str,
+    workspace_root: Option<&std::path::Path>,
+    combined_prompt: &str,
+    selection: Option<&ResolvedProviderSelection>,
+    parent_traceparent: Option<&str>,
+    drained_messages: &[QueuedMessage],
+) -> Result<Option<String>, String> {
+    // 会话延续：复用 register_teammate 预分配的固定 session_id。引擎以同一 id 建栈/续写
+    // ⇒ 队友跨轮保留上下文；该 id 也已登记，turn 内工具调用可按 session 反查成员身份。
+    let teammate_session = teammate_session_id(target);
+    let persisted_write_scopes = teammate_write_scopes(target);
+    let persisted_allowed_tools = teammate_allowed_tools(target);
+    let effective_parent_policy = match (
+        teammate_parent_policy(target),
+        crate::agent::subagent_runtime::current_parent_execution_policy(),
+    ) {
+        (Some(a), Some(b)) => Some(a.narrow(&b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    let tm_preset_id = team_reg
+        .teammates()
+        .as_ref()
+        .and_then(|m| m.get(target))
+        .and_then(|m| m.preset_id.clone());
+    let resolved_preset = match tm_preset_id
+        .as_deref()
+        .map(|id| crate::agent::subagent_preset::resolve_preset(workspace_root, id))
+        .transpose()
+    {
+        Ok(p) => p,
+        Err(err) => {
+            set_teammate_status(target, TeammateStatus::Failed);
+            set_teammate_error(target, Some(err.clone()));
+            return Err(err);
+        }
+    };
+    let mut denied_tools = default_subagent_denied_tools();
+    if let Some(p) = resolved_preset.as_ref() {
+        for t in &p.disallowed_tools {
+            if !denied_tools.contains(t) {
+                denied_tools.push(t.clone());
+            }
+        }
+    }
+    let cancel_guard = TeammateCancelGuard::register(target);
+    let request = crate::agent::subagent_runtime::SubagentRunRequest {
+        prompt: combined_prompt,
+        timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
+        workspace_root,
+        provider_selection: selection,
+        parent_traceparent,
+        session_id: teammate_session.as_deref(),
+        parent_session_id: None,
+        workspace_id: None,
+        fork_context: false,
+        fork_from_session_id: None,
+        resume_existing: false,
+        priority: crate::agent::priority_queue::SubagentPriority::Normal,
+        queue_wait: None,
+        write_scopes: persisted_write_scopes.as_deref(),
+        allowed_tools: persisted_allowed_tools.as_deref(),
+        denied_tools: Some(denied_tools.as_slice()),
+        max_tool_followups: resolved_preset.as_ref().and_then(|p| p.max_tool_followups),
+        max_tokens: None,
+        cancellation: Some(&cancel_guard.token),
+        // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
+        use_worktree: teammate_use_worktree(target),
+        worktree_reuse: true,
+        role_preset: None,
+        peer_write_scopes: None,
+        parent_execution_policy: effective_parent_policy.as_ref(),
+        is_teammate: true,
+        preset: resolved_preset.as_ref(),
+    };
+    match run_turn_request_catching_panic(engine, &request, "teammate_panicked") {
+        Ok(outcome) => {
+            // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
+            // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
+            set_teammate_session(target, &outcome.session_id);
+            Ok(Some(outcome.final_text))
+        }
+        Err(err) => {
+            if cancel_guard.token.is_cancelled() || take_interrupted(target) {
+                set_teammate_status(target, TeammateStatus::Interrupted);
+                return Ok(None);
+            }
+            // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
+            let requeued = should_requeue_on_drive_error(&err);
+            if requeued {
+                requeue_messages(target, drained_messages);
+            }
+            set_teammate_status(target, TeammateStatus::Failed);
+            set_teammate_error(target, Some(err.clone()));
+            if target != LEAD_TARGET {
+                let note = if requeued {
+                    format!("{} message(s) requeued", drained_messages.len())
+                } else {
+                    "not requeued".to_string()
+                };
+                let _ = send_message(SendMessageArgs {
+                    target: LEAD_TARGET.to_string(),
+                    message: format!("Teammate '{target}' turn failed ({note}): {err}"),
+                    mode: Some(MessageDeliveryMode::Queue),
+                });
+                if !requeued {
+                    emit_teammate_settlement(
+                        target,
+                        classify_subagent_stop_reason(Some(&err)),
+                        None,
+                        Some(err.clone()),
+                    );
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 /// Wave-61 C7 + C8.3：显式工作区根版本的队友驱动回路。
 ///
 /// 状态机（C7.2）：`Running`（进入）→ 执行 turn → `Inactive`（收口，成功与失败都收口）。
@@ -2638,80 +2815,18 @@ pub fn drive_teammate_turn_in(
     // W3 trace：派发时捕获的宿主 traceparent 在此消费；无登记 ⇒ `None`（队友 turn 自起 root）。
     let parent_traceparent = teammate_traceparent(target);
     let final_reply = match engine {
-        Some(engine) => {
-            // 会话延续：复用 register_teammate 预分配的固定 session_id。引擎以同一 id 建栈/续写
-            // ⇒ 队友跨轮保留上下文；该 id 也已登记，turn 内工具调用可按 session 反查成员身份。
-            let teammate_session = teammate_session_id(target);
-            let persisted_write_scopes = teammate_write_scopes(target);
-            let persisted_allowed_tools = teammate_allowed_tools(target);
-            let effective_parent_policy = match (
-                teammate_parent_policy(target),
-                crate::agent::subagent_runtime::current_parent_execution_policy(),
-            ) {
-                (Some(a), Some(b)) => Some(a.narrow(&b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-            let team_reg = crate::agent::orchestration_registry::active_team_registry();
-            let tm_preset_id = team_reg.teammates().as_ref().and_then(|m| m.get(target)).and_then(|m| m.preset_id.clone());
-            let resolved_preset = match tm_preset_id.as_deref().map(|id| crate::agent::subagent_preset::resolve_preset(workspace_root, id)).transpose() {
-                Ok(p) => p,
-                Err(err) => { set_teammate_status(target, TeammateStatus::Failed); set_teammate_error(target, Some(err.clone())); return Err(err); }
-            };
-            let mut denied_tools = default_subagent_denied_tools();
-            if let Some(p) = resolved_preset.as_ref() { for t in &p.disallowed_tools { if !denied_tools.contains(t) { denied_tools.push(t.clone()); } } }
-            let request = crate::agent::subagent_runtime::SubagentRunRequest {
-                prompt: &combined_prompt, timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS, workspace_root,
-                provider_selection: selection.as_ref(), parent_traceparent: parent_traceparent.as_deref(),
-                session_id: teammate_session.as_deref(), parent_session_id: None, workspace_id: None,
-                fork_context: false, fork_from_session_id: None, resume_existing: false,
-                priority: crate::agent::priority_queue::SubagentPriority::Normal, queue_wait: None,
-                write_scopes: persisted_write_scopes.as_deref(), allowed_tools: persisted_allowed_tools.as_deref(),
-                denied_tools: Some(denied_tools.as_slice()), max_tool_followups: resolved_preset.as_ref().and_then(|p| p.max_tool_followups),
-                max_tokens: None, cancellation: None, use_worktree: teammate_use_worktree(target), worktree_reuse: true,
-                role_preset: None, peer_write_scopes: None, parent_execution_policy: effective_parent_policy.as_ref(),
-                is_teammate: true, preset: resolved_preset.as_ref(),
-            };
-            match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
-                Ok(outcome) => {
-                    // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
-                    // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
-                    set_teammate_session(target, &outcome.session_id);
-                    outcome.final_text
-                }
-                Err(err) => {
-                    // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
-                    let requeued = should_requeue_on_drive_error(&err);
-                    if requeued {
-                        requeue_messages(target, &result.messages);
-                    }
-                    set_teammate_status(target, TeammateStatus::Failed);
-                    set_teammate_error(target, Some(err.clone()));
-                    if target != LEAD_TARGET {
-                        let note = if requeued {
-                            format!("{} message(s) requeued", result.messages.len())
-                        } else {
-                            "not requeued".to_string()
-                        };
-                        let _ = send_message(SendMessageArgs {
-                            target: LEAD_TARGET.to_string(),
-                            message: format!("Teammate '{target}' turn failed ({note}): {err}"),
-                            mode: Some(MessageDeliveryMode::Queue),
-                        });
-                        if !requeued {
-                            emit_teammate_settlement(
-                                target,
-                                classify_subagent_stop_reason(Some(&err)),
-                                None,
-                                Some(err.clone()),
-                            );
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
+        Some(engine) => match execute_teammate_turn_with_engine(
+            engine.as_ref(),
+            target,
+            workspace_root,
+            &combined_prompt,
+            selection.as_ref(),
+            parent_traceparent.as_deref(),
+            &result.messages,
+        )? {
+            Some(reply) => reply,
+            None => return Ok(None),
+        },
         None => {
             // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
             // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
@@ -2811,3 +2926,20 @@ use tasks::{
 mod tests;
 
 mod write_scope;
+
+#[cfg(test)]
+mod wave1_teammate_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn mark_interrupted_cancels_registered_teammate_token() {
+        let target = "wave1-cancel-test-worker";
+        let _ = take_interrupted(target);
+        let guard = TeammateCancelGuard::register(target);
+        assert!(!guard.token.is_cancelled());
+        mark_interrupted(target);
+        assert!(guard.token.is_cancelled());
+        drop(guard);
+        let _ = take_interrupted(target);
+    }
+}

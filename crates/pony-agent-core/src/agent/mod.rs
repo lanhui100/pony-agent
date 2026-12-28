@@ -216,6 +216,7 @@ pub use pony_protocol::spill;
 pub(crate) mod session_prefix_freeze;
 mod subagent_fork;
 pub mod subagent_runtime;
+mod subagent_worker_reaper;
 pub mod subagent_preset;
 pub mod sse_adapter;
 pub mod star_node;

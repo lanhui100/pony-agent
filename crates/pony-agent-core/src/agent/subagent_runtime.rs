@@ -431,6 +431,10 @@ impl Drop for InflightGuard {
     }
 }
 
+
+pub use crate::agent::subagent_worker_reaper::active_orphan_subagent_worker_count;
+use crate::agent::subagent_worker_reaper::reap_or_track_worker;
+
 #[cfg(test)]
 static SUBAGENT_TEST_READERS: (std::sync::Mutex<(bool, usize)>, std::sync::Condvar) =
     (std::sync::Mutex::new((false, 0)), std::sync::Condvar::new());
@@ -1279,9 +1283,7 @@ impl HostTurnEngine {
                 );
                 ctx.turn_cancel.cancel();
                 let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
-                if ctx.worker.is_finished() {
-                    let _ = ctx.worker.join();
-                }
+                reap_or_track_worker(ctx.worker, ctx.session_id, "cancelled");
                 self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
@@ -1293,9 +1295,7 @@ impl HostTurnEngine {
                     );
                     ctx.turn_cancel.cancel();
                     let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
-                    if ctx.worker.is_finished() {
-                        let _ = ctx.worker.join();
-                    }
+                    reap_or_track_worker(ctx.worker, ctx.session_id, "timeout");
                     self.finish_subagent_tracking(
                         ctx.session_id,
                         SubagentTrackingOutcome::Failed("subagent_timeout"),

@@ -22,6 +22,9 @@ pub(crate) type DeliveryDedupMap = HashMap<String, DeliveryDedupEntry>;
 pub struct TeamRegistry {
     driving: Mutex<Option<HashSet<String>>>,
     interrupted: Mutex<Option<HashSet<String>>>,
+    /// 每个在飞 teammate turn 的真取消令牌（`interrupt_agent` 触发时立刻取消，不再等到 turn 自然结束）。
+    teammate_cancel_tokens:
+        Mutex<Option<HashMap<String, Arc<pony_protocol::budget::CancellationToken>>>>,
     tasks: Mutex<Option<HashMap<String, TeamTaskItem>>>,
     teammates: Mutex<Option<HashMap<String, TeammateMember>>>,
     inboxes: Mutex<Option<HashMap<String, VecDeque<QueuedMessage>>>>,
@@ -79,6 +82,7 @@ impl TeamRegistry {
         Self {
             driving: Mutex::new(None),
             interrupted: Mutex::new(None),
+            teammate_cancel_tokens: Mutex::new(None),
             tasks: Mutex::new(None),
             teammates: Mutex::new(None),
             inboxes: Mutex::new(None),
@@ -137,6 +141,12 @@ impl TeamRegistry {
 
     pub(crate) fn interrupted(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
         recover(&self.interrupted)
+    }
+
+    pub(crate) fn teammate_cancel_tokens(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, Arc<pony_protocol::budget::CancellationToken>>>> {
+        recover(&self.teammate_cancel_tokens)
     }
 
     pub(crate) fn tasks(&self) -> MutexGuard<'_, Option<HashMap<String, TeamTaskItem>>> {
