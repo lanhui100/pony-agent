@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "pony-acp"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3848,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "pony-agent"
-version = "0.1.217"
+version = "0.1.218"
 dependencies = [
  "mimalloc",
  "pony-agent-core",
@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "pony-agent-core"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "pony-cli"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3928,7 +3928,7 @@ dependencies = [
 
 [[package]]
 name = "pony-http"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "axum",
  "http",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "pony-observability"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "bytes",
  "chrono",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "pony-protocol"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3988,7 +3988,7 @@ dependencies = [
 
 [[package]]
 name = "pony-provider"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4011,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "pony-storage"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "pony-tools"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "anydoc",
  "base64 0.22.1",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "pony-tui"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4097,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "pony-workflow"
-version = "0.1.190"
+version = "0.1.191"
 dependencies = [
  "pony-agent-core",
  "pony-protocol",
