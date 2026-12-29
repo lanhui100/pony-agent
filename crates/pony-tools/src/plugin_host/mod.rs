@@ -33,7 +33,7 @@
 //! - `descriptor_id = dynamic:plugin:<name>:<tool>`：registry 目前只接受
 //!   `builtin:/mcp:/skill:/dynamic:` 四类前缀（`tools.rs::validate_descriptor_identity`），
 //!   因此插件来源暂挂 `ToolDescriptorSource::Dynamic`；T1 若新增 `Plugin` 变体，只需改
-//!   [`plugin_tool_descriptor_id`] 与前缀映射，注册面契约不变；
+//!   `plugin_tool_descriptor_id` 与前缀映射，注册面契约不变；
 //! - 失败经 `ToolProviderError` 保留来源码家族（`plugin_unavailable` / `plugin_timeout` /
 //!   `plugin_tool_error` / `plugin_unknown_tool` / `plugin_capability_denied` / …），
 //!   绝不塌缩成 `handler_error`；

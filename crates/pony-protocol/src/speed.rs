@@ -9,7 +9,7 @@ pub struct ProviderEventMeta {
     pub model: String,
     /// P0：该 provider 的上下文窗口容量（tokens）。**additive** 字段：
     /// `None` ⇒ 未知窗口，消费者须回退既有路径（契约矩阵 I3）。
-    /// 由 Executor 在 task-3 于 [`provider_event_meta`] 填真实取值。
+    /// 由 Executor 在 task-3 于 `provider_event_meta` 填真实取值。
     pub context_window_tokens: Option<u64>,
 }
 

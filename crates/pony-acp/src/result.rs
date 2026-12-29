@@ -3,11 +3,11 @@
 //! 真源：`.dev-team/contract-matrix-acp-delegate-p0p2.md` C0.1–C0.4 与 C2.1。
 //!
 //! 契约（实现已落地）：
-//! - [`reduce_final_text`] 按**到达顺序**拼接 `SessionUpdate::AgentMessageChunk` 的文本块；
-//! - 归约结果超过 [`ACP_DELEGATE_FINAL_TEXT_MAX_BYTES`] ⇒ 保留前缀并置 `truncated = true`
+//! - `reduce_final_text` 按**到达顺序**拼接 `SessionUpdate::AgentMessageChunk` 的文本块；
+//! - 归约结果超过 `ACP_DELEGATE_FINAL_TEXT_MAX_BYTES` ⇒ 保留前缀并置 `truncated = true`
 //!   （上限是单一常量真源，禁止在别处再写字面量）；
 //! - 无 `AgentMessageChunk` ⇒ `text` 为空串、`truncated = false`（不得伪造内容，C0.2）；
-//! - [`reduce_usage`] 把 `usage_update` 的 used/size 与可选 cost 归约成结果 JSON 的 `usage`
+//! - `reduce_usage` 把 `usage_update` 的 used/size 与可选 cost 归约成结果 JSON 的 `usage`
 //!   （C2.1；**不写** `usage_ledger`，Non-Goal 3）。
 //!
 //! 纯函数、无 I/O：本文件不发射事件、不写日志（日志归调用点 `acp/session.rs`）。

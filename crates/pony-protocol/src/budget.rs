@@ -241,7 +241,7 @@ impl Drop for ConcurrencyGuard {
 /// 模型定价矩阵（每百万 Token 的 USD 价格）。
 ///
 /// **唯一真源说明（Wave-5 FIX-3）**：单价与计价公式的真源在
-/// [`crate::agent::cost`]（`cost::ModelPricing` / `cost::calculate_cost_with_protocol`）。
+/// `crate::agent::cost`（`cost::ModelPricing` / `cost::calculate_cost_with_protocol`）。
 /// 本结构保留**仅为兼容既有预算 DTO 的字段命名**（`*_per_million_usd`），
 /// 通过 [`From`] 转换后委托 `cost` 计算 —— 不再是第二份价格真源。
 ///

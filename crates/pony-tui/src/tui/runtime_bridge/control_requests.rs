@@ -729,7 +729,7 @@ pub(crate) fn approval_snapshot_hint(state: &TuiState) -> serde_json::Value {
 /// （真实 control plane 驱动），返回**续轮文案**。
 /// - `Some(prompt)` = 需要续轮（批准：`AllowOnce` 写单路径 `authorize_path(path,"read")`，
 ///   `AllowSession` 写仅内存会话级授权，再 `approve_control_request`；拒绝：`cancel_approval_request`），
-///   由调用方经 [`dispatch_approval_resume`] 投递 `UiEvent::ApprovalResumeTurn { prompt, run_id }`
+///   由调用方经 `dispatch_approval_resume` 投递 `UiEvent::ApprovalResumeTurn { prompt, run_id }`
 ///   （`run_id` 缺失 ⇒ fail-closed，不投递）；
 /// - `None` = 不需要/不能续轮（无审批句柄，或失败已上屏中文提示，绝不静默）。
 ///

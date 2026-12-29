@@ -49,7 +49,7 @@ impl SessionModelSelectionRegistry {
     /// 半有效身份一旦落库，读路径会把它原样返回，既覆盖掉用户此前有效的选择，
     /// 又让下游拿到不可用的模型标识。
     ///
-    /// 校验通过后落的是 **`trim()` 之后的值**（见 [`normalize_identity`]）：
+    /// 校验通过后落的是 **`trim()` 之后的值**（见 `normalize_identity`）：
     /// 只判空不裁值会让 `"  p-a  "` 通过校验却在注册表精确比较时失配
     /// （`resolve_provider_selection` 按 `id` 全等匹配 ⇒ 找不到 provider，静默回落默认项）。
     pub fn set_pending(&self, session_id: &str, selection: ModelSelection) {

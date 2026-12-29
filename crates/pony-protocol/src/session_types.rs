@@ -45,7 +45,7 @@ pub type SessionAttachmentIndex = HashMap<String, Vec<String>>;
 /// ADR 0099 阶段 0：会话状态版本号（session 级 CAS 的期望版本载体）。
 ///
 /// 语义：每个会话一个单调递增 `u64`。写入方以自己读到的版本作为**期望版本**提交，
-/// 版本不匹配 ⇒ 拒绝写入并返回 [`CommitOutcome::StaleVersion`]
+/// 版本不匹配 ⇒ 拒绝写入并返回 `CommitOutcome::StaleVersion`
 /// （契约：`.dev-team/contracts/stage0-write-model.md` 不变量 I2）。
 ///
 /// 物理位置裁决（阶段 0 契约，理由见该文档 §2）：版本以 **`PersistedStore` 侧表**
@@ -62,7 +62,7 @@ pub struct SessionVersion(pub u64);
 ///
 /// 阶段 0 实作任务（Executor）在 `PersistedStore` 上引入字段
 /// `pub versions: SessionVersionMap`（`#[serde(default)]`），
-/// 由 [`SessionBackend::commit_boundary`] 读取其期望版本。
+/// 由 `SessionBackend::commit_boundary` 读取其期望版本。
 pub type SessionVersionMap = HashMap<String, SessionVersion>;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -966,7 +966,7 @@ pub struct TurnTraceRecord {
     pub fallback_reason: Option<String>,
     pub error: Option<String>,
     /// PA-171 C4：失败归类（camelCase `errorClass`；取值 `timeout|rate_limited|quota|network|auth|
-    /// bad_request|other`，唯一来源 [`classify_error_class`]）。
+    /// bad_request|other`，唯一来源 `classify_error_class`）。
     ///
     /// additive：`None` ⇒ 键缺席（旧读取端不读即行为不变）；失败轮恒有值，是审计机的落盘判据。
     #[serde(default, skip_serializing_if = "Option::is_none")]

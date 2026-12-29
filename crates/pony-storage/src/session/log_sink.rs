@@ -164,7 +164,7 @@ impl SessionLogSink {
     /// - `RemoveSession` ⇒ 不进日志：删除语义由 [`Self::delete_session`] 在 SQLite 提交后
     ///   执行（把事件写进正要被删掉的文件没有意义）；
     /// - 任一会话失败即整体 `Err`：调用方必须把整个批次判失败，不得部分成功；
-    /// - 返回 [`LogAppendReceipt`]：`written` = 是否实际写入字节（P0.1 / R5：零写入批不得被判
+    /// - 返回 `LogAppendReceipt`：`written` = 是否实际写入字节（P0.1 / R5：零写入批不得被判
     ///   `LogPersisted`）；`restored` = 每会话追加前长度（P0.3：供 stale-epoch 回滚截断）。
     pub fn append_commands(&self, commands: &[PersistCommand]) -> Result<LogAppendReceipt, String> {
         self.append_commands_with(commands, false)
@@ -263,7 +263,7 @@ impl SessionLogSink {
 
     /// ADR 0107 P0.3：回滚一批**已写入**的日志（stale-epoch 批不得留在真源里）。
     ///
-    /// 对每个 `(session_id, pre_append_len)`：先丢弃缓存 writer，再走 [`Self::open_writer`]
+    /// 对每个 `(session_id, pre_append_len)`：先丢弃缓存 writer，再走 `Self::open_writer`
     /// **重新取得该会话的日志独占锁**（`try_lock_exclusive`），持锁后调用
     /// [`LogWriter::rollback_to`]（`set_len` + `sync_all` + 重扫校正 `committed_len`/`next_seq`）。
     /// 抢不到锁 ⇒ 打 `stale_epoch_log_rollback_failed` 并跳过（不重试、绝不无锁截断）。

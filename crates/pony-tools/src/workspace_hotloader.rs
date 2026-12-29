@@ -99,7 +99,7 @@ impl FileFingerprint {
     ///
     /// B234：`take(limit)` 会把长度 > `limit` 的文件**恰好读满 `limit` 字节**，末尾多字节
     /// 字符可能被切裂 —— 因此「是否超限」是按真实 `file_size` 判定的，截断必须按
-    /// [`utf8_safe_prefix_len`] 的边界回退结果执行（不得因 `bytes.len() == limit` 跳过回退）。
+    /// `utf8_safe_prefix_len` 的边界回退结果执行（不得因 `bytes.len() == limit` 跳过回退）。
     pub fn compute_bounded<P: AsRef<Path>>(path: P, limit: usize) -> Option<(Self, String)> {
         let path = path.as_ref();
         let metadata = fs::metadata(path).ok()?;
@@ -990,7 +990,7 @@ impl WorkspaceHotloader {
     /// 可注入全局根目录的 Skills 扫描变体。
     ///
     /// **签名与语义保持不变**（wave-58 F2-6）：仍返回 `(技能清单, 是否完全命中缓存未变动)`，
-    /// 内部委托 [`Self::scan_skills_internal`]。扫描与加载共用同一信任谓词（D1），
+    /// 内部委托 `Self::scan_skills_internal`。扫描与加载共用同一信任谓词（D1），
     /// 去重键为 frontmatter `name`（D3）；被跳过的候选只体现在报告的 `omitted` 里，
     /// 不改变本方法的返回值形状。
     pub fn scan_skills_with_globals<P: AsRef<Path>>(
@@ -1028,7 +1028,7 @@ impl WorkspaceHotloader {
 
     /// 技能扫描（带省略诊断），可注入全局根（wave-58 契约 F2-6 / D2）。
     ///
-    /// 与 [`Self::scan_skills_with_globals`] 同源（都走 [`Self::scan_skills_internal`]），
+    /// 与 [`Self::scan_skills_with_globals`] 同源（都走 `Self::scan_skills_internal`），
     /// 区别只在本方法返回被跳过候选的诊断明细。
     pub fn scan_skills_report_with_globals<P: AsRef<Path>>(
         &self,
@@ -2283,7 +2283,7 @@ pub fn enumerate_skill_roots(
 /// 全局（用户级）技能根：全局根 `skills/` + `~/.dsh/skills` + 自定义技能根。
 ///
 /// - 全局根来自调用方给出的 `global_homes`（默认入口为 [`resolve_global_agent_homes`]），
-///   rank 由 [`GlobalRootIdentity::rank`] 决定；
+///   rank 由 `GlobalRootIdentity::rank` 决定；
 /// - `~/.dsh/skills` 在此单独补齐：它只作为**技能根**参与发现（rank=500，兑现声明表），
 ///   不进入宪法分层，避免既有提示词基线因新增全局指令层而漂移；
 /// - 自定义根（[`PONY_AGENT_SKILL_DIRS_ENV`]）按用户自有域处理（允许符号链接逃逸），rank 落 450+。
@@ -2352,7 +2352,7 @@ pub fn enumerate_project_skill_roots(workspace_root: &Path) -> Vec<SkillRootSpec
 
 /// 由 `start` 向上探测最近的 `.git`（目录或文件形态）。
 ///
-/// 上探上限 [`SKILL_GIT_ROOT_MAX_ANCESTORS`] 层；未命中返回 `None`。
+/// 上探上限 `SKILL_GIT_ROOT_MAX_ANCESTORS` 层；未命中返回 `None`。
 pub fn find_git_root(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     let mut hops = 0usize;
@@ -3152,7 +3152,7 @@ fn flatten_single_line(text: &str) -> String {
 /// - **块标量** `|` `|-` `|+` / `>` `>-` `>+`：字面以换行连接、折叠以空格连接并合并空行，
 ///   自动剥离公共缩进，`description` 不再退化为字面量 `"|"` / `">"`；
 /// - `allowed-tools` 三形态：块列表（`- item`）、行内数组（`[a, b]`）、逗号分隔；
-/// - `description` 超过 [`MAX_SKILL_DESCRIPTION_CHARS`] 字符时按字符边界截断。
+/// - `description` 超过 `MAX_SKILL_DESCRIPTION_CHARS` 字符时按字符边界截断。
 pub fn parse_skill_metadata(
     content: &str,
     fallback_name: &str,

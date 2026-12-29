@@ -341,7 +341,7 @@ pub struct AcpAgentClient {
 /// `initialize` 是握手第一条 ⇒ 能力声明必须**在 `connect` 之前**决定（不能"先握手后装 handler"）。
 /// 声明硬约束：传入本结构的能力必须 **≤ 实际会装配的 handler**；不得谎报（谎报会让外部 agent
 /// 发来宿主没有治理链承载的 `fs/*` / `terminal/*` 请求）。`spec.capabilities_hint` 只作为上限，
-/// 由 [`crate::session::AcpAgentSession::capabilities_for`] 与本结构取交集。
+/// 由 `crate::session::AcpAgentSession::capabilities_for` 与本结构取交集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AcpClientCapabilities {
     /// 声明 `clientCapabilities.fs.readTextFile`（需实际装配 [`FsHandler`]）。

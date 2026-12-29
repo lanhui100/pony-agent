@@ -748,7 +748,7 @@ fn flush_pending_tool_calls(
 /// 单遍严格双向配对状态机（借鉴 DSH ToolCallRecovery 与 OpenAI Chat 协议契约）：
 /// 1. 过滤并丢弃孤儿 tool 消息（无对应的先行 assistant tool_calls）；
 /// 2. 连续 assistant 时，若前一个 assistant 仍有未闭合的 tool_calls，立即在其之前就地补齐 synthetic tool 占位，恢复严格紧邻性；
-/// 3. user / system / developer 边界或序列末尾时，补齐未闭合的 synthetic tool 结果与 [中断轮次检查点] assistant 消息；
+/// 3. user / system / developer 边界或序列末尾时，补齐未闭合的 synthetic tool 结果与 `[中断轮次检查点]` assistant 消息；
 /// 4. 返回修补后的消息列表以及是否发生过修改的布尔标志。
 pub fn repair_and_filter_tool_roundtrips(transcript: &[Value]) -> (Vec<Value>, bool) {
     if !needs_tool_roundtrip_repair(transcript) {

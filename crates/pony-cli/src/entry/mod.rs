@@ -1357,7 +1357,7 @@ fn install_early_observability(
 
 /// `pony-cli` 库入口（契约矩阵 C3/C8）：由单二进制 `pony` 宿主调用。
 ///
-/// `args` **不含 argv[0]**；内部合成完整 argv `[program_name, ...args]` 后走既有解析/拦截链。
+/// `args` **不含 `argv[0]`**；内部合成完整 argv `[program_name, ...args]` 后走既有解析/拦截链。
 /// 本函数不终止进程，全部早退路径（早期拦截、BrokenPipe、reject、单轮、REPL 等）一律返回退出码，
 /// 由宿主 bin 在 `main` 里退出。
 pub fn run(program_name: &str, args: &[String]) -> i32 {

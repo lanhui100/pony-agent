@@ -129,7 +129,7 @@ pub enum TurnEvent {
         /// additive：旧日志无该键 ⇒ None ⇒ 检查点文本退化为既有中断形态。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// P2-6：结构化停止原因（wire 值见 [`crate::agent::stop_escalation::StopReason`]：
+        /// P2-6：结构化停止原因（wire 值见 `crate::agent::stop_escalation::StopReason`：
         /// `user` / `parent` / `hook` / `watchdog` / `legacy`）。
         ///
         /// 缺陷：取消轮此前一律写死 `error = "stopped_by_user"`（`runtime/turn_control.rs`），

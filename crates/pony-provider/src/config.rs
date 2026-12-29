@@ -63,7 +63,7 @@ pub const UPSTREAM_REQUEST_TIMEOUT_MS_DEFAULT: u64 = 45_000;
 /// 2026-11-14：由 5（首次 + 4 次重试，参考 dsh 的口径）翻倍到 10 —— 用户要求把上游重试
 /// 提到「10 次」。本配置面历来按**尝试次数（含首次）**计量（`max_retries = attempts - 1`，
 /// 见 `provider::provider_timeout_backoff_config_for`），故 10 次尝试 = 9 次重试；上界
-/// [`UPSTREAM_DECISION_MAX_ATTEMPTS_MAX`] 同为 10 ⇒ 默认值即最大值，用户仍可下调（[2,10]）。
+/// [`UPSTREAM_DECISION_MAX_ATTEMPTS_MAX`] 同为 10 ⇒ 默认值即最大值，用户仍可下调（`[2,10]`）。
 pub const UPSTREAM_DECISION_MAX_ATTEMPTS_DEFAULT: u32 = 10;
 /// 单跳短退避的 sleep 预算（毫秒）。默认 **60s**（基线为 30s）。
 ///
@@ -392,7 +392,7 @@ pub struct ProviderConfigView {
 /// PA-172 §2.1：上游调用策略（超时 / 决策尝试次数 / 退避预算）。
 ///
 /// 视图层命名（`providers.json` 的 `upstream_policy` 段在存储层用
-/// [`UpstreamPolicyStorage`] 的 snake_case，视图层/Tauri 命令用本类型的 camelCase）。
+/// `UpstreamPolicyStorage` 的 snake_case，视图层/Tauri 命令用本类型的 camelCase）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpstreamPolicy {

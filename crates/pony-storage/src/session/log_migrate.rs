@@ -161,7 +161,7 @@ impl MigrateReport {
 /// 为什么水位写进 cursor：日志格式里唯一的水位载体就是 `cursor.event_watermark`
 /// （`fold` 用它同时得出 `event_watermark` 与 `last_commit_watermark`）。
 ///
-/// 注意：本函数**只产出命令**，不决定成败——能否「忠实合成」由 [`migrate_session_state`]
+/// 注意：本函数**只产出命令**，不决定成败——能否「忠实合成」由 `migrate_session_state`
 /// 的逐字段比对判定。
 pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) -> Vec<PersistCommand> {
     let session_id = log_meta.session_id.clone();

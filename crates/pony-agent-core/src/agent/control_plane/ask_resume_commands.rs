@@ -195,7 +195,7 @@ impl HostControlPlane {
     /// 为什么必须另立入口：`Result<(), String>` 只能区分「执行失败」，无法区分「执行成功但
     /// `failed` 终态」（一次上游 429 就是后者）。宿主在恢复轮之后要判断「goal 续轮是否可以
     /// 重入」，判据必须是终态归约（与 `start_turn_stream_checked` 同一套
-    /// `RecordingTurnEventSink` + [`HostControlPlane::reduce_turn_outcome`]）。
+    /// `RecordingTurnEventSink` + `HostControlPlane::reduce_turn_outcome`）。
     ///
     /// 失败语义与既有版本逐字一致：`Err` = 该轮**已执行过**但单步收口失败（不重跑）；
     /// `Ok(Unknown)` = 无可采终态（调用方不得当作成功）；run 不可续时仍回落到通用入口。
@@ -283,7 +283,7 @@ impl HostControlPlane {
 
     /// wave-65 C4（run-bound 迁移）：**审批**决策成功后的续轮，钉死在挂起时的同一 graph run 上。
     ///
-    /// 与 [`Self::continue_ask_resume_turn_stream`] 同构（共用 [`Self::continue_bound_graph_run_stream`]
+    /// 与 [`Self::continue_ask_resume_turn_stream`] 同构（共用 `Self::continue_bound_graph_run_stream`
     /// 的 prepare+step，不复制第二套图执行逻辑），但失败语义不同：Ask 在 run 不可续时回落到通用
     /// 入口（答案另有注入通道），审批**没有**可回落的一次性注入 —— 新起 turn 会让「已批准」与
     /// 挂起上下文脱钩（最多退化成再审批循环），因此这里 **fail-closed**：只留痕 + 回传错误，

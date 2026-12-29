@@ -110,7 +110,7 @@ fn unit_ratio(numerator: u64, denominator: u64) -> Option<f64> {
 
 /// 上下文占用比例（`0.0..=1.0`），供 UI 在**快照缺窗口**时用注册表真实窗口回退计算。
 ///
-/// 与快照内 `context_ratio` 共用同一 [`unit_ratio`]（I3：越界/窗口未知 ⇒ `None`，禁止 clamp）。
+/// 与快照内 `context_ratio` 共用同一 `unit_ratio`（I3：越界/窗口未知 ⇒ `None`，禁止 clamp）。
 /// 消费方只传入窗口值，比例仍在 core 侧算出 —— UI 不得自写第三种公式。
 pub fn context_ratio_for_window(context_input_tokens: u64, window_tokens: u64) -> Option<f64> {
     if window_tokens == 0 {
@@ -122,7 +122,7 @@ pub fn context_ratio_for_window(context_input_tokens: u64, window_tokens: u64) -
 /// **诚实百分比文本**（不含 `%` 后缀）：`Σ分子 / Σ分母` 的展示值。
 ///
 /// 口径契约（ADR `.agents/notes/implemented/bug-fix/2026-11-12-metrics-percent-honesty.md`）：
-/// - `denominator == 0` 或 `numerator > denominator` ⇒ `None`（与 [`unit_ratio`] 同一条
+/// - `denominator == 0` 或 `numerator > denominator` ⇒ `None`（与 `unit_ratio` 同一条
 ///   fail-closed：不可信数据不展示，**禁止 clamp**）；
 /// - 真全量（`numerator == denominator`）⇒ `"100"`；
 /// - 普通值 ⇒ 整数四舍五入（`3/5` ⇒ `"15"`，`2/3` ⇒ `"67"`）；

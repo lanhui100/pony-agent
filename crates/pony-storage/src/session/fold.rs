@@ -55,7 +55,7 @@
 //! `SqliteSessionBackend::fill_index_only_rows_from_index_projection` 补全，
 //! **该补全不读日志**，所以「日志 vs 索引」的双读比对仍然有意义。
 //!
-//! 启动耗时保护：折叠总耗时超预算（[`DEFAULT_READ_FOLD_BUDGET`]）⇒ 记 `session_fold_slow`
+//! 启动耗时保护：折叠总耗时超预算（`DEFAULT_READ_FOLD_BUDGET`）⇒ 记 `session_fold_slow`
 //! 并整轮降级为读索引（不阻塞启动、不读半态），下轮再补。
 //!
 //! ## 索引重建的两条安全边界
@@ -293,7 +293,7 @@ fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
 /// B239：日志 fold 出的一条事件记录（`turn_events` 的重建形态）。
 ///
 /// `created_at_ms` 取该事件在日志 `FlushEvents.eventTimes` 里的真实产生时刻；
-/// 旧日志缺键/缺位时回落该批的批首时间（见 [`decode_event_times`]）。
+/// 旧日志缺键/缺位时回落该批的批首时间（见 `decode_event_times`）。
 #[derive(Clone, Debug)]
 pub struct FoldedTurnEvent {
     /// 事件所属轮次（`TurnEvent::turn_id`；无归属事件为空串）。
@@ -318,7 +318,7 @@ pub struct FoldedSession {
     ///
     /// 事件日志是持久化真源：重建侧必须能从日志复原 C6.2 的「事件真实产生时刻」，
     /// 而不是整批塌缩到 flush 时刻。旧日志缺 `eventTimes` 时按批首时间回落（见
-    /// [`decode_event_times`]），保持读写双向兼容。
+    /// `decode_event_times`），保持读写双向兼容。
     pub event_records: Vec<FoldedTurnEvent>,
 }
 
@@ -1496,7 +1496,7 @@ pub fn session_parity_diff_for_cross_source(
 ///
 /// 摘要规则：
 /// - 数组字段（history / transcript / 节点 / 分支 / trace / 记忆 / 证据）⇒ `N 条` + 首条
-///   的前 [`PARITY_SUMMARY_PREVIEW_CHARS`] 字符；
+///   的前 `PARITY_SUMMARY_PREVIEW_CHARS` 字符；
 /// - 标量字段 ⇒ 值本身（同样截断）；
 /// - 每行形如 `字段 | fold: <摘要> | index: <摘要>`。
 pub fn session_parity_explain(folded: &SessionState, indexed: &SessionState) -> Vec<String> {

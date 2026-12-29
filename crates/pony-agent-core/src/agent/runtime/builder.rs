@@ -80,7 +80,7 @@ impl AgentRuntimeBuilder {
     ///
     /// 优先级：本方法注入的 Arc > [`AgentRuntimeBuilder::session_store`] 传入的自有 store >
     /// 默认 `SessionStore::new()`。注入后 `build()` 会把**同一个** Arc 交给注册的
-    /// [`HostTurnEngine`]，队友 turn 的会话落库因此直接可见于宿主 `list_sessions()`。
+    /// `HostTurnEngine`，队友 turn 的会话落库因此直接可见于宿主 `list_sessions()`。
     pub fn shared_session_store(
         mut self,
         sessions: Arc<RwLock<SessionStore>>,

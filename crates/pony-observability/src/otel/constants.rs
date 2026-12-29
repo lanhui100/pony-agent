@@ -33,7 +33,7 @@ pub const ATTR_GEN_AI_COMPLETION: &str = "gen_ai.completion";
 ///
 /// semconv 口径（OTel GenAI registry `gen_ai.usage.reasoning.output_tokens`）：该值 SHOULD 已包含在
 /// [`ATTR_GEN_AI_USAGE_OUTPUT_TOKENS`] 之内（`output_tokens` 含思考 token，禁止二次相加）。
-/// 由 [`llm_usage_detail_attributes`] 在有值时产出；缺失 ⇒ **不得输出该键**。
+/// 由 `llm_usage_detail_attributes` 在有值时产出；缺失 ⇒ **不得输出该键**。
 ///
 /// ADR 0055（探针实测）：Langfuse 把该键**独立叠加**在 `output` 之上并计入 `usage.total`，
 /// 与 semconv「已包含于 output」相矛盾 ⇒ 用 semconv 键名会让每次调用的 total 多出思考 token
@@ -335,7 +335,7 @@ pub const OBSERVATION_TYPE_TOOL: &str = "tool";
 /// 集群内 collector 的 OTLP/HTTP 端点常量（4318 端口）。
 ///
 /// Wave-4 C1.4：桌面端**内置缺省**端点已改为公网 [`DEFAULT_PUBLIC_ENDPOINT`]；本常量保留为
-/// 「集群内直连」的显式取值（供测试/运维按需经 env 覆盖），**不再**是 [`OtelConfig::default`]
+/// 「集群内直连」的显式取值（供测试/运维按需经 env 覆盖），**不再**是 `OtelConfig::default`
 /// 的取值。历史冻结断言（`otel_trace_migration_test.rs` D3 缺省值扫描）逐字锁定本常量，故不改值。
 pub const DEFAULT_ENDPOINT: &str = "http://otel-collector.observability.svc.cluster.local:4318";
 
@@ -381,7 +381,7 @@ pub const ENV_PONY_OTEL_USER_ID: &str = "PONY_OTEL_USER_ID";
 /// resource 语义约定键：服务版本（缺省 = 本 crate 的 `CARGO_PKG_VERSION`）。
 pub const RESOURCE_SERVICE_VERSION: &str = "service.version";
 
-/// resource 语义约定键：部署环境（缺省按构建档位推导，见 [`default_deployment_environment`]）。
+/// resource 语义约定键：部署环境（缺省按构建档位推导，见 `default_deployment_environment`）。
 pub const RESOURCE_DEPLOYMENT_ENVIRONMENT: &str = "deployment.environment";
 
 /// resource 语义约定键：探针隔离标记（集群边缘 edge 探针隔离契约源侧自报）。

@@ -1008,7 +1008,7 @@ pub(super) fn init_plugin_sidecars(
 }
 
 impl HostControlPlane {
-    /// P2-2（B1796122744899）：从指定 [`PluginRegistry`] 按双重信任校验装载受信任插件与 Sidecar。
+    /// P2-2（B1796122744899）：从指定 `PluginRegistry` 按双重信任校验装载受信任插件与 Sidecar。
     pub fn load_trusted_plugins_from(
         &self,
         registry: &pony_tools::plugin_host::bundle::PluginRegistry,

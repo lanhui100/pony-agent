@@ -101,7 +101,7 @@ pub fn total_log_bytes(store: &SessionLogStore, metas: &[SessionLogMeta]) -> u64
 
 /// 读路径的**日志侧视图**：扫日志根，逐会话 fold 出 `SessionState`。
 ///
-/// 与 [`rebuild_index`] 的区别：这里**只读**、不写索引、单会话失败不中断整轮
+/// 与 `rebuild_index` 的区别：这里**只读**、不写索引、单会话失败不中断整轮
 /// （该会话保留索引视图，等价于「下轮再补」）。
 ///
 /// 超预算时返回**空视图**并把名单记进 `skipped_due_to_budget`——降级语义是「本轮按索引

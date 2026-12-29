@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use super::*;
 
-/// 常驻任务摘要的计数快照（由 [`sync_task_glance`] 刷新）。
+/// 常驻任务摘要的计数快照（由 `sync_task_glance` 刷新）。
 ///
 /// 为什么不直接读 `task_board_state` / `agent_roster_state`：那两个字段是**面板生命周期**
 /// 的状态（关闭面板时按既有契约清空），而摘要必须常驻；混用会让「关闭面板 ⇒ 摘要段消失」。

@@ -32,7 +32,7 @@ pub use self::span_guards::*;
 /// trace 装配配置。
 ///
 /// 契约：由宿主装配点（Tauri 启动路径）构造后传给 [`init`]；字段可被环境变量覆盖，
-/// 见 [`OtelConfig::from_env`]。
+/// 见 `OtelConfig::from_env`。
 #[derive(Clone, PartialEq)]
 pub struct OtelConfig {
     /// OTLP/HTTP 端点；缺省 [`DEFAULT_PUBLIC_ENDPOINT`]（桌面端公网出口 `https://otel.ponyjob.top`）。
@@ -122,7 +122,7 @@ impl fmt::Debug for OtelSettingsSnapshot {
 /// - `settings` 的每个非空字段优先于 `env` 同名项；
 /// - `env` 覆盖内置缺省（[`ENV_OTLP_ENDPOINT`] / [`ENV_SERVICE_NAME`] / [`ENV_SAMPLER_ARG`] /
 ///   [`ENV_PONY_OTEL_TOKEN`]）；
-/// - token 统一组装为 [`AUTH_HEADER_NAME`] header（值见 [`authorization_header_value`]），
+/// - token 统一组装为 [`AUTH_HEADER_NAME`] header（值见 `authorization_header_value`），
 ///   settings 与 env 互斥生效，绝不重复叠加；
 /// - 采样率越界（非有限值或不在 0.0~1.0）时该来源**拒绝采纳**并降级到下一来源，不 panic。
 pub fn resolve_config(
@@ -331,7 +331,7 @@ pub fn current_release_version() -> String {
 ///
 /// 语义：`env` 取值 **trim 后非空**即覆盖默认（既有语义不变）；空白串等同未设置（回落默认）。
 /// `service_version`（显式入参，wave-51 C1）取值三级优先：
-/// 1. `service_version` 显式入参（经 [`normalize_service_version`] 合法化，不合规视为未设置）；
+/// 1. `service_version` 显式入参（经 `normalize_service_version` 合法化，不合规视为未设置）；
 /// 2. env [`ENV_PONY_OTEL_SERVICE_VERSION`]（trim-only，既有语义）；
 /// 3. 本 crate 的 `CARGO_PKG_VERSION`（兜底）。
 /// 纯函数（env 由调用方注入）：实现期单测据此覆盖 release 分支与空白串回退。
@@ -382,7 +382,7 @@ pub fn resolve_resource_attributes(
 /// 调用方：宿主启动路径（Tauri 装配点）—— 桌面端传 `app.package_info().version`，
 /// 使 resource `service.version` 与安装包发布线对齐（审计 §4 P0-1）。
 /// 优先级契约（`service.version` resource 属性，三级，高者优先）：
-/// 1. 显式入参 `service_version`（经 [`normalize_service_version`] 合法化：控制字符/空白/超 64 字节 ⇒ 未设置）；
+/// 1. 显式入参 `service_version`（经 `normalize_service_version` 合法化：控制字符/空白/超 64 字节 ⇒ 未设置）；
 /// 2. 进程 env [`ENV_PONY_OTEL_SERVICE_VERSION`]（既有 trim-only 语义，不新增过滤）；
 /// 3. 本 crate 的 `CARGO_PKG_VERSION`（兜底）。
 ///
@@ -583,7 +583,7 @@ pub fn force_flush(timeout_ms: u64) -> Result<(), String> {
 
 /// 退出 flush 预算（毫秒）：等于单次导出最坏耗时，占满 NFR 导出预算（r2-dim1 attempt 2）。
 ///
-/// 口径推导（attempt 1 实测反证）：导出层单次网络超时 [`EXPORT_TIMEOUT_MS`] = 3000ms，
+/// 口径推导（attempt 1 实测反证）：导出层单次网络超时 `EXPORT_TIMEOUT_MS` = 3000ms，
 /// 而 attempt 1 的预算 1000ms < 3000ms ⇒ 只要队列真有尾批 span 待导出且网络非瞬时，
 /// `flush_state` 的 `recv_timeout(1000)` 必先超时，等于「加了 flush 与没加等价」
 /// （实测 `s1-t02-read-explain` 三行 warn 连发且根 span 整条缺失）。
@@ -599,7 +599,7 @@ static EXIT_FLUSH_DONE: AtomicBool = AtomicBool::new(false);
 /// `SHUTDOWN_TIMEOUT_MS`=1000ms，而单次导出网络超时 3000ms ⇒ 尾批 span 在关闭窗口内
 /// 必然导出未完成，`shutdown()` 走 `mem::forget` 后进程退出（实测 3 会话关闭超时 warn，
 /// 其中 2 个 `agent.turn` 根 span 整条缺失）。
-/// attempt 2：本函数预算提到 [`EXPORT_TIMEOUT_MS`]（3000ms），并把 `SHUTDOWN_TIMEOUT_MS`
+/// attempt 2：本函数预算提到 `EXPORT_TIMEOUT_MS`（3000ms），并把 `SHUTDOWN_TIMEOUT_MS`
 /// 压到只够线程握手的 100ms —— 预算主体给唯一有收益的一步，退出总预算仍不超过 NFR
 /// `observability.exporter_flush_timeout_ms`（flush 步 3000ms）。
 /// 契约：有界／幂等／未装配静默跳过／失败只降级 warn，绝不 panic，也不阻断退出。
@@ -2373,12 +2373,12 @@ fn accumulate_active_turn_tool_failure() {
 
 /// 读取当前活动 turn 的累计工具失败计数（wave-53 C4）；无活动 turn 时返回 0。
 ///
-/// 语义：与 [`take_active_turn_cost`] 同为**读取**（登记项由
-/// [`unregister_active_turn`] 摘除，无需在此清零）；`0` ⇒ 根 span 不输出该键。
+/// 语义：与 `take_active_turn_cost` 同为**读取**（登记项由
+/// `unregister_active_turn` 摘除，无需在此清零）；`0` ⇒ 根 span 不输出该键。
 /// C1（P1-2 收尾）：读取当前活动 turn 的累计工具失败计数（供会话 `TurnTraceRecord`
 /// 回填 `tool_failures` / `degraded`，与根 span **同源同口径**）。
 ///
-/// 只读不清零：登记项由 [`unregister_active_turn`] 摘除，因此 trace 落库与 span 收尾
+/// 只读不清零：登记项由 `unregister_active_turn` 摘除，因此 trace 落库与 span 收尾
 /// 谁先谁后都能读到同一个数。
 pub fn active_turn_tool_failures() -> u64 {
     take_active_turn_tool_failures()
@@ -2930,7 +2930,7 @@ impl OtelRuntimeHandle {
         self.reporting_enabled.load(Ordering::SeqCst)
     }
 
-    /// 记录 turn 对应的已导出 trace_id（超过 [`TURN_TRACE_ID_CAPACITY`] 时清空重来，poison 时 fail-open 恢复）。
+    /// 记录 turn 对应的已导出 trace_id（超过 `TURN_TRACE_ID_CAPACITY` 时清空重来，poison 时 fail-open 恢复）。
     pub fn register_turn_exported_trace_id(&self, turn_id: &str, trace_id: String) {
         let mut map = self
             .exported_trace_ids

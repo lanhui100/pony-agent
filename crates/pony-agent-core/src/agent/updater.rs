@@ -319,7 +319,7 @@ pub fn select_platform_asset<'a>(
 /// 目标版本低于当前且非 `force` ⇒ `Downgrade`。
 ///
 /// 「已是最新」不走错误面：与当前版本相同且非 `force` ⇒ 返回 `Ok(UpdatePlan { is_same: true,
-/// .. })`，由调用方映射为成功态（「当前已是最新版本（v<ver>）」、退出码 0）；`force` 时允许重装。
+/// .. })`，由调用方映射为成功态（「当前已是最新版本（`v<ver>`）」、退出码 0）；`force` 时允许重装。
 pub fn plan_update(
     manifest: &CliManifest,
     platform: &str,

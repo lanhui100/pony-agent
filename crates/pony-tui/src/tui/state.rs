@@ -149,7 +149,7 @@ pub enum UiEvent {
     AskResumeTurn { run_id: String },
     /// wave-65 C4：审批（`Approval`）决策成功 ⇒ **需要续轮**。
     ///
-    /// `prompt` = 宿主固定续轮文案（批准/拒绝两种常量，见 [`approval_continuation_prompt`]）。
+    /// `prompt` = 宿主固定续轮文案（批准/拒绝两种常量，见 `approval_continuation_prompt`）。
     /// `run_id` = 审批挂起时绑定的 graph run（C3 宿主投影的 `runId`）。续轮**钉死在这个 run 上**
     /// （`continue_approval_resume_turn_stream`），不再重新挑选 run、也不再新起一轮；
     /// `run_id` 缺失时**不投递本事件**（决策侧 fail-closed，绝不静默回落新轮）。
@@ -803,7 +803,7 @@ pub struct TuiState {
     /// C23：队列反馈的**短时常驻**文案（C2 已入队 / C4 被拒 / C6 队列满）。
     ///
     /// 与 `status_notice` 的区别：后者在流式期按契约 P-5 被抑制；本字段由
-    /// [`queue_indicator_line`] 在**每帧都渲染**的指标行输出，故流式期 / 工具执行期同样可见。
+    /// `queue_indicator_line` 在**每帧都渲染**的指标行输出，故流式期 / 工具执行期同样可见。
     /// `reset_session_scope` 与 `clear_messages` 必须清空（跨会话不得残留）。
     pub queue_notice: Option<(String, std::time::Instant)>,
     /// 契约（修订11 步骤2）：按消息粒度的布局缓存（宽度/条数变化或显式失效时重建）。
@@ -2675,7 +2675,7 @@ impl TuiState {
         self.input_cursor = 0;
     }
 
-    /// 应用 Composer 编辑类快捷键（真值源：[`composer_control_action`]）。
+    /// 应用 Composer 编辑类快捷键（真值源：`composer_control_action`）。
     ///
     /// 主循环在**流式守卫之前**调用它，所以这些编辑动作在生成过程中同样生效。
     pub fn apply_composer_control(&mut self, action: ComposerControlAction) {
@@ -2702,7 +2702,7 @@ impl TuiState {
     ///
     /// 只读 `messages`，**不**改动消息列表、**不**写入新气泡；无可用用户消息时返回 `false`
     /// （调用方据此回退到原生 Up 行为，例如上翻消息）。仅供「输入框为空 + 裸 Up」调用，
-    /// 判据见 [`composer_history_recall`]。
+    /// 判据见 `composer_history_recall`。
     pub fn recall_last_user_message(&mut self) -> bool {
         let last = self
             .messages

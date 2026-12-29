@@ -990,7 +990,7 @@ pub fn error_head_segment(error: &str) -> &str {
 /// C5 文案层 auth 判定：只看头部段 + 词边界（禁止裸 `contains` 扫全文）。
 ///
 /// L3-B BLOCKING 反例：`429 … 耗时=4031ms` / `429 … 耗时=401ms + quota` / `429 … 正文含
-/// "api key"` 均**不得**判为 auth。状态码 `401/403` 走 [`hints_match`] 词边界判据
+/// "api key"` 均**不得**判为 auth。状态码 `401/403` 走 `hints_match` 词边界判据
 /// （`4031`、`401ms` 不命中），响应正文整体不参与。
 pub fn is_auth_error(error: &str) -> bool {
     let head = error_head_segment(error).to_ascii_lowercase();
@@ -1098,7 +1098,7 @@ pub const SHORT_429_MAX_WAITS: u32 = 2;
 /// 取值冻结为 `timeout|rate_limited|quota|network|auth|bad_request|other`，判定优先级
 /// 按 C3-S1 冻结：`quota` → `rate_limited` → `timeout` → `auth` → `network` →
 /// `bad_request` → `other`。只消费本文件既有码表常量（+ 同文件措辞补充），
-/// 经 [`strip_endpoint_fragments`]/[`hints_match`] 判定（禁止裸 `contains` 与第二套表）。
+/// 经 `strip_endpoint_fragments`/`hints_match` 判定（禁止裸 `contains` 与第二套表）。
 pub fn classify_error_class(err: &str) -> &'static str {
     let lower = err.to_ascii_lowercase();
     let stripped = strip_endpoint_fragments(&lower);

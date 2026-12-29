@@ -49,7 +49,7 @@ pub fn dsml_partial_tail_len(text: &str) -> Option<usize> {
 /// C1/C2：清洗上游模型输出内的 DSML 工具调用协议原文（流式与历史回放共用）。
 /// 返回：清洗后的用户可见文本；`incomplete=true` 表示尾部可能是被 chunk 切断的协议片段。
 ///
-/// C4/C5（wave-interrupted-turn-resume）：展示侧走 [`display_dsml_protocol_text`] —— 除既有
+/// C4/C5（wave-interrupted-turn-resume）：展示侧走 `display_dsml_protocol_text` —— 除既有
 /// 折叠外，还丢弃行首就是协议语法的碎片行（`parameter name=…` 之类），并把连排占位符收敛为
 /// 一个。**持久化正文不得经本入口**（占位符会写回落库），落库侧走
 /// [`pony_agent_core::agent::session::interrupted_turn::persisted_assistant_text`]。
@@ -220,7 +220,7 @@ pub fn system_message_severity(content: &str) -> SystemMessageSeverity {
 ///
 /// 为什么不复用关键词表：`FirstRoundNotSucceeded` 的文案里没有 `error`/`失败` 之外的
 /// error 词，关键词表必然把它降级成 Info 灰字。这里不做语义猜测，只拿
-/// [`GoalRoundStopReason::all_variants`] 的**逐字文案**做身份比对——文案与严重级同出
+/// `GoalRoundStopReason::all_variants` 的**逐字文案**做身份比对——文案与严重级同出
 /// 一个枚举，改文案时两边一起动，不存在漂移。
 pub fn goal_stop_severity_for_line(
     content: &str,

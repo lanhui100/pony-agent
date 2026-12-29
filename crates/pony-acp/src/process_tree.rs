@@ -5,7 +5,7 @@
 //! 没有进程组，`Child::kill()` 只终止直接子进程，agent 派生的孙进程会残留到自然结束。
 //!
 //! 收口方式：Windows 上把子进程绑定到私有、不可继承、kill-on-close 的 Job Object
-//! （复用 [`pony_tools::process::windows_job`]，不复制 Win32 调用），显式终止走
+//! （复用 `pony_tools::process::windows_job`，不复制 Win32 调用），显式终止走
 //! `TerminateJobObject`；句柄最终关闭时 kill-on-close 仍是兜底。
 //!
 //! 纪律：

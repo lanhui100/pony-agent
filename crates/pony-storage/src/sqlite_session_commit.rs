@@ -1152,7 +1152,7 @@ fn pragma_i64(conn: &Connection, name: &str) -> Result<i64, String> {
 /// - **维护句柄**（`new_read_only`：`--dry-run` / 诊断 / 测试夹具，E8 零写入）⇒ `Ok(false)`
 ///   且连日志都不写（R4）；
 /// - ADR 0107 §5 P1：**不存在**「锁降级实例」这一状态（日常实例恒可写），故这里只保留
-///   长命 writer 缓存（[`SessionLogSink::append_commands`]）；「按批释放 flock」的
+///   长命 writer 缓存（`SessionLogSink::append_commands`）；「按批释放 flock」的
 ///   `append_commands_releasing` 退化为仅测试用的原语。
 pub fn append_session_log_to_file(
     backend: &super::SqliteSessionBackend,
@@ -2054,7 +2054,7 @@ impl SqliteSessionBackend {
     /// （只剩最后一批）。裁决以日志为准 ⇒ 索引侧改成追加，`session_parsed` 的
     /// 「hook 口径一致性」用例才可能真绿。
     ///
-    /// 行缺失时与 [`Self::sync_legacy_trace_update_tx`] 同口径：从
+    /// 行缺失时与 `Self::sync_legacy_trace_update_tx` 同口径：从
     /// `normalized_turn_traces.raw_json` 修起；两边都没有 ⇒ no-op（不凭空造 trace 行，
     /// 与 fold「找不到 trace 行则跳过」一致）。
     pub fn append_legacy_hook_records_tx(

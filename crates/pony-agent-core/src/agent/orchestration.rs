@@ -128,7 +128,7 @@ pub struct TeammateMember {
     pub role: String,
     pub status: TeammateStatus,
     pub description: String,
-    /// 读时快照：是否有后台驱动线程正在跑该 target（真值源是 [`TeamState::driving`] 单飞标记）。
+    /// 读时快照：是否有后台驱动线程正在跑该 target（真值源是 `TeamState::driving` 单飞标记）。
     ///
     /// 只由 `list_agents` 在返回前填充；成员表里恒为 `false`，不参与持久化语义。
     #[serde(default)]
@@ -621,7 +621,7 @@ pub fn teammate_session_id(target: &str) -> Option<String> {
 /// D2 修复：由会话 id 反查其归属 teammate target（宿主会话 / 未登记 ⇒ `None`）。
 ///
 /// 供工具层判定 `drain_inbox` 的调用者身份：队友成功 turn 的会话 id 由
-/// [`set_teammate_session`] 登记；宿主会话从不登记 ⇒ 调用者回落 `lead`。
+/// `set_teammate_session` 登记；宿主会话从不登记 ⇒ 调用者回落 `lead`。
 pub fn teammate_target_for_session(session_id: &str) -> Option<String> {
     let session_id = session_id.trim();
     if session_id.is_empty() {
@@ -1487,7 +1487,7 @@ pub fn spawn_teammate_in_workspace(
 ///
 /// 与 [`spawn_teammate_in_workspace`] 的唯一差别是**先解析 provider 选择**：
 /// - 解析失败 ⇒ 直接 `Err`，**不登记成员、不投递、不起后台驱动**（失败前置）；
-/// - 解析成功 ⇒ 登记成员后把选择写入 [`TeamState::teammate_providers`]，后续
+/// - 解析成功 ⇒ 登记成员后把选择写入 `TeamState::teammate_providers`，后续
 ///   [`drive_teammate_turn_in`] 驱动该队友时按同一选择建栈；
 /// - `host_selection=None` 且 `args` 无覆盖 ⇒ legacy（不写选择，引擎自行解析）。
 pub fn spawn_teammate_in_workspace_with_provider(
@@ -2333,7 +2333,7 @@ pub fn interrupt_agent_as(
 /// - `caller_host` 缺失或空白 ⇒ 拒绝（绝不因为缺宿主上下文而跳过归属门）；
 /// - 命中后台 subagent ⇒ 核对 `subagent_run.parent_session_id == caller_host`（不走 `teammate_host_sessions`，
 ///   避免误拒同宿主的后台 subagent）；
-/// - 命中队友 ⇒ 走 [`ensure_target_in_caller_host`]。
+/// - 命中队友 ⇒ 走 `ensure_target_in_caller_host`。
 pub fn interrupt_agent_as_for_host(
     args: InterruptAgentArgs,
     caller: &TeamCaller,

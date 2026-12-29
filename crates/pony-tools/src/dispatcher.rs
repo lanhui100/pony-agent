@@ -758,7 +758,7 @@ impl GovernedDispatcher {
         Ok(())
     }
 
-    /// ADR 0065 decision 6: adopt an external [`ToolProvider`] as a governed tool source.
+    /// ADR 0065 decision 6: adopt an external `ToolProvider` as a governed tool source.
     ///
     /// The provider's descriptors join the registry snapshot atomically together with their
     /// `ExternalToolHandler` bindings (one `ToolSurfaceGeneration` publish), so the external

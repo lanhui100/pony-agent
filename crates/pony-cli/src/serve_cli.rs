@@ -148,7 +148,7 @@ fn print_serve_help(program_name: &str) {
 
 /// 若首参数为 `serve`，接管执行并返回退出码；否则返回 `None`。
 ///
-/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
+/// `argv` 为含 `argv[0]` 的完整注入参数（契约 C3：不直读进程 argv）。
 #[must_use]
 pub fn run_serve_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("serve") {

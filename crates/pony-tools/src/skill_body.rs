@@ -367,7 +367,7 @@ pub fn trust_skill_file(
 ///   大小 ≤ [`MAX_SKILL_BODY_BYTES`]；任一不可读 / 无法解析即 fail-closed 返回 `false`。
 ///
 /// 实现委托 [`trust_skill_file`]（同一实现，扫描侧复用其精细原因）；加载侧按本次加载上限
-/// 调用 [`is_trusted_skill_file_with_limit`]，仍是**同一个**判定的尺寸参数化投影。
+/// 调用 `is_trusted_skill_file_with_limit`，仍是**同一个**判定的尺寸参数化投影。
 pub fn is_trusted_skill_file(path: &Path, trusted_root: &Path, allow_symlink_escape: bool) -> bool {
     trust_skill_file(path, trusted_root, allow_symlink_escape).is_ok()
 }

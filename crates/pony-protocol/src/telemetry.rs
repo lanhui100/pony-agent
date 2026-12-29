@@ -220,7 +220,7 @@ impl ProviderCallRetryMeta {
         }
     }
 
-    /// 由 [`crate::attempt_window::take_pure_call_window`] 的重试账本结算三键。
+    /// 由 `crate::attempt_window::take_pure_call_window` 的重试账本结算三键。
     ///
     /// `window == None` ⇒ 未开启账本（未观测到重试循环）⇒ 退化为 [`Self::single_attempt`]。
     /// 毫秒取整可能让极快的失败尝试落到 0：此时宁可让键缺席（诚实），也不伪造正数。

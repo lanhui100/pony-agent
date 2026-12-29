@@ -903,7 +903,7 @@ impl HostControlPlane {
     ///
     /// 作用域强制（fail-closed）：空/空白 `session_id` 一律返回空数组并打一条日志 —— 无作用域的
     /// 列举会把别的会话的 `requestId`/`version` 泄漏给当前面板。
-    /// **不再做过期过滤**：审批去墙钟后 `expires_at_ms` 只是留痕，判据见 [`approval_is_listable`]。
+    /// **不再做过期过滤**：审批去墙钟后 `expires_at_ms` 只是留痕，判据见 `approval_is_listable`。
     pub fn list_pending_approvals(&self, session_id: &str) -> serde_json::Value {
         let scope = session_id.trim();
         if scope.is_empty() {
@@ -1659,7 +1659,7 @@ impl HostControlPlane {
     /// 无法判定上一轮成败 —— 一次上游 429（每轮首个模型调用即失败）会被重放成 16 轮。
     ///
     /// 且**只拿 `Result` 不够**：429 轮是「执行成功 + `failed` 终态」（`execute_graph_run_stream_step`
-    /// 返回 `Ok`），故本入口用 [`RecordingTurnEventSink`] 包住宿主 sink 采集该轮终态
+    /// 返回 `Ok`），故本入口用 `RecordingTurnEventSink` 包住宿主 sink 采集该轮终态
     /// （`turn:completed|failed|cancelled|suspended` 的 phase/error；契约矩阵 §3.1 C1-A1/A3），
     /// 再归约为 [`TurnStreamOutcome`]。
     ///

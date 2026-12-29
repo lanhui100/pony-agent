@@ -122,7 +122,7 @@ pub fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage
 }
 
 /// 归一化模型原始输出为标题：取首个非空行、剥常见前后缀与包裹引号、折叠内部空白、
-/// 截断到 [`AI_TITLE_MAX_CHARS`]。空白 / 仅标点壳返回 `None`。
+/// 截断到 `AI_TITLE_MAX_CHARS`。空白 / 仅标点壳返回 `None`。
 pub fn normalize_title_output(raw: &str) -> Option<String> {
     let first_line = raw
         .lines()

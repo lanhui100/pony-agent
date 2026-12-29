@@ -9,7 +9,7 @@ pub static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// 终端重入请求：进程被 `fg` 唤回（SIGCONT）或终端被外部重置时置位。
 ///
-/// 置位方是信号处理器 [`handle_sigcont_signal`]；消费方是主循环每 tick 的
+/// 置位方是信号处理器 `handle_sigcont_signal`；消费方是主循环每 tick 的
 /// [`take_refresh_request`]，取走后按 [`terminal_reentry_plan`] 重建 raw mode /
 /// 备用屏 / 鼠标 / bracketed paste / kitty 键盘增强协议。
 pub static REFRESH_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -73,7 +73,7 @@ pub fn capture_terminal_state() {}
 
 /// 信号上下文里的最佳努力还原：只调用 async-signal-safe 的 `write(2)` / `tcsetattr(3)`。
 ///
-/// 唯一调用点是 [`handle_sigtstp_signal`]：Ctrl+Z 挂起前必须先把终端交还 shell，
+/// 唯一调用点是 `handle_sigtstp_signal`：Ctrl+Z 挂起前必须先把终端交还 shell，
 /// 否则进程停住时终端留在 raw + 备用屏 + kitty 协议态（恢复执行前 shell 全乱）。
 /// 正常退出/panic 路径走 [`restore_terminal_modes`]（可分配、可报错），不复用本函数。
 #[cfg(unix)]
@@ -486,7 +486,7 @@ pub fn print_resume_hint(session_id: &str) {
 
 /// 退出提示（带持久化事实）：调用点必须先**确认**该 id 真的落库，再决定给不给续接承诺。
 ///
-/// 写入通道与 [`write_hint_block`] 同源；`print_resume_hint` 是它的「无失败、已落库」特例。
+/// 写入通道与 `write_hint_block` 同源；`print_resume_hint` 是它的「无失败、已落库」特例。
 pub fn print_resume_hint_with_evidence(
     session_id: &str,
     evidence: PersistenceEvidence,
@@ -590,7 +590,7 @@ pub fn restore_terminal_modes() {
 ///
 /// 为什么必须由按键路径主动触发：raw mode 由 `cfmakeraw` 建立，它清掉了 `ISIG`，
 /// 于是 Ctrl+Z **不会**产生 SIGTSTP 信号，而是作为 `Char('z')+CONTROL` 从 crossterm
-/// 送到事件循环。[`handle_sigtstp_signal`] 只覆盖「外部 `kill -TSTP` / 未进 raw 的窗口」；
+/// 送到事件循环。`handle_sigtstp_signal` 只覆盖「外部 `kill -TSTP` / 未进 raw 的窗口」；
 /// 用户真正按 Ctrl+Z 的路径是这里。
 ///
 /// 这里用 [`restore_terminal_modes`] 而非信号版还原：主线程上下文可 flush、可报错、

@@ -78,7 +78,7 @@ pub use self::client::*;
 
 /// 无 `Retry-After` 指示时的默认冷却窗口（C3-P5）。
 /// PA-174 F2：`Clone` 的唯一用途是给**同步入口**派生一份带「跨 attempt 总 deadline」的
-/// 执行体（见 [`ProviderManager::with_aggregate_sync_deadline`]）——入口方法是 `&self`，
+/// 执行体（见 `ProviderManager::with_aggregate_sync_deadline`）——入口方法是 `&self`，
 /// 而 deadline 是 `attempt_deadline` 字段，故按值派生一份执行体，不改调用面。
 #[derive(Clone)]
 pub struct ProviderManager {
@@ -456,7 +456,7 @@ impl ProviderManager {
     /// PA-172 §3.4：**唯一参与换手的入口**——决策同步调用（压缩摘要路径
     /// `turn_prep.rs:66` 走同一方法 ⇒ 继承同一链）。
     ///
-    /// F-d（位置冻结）：hop 循环在 [`Self::decide_with_tools_single_hop`] **之外**，而后者
+    /// F-d（位置冻结）：hop 循环在 `Self::decide_with_tools_single_hop` **之外**，而后者
     /// 内部才是 `retry_provider_scoped_with_report` 的调用点 ⇒ **每个候选各拿一份独立
     /// `RetryBudget`**（把换手塞进协议 match 闭包会让 3 个 provider 共用同一 5 次/30s
     /// 预算，"有界"变假）。流式入口（`decide_with_tools_stream*` /

@@ -181,8 +181,8 @@ pub fn capture_rewind_pre_image(context: &ToolExecutionContext, target: &Path) {
 /// W25 单一能力开关：子代理/团队运行时是否已真实接线。
 ///
 /// wave-37 C3 落地后改为运行时判定：wired 语义 = 全局引擎槽非空（见
-/// [`pony_protocol::constants::subagent_engine`]）。保留同名 `pub const`
-/// 值 `true` 供外部二进制兼容引用；运行时判定请使用 [`subagent_runtime_wired`]。
+/// `pony_protocol::constants::subagent_engine`）。保留同名 `pub const`
+/// 值 `true` 供外部二进制兼容引用；运行时判定请使用 `subagent_runtime_wired`。
 pub const SUBAGENT_RUNTIME_WIRED: bool = true;
 
 /// 会话级 git 身份环境变量提供器函数类型（显式 DI 注入 `ToolRouter`）。
@@ -548,7 +548,7 @@ impl ToolRouter {
 
     /// Inject a `WebResolver` for the legacy `web_fetch_url` path (design Decision 8).
     ///
-    /// The default [`FailClosedResolver`] keeps every hostname URL fail-closed until a production
+    /// The default `FailClosedResolver` keeps every hostname URL fail-closed until a production
     /// resolver is wired in; this builder is the injection point that a governed/production
     /// resolver uses. When injected, hostname URLs are resolved through it, validated, and every
     /// connection is pinned to the validated addresses — there is no "validate then let the

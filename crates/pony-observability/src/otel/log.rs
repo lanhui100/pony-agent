@@ -5,7 +5,7 @@
 //!
 //! Wave-4 C4 增量：
 //! - `trace_id` 在存在活跃 turn 时必须写入真实的 32 位十六进制 trace_id（无活跃 turn 才写 `null`）；
-//! - 桌面端可经 [`set_log_file_path`] 注入落盘路径（追加 + 512KiB 轮转上限），
+//! - 桌面端可经 `set_log_file_path` 注入落盘路径（追加 + 512KiB 轮转上限），
 //!   落盘异常一律降级为「不落盘」，绝不阻塞、绝不 panic；
 //! - 输出/落盘前统一过 [`crate::ponysentry::sanitize`] 脱敏。
 //!
@@ -109,7 +109,7 @@ const RESERVED_LOG_KEYS: [&str; 4] = ["level", "message", "ts", "trace_id"];
 /// - extras 中的键若与核心键（`level`/`message`/`ts`/`trace_id`）冲突则**忽略**（不覆盖）；
 /// - 数值型 extra 保持 JSON number（严禁序列化成字符串）——供日志收集器直接做指标化；
 /// - `sink` 为可注入输出（测试/自定义采集用）：写入单行 JSON（含换行）；
-///   生产调用点应使用 [`write_json_line`] 或本函数配合 `&mut Vec<u8>` 之外的缺省 sink。
+///   生产调用点应使用 `write_json_line` 或本函数配合 `&mut Vec<u8>` 之外的缺省 sink。
 ///
 /// 向后兼容：未提供 extras 时输出与 [`log_json`] 100% 一致（同一实现路径）。
 pub fn log_json_with_extras(

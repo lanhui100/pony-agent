@@ -163,7 +163,7 @@ impl PluginTransport {
     /// 隔离面全部在此收口：`env_clear()` + 白名单、`current_dir = workspace_root`、
     /// Unix 独立进程组。调用方必须先校验 `command` 与 `workspace_root`。
     ///
-    /// Windows 上带 shebang 的脚本命令由 [`resolve_script_command`] 换成「解释器 + 脚本」启动
+    /// Windows 上带 shebang 的脚本命令由 `resolve_script_command` 换成「解释器 + 脚本」启动
     /// （CreateProcess 只认 PE，不会像 Unix 内核那样按 `#!` 起解释器；ADR 0067 决策 1 的
     /// 「插件 = 可执行程序」因此需要这条平台适配，否则 `.py` 插件在 Windows 恒 `%1 is not a
     /// valid Win32 application`）。

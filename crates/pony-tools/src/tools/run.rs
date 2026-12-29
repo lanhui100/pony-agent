@@ -926,7 +926,7 @@ pub(super) const TIMEOUT_HINT_BACKGROUND_ADVICE: &str = "长任务请改用后�
 ///
 /// 命中网络类子命令标记（`push`/`fetch`/`clone`/`pull`/`ls-remote`）时，先给「网络/认证/代理」
 /// 三类可能原因与可自检步骤，再追加与默认分支相同的「后台执行 / 上限 600000」出路；
-/// 未命中时逐字返回 [`TIMEOUT_HINT_BACKGROUND_ADVICE`]（非网络命令不得被网络分类污染）。
+/// 未命中时逐字返回 `TIMEOUT_HINT_BACKGROUND_ADVICE`（非网络命令不得被网络分类污染）。
 pub fn classify_timeout_hint(command: &str) -> String {
     const NETWORK_COMMAND_MARKERS: [&str; 5] = ["push", "fetch", "clone", "pull", "ls-remote"];
     if NETWORK_COMMAND_MARKERS
@@ -990,9 +990,9 @@ pub(super) fn run_promote_on_timeout_enabled() -> bool {
 ///
 /// 语义（`tool-timeout-policy.md` v2）：
 /// - CT-2：不再按命令文本做子串启发式（旧 `build`/`test`/`cargo`/`check`/`install` ⇒ 60s），
-///   未传 `timeoutMs` 时任何命令（含空命令）一律取 [`DEFAULT_RUN_TIMEOUT_MS`]；
+///   未传 `timeoutMs` 时任何命令（含空命令）一律取 `DEFAULT_RUN_TIMEOUT_MS`；
 /// - CT-3：显式整数按闭区间 `[1, MAX_RUN_TIMEOUT_MS]` 夹紧（`<1` ⇒ 1，含负数；`>MAX` ⇒ MAX）；
-///   非数字（如 `"x"`）、非整数（如 `1.5`）、`null` 一律回落 [`DEFAULT_RUN_TIMEOUT_MS`]；
+///   非数字（如 `"x"`）、非整数（如 `1.5`）、`null` 一律回落 `DEFAULT_RUN_TIMEOUT_MS`；
 ///   区间内原样保留。
 ///
 /// `command` 仅为契约签名的前向兼容入参（CT-2 之后不再参与判定），因此不读其值。

@@ -243,7 +243,7 @@ fn truncate_failed_partial_text(text: &str) -> String {
 ///
 /// 缺陷面：历史实现把三字段硬编码为 `None`，失败轮在 trace 里完全不可归因（只能看到 "failed"）。
 /// 语义约束（契约矩阵 §4.2 C4-S1/S2）：**不改**失败语义（事件名 `turn:failed`、`kind="failed"`、
-/// `error` 原样、`text` 仍走 [`build_failed_turn_text`]、PonySentry 上报保留）。
+/// `error` 原样、`text` 仍走 `build_failed_turn_text`、PonySentry 上报保留）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FailedTurnAttribution {
     pub provider_source: Option<String>,
@@ -2747,7 +2747,7 @@ pub(crate) fn cache_reportable_input_tokens(protocol_label: &str, usage: &TokenU
 ///   再交 [`crate::agent::cost::estimate_cost_with_protocol`] 计价（C1 单一出口）；
 /// - 无 `provider_meta`（无法判定协议）/ 缺 input / 缺 output / 未收录模型 ⇒ `None`（C5 未知不伪造，
 ///   禁止以 0 顶替）；
-/// - wire（[`turn_event_cost_usd`]）与落库（`runtime::turn_persist::estimate_trace_cost`）
+/// - wire（`turn_event_cost_usd`）与落库（`runtime::turn_persist::estimate_trace_cost`）
 ///   必须都由本函数产出，保证同一 turn 两侧逐位相等（C3）。
 ///
 /// [`ProviderCostProtocol::from_label`]: crate::agent::cost::ProviderCostProtocol::from_label
