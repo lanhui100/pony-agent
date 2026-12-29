@@ -166,7 +166,6 @@ struct TerminalSession {
     is_alive: Arc<AtomicBool>,
     exit_code: Mutex<Option<i32>>,
     #[cfg(windows)]
-    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 

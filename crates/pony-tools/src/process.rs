@@ -810,11 +810,9 @@ struct Inner {
     stdout_cap: usize,
     stderr_cap: usize,
     /// B206：终止限额（默认 250ms / 5s）。生产不得改小；测试注入只在构造期生效。
-    #[cfg_attr(windows, expect(dead_code, reason = "仅 POSIX 终止路径消费，Windows 走 Job Object"))]
     limits: TerminationLimits,
     /// B207：托管范围 owner。默认 [`RangeOwnership::Pid`]（= B206 语义，零行为变更）；
     /// [`RangeOwnership::SystemdScope`] 必须显式 opt-in（见 `with_range_ownership`）。
-    #[cfg_attr(windows, expect(dead_code, reason = "仅 POSIX 终止路径消费，Windows 走 Job Object"))]
     range_ownership: RangeOwnership,
     #[cfg(all(windows, test))]
     job_failure: Mutex<Option<windows_job::FailureInjection>>,
@@ -925,7 +923,6 @@ fn configured_command(
     // （cgroup 成员资格在组长退出后依然存在，pgid 可被复用而 cgroup 不会）。
     // 默认 `Pid` 走第一条分支 ⇒ 零行为变更。`wants_scope` 只在 unix 分支被消费（Windows 走
     // Job Object）；两条路径都要编译过。
-    #[cfg_attr(windows, expect(unused_variables, reason = "wants_scope 仅 unix 分支消费，Windows 走 Job Object"))]
     let (mut command, wants_scope) = spawn_command(ownership, request);
     command
         .stdin(Stdio::piped())
