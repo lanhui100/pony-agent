@@ -1,7 +1,9 @@
 //! 终端生命周期：信号处理、raw mode 捕获/恢复、重入流程、恢复提示（原 `tui.rs` 内联实现，机械外移）。
 //! 不变量：任何退出路径都必须能走 [`restore_terminal_modes`]，禁止在别处直接 `disable_raw_mode`。
 
-use super::{execute, AtomicBool, Ordering, ORIGINAL_TERMIOS_PTR, Write, RESTORE_TTY_FD, handle_sigtstp_signal, handle_shutdown_sigaction, handle_sigcont_signal, io, disable_raw_mode, enable_raw_mode, Terminal, keyboard_enhancement_push_flags, PushKeyboardEnhancementFlags, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste};
+use super::{execute, AtomicBool, Ordering, Write, io, disable_raw_mode, enable_raw_mode, Terminal, keyboard_enhancement_push_flags, PushKeyboardEnhancementFlags, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste};
+#[cfg(unix)]
+use super::{ORIGINAL_TERMIOS_PTR, RESTORE_TTY_FD, handle_sigtstp_signal, handle_shutdown_sigaction, handle_sigcont_signal};
 
 // T2c：SIGINT/SIGTERM 信号到达时不直接杀死进程，而是置位该标志；
 // 主循环每个 tick（≤16ms）检测后正常 break，走统一的终端恢复保证器。
