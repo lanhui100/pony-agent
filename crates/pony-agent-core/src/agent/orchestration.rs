@@ -2918,7 +2918,7 @@ pub(super) enum HostEnforcement {
 
 pub(crate) mod settlement;
 pub use settlement::{
-    drain_subagent_settlements_for_session, ensure_job_settlement_bridge_installed,
+    bind_session_team_registry, drain_subagent_settlements_for_session, ensure_job_settlement_bridge_installed,
     format_settlement_timeline_label, format_subagent_settlement_message,
     has_pending_settlements_for_session, record_subagent_settlement,
     register_settlement_signal_listener, settlement_notices_need_lead_wakeup,

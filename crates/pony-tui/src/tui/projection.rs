@@ -69,7 +69,7 @@ pub fn tui_tasks_from_team_tasks(tasks: Vec<TeamTaskItem>) -> Vec<TuiTask> {
 /// W3：数据源从会话级 todo 切换为**团队共享看板**（`team_task_list()`）；空列表保留 `None`，
 /// 让面板走「当前没有任务」空状态而不是 0/0 看板（与既有行为一致）。
 pub fn sync_tasks_from_store(state: &mut TuiState) {
-    match team_task_list() {
+    match state.with_team_registry(team_task_list) {
         Ok(list) => {
             let tasks = tui_tasks_from_team_tasks(list.tasks);
             if tasks.is_empty() {
@@ -261,7 +261,7 @@ pub fn subagent_runs_from_runtime(host_session_id: &str) -> Vec<SubagentViewRow>
 /// 与 [`sync_tasks_from_store`] 同一投影纪律（空列表保留 `None`），只多一道会话归属过滤。
 pub fn sync_team_tasks_for_session(state: &mut TuiState) {
     let host = effective_host_session_id(state).to_string();
-    match team_task_list_for_session(&host) {
+    match state.with_team_registry(|| team_task_list_for_session(&host)) {
         Ok(list) => {
             let tasks = tui_tasks_from_team_tasks(list.tasks);
             if tasks.is_empty() {

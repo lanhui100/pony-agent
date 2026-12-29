@@ -151,9 +151,28 @@ pub struct HostControlPlane {
     /// 为什么挂在控制面上：它是「这个会话当前该用哪个模型」的唯一真相源，
     /// 生命周期与控制面一致；放进程级全局单例会让多个控制面互相污染。
     model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
+    /// 实例级团队/子智能体编排注册表（与 `runtime.team_registry()` 共享同一 `Arc`）。
+    ///
+    /// 宿主表面（TUI / 桌面端 Tauri / Web RPC / HTTP / ACP）通过 `team_registry()` /
+    /// `with_team_registry()` 访问同一份编排状态，避免读写与事件监听落到全局默认槽位。
+    team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
 }
 
 impl HostControlPlane {
+    /// 本控制面绑定的实例级 `TeamRegistry`（与内部 `AgentRuntime` 共享同一句柄）。
+    #[must_use]
+    pub fn team_registry(&self) -> &Arc<crate::agent::orchestration_registry::TeamRegistry> {
+        &self.team_registry
+    }
+
+    /// 在本控制面的 `TeamRegistry` 作用域内执行团队编排查询、写操作或监听器注册。
+    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::agent::orchestration_registry::with_team_registry(
+            Arc::clone(&self.team_registry),
+            f,
+        )
+    }
+
     /// PA-095 #3：取本控制面事件持久化通道句柄（测试面：会话绑定路由）。
     #[cfg(test)]
     pub fn event_persist_channel(&self) -> Arc<crate::agent::turn_flow::EventPersistFn> {
@@ -609,6 +628,7 @@ impl HostControlPlaneBuilder {
         let execution_control = self
             .execution_control
             .unwrap_or_else(ExecutionControlRegistry::new);
+        let team_registry = Arc::clone(runtime.team_registry());
         HostControlPlane {
             runtime: RwLock::new(runtime),
             sessions_rwlock,
@@ -638,6 +658,7 @@ impl HostControlPlaneBuilder {
             plugin_sidecars: agent_state_commands::init_plugin_sidecars(self.load_local_plugins.then(pony_tools::plugin_host::bundle::PluginRegistry::default_local), &ask_dispatcher),
             session_policies,
             model_selection,
+            team_registry,
         }
     }
 }

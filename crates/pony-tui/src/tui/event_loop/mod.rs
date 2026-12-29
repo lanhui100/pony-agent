@@ -228,7 +228,7 @@ fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>) -> bool {
 
 pub(crate) fn tui_event_loop(
     terminal: &mut TuiTerminal,
-    state: TuiState,
+    mut state: TuiState,
     control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
     rx: Receiver<UiEvent>,
     tx: Sender<UiEvent>,
@@ -258,9 +258,14 @@ pub(crate) fn tui_event_loop(
     // 契约 F-F：`NO_COLOR` 的进程级环境变量**只在单线程启动期改一次**（run_tui / demo 入口开头）。
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
-    register_tui_settlement_signal(tx.clone());
+    state.attach_team_registry(Arc::clone(control_plane.team_registry()));
+    let _settlement_signal_guard =
+        register_tui_settlement_signal(tx.clone(), Arc::clone(control_plane.team_registry()));
     let _subagent_observer_guard =
-        crate::tui::runtime_bridge::register_tui_subagent_event_observer(tx.clone());
+        crate::tui::runtime_bridge::register_tui_subagent_event_observer_in(
+            tx.clone(),
+            Arc::clone(control_plane.team_registry()),
+        );
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -1658,15 +1663,45 @@ fn can_consume_idle_subagent_settlements(
         && state.queued_user_messages.is_empty()
 }
 
-fn register_tui_settlement_signal(tx: Sender<UiEvent>) {
-    pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
-        move |session_id| {
-            tx.send(UiEvent::SettlementReady {
-                session_id: session_id.to_string(),
-            })
-            .is_ok()
+struct SettlementSignalGuard {
+    listener_id: u64,
+    team_registry: Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
+}
+
+impl Drop for SettlementSignalGuard {
+    fn drop(&mut self) {
+        pony_agent_core::agent::orchestration_registry::with_team_registry(
+            Arc::clone(&self.team_registry),
+            || {
+                pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
+                    self.listener_id,
+                );
+            },
+        );
+    }
+}
+
+fn register_tui_settlement_signal(
+    tx: Sender<UiEvent>,
+    team_registry: Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
+) -> SettlementSignalGuard {
+    let listener_id = pony_agent_core::agent::orchestration_registry::with_team_registry(
+        Arc::clone(&team_registry),
+        || {
+            pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+                move |session_id| {
+                    tx.send(UiEvent::SettlementReady {
+                        session_id: session_id.to_string(),
+                    })
+                    .is_ok()
+                },
+            ))
         },
-    ));
+    );
+    SettlementSignalGuard {
+        listener_id,
+        team_registry,
+    }
 }
 
 fn handle_settlement_ready_event(ctx: &mut EventLoopCtx<'_>, session_id: &str) {
@@ -1691,9 +1726,11 @@ fn consume_subagent_settlements(ctx: &mut EventLoopCtx<'_>) -> bool {
     if !can_consume_idle_subagent_settlements(&ctx.state, loop_blocker) {
         return false;
     }
-    let notices = pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
-        &ctx.state.session_id,
-    );
+    let notices = ctx.control_plane.with_team_registry(|| {
+        pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
+            &ctx.state.session_id,
+        )
+    });
     if notices.is_empty() {
         return false;
     }

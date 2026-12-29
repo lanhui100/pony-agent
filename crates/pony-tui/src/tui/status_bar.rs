@@ -125,7 +125,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     // 团队视图归属**宿主会话**：进入队友/子代理子会话后仍看主会话的团队，不突然变空。
     let host = effective_host_session_id(state).to_string();
 
-    match team_task_list_for_session(&host) {
+    match state.with_team_registry(|| team_task_list_for_session(&host)) {
         Ok(list) => {
             let completed_ids: HashSet<&str> = list
                 .tasks
@@ -182,7 +182,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     state.task_glance.todos_total = state.todos_state.as_ref().map_or(0, Vec::len);
 
     // 队友名册：剔除宿主 `lead`（与 Agents 页签口径一致），且 `failed` 条目不重复计入 running。
-    let roster = agent_roster_state_for_session(&host);
+    let roster = state.with_team_registry(|| agent_roster_state_for_session(&host));
     let (agents_running, agents_attention) = count_teammate_glance(&roster.entries);
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
@@ -209,7 +209,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     let job_detail_dirty = jobs_panel::refresh_job_detail(state);
     // Agents 页签的「ACP 委派」「子智能体」分区：与名册同周期刷新（进程内、无网络）。
     state.acp_delegates = acp_delegates_from_runtime(&host);
-    state.subagent_runs = subagent_runs_from_runtime(&host);
+    state.subagent_runs = state.with_team_registry(|| subagent_runs_from_runtime(&host));
     state.task_glance.subagents_running =
         state.subagent_runs.iter().filter(|run| run.is_running()).count();
     state.task_glance.subagents_attention = state
