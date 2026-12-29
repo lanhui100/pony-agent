@@ -73,6 +73,7 @@ pub struct MouseSelectionState {
 /// 鼠标命中 → 选区坐标（`None` = 不在任何可选择区域内）。
 ///
 /// 坐标空间统一：正文用 0 起始的绝对渲染行号；输入框用 `INPUT_LINE_BASE + 逻辑行号`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn selection_point_at(state: &TuiState, x: u16, y: u16) -> Option<TextCoord> {
     if let Some(rect) = state.last_input_rect {
         if x >= rect.x
@@ -103,6 +104,7 @@ pub fn selection_point_at(state: &TuiState, x: u16, y: u16) -> Option<TextCoord>
 }
 
 /// 拖拽时的命中：越出正文矩形后吸附到可视区首/末行与左右边界，保证连续扩选不中断。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn selection_drag_point(state: &TuiState, x: u16, y: u16) -> Option<TextCoord> {
     if let Some(coord) = selection_point_at(state, x, y) {
         return Some(coord);

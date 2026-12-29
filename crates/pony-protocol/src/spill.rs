@@ -197,6 +197,8 @@ fn tighten_permissions(path: &Path, is_dir: bool) {
 }
 
 /// 机会式 GC（按 `GC_MIN_INTERVAL_MS` 限频），失败静默（不影响主流程）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn maybe_gc(root: &Path) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -226,6 +228,7 @@ fn io_error(context: &str, err: std::io::Error) -> SpillError {
 }
 
 /// 把内容落盘到指定根目录并返回引用（测试与显式根目录场景使用）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn spill_bytes_to(root: &Path, content: &[u8]) -> Result<SpillRef, SpillError> {
     if content.len() as u64 > MAX_SPILL_BYTES {
         return Err(SpillError::TooLarge(format!(
@@ -313,6 +316,7 @@ pub fn spill_bytes(content: &[u8]) -> Result<SpillRef, SpillError> {
 /// - `limit` 被 clamp 到 [`MAX_READ_LIMIT`]，`limit == 0` 返回空切片（绝不退化为整篇回读）；
 /// - `offset` 落在多字节字符中间时回退到最近字符边界；
 /// - 区间尾部同样回退到字符边界，且**不会**因回退而越过 `limit`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn read_spill_from(
     root: &Path,
     ref_id: &str,

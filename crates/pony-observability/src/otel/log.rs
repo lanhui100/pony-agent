@@ -294,6 +294,7 @@ fn write_json_line(
 ///
 /// 并发安全（L3-A #3）：路径读取、长度判定、轮转与写入在同一把 Mutex 内完成；
 /// 行尾 `\n` 与正文合并为**同一次** `write_all`，因此并发写不会产生交错行。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn append_to_file(line: &str) {
     let slot = log_file_slot();
     let Some(path) = slot.as_ref() else {

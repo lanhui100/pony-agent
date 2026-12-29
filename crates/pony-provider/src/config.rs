@@ -134,6 +134,9 @@ fn default_retry_budget_ms() -> u64 {
 /// 其它 ⇒ 回落默认值并落 warn，**绝不**让新增字段的畸形拖垮既有配置。
 /// `u64` 容错的公共实现：解析失败/类型不符 ⇒ `fallback`（**逐字段各自的默认值**，
 /// 不得串用其它字段的默认值 —— 否则 `retryBudgetMs:"30s"` 会错落成 45000）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn parse_u64_lenient(value: &serde_json::Value, field: &str, fallback: u64) -> u64 {
     let parsed = match value {
         serde_json::Value::Number(number) => number
@@ -203,6 +206,8 @@ where
 }
 
 #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn de_u32_lenient<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -633,6 +638,8 @@ fn clamp_upstream_policy_logging(policy: UpstreamPolicy) -> UpstreamPolicy {
 /// PA-174 F2：同步决策跨 attempt 的总预算（毫秒）=
 /// `request_timeout_ms × decision_max_attempts + retry_budget_ms`，并按
 /// [`UPSTREAM_AGGREGATE_DEADLINE_MS_MAX`] 封顶（防止「次数 × 单次超时」无界放大）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn aggregate_sync_call_budget_ms(policy: &UpstreamPolicy) -> u64 {
     let attempts_and_timeout = u128::from(policy.request_timeout_ms)
         .saturating_mul(u128::from(policy.decision_max_attempts));

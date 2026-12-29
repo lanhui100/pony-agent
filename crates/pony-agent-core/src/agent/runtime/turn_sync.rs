@@ -759,6 +759,8 @@ impl AgentRuntime {
     /// 返回本次发射的信封（调用方复用为 TurnResult 终态信封，避免二次分配）。
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn emit_sync_turn_failed(
         &self,
         turn_id: &str,

@@ -97,6 +97,8 @@ fn sanitize_f64(value: Option<f64>) -> Option<f64> {
 ///   （典型：轮/会话累计命中 ÷ 末次单次 input）或上游数据自相矛盾（代理类网关可能上报
 ///   `cache_hit > input`）。契约要求「未知/不可信 ⇒ 不展示」（UI 显示无值），
 ///   **禁止 clamp 成 100%**——clamp 只是把「算法/数据错了」藏起来（I6 精神）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn unit_ratio(numerator: u64, denominator: u64) -> Option<f64> {
     if denominator == 0 {
         return None;
@@ -129,6 +131,8 @@ pub fn context_ratio_for_window(context_input_tokens: u64, window_tokens: u64) -
 /// - 四舍五入会顶到 100 而分子小于分母 ⇒ 改用**两位小数向下取整**并去掉尾随零
 ///   （`19990/20000` ⇒ `"99.95"`，`9999/10000` ⇒ `"99.99"`），保证**永不高报**
 ///   ——「部分命中」不得被舍入成「全命中」（对齐 DSH `formatCacheHitPercent`）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub fn format_ratio_percent(numerator: u64, denominator: u64) -> Option<String> {
     if denominator == 0 || numerator > denominator {
         return None;
@@ -224,6 +228,8 @@ fn resolve_cost_usd(
     sanitize_f64(Some(total_usd))
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn build_turn_metrics_snapshot(
     records: &[ProviderCallCacheRecord],
     context_window_tokens: Option<u64>,

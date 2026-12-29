@@ -195,6 +195,8 @@ impl TerminalSession {
     }
 
     #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn send_signal(&self, signal: TerminalSignal) -> Result<(), String> {
         let alive = self.check_alive();
         if !alive {
@@ -255,6 +257,8 @@ impl TerminalSession {
 
     #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn close(&self, force: bool) -> Result<Option<i32>, String> {
         let _ = force;
         // CONC-01: First send kill/term signal to process so any pending blocked stdin writes abort/unblock

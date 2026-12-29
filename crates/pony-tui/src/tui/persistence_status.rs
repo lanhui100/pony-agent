@@ -92,6 +92,7 @@ impl SaveFailureWitness {
 
     /// 本次运行期间是否出现过保存失败（读不到日志 ⇒ `false`，不阻塞退出）。
     #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn observed_save_failure(&self) -> bool {
         let Some(path) = self.path.as_deref() else {
             return false;

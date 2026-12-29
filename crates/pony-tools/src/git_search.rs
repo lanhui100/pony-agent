@@ -35,6 +35,8 @@ pub struct GitDiffRemoteResult {
     pub has_remote: bool,
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn compute_fuzzy_score(query: &str, target: &str) -> Option<f64> {
     let q = query.to_lowercase();
     let t = target.to_lowercase();

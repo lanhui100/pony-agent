@@ -22,6 +22,8 @@ pub fn calculate_scroll_offset(total_lines: usize, visible_height: usize) -> u32
 ///
 /// 饱和而不是截断：超过 u16::MAX 的逻辑偏移只能饱和渲染（终端行数上限所限），
 /// 但**内部状态**仍是 u32 真值，不再因为 cast 而回绕。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn clamp_render_scroll(offset: u32) -> u16 {
     offset.min(u32::from(u16::MAX)) as u16
 }

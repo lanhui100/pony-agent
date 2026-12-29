@@ -115,6 +115,7 @@ impl HostControlPlane {
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn load_model_monitor_summary(
         &self,
         query: ModelMonitorSummaryQuery,

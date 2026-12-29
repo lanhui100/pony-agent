@@ -464,6 +464,8 @@ fn invoke_child_shared(
 
 /// Run a composite child handler with a freshly bounded child context.
 #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn execute_composite_shared(
     runner: &Arc<dyn ChildDispatchRunner>,
     context: &ChildDispatchContext,
@@ -566,6 +568,8 @@ pub fn check_budget_gates(
     Ok(())
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn build_child_record(
     request: &ChildDispatchRequest,
     outcome: &ToolOutcome,

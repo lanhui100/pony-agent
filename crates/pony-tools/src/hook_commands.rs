@@ -513,6 +513,8 @@ struct HookProcessOutput {
 }
 
 /// 等待 hook 子进程退出并收集输出：超时/等待失败/管道未关闭均有界返回并对进程组补杀。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn collect_hook_process_output(
     child: &mut std::process::Child,
     child_pid: u32,
@@ -807,6 +809,8 @@ fn join_reader_until(
 ///
 /// 已知遗留：Windows 分支只杀直接子进程，孙进程可能残留并继续持有 stdout/stderr 管道写端
 /// （见 [`join_reader_until`]：超时路径因此使用有界等待，不被残留管道阻塞）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 fn kill_process_tree(child: &mut std::process::Child, pid: u32) {
     #[cfg(unix)]
     {

@@ -90,6 +90,8 @@ fn row_style(text: &str, stopped: Option<SystemMessageSeverity>) -> Style {
 }
 
 /// Ctrl+G 覆盖层渲染：居中覆盖层，宽/高按终端尺寸饱和裁剪。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);

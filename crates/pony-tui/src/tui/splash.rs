@@ -406,6 +406,7 @@ fn pony_banner_lines_within(
 ///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，28×16 硬边象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn splash_banner(
     state: &TuiState,
     width: usize,

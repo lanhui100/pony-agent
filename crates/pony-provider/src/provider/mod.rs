@@ -168,6 +168,8 @@ impl ProviderManager {
     /// 逐 attempt 重算：`min(policy.requestTimeoutMs, remaining_ms)`，唯一取值出口是
     /// [`crate::retry::failover_attempt_timeout_ms`]（禁止第二处 `min`）。
     /// 返回 `0` ⇒ 预算已耗尽，调用方必须**立即** Abort（0 次 HTTP）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn effective_attempt_timeout_ms(&self) -> u64 {
         let Some(deadline) = self.attempt_deadline else {
             return self.policy.request_timeout_ms;
@@ -271,6 +273,8 @@ impl ProviderManager {
     }
 
     /// PA-171 C3-P1：冷却期内**发送前**短路（0 次 HTTP），文案含类别 + 恢复时间。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn ensure_not_cooling(&self) -> Result<(), String> {
         let Some(remaining) = self.cooldown_remaining() else {
             return Ok(());

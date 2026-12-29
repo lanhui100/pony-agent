@@ -170,6 +170,8 @@ impl AgentRuntime {
     /// 只做参数装配，语义完全复用 [`AgentRuntime::cancel_stream_turn`]
     /// （`turn:cancelled` + `stopReason` 取该轮 checkpoint 记录的原因 + checkpoint 置 cancelled）。
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn cancel_stream_turn_for_stop<S: TurnEventSink>(
         &self,
         sink: &S,

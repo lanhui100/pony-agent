@@ -877,6 +877,8 @@ impl AgentRuntime {
 
     /// 当会话发生模型切换且新模型窗口严格更小时，解析上一轮使用的较大窗口 provider，
     /// 以便先用原模型完成摘要预压，避免新小模型在压缩请求本身溢出。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn auto_compact_before_turn(&self, input: &TurnInput, provider: &ProviderManager) {
         let snapshot = {
             let sessions = self.sessions.read().unwrap_or_else(|e| {

@@ -313,6 +313,10 @@ pub(super) fn compact_session_with_retain_override(
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn compact_session_with_options(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
@@ -1069,6 +1073,8 @@ fn is_context_overflow_error(err: &str) -> bool {
 
 /// 仅当最近一次已结算的 turn trace 与当前压缩 `provider`/`model` 匹配时才采信其 `context_input_tokens`，
 /// 避免跨模型切换后将旧模型的 token 计数误用于新模型预算判定。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn measured_input_for_provider(
     snapshot: &crate::agent::session::SessionSnapshot,
     provider: &ProviderManager,

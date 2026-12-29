@@ -155,6 +155,8 @@ pub fn ensure_ledger_schema(conn: &Connection) -> Result<(), LedgerError> {
 }
 
 /// 幂等写入一条记录（UPSERT；`recorded_at_ms` / `day_key` 首写冻结）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 pub fn append_entry(conn: &Connection, entry: &LedgerEntry) -> Result<(), LedgerError> {
     conn.execute(
         UPSERT_SQL,
@@ -278,6 +280,8 @@ pub struct DaySummary {
 }
 
 /// 按窗口聚合账本。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn window_summary(conn: &Connection, scope: &LedgerScope) -> Result<WindowSummary, LedgerError> {
     let (where_clause, bindings): (&str, Vec<String>) = match scope {
         LedgerScope::All => ("1 = 1", Vec::new()),
@@ -314,6 +318,8 @@ pub fn window_summary(conn: &Connection, scope: &LedgerScope) -> Result<WindowSu
 }
 
 /// 按天桶聚合（`days[]`，day_key 升序）；`session_id` 为 `Some` 时只统计该会话。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn day_summaries(
     conn: &Connection,
     session_id: Option<&str>,

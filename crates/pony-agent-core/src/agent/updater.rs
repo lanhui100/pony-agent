@@ -1520,6 +1520,7 @@ where
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 async fn download_to_file<F>(
     client: &reqwest::Client,
     url: &str,
@@ -1609,6 +1610,8 @@ fn verify_installed(target: &Path, expected_version: &str) -> Result<(), UpdateE
 /// 锁与临时文件残留）。用 `try_wait` 轮询而不是 `output()`，后者在子进程不退出时**无限阻塞**。
 const VERIFY_INSTALLED_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, UpdateError> {
     use std::process::Stdio;
 

@@ -479,6 +479,8 @@ impl SessionLogMeta {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -541,6 +543,7 @@ fn validate_session_id(session_id: &str) -> Result<(), LogStoreError> {
 /// 字面量集合 = `a-z 0-9 - _`，以及非首位的 `.`；其余字节（大写、`~`、空格、
 /// 非 ASCII 等）转义为 `~hh`（小写十六进制，逐字节）。因为 `~` 本身不在字面量集合，
 /// 且转义长度固定 3 字节，映射可逆 ⇒ 单射 ⇒ 不同 id 永不共享目录。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn encode_session_id_segment(session_id: &str) -> Result<String, LogStoreError> {
     validate_session_id(session_id)?;
     let mut out = String::with_capacity(session_id.len());
@@ -567,6 +570,7 @@ pub fn encode_session_id_segment(session_id: &str) -> Result<String, LogStoreErr
 /// `-`，大写原样保留（`/Users/dm/Code` 要看得懂）。它**不承担唯一性**——唯一性由单射的
 /// session id 段保证：即便大小写不敏感文件系统上两个仅大小写不同的 cwd 共用同一个分组
 /// 目录，它们的会话 id 路径段也不同，不会混写。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn normalize_cwd_segment(cwd: &str) -> String {
     let trimmed = cwd.trim_matches(['/', '\\']);
     let mut out = String::with_capacity(trimmed.len() + 2);
@@ -632,6 +636,7 @@ struct SeqProbe {
 ///
 /// 用于 `open_write` 的崩溃恢复：撕裂尾行（不完整 / 解析失败）被识别为不可提交后缀，
 /// 由调用方 `set_len` 截断，保证后续 append 从行边界继续，且 `seq` 接着已提交前缀。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn scan_committed_tail(
     file: &mut File,
     expect_session_id: &str,
@@ -1151,6 +1156,7 @@ impl LogWriter {
     /// 追加一批事件（一次 `write_all` + 一次 `fsync`），返回分配的 `seq` 列表。
     ///
     /// 失败时把文件回滚到先前字节长度：不留下半批事件，也不动已提交前缀。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn append(&mut self, events: &[NewSessionLogEvent]) -> Result<Vec<u64>, LogStoreError> {
         if events.is_empty() {
             return Ok(Vec::new());
@@ -1182,6 +1188,7 @@ impl LogWriter {
     /// 每行是一个自描述信封 `{"seq":N,"ts":ms,"cmd":{…PersistCommand…}}`：`cmd` 无损
     /// 承载命令本身，故日志可据此重建状态。与 [`Self::append`] 共用同一提交原语
     /// （一次 `write_all` + 一次 `fsync`，失败回滚到先前长度）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn append_commands(
         &mut self,
         ts: i64,
@@ -1210,6 +1217,7 @@ impl LogWriter {
 
     /// 单一提交原语：写入 + `fsync`，成功则推进 `committed_len` / `next_seq`，
     /// 失败回滚到先前字节长度。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn commit(&mut self, buf: &[u8], count: usize) -> Result<(), LogStoreError> {
         let previous_len = self.committed_len;
         match self.write_batch(buf, previous_len) {
@@ -1225,6 +1233,7 @@ impl LogWriter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn write_batch(&mut self, buf: &[u8], previous_len: u64) -> Result<u64, LogStoreError> {
         let context = format!("append to `{}`", self.path.display());
         self.file

@@ -73,6 +73,8 @@ impl AgentRuntime {
     /// - 交互类工具（`ToolKind::Interactive`）是**批终止符**：执行到它即停，其后调用不执行
     ///   （Ask 的 `control_outcome_pending` 直接挂起本轮）。
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn handle_stream_tool_turn<S: TurnEventSink>(
         &self,
         sink: &S,
@@ -1655,6 +1657,8 @@ impl AgentRuntime {
     /// facts and still binds the input's session.
     #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn start_turn_stream_with_control_and_facts<S: TurnEventSink>(
         &self,
         sink: &S,

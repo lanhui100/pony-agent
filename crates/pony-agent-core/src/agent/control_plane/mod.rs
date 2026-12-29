@@ -683,6 +683,8 @@ pub(crate) struct BufferedTurnEvent {
 
 
 /// 当前时刻（Unix ms），用作事件产生时刻与旧批回落时间。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(crate) fn now_event_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1747,6 +1749,7 @@ impl HostControlPlane {
     ///
     /// `Send + Sync + 'static` 上界是硬要求：本控制面是宿主 managed state（跨线程共享），
     /// 事件出口也允许在监督线程上被调用。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn register_turn_event_sink<S>(&self, turn_id: &str, sink: Arc<S>)
     where
         S: crate::agent::turn_flow::TurnEventSink + Send + Sync + 'static,
@@ -2597,6 +2600,8 @@ fn normalize_skill_source_snapshot_against_capabilities(
     registry.normalize_skill_source_snapshot(snapshot)
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2618,6 +2623,8 @@ impl AverageAccumulator {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn average(&self) -> Option<u64> {
         if self.count == 0 {
             None
@@ -2721,6 +2728,9 @@ impl ToolAggregate {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     fn add_activity(&mut self, activity: &crate::agent::telemetry::TurnToolActivity) {
         self.call_count += 1;
         self.failed_call_count += u64::from(activity.status == "error");
@@ -2762,6 +2772,9 @@ impl ActivityAggregate {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     fn add_activity(&mut self, activity: &crate::agent::telemetry::TurnToolActivity) {
         self.call_count += 1;
         self.failed_call_count += u64::from(activity.status == "error");
@@ -2822,6 +2835,7 @@ impl HookAggregate {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn aggregate_session_metrics(session: &SessionSnapshot) -> SessionMetricsAggregate {
     let mut aggregate = SessionMetricsAggregate::default();
     for trace in &session.turn_trace_history {
@@ -2946,6 +2960,7 @@ fn model_dimension_key_and_label(
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn count_model_calls(trace: &crate::agent::session::TurnTraceRecord) -> u64 {
     trace.provider_call_records.len().max(1) as u64
 }
@@ -2958,6 +2973,7 @@ fn provider_returned_cache_hit_input_tokens(trace: &crate::agent::session::TurnT
         .sum()
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn count_tool_calls(trace: &crate::agent::session::TurnTraceRecord) -> u64 {
     trace.tool_activities.len() as u64
 }

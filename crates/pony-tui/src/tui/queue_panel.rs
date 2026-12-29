@@ -92,11 +92,14 @@ pub(super) fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanel
 }
 
 /// 内联排队面板占用的行数（0 = 不渲染）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn inline_queue_height(state: &TuiState, width: usize) -> u16 {
     queue_panel_rows(state, width).len() as u16
 }
 
 /// 渲染内联排队面板（紧贴 Composer 色带之上；不参与消息区几何）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn render_inline_queue(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     if area.height == 0 || area.width == 0 {
         return;

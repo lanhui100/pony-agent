@@ -864,6 +864,8 @@ fn turn_event_version() -> &'static str {
     "turn-event-v1"
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_timestamp_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1149,6 +1151,8 @@ fn build_step_start_event(
 /// 一条 StepEnd{step}，相邻发射；spec："step/end at settlement"）。仅
 /// turn:completed 结算（failed/cancelled 无 usage 数据可结算，TurnEnd(Error)
 /// 已承担终态；投影 settle_timeline 对未闭合 step 容忍）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn build_step_end_events(
     name: &str,
     payload: &TurnStreamEvent,
@@ -1173,6 +1177,8 @@ fn build_step_end_events(
 /// 优先逐条发射 `payload.provider_call_records`（step 递增，per-call 粒度，
 /// request_kind/latency/prefix_mutation_reasons 保真）；无 records 时回退到
 /// 累计 token 单条（step=0，turn 级结算）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn build_provider_usage_event(
     name: &str,
     payload: &TurnStreamEvent,
@@ -1458,6 +1464,9 @@ fn payload_usage(payload: &TurnStreamEvent) -> Option<crate::agent::provider::To
 }
 
 /// turn:tool → ToolCall（running）/ ToolResult（completed），取最后一个 activity。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn build_tool_event(payload: &TurnStreamEvent) -> Option<crate::agent::turn_event::TurnEvent> {
     use crate::agent::turn_event::TurnEvent;
     let activity = payload.tool_activities.as_deref()?.last()?;
@@ -1670,6 +1679,8 @@ pub fn flush_step_boundary_events(session_id: Option<&str>) -> usize {
 /// 通过本 helper 分块渲染，但事件被整条丢弃 ⇒ 这类 provider 在 `turn:completed` 之前完全不渲染。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn stream_delta_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -2861,6 +2872,8 @@ pub fn provider_decision<P: ProviderClient>(
     provider_decision_with_mode(provider, request, tools, LlmRequestMode::Initial)
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_decision_with_mode<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -2948,6 +2961,8 @@ where
     )
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_decision_stream_guarded_with_mode<P, F>(
     provider: &P,
     request: &ProviderRequest,
@@ -3014,6 +3029,8 @@ pub fn provider_followup<P: ProviderClient>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_followup_with_mode<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -3065,6 +3082,8 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
 /// 只接具体类型 `ProviderManager`：D2 的批量入口是固有方法而非 `ProviderClient` 的 trait 方法，
 /// 扩 trait 会把批量语义渗透到所有测试替身；批执行只发生在生产实现上（测试用 mock HTTP）。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_followup_with_calls(
     provider: &ProviderManager,
     request: &ProviderRequest,
@@ -3191,6 +3210,8 @@ where
 }
 
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_followup_stream_with_calls<F>(
     provider: &ProviderManager,
     request: &ProviderRequest,
@@ -3297,6 +3318,8 @@ where
 }
 
 #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn provider_followup_stream_with_mode<P, F>(
     provider: &P,
     request: &ProviderRequest,

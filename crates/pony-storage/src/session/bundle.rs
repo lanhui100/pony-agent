@@ -347,6 +347,7 @@ impl ImportOptions {
 ///
 /// `db_path` 只用于**尽力**收集附件实体（附件索引在 SQLite 索引里）；取不到不算失败，
 /// 只在报告里记 warning（附件可降级，事件是硬要求）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn export_session(
     log_root: &Path,
     session_id: &str,
@@ -440,6 +441,7 @@ pub fn export_session(
 
 /// 把包内容写进 `root`（临时目录）：`manifest.json` + `events.jsonl` + `attachments/`。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn write_bundle_tree(
     root: &Path,
     events_bytes: &[u8],
@@ -865,6 +867,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
 
 /// 校验包目录，返回 `(manifest, events.jsonl 字节, 附件映射, 警告)`。
 #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn load_and_validate(
     root: &Path,
 ) -> Result<
@@ -1382,6 +1385,7 @@ impl Drop for ExtractedBundle {
 // ---------------------------------------------------------------------------
 
 /// 把 `(相对路径, 内容)` 列表写成 ustar 字节流（不压缩）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn write_tar_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     for (path, bytes) in entries {
@@ -1459,6 +1463,8 @@ fn split_tar_path(path: &str) -> (Option<&str>, &str) {
 }
 
 /// 解析 ustar 字节流；只支持常规文件条目（`0` / `\0` / `5`），其余明确报错。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn read_tar_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, BundleError> {
     let mut entries = Vec::new();
     let mut offset = 0usize;
@@ -1567,6 +1573,7 @@ fn io_from(error: super::log_store::LogStoreError) -> std::io::Error {
 }
 
 /// 目录/文件包的**只读**摘要（供 `--dry-run` 与测试打印物理凭证）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn describe_bundle(path: &Path) -> Result<Vec<BundleFileEntry>, BundleError> {
     if path.is_dir() {
         let mut entries = Vec::new();

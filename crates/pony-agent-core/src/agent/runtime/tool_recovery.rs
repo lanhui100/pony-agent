@@ -109,6 +109,8 @@ fn is_recovery_stream_cancelled(
 }
 
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider::ProviderClient>(
     sink: &impl TurnEventSink, control: &ExecutionControlRegistry, provider: &P,
     planning_request: &ProviderRequest, accumulated_messages: &mut Vec<Value>,

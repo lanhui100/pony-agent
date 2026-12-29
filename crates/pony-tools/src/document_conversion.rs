@@ -87,6 +87,8 @@ pub fn read_workspace_document(
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn read_workspace_document_with_options(
     path: &str,
     root: &Path,

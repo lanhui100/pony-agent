@@ -381,6 +381,56 @@ check("C7 空诊断流 → exit 2（扫描面失效不得判绿）", () => {
   assert.match(run.stderr, /扫描面失效/);
 });
 
+check("C7b 零违例合法流：有 compiler-artifact + build-finished(success=true) 时允许清零基线并判绿，缺任一仍 exit 2", () => {
+  const dir = tmpDir();
+  const cleanStream = path.join(dir, "clean.jsonl");
+  fs.writeFileSync(
+    cleanStream,
+    [
+      JSON.stringify({ reason: "compiler-artifact", package_id: "pony-agent-core 0.1.0" }),
+      JSON.stringify({ reason: "build-finished", success: true })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 1) 对 0 基线判绿
+  const zeroBase = writeJson(path.join(dir, "zero.json"), baselineDoc({ entries: [] }));
+  const passZero = runGate(["--from-json", cleanStream, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", zeroBase]);
+  assert.equal(passZero.status, 0, passZero.stderr || passZero.stdout);
+  assert.match(passZero.stdout, /实测 0 \/ 基线 0/);
+
+  // 2) 对 0 基线出现新增债 → 必须判红 exit 1
+  const regressed = runGate(["--from-json", FIXTURE_STREAM, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", zeroBase]);
+  assert.equal(regressed.status, 1, regressed.stdout);
+
+  // 3) 对非零基线直接检查（未 --update-baseline）仍触发 <50% 收缩守卫 exit 2
+  const nonZeroBase = writeJson(path.join(dir, "nonzero.json"), baselineDoc());
+  const shrinkGuard = runGate(["--from-json", cleanStream, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", nonZeroBase]);
+  assert.equal(shrinkGuard.status, 2, shrinkGuard.stdout);
+  assert.match(shrinkGuard.stderr, /疑似扫描面收缩/);
+
+  // 4) --update-baseline 允许将非零基线合法收至 0
+  const shrinkOk = runGate(["--from-json", cleanStream, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", nonZeroBase, "--update-baseline"]);
+  assert.equal(shrinkOk.status, 0, shrinkOk.stderr || shrinkOk.stdout);
+  assert.deepEqual(JSON.parse(fs.readFileSync(nonZeroBase, "utf8")).platforms.linux.entries, []);
+
+  // 5) 缺少 compiler-artifact 或 build-finished(success=true) → 仍拒 exit 2
+  const noArtifact = path.join(dir, "no-artifact.jsonl");
+  fs.writeFileSync(noArtifact, JSON.stringify({ reason: "build-finished", success: true }) + "\n", "utf8");
+  assert.equal(runGate(["--from-json", noArtifact, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", zeroBase]).status, 2);
+
+  const failedBuild = path.join(dir, "failed-build.jsonl");
+  fs.writeFileSync(
+    failedBuild,
+    [
+      JSON.stringify({ reason: "compiler-artifact", package_id: "pony-agent-core 0.1.0" }),
+      JSON.stringify({ reason: "build-finished", success: false })
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  assert.equal(runGate(["--from-json", failedBuild, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", zeroBase]).status, 2);
+});
+
 check("C8 实测不足基线 50% → exit 2（疑似扫描面收缩）", () => {
   const dir = tmpDir();
   const bigEntries = Array.from({ length: 20 }, (_, i) => ({ lint: "clippy::as_conversions", path: `crates/x/f${i}.rs`, count: 10 }));

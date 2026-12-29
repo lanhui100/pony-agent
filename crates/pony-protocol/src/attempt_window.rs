@@ -162,6 +162,8 @@ pub fn note_provider_attempt_failed(elapsed_ms: u64) {
 ///
 /// `started_at` 是本次 attempt 的起点：由它算出成功 attempt 相对账本起点的偏移，
 /// 从而把外层 `ttft` 平移到「成功 attempt 内部」。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn note_provider_attempt_succeeded(started_at: Instant, elapsed_ms: u64) {
     ATTEMPT_WINDOW.with(|slot| {
         if let Some(state) = slot.borrow_mut().as_mut() {

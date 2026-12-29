@@ -259,6 +259,8 @@ pub(super) fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 渲染撤回面板（居中覆盖层，与其它选择器同一视觉语言）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState, max_rows: usize) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         return;

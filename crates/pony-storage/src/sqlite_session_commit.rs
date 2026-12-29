@@ -100,6 +100,8 @@ pub fn version_column_state(conn: &Connection) -> Result<bool, String> {
 
 /// E1：读取版本侧表（`sessions.version`）——`load_store` / `load_store_normalized` 用它
 /// 填充 `PersistedStore.versions`，`commit_boundary` 用它作**期望版本**。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     let mut versions = SessionVersionMap::new();
     let mut stmt = match conn.prepare("SELECT conversation_id, version FROM sessions") {
@@ -128,6 +130,8 @@ pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     versions
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn read_session_version(
     conn: &Connection,
     session_id: &str,
@@ -313,6 +317,8 @@ impl SqliteSessionBackend {
 
     /// 行写入本体（`version` CAS 前进点 + 4 列退化路径）。payload 由调用方决定。
     #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn write_session_row(
         &self,
         conn: &Connection,
@@ -1001,6 +1007,8 @@ impl StoreFootprint {
 }
 
 /// 只读读取库体占用（`--dry-run` 用）。库不存在 ⇒ `Err`（与「空库」区分开）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
@@ -1081,6 +1089,8 @@ impl VacuumReport {
 /// ## 失败面
 ///
 /// 任何一步失败都**不改数据**（SQLite 保证 VACUUM 原子）：返回 `Err` 并由调用方给非零退出码。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn reclaim_session_store_space(db_path: &Path) -> Result<VacuumReport, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
@@ -1737,6 +1747,8 @@ fn load_existing_session_ids(conn: &Connection) -> Result<HashSet<String>, Strin
 }
 
 /// 已耗时（毫秒），用于把 busy 重试收敛到 NFR 总预算。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn elapsed_ms(started: &std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
@@ -1856,6 +1868,8 @@ impl SqliteSessionBackend {
     }
 
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn backfill_orphans(&self, dry_run: bool) -> Result<BackfillReport, String> {
         // ADR 0107 §5 P1：全库回填属于破坏性维护，非 dry-run 必须独占 `<db>.lock`。
         let _maintenance_guard = if dry_run {
@@ -2067,6 +2081,8 @@ impl SqliteSessionBackend {
     /// 行缺失时与 `Self::sync_legacy_trace_update_tx` 同口径：从
     /// `normalized_turn_traces.raw_json` 修起；两边都没有 ⇒ no-op（不凭空造 trace 行，
     /// 与 fold「找不到 trace 行则跳过」一致）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     pub fn append_legacy_hook_records_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,

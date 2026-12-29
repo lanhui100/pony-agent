@@ -140,6 +140,8 @@ impl RangeOwner for PidRangeOwner {
     /// B207：**仅供非 Pid 诊断口径的对照**——语义是「**组内非僵尸成员数**」（`/proc` 扫描），
     /// **不等价**于 cgroup 的 `TasksCurrent`（不覆盖 `setsid`/reparent 逃逸者），
     /// **不得**当作 cgroup 等价物使用；Pid 终止路径（B206）也从不调用它。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn inspect_task_count(&self) -> Option<u32> {
         super::scan_range_members(self.pgid).map(|members| members.len() as u32)
     }

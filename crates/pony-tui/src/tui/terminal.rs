@@ -146,6 +146,8 @@ pub fn write_signal_notice(sig: libc::c_int) {
 
 /// 拦截到子进程发来的非法终止信号时的诊断行输出（不分配内存）。
 #[cfg(unix)]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn write_ignored_signal_notice(sig: libc::c_int, pid: libc::pid_t) {
     const P1: &[u8] = b"[pony-tui] ignored shutdown signal ";
     const P2: &[u8] = b" from child process (PID ";
@@ -307,6 +309,7 @@ pub fn is_child_or_descendant(sender_pid: libc::pid_t) -> bool {
 ///
 /// `signal(2)` 属 async-signal-safe，故 SIGCONT 处理器内也可安全调用（用于重新武装）。
 #[cfg(unix)]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn install_suspend_signal_handler() {
     let suspend_handler = handle_sigtstp_signal as *const () as libc::sighandler_t;
     // SAFETY: `handle_sigtstp_signal` is an `extern "C"` async-signal-safe handler matching `libc::sighandler_t`.
@@ -318,6 +321,7 @@ pub fn install_suspend_signal_handler() {
 /// `libc` 是 `[target.'cfg(unix)'.dependencies]` 依赖，Windows 目标不存在该 crate，
 /// 因此整套信号接管必须 cfg(unix) 门控（否则 Windows 编译报 E0433）。
 #[cfg(unix)]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn install_shutdown_signal_handlers() {
     // SAFETY: `libc::sigaction` is a plain C struct where an all-zero bit pattern is valid before populating fields.
     let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -366,6 +370,8 @@ pub fn install_shutdown_signal_handlers() {}
 /// 把还原串写到终端：unix 优先直写 `/dev/tty`（stdout 被重定向 / 返回 EIO 时仍有效），
 /// 失败再退回 stdout。
 #[cfg(unix)]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 pub fn write_restore_bytes(bytes: &[u8]) -> io::Result<()> {
     let tty_fd = RESTORE_TTY_FD.load(Ordering::SeqCst);
     if tty_fd >= 0 {

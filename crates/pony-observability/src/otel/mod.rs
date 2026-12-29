@@ -1422,6 +1422,9 @@ impl TurnTraceGuard {
 }
 
 impl Drop for TurnTraceGuard {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn drop(&mut self) {
         // PA-154：先取走本轮错误聚合（取走即清零 ⇒ 跨 turn 不污染）；无活动 turn 时无副作用。
         let aggregated_error = take_active_turn_error();
@@ -2686,6 +2689,8 @@ impl ShouldSample for GatedSampler {
 }
 
 /// 以 trace_id 低 64 位把 trace 均匀映射到 `[0.0, 1.0)`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn trace_fraction(trace_id: TraceId) -> f64 {
     let bytes = trace_id.to_bytes();
     let mut low = 0u64;

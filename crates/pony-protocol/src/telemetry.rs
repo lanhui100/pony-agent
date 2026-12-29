@@ -451,6 +451,8 @@ fn tool_activities_running(active_call: &ToolCall) -> Vec<TurnToolActivity> {
     activities
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn tool_activities_after_result(
     active_call: &ToolCall,
     result: &ToolResult,
@@ -736,6 +738,8 @@ fn nested_child_activities(active_call: &ToolCall, parsed: &Value) -> Vec<TurnTo
 }
 
 #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn nested_result_to_activity(
     active_call: &ToolCall,
     position: usize,

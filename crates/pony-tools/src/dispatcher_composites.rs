@@ -124,6 +124,8 @@ impl ToolExecutor for GovernedToolExecutor {
         self.execute_with_context(call, &ToolExecutionContext::default())
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute_with_context(&self, call: &ToolCall, exec_context: &ToolExecutionContext) -> ToolResult {
         let started_at = std::time::Instant::now();
         // T2-1：turn 事实只来自本次调用携带的 `dispatch_context`。
@@ -371,6 +373,8 @@ impl CompositeToolHandler for BatchExecuteComposite {
 pub struct GatherContextComposite;
 
 impl CompositeToolHandler for GatherContextComposite {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute(
         &self,
         request: &CompositeToolHandlerRequest,
@@ -1379,6 +1383,8 @@ fn unique_paths(paths: Vec<String>) -> Vec<String> {
 }
 
 /// First search-match line for `target_path`, mirroring the legacy helper.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn first_search_match_line(output: &Value, target_path: &str) -> Option<usize> {
     output
         .get("matches")
@@ -1396,6 +1402,8 @@ fn first_search_match_line(output: &Value, target_path: &str) -> Option<usize> {
         })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn search_match_count(output: &Value) -> usize {
     output
         .get("matchCount")

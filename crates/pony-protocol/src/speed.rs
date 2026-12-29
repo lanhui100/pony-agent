@@ -83,6 +83,8 @@ pub fn decode_eligible(
 }
 
 /// 比值 → 速度（A5 浮点卫生）：分子/分母为 0、非有限、非正 ⇒ `None`（禁止 0/NaN 上线缆）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub fn speed_from_ratio(numerator: u64, denominator_ms: u64) -> Option<f64> {
     if numerator == 0 || denominator_ms == 0 {
         return None;

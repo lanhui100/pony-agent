@@ -324,6 +324,9 @@ impl SqliteSessionBackend {
         Some(self.persisted_store_tail(conn))
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     pub fn load_session_meta_index_impl(&self) -> Option<Vec<SessionMetaEntry>> {
         let slot = self.connection().ok()?;
         let conn = slot.as_ref()?;

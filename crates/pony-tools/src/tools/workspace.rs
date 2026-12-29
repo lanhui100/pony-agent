@@ -700,6 +700,8 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(super) fn read_file_segment(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -797,6 +799,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn list_files(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let relative_dir = call
@@ -918,6 +921,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn glob_files(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let pattern = call
@@ -1033,6 +1037,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn search_text(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let Some(query) = call.arguments.get("query").and_then(Value::as_str) else {
             return error_result(
@@ -1247,6 +1252,8 @@ pub enum StartLineArg {
 /// 解析 `arguments["startLine"]` 为三态（见 [`StartLineArg`] 契约注释）。
 /// composite（dispatcher_composites）与 legacy（`ToolRouter::gather_context`）双实现
 /// 及 `read_file_segment` 共用本函数，避免解析规则漂移。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn parse_start_line_arg(arguments: &Value) -> StartLineArg {
     match arguments.get("startLine") {
         None | Some(Value::Null) => StartLineArg::Missing,

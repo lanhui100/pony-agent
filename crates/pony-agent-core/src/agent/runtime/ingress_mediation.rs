@@ -131,6 +131,8 @@ impl AgentRuntime {
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_hook_trace_records(
         &self,
         hook_point: TurnHookPoint,
@@ -198,6 +200,8 @@ impl AgentRuntime {
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_capability_mediation_hooks(
         &self,
         hook_point: CapabilityMediationHookPoint,
@@ -289,6 +293,8 @@ impl AgentRuntime {
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_planner_hooks(
         &self,
         hook_point: PlannerHookPoint,
@@ -383,6 +389,8 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_graph_decision_hooks(
         &self,
         envelope: &PlannerFactsEnvelope,

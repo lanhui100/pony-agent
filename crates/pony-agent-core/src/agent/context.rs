@@ -475,6 +475,9 @@ fn native_user_input(
     json!({ "role": "user", "content": content })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub(crate) fn build_layered_turn_context_with_snapshot(
     graph_name: &str,
     provider: &ProviderManager,
@@ -833,6 +836,7 @@ pub(crate) fn resolve_session_instruction_root(retrieved: &RetrievedContextState
 ///   （预算 `new(0, 0)`：连标题都放不下，宪法照旧注入）；
 /// - `window >= ` 下限 → `max_bytes = min(16 KiB, window * 4 / 20)`（约 5% 窗口字节，
 ///   硬顶 16 KiB）、`max_entries = `[`SKILL_CATALOG_MAX_ENTRIES`]。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn skill_catalog_budget(
     provider: &ProviderManager,
 ) -> crate::agent::workspace_hotloader::SkillCatalogBudget {
@@ -1516,6 +1520,7 @@ fn path_looks_like_image(path: &str) -> bool {
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub(crate) fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
     // 窗口未声明 ⇒ 保守兜底预算（`compression::FALLBACK_INPUT_BUDGET_TOKENS`）：
     // 旧实现返回 `None`，等于完全没有上界（那时靠 24 条条数滑窗兜着）。

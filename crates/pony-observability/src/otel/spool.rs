@@ -102,6 +102,8 @@ pub fn classify_export_error(message: &str) -> ExportFailureKind {
 }
 
 /// 当前毫秒时间戳（唯一时间源；导出线程与测试共用，避免各写一份 clock 读取）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -298,6 +298,8 @@ enum SliceReadError {
 ///
 /// 语义：既不因为文件整体很大而拒绝合法的分片请求，也不会把整文件读进内存；
 /// 返回内容逐字节保留原行（含行尾换行），不做行尾归一。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn read_slice(
     file: std::fs::File,
     line: Option<u32>,

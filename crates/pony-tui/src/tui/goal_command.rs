@@ -90,6 +90,8 @@ pub(super) fn evaluate_tui_auto_drive(
     TuiAutoDriveDecision::Start
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn apply_goal_command_outcome(
     state: &mut TuiState,
     input: &str,

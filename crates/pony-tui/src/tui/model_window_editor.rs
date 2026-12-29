@@ -746,6 +746,7 @@ fn render_preset_row(presets: &[u32], current: Option<u32>) -> Line<'static> {
 }
 
 /// 编辑器面板渲染（独立于 `ui()`，只在 `EditingModelWindow` 时被调用）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub(super) fn render(f: &mut Frame<'_>, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;

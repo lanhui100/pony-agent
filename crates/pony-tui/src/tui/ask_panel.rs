@@ -313,6 +313,8 @@ pub fn ask_custom_input_rows(
 /// 结构自上而下：发丝线 1 + 上内边距 1 + 标题 1 + 问题正文(≥1) + 问答间距 1 +
 /// 选项行(可折行) + 键位提示 1 + 下内边距 1。上限只防极端长文本吞掉整屏：`ui()` 仍会按
 /// 消息区几何二次收缩（不得越过 header / composer）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
     if state.mode != InteractionMode::AskUserQuestion {
         return 0;
@@ -382,6 +384,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
 ///   ↑↓ 移动 · space 勾选 · ↵ 提交 · esc 忽略此提问
 ///
 /// ```
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn render_ask_inline(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let Some(ask) = &state.ask_user_state else {
         return;

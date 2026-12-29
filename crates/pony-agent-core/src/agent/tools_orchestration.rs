@@ -141,6 +141,8 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
     /// `acp_timeout` / `acp_unavailable`）。
     ///
     /// [`AcpAgentSession`]: crate::acp::session::AcpAgentSession
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(super) fn execute_acp_delegate(
         router: &pony_tools::tools::ToolRouter,
         call: &ToolCall,

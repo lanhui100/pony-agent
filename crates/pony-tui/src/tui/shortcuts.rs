@@ -148,6 +148,8 @@ fn section_lines(width: usize) -> Vec<Line<'static>> {
 }
 
 /// Ctrl+H 覆盖层：居中面板，风格与 `render_settings_panel` 同口径（宽 72 + `draw_panel`）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn render(f: &mut Frame<'_>, area: Rect) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);

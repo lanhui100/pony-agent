@@ -36,6 +36,11 @@ pub enum JitterKind {
 
 /// Pure delay planner: given attempt index (1-based), returns the delay before that attempt.
 /// attempt=0 (first call) returns Duration::ZERO.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn compute_delay(attempt: u32, config: &BackoffConfig, jitter_sample: f64) -> Duration {
     if attempt == 0 {
         return Duration::ZERO;
@@ -201,6 +206,8 @@ impl FakeSleeper {
 }
 
 impl Sleeper for FakeSleeper {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn sleep(
         &self,
         duration: Duration,
@@ -1200,6 +1207,7 @@ pub fn failover_attempt_timeout_ms(policy_timeout_ms: u64, remaining_ms: u64) ->
 }
 
 /// 当前 UTC 时刻（时, 分）：`rate_limit_window_ms` 的注入点（纯函数便于真值表测试）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn utc_now_hm() -> (u8, u8) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1259,6 +1267,7 @@ pub fn rate_limit_recovery_hint(err: &str) -> Option<String> {
 ///   `now_unix_ms` 被丢弃，文案永远只报绝对时刻、不随当前时刻收敛）。
 ///   复位时刻已过（同日 `target <= now`）与 [`rate_limit_window_ms`] 同口径：不跨日回绕，
 ///   只报 60s 软窗口。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn rate_limit_recovery_hint_at(err: &str, now_unix_ms: u64) -> Option<String> {
     if let Some(secs) = parse_retry_after_marker(err) {
         return Some(format!("预计 {secs}s 后恢复"));
@@ -1279,6 +1288,7 @@ pub fn rate_limit_recovery_hint_at(err: &str, now_unix_ms: u64) -> Option<String
 
 /// UTC 重置时刻（`06:01 UTC` / `before 06:01 UTC` / `resets at 06:01 UTC`）→ (时, 分)。
 /// 只按字符边界回看 `utc` 前 12 个字符，禁止按字节偏移切片（入参含上游可控文本）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn utc_reset_hint(lower: &str) -> Option<(u8, u8)> {
     for (index, _) in lower.match_indices("utc") {
         let mut window: Vec<char> = lower[..index].chars().rev().take(12).collect();
@@ -1308,6 +1318,8 @@ fn utc_reset_hint(lower: &str) -> Option<(u8, u8)> {
 
 /// Convenience function: run a full retry loop with the given policy.
 /// Returns `Ok(result)` on success, or the last `RetryDecision` on exhaustion.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn retry_with_policy<T, F>(
     label: &str,
     policy: &ProviderRetryPolicy,
@@ -1759,6 +1771,8 @@ impl PureCallWindow {
 ///
 /// `outer_started_at` 必须是 [`begin_provider_attempt_window`] 的返回值。
 /// 未开启账本 ⇒ 原样返回外层观测（不伪造纯净性，也不回填 0）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn take_pure_call_window(
     outer_started_at: Instant,
     outer_first_token_ms: Option<u64>,

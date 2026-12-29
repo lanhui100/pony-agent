@@ -116,6 +116,7 @@ fn first_trusted_instruction(directory: &Path, canonical_root: &Path) -> Option<
 /// 先 `metadata` 预检（普通文件 + 大小），再 `File::open` + `Read::take(MAX+1)` 最多读
 /// `MAX_TOUCH_STEP_BYTES + 1` 字节；UTF-8 非法尾部回退到最近合法边界，最后按单步预算截断。
 /// 512MiB 的 `AGENTS.md` 不会产生 ~1GiB 峰值。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn read_instruction_bounded(path: &Path) -> Option<String> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.file_type().is_file() {

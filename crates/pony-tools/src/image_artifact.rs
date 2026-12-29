@@ -88,6 +88,8 @@ pub fn view_workspace_image(
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn view_workspace_image_with_options(
     path: &str,
     root: &Path,
@@ -234,6 +236,7 @@ fn mime_type_for_path(path: &Path) -> Result<&'static str, String> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path)
@@ -278,6 +281,7 @@ fn png_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     Ok((width, height))
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn jpeg_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     let mut position = 2usize;
     while position + 3 < header.len() {
@@ -385,6 +389,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn bmp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 26 {
         return Err("malformed BMP header (truncated)".to_string());

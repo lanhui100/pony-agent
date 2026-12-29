@@ -58,6 +58,8 @@ SELECT conversation_id,
 ";
 
 /// 读会话 meta（只读连接，单查询）。库文件不存在 ⇒ 空列表（等价于「没有可恢复会话」）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn load_session_meta_rows(db_path: &Path) -> Result<Vec<SessionMetaRow>, String> {
     if !db_path.exists() {
         return Ok(Vec::new());

@@ -652,6 +652,8 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
 
     #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
     fn apply(state: &mut Self, seq: u64, event: &TurnEvent) {
         let Some(turn_id) = event.turn_id().map(str::to_string) else {
             return;

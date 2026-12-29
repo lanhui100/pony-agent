@@ -470,6 +470,7 @@ impl Validator<'_> {
     }
 
     #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn validate(&self, schema: &Value, instance: &Value, path: &str, out: &mut Vec<Failure>) {
         let object = match schema.as_object() {
             Some(object) => object,

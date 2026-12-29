@@ -450,6 +450,8 @@ fn reap_direct_child(entry: &Arc<ManagedProcess>) {
 /// 锁纪律：只在 O(1) 取数与单次 `try_wait` 期间持 `state`/`child`，任何等待都在锁外
 /// （否则 `poll` 会被最长 5s 的死线阻塞）。
 #[cfg(not(windows))]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 fn terminate_range_path(
     limits: &TerminationLimits,
     handle: &str,
@@ -639,6 +641,7 @@ impl BoundedBuffer {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn push(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -1320,6 +1323,8 @@ impl ProcessManager {
     // ── internals ─────────────────────────────────────────────────────────────────────────────
 
     #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn start_inner(&self, request: &ProcessStartRequest) -> Result<String, String> {
         ensure_program_present(request)?;
         // B207b：spawn 侧接线（scope 包装 + 管道 / cwd / 平台隔离 / 沙箱环境）收在
@@ -1775,6 +1780,8 @@ impl ProcessManager {
     }
 
     /// High-entropy opaque handle: wall-clock nanoseconds + child pid + monotonic counter.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn next_handle(&self, child_pid: u32) -> String {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

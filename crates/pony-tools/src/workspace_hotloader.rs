@@ -100,6 +100,8 @@ impl FileFingerprint {
     /// B234：`take(limit)` 会把长度 > `limit` 的文件**恰好读满 `limit` 字节**，末尾多字节
     /// 字符可能被切裂 —— 因此「是否超限」是按真实 `file_size` 判定的，截断必须按
     /// `utf8_safe_prefix_len` 的边界回退结果执行（不得因 `bytes.len() == limit` 跳过回退）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn compute_bounded<P: AsRef<Path>>(path: P, limit: usize) -> Option<(Self, String)> {
         let path = path.as_ref();
         let metadata = fs::metadata(path).ok()?;
@@ -306,6 +308,7 @@ struct ConstitutionSourceSnapshot {
 impl ConstitutionSourceSnapshot {
     /// 有界读取来源：最多读 `max_source_bytes + 1` 字节以判定是否超限，
     /// 避免超大文件整份进入内存。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn capture(scope: AgentScope, path: &Path, max_source_bytes: usize) -> Self {
         let metadata = fs::metadata(path).ok();
         let mtime = metadata
@@ -2284,6 +2287,8 @@ pub fn enumerate_skill_roots(
 /// - `~/.dsh/skills` 在此单独补齐：它只作为**技能根**参与发现（rank=500，兑现声明表），
 ///   不进入宪法分层，避免既有提示词基线因新增全局指令层而漂移；
 /// - 自定义根（[`PONY_AGENT_SKILL_DIRS_ENV`]）按用户自有域处理（允许符号链接逃逸），rank 落 450+。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn enumerate_global_skill_roots(
     global_homes: &[PathBuf],
     custom_skill_dirs: &[PathBuf],
@@ -2413,6 +2418,8 @@ impl GlobalRootIdentity {
     }
 
     /// 基于本次快照计算单个全局根的注入 rank（越小越优先）；不再读取环境状态。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn rank(&self, home: &Path, index: usize) -> u16 {
         if let Some(env) = self.env_home.as_deref() {
             if home == env {

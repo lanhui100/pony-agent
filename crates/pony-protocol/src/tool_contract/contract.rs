@@ -201,6 +201,8 @@ pub struct ToolExecutionPolicy {
 }
 
 impl Default for ToolExecutionPolicy {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn default() -> Self {
         Self {
             concurrent_safe: false,

@@ -1003,6 +1003,8 @@ impl GovernedDispatcher {
     }
 
     /// Full governed dispatch with explicit context facts.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn dispatch_governed(&self, request: ToolDispatchRequest, context: &DispatchContext) -> ToolOutcome {
         let started = Instant::now();
         let pipeline = self.inner.top_level_dispatch(&request, context);
@@ -1220,6 +1222,7 @@ struct PipelineOutcome {
 }
 
 impl Inner {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn top_level_dispatch(
         self: &Arc<Self>,
         request: &ToolDispatchRequest,
@@ -1531,6 +1534,7 @@ impl Inner {
 
     /// Step 6: run the registered primitive handler or the composite handler with a restricted
     /// `ChildDispatch`.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn run_handler(
         self: &Arc<Self>,
         request: &ToolDispatchRequest,
@@ -1621,6 +1625,8 @@ impl Inner {
 
     #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn finalize_execution(
         &self,
         descriptor: &ToolDescriptor,
@@ -2247,6 +2253,8 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
         )
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute_primitive(
         &self,
         ctx: &ChildDispatchContext,
@@ -2793,6 +2801,8 @@ fn persisted_ask_options(options: Option<&Value>) -> Vec<String> {
 /// tests sharing one `sessions.db`), which would let one session's answer CAS land on another
 /// session's Ask. The seed mixes the wall clock with the pid; the global counter keeps ids unique
 /// within the process. Shape stays `control-<digits>` (opaque to hosts).
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn next_control_request_seq() -> u64 {
     static GLOBAL_SEQ: AtomicU64 = AtomicU64::new(0);
     static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();

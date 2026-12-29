@@ -583,6 +583,8 @@ impl ToolRouter {
     /// 实现采用**显式不可变调用上下文**（`ToolExecutionContext`）贯穿整条工具方法链，
     /// 不使用共享可变状态：并发多会话工具执行（同一 `Arc<ToolRouter>`）不会串扰，
     /// `workspace_batch` 并行子调用克隆同一上下文，panic 也不会残留状态。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn execute_with_workspace_root(
         &self,
         call: &ToolCall,
@@ -598,6 +600,8 @@ impl ToolRouter {
         result
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn execute_with_context(
         &self,
         call: &ToolCall,

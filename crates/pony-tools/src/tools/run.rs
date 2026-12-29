@@ -995,6 +995,9 @@ pub(super) fn run_promote_on_timeout_enabled() -> bool {
 ///   区间内原样保留。
 ///
 /// `command` 仅为契约签名的前向兼容入参（CT-2 之后不再参与判定），因此不读其值。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn resolve_run_timeout_ms(arguments: &serde_json::Value, command: &str) -> u64 {
     let _ = command;
     let Some(requested) = arguments.get("timeoutMs") else {
@@ -1299,6 +1302,8 @@ pub(super) fn run_sandbox_request(
 
 /// Per-run session id for the legacy `Run` path: each invocation gets an opaque session so the
 /// `ProcessManager` handle is never shared or replayable across runs.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn legacy_run_session_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

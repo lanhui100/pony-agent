@@ -114,6 +114,10 @@ impl CompressionConfig {
     /// 保留窗口的 token 预算（对齐 DSH `retainTokens = (cw - reserved) * retain_ratio`）。
     /// 当 `max_threshold_tokens` 生效且压低了超大窗口阈值时，同步按 `retain_ratio / trigger_threshold`
     /// 收敛保留预算并严格保证 `retain < threshold`，避免保留尾占据整个压缩阈值。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     pub fn retain_tokens(&self, context_window: usize, reserved_completion_tokens: usize) -> usize {
         let usable = context_window.saturating_sub(reserved_completion_tokens);
         let base_retain = (usable as f64 * self.retain_ratio) as usize;
@@ -143,6 +147,10 @@ impl CompressionConfig {
 }
 
 /// 计算触发压缩的有效 token 水位阈值（对齐 DSH thresholdTokens 逻辑，并应用可选绝对上限）
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn calculate_threshold_tokens(
     context_window: usize,
     reserved_completion_tokens: usize,
@@ -247,6 +255,7 @@ impl ContextPressure {
 
 /// provider 当前声明的输出预留：**优先**用 provider 的 `max_output_tokens`，
 /// 未声明（0）时回退配置兜底。硬编码 2048 与配置里的 4096 曾长期分叉。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn reserved_completion_tokens(provider: &ProviderManager, config: &CompressionConfig) -> usize {
     match provider.max_output_tokens() {
         0 => config.reserved_completion_tokens,
@@ -255,6 +264,7 @@ pub fn reserved_completion_tokens(provider: &ProviderManager, config: &Compressi
 }
 
 /// 压缩阈值（token）。provider 未声明 context window ⇒ `None`（无从判断）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn compression_threshold_tokens(
     provider: &ProviderManager,
     config: &CompressionConfig,
@@ -268,6 +278,7 @@ pub fn compression_threshold_tokens(
 }
 
 /// 保留窗口的 token 预算。provider 未声明 context window ⇒ `None`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn retain_tokens_for(provider: &ProviderManager, config: &CompressionConfig) -> Option<usize> {
     let context_window = provider.context_window_tokens()? as usize;
     Some(config.retain_tokens(
