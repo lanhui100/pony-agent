@@ -1,7 +1,7 @@
 use crate::telemetry::ProviderCallCacheRecord;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct ProviderEventMeta {
     pub requested_name: String,
     pub provider_name: String,

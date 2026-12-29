@@ -672,8 +672,7 @@ impl ToolRouter {
             .filter(|path| {
                 path.file_name()
                     .and_then(|value| value.to_str())
-                    .map(|value| value.eq_ignore_ascii_case(file_name))
-                    .unwrap_or(false)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(file_name))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -705,9 +704,7 @@ impl ToolRouter {
                     Err(_) => return false,
                 };
                 let relative_without_extension = relative
-                    .parent()
-                    .map(|parent| parent.join(relative.file_stem().unwrap_or_default()))
-                    .unwrap_or_else(|| PathBuf::from(relative.file_stem().unwrap_or_default()));
+                    .parent().map_or_else(|| PathBuf::from(relative.file_stem().unwrap_or_default()), |parent| parent.join(relative.file_stem().unwrap_or_default()));
 
                 relative_without_extension
                     .display()
@@ -717,8 +714,7 @@ impl ToolRouter {
                     || path
                         .file_stem()
                         .and_then(|value| value.to_str())
-                        .map(|value| value.eq_ignore_ascii_case(file_name))
-                        .unwrap_or(false)
+                        .is_some_and(|value| value.eq_ignore_ascii_case(file_name))
             })
             .cloned()
             .collect::<Vec<_>>();

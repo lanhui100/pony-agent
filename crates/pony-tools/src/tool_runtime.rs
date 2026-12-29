@@ -135,6 +135,12 @@ pub struct ExternalToolHandler {
     provider: Arc<dyn ToolProvider>,
 }
 
+impl std::fmt::Debug for ExternalToolHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalToolHandler").finish_non_exhaustive()
+    }
+}
+
 thread_local! {
     /// 当前 provider 调用的取消令牌（作用域线程局部）。
     ///
@@ -182,7 +188,7 @@ impl PrimitiveToolHandler for ExternalToolHandler {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeClock {
     now_ms: Mutex<u64>,
 }
@@ -388,7 +394,7 @@ pub trait WebResolver: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, String>;
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeResolver {
     records: Mutex<BTreeMap<String, Result<Vec<IpAddr>, String>>>,
 }
@@ -449,7 +455,7 @@ pub trait McpTransport: Send + Sync {
     fn execute(&self, request: &McpTransportRequest) -> Result<McpTransportResponse, String>;
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeMcpTransport {
     responses: Mutex<BTreeMap<(String, String), Result<McpTransportResponse, String>>>,
 }
@@ -486,6 +492,7 @@ impl McpTransport for FakeMcpTransport {
 }
 
 /// Standard I/O Process-based MCP Transport
+#[derive(Debug)]
 pub struct StdioMcpTransport {
     pub command: String,
     pub args: Vec<String>,

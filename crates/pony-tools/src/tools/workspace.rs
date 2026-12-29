@@ -722,8 +722,7 @@ impl ToolRouter {
             .arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(40);
+            .map_or(40, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
 
         let resolved = match self.resolve_workspace_path(path, context, ws_id) {
             Ok(value) => value,
@@ -808,8 +807,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 200) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 200) as usize);
 
         let dir = match self.resolve_workspace_dir(relative_dir, context, ws_id) {
             Ok(value) => value,
@@ -948,8 +946,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 200) as usize)
-            .unwrap_or(50);
+            .map_or(50, |value| value.clamp(1, 200) as usize);
 
         // Validate the glob up front (mirrors the engine's globset compilation) so a malformed
         // pattern fails with a structured error instead of a panic.
@@ -1067,8 +1064,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(20);
+            .map_or(20, |value| value.clamp(1, 100) as usize);
         let ignore_case = call
             .arguments
             .get("ignoreCase")
@@ -1136,9 +1132,7 @@ impl ToolRouter {
         // constraints hold.
         let (search_root, forced_filter) = if root_entry.is_file() {
             let parent = root_entry
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| root_entry.clone());
+                .parent().map_or_else(|| root_entry.clone(), Path::to_path_buf);
             let basename = root_entry
                 .file_name()
                 .map(|value| value.to_string_lossy().to_string());
@@ -1372,7 +1366,7 @@ pub(super) fn read_file_lines(
     if start_line > total_lines {
         return Err(ReadSegmentError::StartOutOfRange { total_lines });
     }
-    let end_line = lines.last().map(|(n, _)| *n).unwrap_or(start_line);
+    let end_line = lines.last().map_or(start_line, |(n, _)| *n);
     let outline = if start_line == 1 && total_lines > end_line {
         outline_collector.and_then(|c| c.format_section())
     } else {

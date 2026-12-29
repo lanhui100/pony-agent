@@ -330,6 +330,7 @@ impl CommandHookSpec {
 }
 
 /// 按 hook 名索引的命令钩子执行器。
+#[derive(Debug)]
 pub struct CommandHookExecutor {
     specs: BTreeMap<String, HookSpec>,
     /// 构造期绑定的会话工作区根（cwd 限定基准，不随执行期 env/cwd 漂移）。
@@ -1393,13 +1394,11 @@ mod tests {
         let both = CommandHookExecutor::from_json_str(
             r#"{"hooks":{"guard":{"command":"echo hi","argv":["/bin/true"]}}}"#,
         )
-        .err()
-        .expect("command 与 argv 同时出现必须拒绝");
+        .expect_err("command 与 argv 同时出现必须拒绝");
         assert!(both.contains("互斥") || both.contains("不得同时"), "{both}");
 
         let empty_argv = CommandHookExecutor::from_json_str(r#"{"hooks":{"guard":{"argv":[]}}}"#)
-            .err()
-            .expect("空 argv 必须拒绝");
+            .expect_err("空 argv 必须拒绝");
         assert!(empty_argv.contains("argv"), "{empty_argv}");
     }
 

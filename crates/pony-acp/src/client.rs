@@ -334,6 +334,12 @@ pub struct AcpAgentClient {
     prompt_budget: Mutex<Duration>,
 }
 
+impl std::fmt::Debug for AcpAgentClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpAgentClient").finish_non_exhaustive()
+    }
+}
+
 /// `initialize` 时声明的客户端能力（B175）。
 ///
 /// `initialize` 是握手第一条 ⇒ 能力声明必须**在 `connect` 之前**决定（不能"先握手后装 handler"）。

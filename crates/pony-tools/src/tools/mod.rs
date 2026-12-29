@@ -213,6 +213,12 @@ pub struct ToolRouter {
     file_observations: Arc<std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<PathBuf, FileObservation>>>>,
 }
 
+impl std::fmt::Debug for ToolRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRouter").finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FileObservation {
     pub(crate) content_sha256: String,
@@ -459,6 +465,7 @@ impl ToolRouter {
 
     /// 注入共享授权清单（PA-080）：host control plane 与工具执行器共享同一 `Arc`，
     /// `authorize_path` / `revoke_authorization` 的变更即时对工具判定生效。
+    #[must_use]
     pub fn with_authorize_store(
         mut self,
         authorize_store: Arc<crate::path_permission::AuthorizeStore>,
@@ -470,6 +477,7 @@ impl ToolRouter {
     /// 注入会话级 root 解析器（PA-080）：`Fn(workspaceId) -> Option<root>`，
     /// 由 host 在构造时注入（按注册表解析）；无上下文（legacy 会话、直接调用、回归套件）
     /// 回退构造时的默认 root。
+    #[must_use]
     pub fn with_root_resolver<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&str) -> Option<std::path::PathBuf> + Send + Sync + 'static,
@@ -532,6 +540,7 @@ impl ToolRouter {
     /// it treats the request as `NoSandboxBackend` (Unavailable), so an autonomous Run is
     /// `sandbox_denied` — never a silent downgrade to a full-parent-environment shell
     /// (design Decision 7, phase-5 review P1-2). See the module documentation.
+    #[must_use]
     pub fn with_sandbox_backend<B: SandboxBackend + 'static>(mut self, backend: B) -> Self {
         self.sandbox_backend = Some(Arc::new(backend));
         self
@@ -557,6 +566,7 @@ impl ToolRouter {
     /// resolver uses. When injected, hostname URLs are resolved through it, validated, and every
     /// connection is pinned to the validated addresses — there is no "validate then let the
     /// default client re-resolve" weak mode.
+    #[must_use]
     pub fn with_web_resolver<R: WebResolver + 'static>(mut self, resolver: R) -> Self {
         self.web_resolver = Arc::new(resolver);
         self

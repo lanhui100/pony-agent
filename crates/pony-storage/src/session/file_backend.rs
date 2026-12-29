@@ -3,6 +3,7 @@ use super::store::{load_store_from_path, PersistedStore};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug)]
 pub struct FileSessionBackend {
     pub(super) storage_path: PathBuf,
     /// Wave-7 账本侧车连接：**单连接长期持有**（L3 ADVISORY：此前每次新建连接无 WAL/busy_timeout，
@@ -209,7 +210,7 @@ impl FileSessionBackend {
         let mut slot = self
             .ledger
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.is_none() {
             let path = self.ledger_path();
             if let Some(parent) = path.parent() {

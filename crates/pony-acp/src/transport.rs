@@ -274,6 +274,12 @@ pub struct AcpTransport {
     inbound_workers: Vec<JoinHandle<()>>,
 }
 
+impl std::fmt::Debug for AcpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpTransport").finish_non_exhaustive()
+    }
+}
+
 impl AcpTransport {
     /// 启动外部 ACP agent。
     ///

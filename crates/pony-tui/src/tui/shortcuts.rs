@@ -148,7 +148,7 @@ fn section_lines(width: usize) -> Vec<Line<'static>> {
 }
 
 /// Ctrl+H 覆盖层：居中面板，风格与 `render_settings_panel` 同口径（宽 72 + `draw_panel`）。
-pub(super) fn render(f: &mut Frame, area: Rect) {
+pub(super) fn render(f: &mut Frame<'_>, area: Rect) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut rows = section_lines(inner_w);

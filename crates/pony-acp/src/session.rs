@@ -450,6 +450,12 @@ pub struct AcpAgentSession {
     parent_turn: Mutex<Option<ParentTurnRef>>,
 }
 
+impl std::fmt::Debug for AcpAgentSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpAgentSession").finish_non_exhaustive()
+    }
+}
+
 impl AcpAgentSession {
     /// 建会话：`AcpAgentClient::connect` → `install_handlers` → `new_session`。
     ///

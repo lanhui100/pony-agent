@@ -346,7 +346,7 @@ pub fn rename_workspace_entry(
         .iter_mut()
         .find(|record| record.id == workspace_id)
         .ok_or_else(|| format!("workspace 不存在：{workspace_id}"))?;
-    record.name = trimmed_name.clone();
+    record.name.clone_from(&trimmed_name);
     Ok(WorkspaceRecord {
         id: record.id.clone(),
         name: trimmed_name,

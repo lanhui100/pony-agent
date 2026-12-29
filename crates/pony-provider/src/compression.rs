@@ -238,6 +238,7 @@ impl ContextPressure {
     }
 
     /// 附上上一请求的真实 input token（有则参与取大）。
+    #[must_use]
     pub fn with_measured_input_tokens(mut self, measured: Option<usize>) -> Self {
         self.measured_input_tokens = measured;
         self

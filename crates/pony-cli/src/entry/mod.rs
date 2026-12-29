@@ -617,7 +617,7 @@ impl TurnEventSink for CliTurnSink {
         // 2. 事实记录（两种模式同一口径）。
         let mut facts = self.facts();
         if facts.session_id.is_none() {
-            facts.session_id = payload.session_id.clone();
+            facts.session_id.clone_from(&payload.session_id);
         }
         if !payload.turn_id.is_empty() {
             facts.turn_id = Some(payload.turn_id.clone());
@@ -645,7 +645,7 @@ impl TurnEventSink for CliTurnSink {
             "turn:completed" => {
                 facts.outcome = Some(HeadlessOutcome::Completed);
                 if let Some(text) = payload.text.as_ref() {
-                    facts.final_text = text.clone();
+                    facts.final_text.clone_from(text);
                 }
                 facts.input_tokens = payload.input_tokens.unwrap_or(0);
                 facts.output_tokens = payload.output_tokens.unwrap_or(0);

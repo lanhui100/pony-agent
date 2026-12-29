@@ -720,7 +720,7 @@ impl Folder {
             replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
-            trace_migration_state: Default::default(),
+            trace_migration_state: pony_protocol::session_types::TraceMigrationState::default(),
             turn_trace_refs: None,
             long_term_memory_entries: Vec::new(),
             memory_write_evidence: Vec::new(),
@@ -980,7 +980,7 @@ impl Folder {
         // 节点 trace 从 trace 表按 refs materialize（与两个 loader 同一条口径）。
         let mut nodes = std::mem::take(&mut self.nodes);
         for node in &mut nodes {
-            node.session_id = session_id.clone();
+            node.session_id.clone_from(&session_id);
             if let Some(refs) = &node.turn_trace_refs {
                 if refs.is_empty() {
                     node.turn_trace_history.clear();
@@ -996,7 +996,7 @@ impl Folder {
         }
         let mut branches = std::mem::take(&mut self.branches);
         for branch in &mut branches {
-            branch.session_id = session_id.clone();
+            branch.session_id.clone_from(&session_id);
         }
 
         // 先取走 cursor（`state()` 借 `self` 期间不能再动其它字段）再填会话级水位。
@@ -1115,7 +1115,7 @@ pub use super::fold_read_view::{
 /// 3. `history` 的**可见分支视图**：由光标所指节点的快照派生（见函数内注释）。
 pub fn apply_index_projection(indexed: &SessionState, mut state: SessionState) -> SessionState {
     if state.workspace_id.is_none() {
-        state.workspace_id = indexed.workspace_id.clone();
+        state.workspace_id.clone_from(&indexed.workspace_id);
     }
     state.trace_migration_state = indexed.trace_migration_state;
     if state.turn_trace_refs.is_none() {
@@ -1123,7 +1123,7 @@ pub fn apply_index_projection(indexed: &SessionState, mut state: SessionState) -
         // 阶段 2-D 停写 blob 后，这份 refs 可能来自陈旧整包行（或轻量行根本没有），
         // 拿它过滤会把日志这一轮新增的 trace 静默抹掉（2-A 记录过的既有缺口反过来咬到
         // 读路径）。顶层 trace 的「可见分支视图」改由**可见节点祖先链**推导（见本函数末尾）。
-        state.turn_trace_refs = indexed.turn_trace_refs.clone();
+        state.turn_trace_refs.clone_from(&indexed.turn_trace_refs);
     }
     // **可见视图投影**：`history` 的「当前分支视图」由光标所指节点的快照承载
     // （写路径在切分支 / 每轮同步时把整份可见视图写进 `UpdateHistoryNode` 的快照）。
@@ -1192,18 +1192,18 @@ pub(in crate::session) fn hydrate_session_from_node(
     session: &mut SessionState,
     node: &HistoryNode,
 ) {
-    session.title = node.title.clone();
-    session.summary = node.summary.clone();
-    session.history = node.history.clone();
+    session.title.clone_from(&node.title);
+    session.summary.clone_from(&node.summary);
+    session.history.clone_from(&node.history);
     session.display_history.clear();
     session.replace_generation = 0;
-    session.provider_native_transcript = node.provider_native_transcript.clone();
-    session.turn_trace_history = node.turn_trace_history.clone();
-    session.long_term_memory_entries = node.long_term_memory_entries.clone();
-    session.memory_write_evidence = node.memory_write_evidence.clone();
-    session.memory_write_hook_trace_records = node.memory_write_hook_trace_records.clone();
+    session.provider_native_transcript.clone_from(&node.provider_native_transcript);
+    session.turn_trace_history.clone_from(&node.turn_trace_history);
+    session.long_term_memory_entries.clone_from(&node.long_term_memory_entries);
+    session.memory_write_evidence.clone_from(&node.memory_write_evidence);
+    session.memory_write_hook_trace_records.clone_from(&node.memory_write_hook_trace_records);
     session.turn_count = node.turn_count;
-    session.last_referenced_file = node.last_referenced_file.clone();
+    session.last_referenced_file.clone_from(&node.last_referenced_file);
 }
 
 /// 可见节点的**祖先链**上出现过的 turn id 集合（含自身）。

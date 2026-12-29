@@ -129,9 +129,7 @@ impl ModelWindowEditState {
     /// 「当前生效窗口」的人读文案（含来源）：`200K（声明）` / `256K（预设）`。
     pub fn effective_label(&self) -> String {
         let value = self
-            .effective
-            .map(format_context_window)
-            .unwrap_or_else(|| "—".to_string());
+            .effective.map_or_else(|| "—".to_string(), format_context_window);
         if self.declared.is_some() {
             format!("{value}（声明）")
         } else {
@@ -576,9 +574,7 @@ impl TuiState {
             && !alias_changed
         {
             let window = edit
-                .effective
-                .map(format_context_window)
-                .unwrap_or_else(|| "—".to_string());
+                .effective.map_or_else(|| "—".to_string(), format_context_window);
             self.model_window_edit = None;
             self.end_overlay();
             let display_name = desired_alias.as_deref().unwrap_or(&model_name);
@@ -626,9 +622,7 @@ impl TuiState {
         }
 
         let window = entry
-            .effective
-            .map(format_context_window)
-            .unwrap_or_else(|| "—".to_string());
+            .effective.map_or_else(|| "—".to_string(), format_context_window);
         let display_name = entry.alias.as_deref().unwrap_or(&model_name);
         let notice = format!(
             "模型设置已更新 · {display_name} · 上下文 {window} · 多模态 {}",
@@ -752,7 +746,7 @@ fn render_preset_row(presets: &[u32], current: Option<u32>) -> Line<'static> {
 }
 
 /// 编辑器面板渲染（独立于 `ui()`，只在 `EditingModelWindow` 时被调用）。
-pub(super) fn render(f: &mut Frame, state: &TuiState) {
+pub(super) fn render(f: &mut Frame<'_>, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };
@@ -805,9 +799,7 @@ pub(super) fn render(f: &mut Frame, state: &TuiState) {
         Span::styled(
             format!(
                 "跟随预设（{}）",
-                edit.effective
-                    .map(format_context_window)
-                    .unwrap_or_else(|| "—".to_string())
+                edit.effective.map_or_else(|| "—".to_string(), format_context_window)
             ),
             faint(),
         )

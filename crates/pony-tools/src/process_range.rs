@@ -104,6 +104,7 @@ pub enum RangeOwnership {
 // `signal_range` / `wait_range_empty` / `scan_range_members`（同 crate 内 `pub(crate)`），
 // 把结论映射成 owner 口径，而不是重写一份 pgid 探针。
 #[cfg(not(windows))]
+#[derive(Debug)]
 pub struct PidRangeOwner {
     pgid: i32,
 }
@@ -344,6 +345,7 @@ fn run_bin(bin: &str, args: &[&str]) -> Result<String, String> {
 /// （该接线属 B207b）。此时绝不谎报静止 —— `wait_quiescent` 恒返回 [`RangeQuiescence::Unavailable`]，
 /// 由调用方按契约 §6.2 转 `Err`。
 #[cfg(not(windows))]
+#[derive(Debug)]
 pub struct SystemdScopeOwner {
     unit: Option<String>,
     /// 仅测试注入：把 `systemctl` 换成一个**必定失败**的可执行文件，用来确定性复现
@@ -479,9 +481,7 @@ pub fn owner_for(
         // B207b：spawn 期已把真实 unit 名记进 `ManagedProcess::scope_unit`；拿不到（或名字非法）
         // ⇒ 未附着 owner ⇒ `Unavailable` ⇒ 终止路径 `Err`（契约 §6.2：绝不谎报静止）。
         RangeOwnership::SystemdScope => match scope_unit {
-            Some(unit) => SystemdScopeOwner::new(unit)
-                .map(|owner| Box::new(owner) as Box<dyn RangeOwner>)
-                .unwrap_or_else(|_| Box::new(SystemdScopeOwner::unattached())),
+            Some(unit) => Box::new(SystemdScopeOwner::new(unit).unwrap_or_else(|_| SystemdScopeOwner::unattached())),
             None => Box::new(SystemdScopeOwner::unattached()),
         },
     }

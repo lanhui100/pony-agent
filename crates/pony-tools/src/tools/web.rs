@@ -38,8 +38,7 @@ impl ToolRouter {
             .arguments
             .get("timeoutMs")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 60_000))
-            .unwrap_or(DEFAULT_WEB_TIMEOUT_MS);
+            .map_or(DEFAULT_WEB_TIMEOUT_MS, |value| value.clamp(1, 60_000));
 
         // Fail-closed web access policy + pinned connector (design Decision 8, PA-076 item 2):
         // every URL — the initial one and each of up to `max_redirects` redirect hops — is
@@ -175,8 +174,7 @@ impl ToolRouter {
             .arguments
             .get("timeoutMs")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 60_000))
-            .unwrap_or(DEFAULT_WEB_TIMEOUT_MS);
+            .map_or(DEFAULT_WEB_TIMEOUT_MS, |value| value.clamp(1, 60_000));
 
         let api_key = match pony_provider::config::ProviderRegistryStore::new().get_service_api_key("exa") {
             Some(key) => key,
@@ -319,12 +317,11 @@ pub(super) fn exa_search_request_body(query: &str, objective: &str) -> Value {
 /// 同时保留每条结果天然携带的 `title` / `url` / `publishedDate`（时效与可用性判断依据）。
 /// 传入完整响应体（`{results:[...]}`）或单条结果数组均可表达；缺字段一律降级为空值而非 panic。
 pub(super) fn exa_search_result_items(parsed: &Value) -> Vec<Value> {
-    let items = parsed
+    let items: &[Value] = parsed
         .get("results")
         .and_then(Value::as_array)
         .or_else(|| parsed.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[], Vec::as_slice);
 
     items
         .iter()
@@ -699,13 +696,12 @@ pub(super) fn is_reqwest_timeout_error(error: &reqwest::Error) -> bool {
     error.is_timeout()
         || error
             .source()
-            .map(|source| {
+            .is_some_and(|source| {
                 source
                     .to_string()
                     .to_ascii_lowercase()
                     .contains("timed out")
             })
-            .unwrap_or(false)
 }
 
 pub(super) fn is_tool_timeout_message(message: &str) -> bool {

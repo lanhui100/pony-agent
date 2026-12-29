@@ -240,7 +240,7 @@ pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) ->
 
     // 6) 光标（水位写进 cursor —— 日志格式里唯一的载体）。
     let mut cursor = state.history_cursor.clone();
-    cursor.session_id = session_id.clone();
+    cursor.session_id.clone_from(&session_id);
     cursor.event_watermark = state.event_watermark;
     commands.push(PersistCommand::UpdateCursor {
         epoch: 1,

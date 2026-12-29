@@ -1552,6 +1552,7 @@ pub mod test_support {
     ///
     /// 为什么必须独占：`SESSION_GOALS` 是进程级静态，多个用例并行写同一 sidecar 会互相
     /// 擦除；因此**安装者必须先持有 [`lock`]**（夹具本身不加锁，避免医生式双重加锁）。
+    #[derive(Debug)]
     pub struct TempGoalStore {
         previous: Option<std::ffi::OsString>,
         dir: std::path::PathBuf,

@@ -214,6 +214,7 @@ pub trait PluginCall {
 ///
 /// `supervisor` 用 `Mutex` 包裹以满足 `ToolProvider: Send + Sync` 且 `call(&self, ..)`：
 /// 同一插件的调用天然串行（stdio 一问一答），与 JSON-RPC 传输层语义一致。
+#[derive(Debug)]
 pub struct PluginHostProvider {
     supervisor: std::sync::Mutex<PluginSupervisor>,
     source_id: String,

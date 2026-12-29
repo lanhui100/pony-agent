@@ -12,6 +12,7 @@ use super::workspace_hotloader::ancestor_chain;
 use super::workspace_hotloader::INSTRUCTION_CANDIDATES;
 
 /// 一条待注入的子目录指令。
+#[derive(Debug)]
 pub struct TouchedInstruction {
     pub display_path: String,
     pub content: String,
@@ -49,9 +50,7 @@ pub fn instructions_for_touched_path(
     }
 
     let touched_parent = lexical_touched
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| lexical_root.clone());
+        .parent().map_or_else(|| lexical_root.clone(), Path::to_path_buf);
 
     // 安全基准：canonical(workspace_root)。取不到（不存在/不可解析）→ 宁可一级都不注入。
     let Ok(canonical_root) = workspace_root.canonicalize() else {

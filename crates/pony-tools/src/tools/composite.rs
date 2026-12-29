@@ -206,14 +206,12 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 100) as usize);
         let line_count = call
             .arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(DEFAULT_SEGMENT_LINES);
+            .map_or(DEFAULT_SEGMENT_LINES, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
         // PA-100：显式 startLine 全模式生效；未提供时文件模式=1、搜索模式自动定位。
         // T2-A 三态契约：`explicit_start_line` 供现有 `unwrap_or(1)` 链不动（零行为漂移），
         // `start_line_arg` 另行承载 Missing/Valid/Invalid 可观测回显。
@@ -512,9 +510,7 @@ impl ToolRouter {
             _ => {
                 let search_path = if metadata.is_file() {
                     resolved
-                        .parent()
-                        .map(|value| self.display_workspace_relative(value))
-                        .unwrap_or_else(|| ".".to_string())
+                        .parent().map_or_else(|| ".".to_string(), |value| self.display_workspace_relative(value))
                 } else {
                     display_path.clone()
                 };

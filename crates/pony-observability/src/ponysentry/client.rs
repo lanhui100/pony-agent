@@ -34,7 +34,7 @@ enum SentryEvent {
     Flush(mpsc::SyncSender<()>),
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct PonySentryClient {
     pub config: PonySentryConfig,
     sender: Option<SyncSender<SentryEvent>>,
@@ -198,7 +198,7 @@ impl PonySentryClient {
         self.enqueue(payload, Some(Backtrace::force_capture()));
     }
 
-    pub fn capture_panic(&self, info: &PanicHookInfo) {
+    pub fn capture_panic(&self, info: &PanicHookInfo<'_>) {
         // fail-closed：无 token 即零 egress（enabled 恒开，门禁由 token 承担）
         if !self.config.enabled || self.config.client_token.is_none() {
             return;

@@ -312,6 +312,7 @@ pub fn resolve_sandbox_allow_network(settings_value: Option<bool>) -> bool {
     }
 }
 
+#[derive(Debug)]
 pub struct AppSettingsStore {
     path: PathBuf,
 }

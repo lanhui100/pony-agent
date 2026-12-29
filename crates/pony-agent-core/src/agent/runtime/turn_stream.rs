@@ -1257,10 +1257,10 @@ impl AgentRuntime {
                     response = recovery.response;
                 } else {
                     prior_batches.push((current_assistant_message.clone(), executed_calls.clone(), executed_results.clone()));
-                    current_assistant_message = response.assistant_message.clone();
-                    current_assistant_output_text = response.output_text.clone();
-                    current_assistant_reasoning = response.reasoning_content.clone();
-                    current_assistant_reasoning_value = response.reasoning_content_value.clone();
+                    current_assistant_message.clone_from(&response.assistant_message);
+                    current_assistant_output_text.clone_from(&response.output_text);
+                    current_assistant_reasoning.clone_from(&response.reasoning_content);
+                    current_assistant_reasoning_value.clone_from(&response.reasoning_content_value);
                     // D3b：下一 hop 的整批（保序；首元素已过 normalize_tool_directive）。
                     current_tool_calls = next_tool_calls;
                     continue;

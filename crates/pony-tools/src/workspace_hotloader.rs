@@ -129,10 +129,10 @@ impl FileFingerprint {
 }
 
 pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &byte in bytes {
         hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3u64);
+        hash = hash.wrapping_mul(0x0100_0000_01b3_u64);
     }
     hash
 }
@@ -311,7 +311,7 @@ impl ConstitutionSourceSnapshot {
         let mtime = metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok());
-        let file_size = metadata.map(|metadata| metadata.len()).unwrap_or(0);
+        let file_size = metadata.map_or(0, |metadata| metadata.len());
 
         let mut read_ok = false;
         let mut oversized = false;
@@ -1229,7 +1229,7 @@ impl WorkspaceHotloader {
                             && existing.fingerprint.path == skill_file
                             && existing.path == skill_file
                             // 修复 B071: 增加 mtime 比对的容差（±1s），防止文件系统精度抖动导致缓存失效
-                            && existing.fingerprint.mtime.map(|t| mtime.map(|mt| t.duration_since(mt).map(|d| d.as_secs() < 1).unwrap_or(false) || mt.duration_since(t).map(|d| d.as_secs() < 1).unwrap_or(false)).unwrap_or(false)).unwrap_or(false)
+                            && existing.fingerprint.mtime.is_some_and(|t| mtime.is_some_and(|mt| t.duration_since(mt).map(|d| d.as_secs() < 1).unwrap_or(false) || mt.duration_since(t).map(|d| d.as_secs() < 1).unwrap_or(false)))
                             && existing.fingerprint.file_size == file_size =>
                     {
                         existing
@@ -2646,8 +2646,7 @@ fn render_constitution_with_budget(
                 .unwrap_or(0);
             let oversized = snapshots
                 .get(index)
-                .map(|snapshot| snapshot.oversized)
-                .unwrap_or(false);
+                .is_some_and(|snapshot| snapshot.oversized);
             BudgetCandidate {
                 source_index: index,
                 layer,

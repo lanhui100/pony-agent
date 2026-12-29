@@ -168,6 +168,7 @@ struct FileSecretStorage {
     secrets: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 pub struct FileSecretStore {
     path: PathBuf,
 }

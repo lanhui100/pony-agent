@@ -43,6 +43,7 @@ impl TaskCenterTab {
         }
     }
 
+    #[must_use]
     pub fn next(self) -> Self {
         match self {
             TaskCenterTab::Goal => TaskCenterTab::Tasks,
@@ -52,6 +53,7 @@ impl TaskCenterTab {
         }
     }
 
+    #[must_use]
     pub fn prev(self) -> Self {
         match self {
             TaskCenterTab::Goal => TaskCenterTab::Jobs,

@@ -64,15 +64,15 @@ impl SessionStore {
         let mut chain: Vec<HistoryNode> = Vec::new();
         let mut cursor = Some(head);
         // 环保护：节点表长度 + 1 足够覆盖任何合法链。
-        while let Some(node_id) = cursor {
-            let Some(node) = index.get(node_id.as_str()) else {
+        while let Some(node_id) = cursor.as_deref() {
+            let Some(node) = index.get(node_id) else {
                 break;
             };
             chain.push((*node).clone());
             if chain.len() > nodes.len() {
                 break;
             }
-            cursor = node.parent_node_id.clone();
+            cursor.clone_from(&node.parent_node_id);
         }
         chain.reverse();
         chain

@@ -419,6 +419,7 @@ impl ViewImageHandler {
     }
 
     /// 注入共享授权清单（PA-080）：与工具执行器共享同一 `Arc`。
+    #[must_use]
     pub fn with_authorizations(
         mut self,
         authorizations: Arc<crate::path_permission::AuthorizeStore>,

@@ -214,7 +214,7 @@ impl SessionLogSink {
         let mut writers = self
             .writers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ts = now_ms();
         let mut receipt = LogAppendReceipt::default();
         for (session_id, values) in grouped {
@@ -325,7 +325,7 @@ impl SessionLogSink {
         let mut writers = self
             .writers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         writers.remove(session_id);
         self.store
             .delete(session_id)

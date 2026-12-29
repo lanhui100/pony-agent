@@ -215,7 +215,7 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         updated_at_ms: session.updated_at_ms,
         history_nodes: Vec::new(),
         history_branches: Vec::new(),
-        history_cursor: Default::default(),
+        history_cursor: pony_protocol::session_types::HistoryCursor::default(),
         event_watermark: 0,
         last_commit_watermark: 0,
         workspace_id: session.workspace_id.clone(),
@@ -1187,6 +1187,7 @@ pub fn rollback_stale_batch_log(
 }
 
 /// 写日志前 epoch 预检的**拒绝原因**（ADR 0107 P0.3：fail-closed）。
+#[derive(Debug)]
 pub enum EpochRejection {
     /// 明确过期：`(本批 epoch, 库内 barrier)`。
     Stale { epoch: u64, current: u64 },
@@ -1345,6 +1346,7 @@ pub fn delete_session_log_dir(backend: &super::SqliteSessionBackend, session_id:
 // ---------------------------------------------------------------------------
 
 /// 单次 `persist_commands_batch` 尝试的结果：区分「锁冲突（busy，可退避）」与终态。
+#[derive(Debug)]
 pub enum BatchAttempt {
     Done(crate::session::PersistCommandOutcome),
     Busy(String),
@@ -1356,6 +1358,7 @@ pub enum BatchAttempt {
 /// 不可当「索引滞后」）与 `Other`（约束/注入/IO 等真实应用错误，日志已落盘时即
 /// `LogPersisted`）。把两者混成 `String` 会让 stale-epoch 被吞成 `LogPersisted`
 /// ⇒ 调用方误认为「日志已落盘、可前进内存」。
+#[derive(Debug)]
 pub enum ApplyFailure {
     /// 旧 epoch 命令被拒绝（materialize barrier 之后）。
     StaleEpoch(String),
@@ -1906,7 +1909,7 @@ impl SqliteSessionBackend {
                 .map_err(|e| format!("begin tx: {e}"))?;
             for (session_id, session) in &rebuilt {
                 let mut session = session.clone();
-                session.conversation_id = session_id.clone();
+                session.conversation_id.clone_from(session_id);
                 // 走统一单行写：新行 version 从 0 起，且绝不让既有行版本回退。
                 self.upsert_session_row_bump_with_full_blob(&tx, session_id, &session)?;
             }
@@ -2440,19 +2443,19 @@ pub fn inherit_index_metadata(indexed: &SessionState, state: &mut SessionState) 
         state.turn_count = indexed.turn_count;
     }
     if state.title.trim().is_empty() && !indexed.title.trim().is_empty() {
-        state.title = indexed.title.clone();
+        state.title.clone_from(&indexed.title);
     }
     if state.summary.trim().is_empty() {
-        state.summary = indexed.summary.clone();
+        state.summary.clone_from(&indexed.summary);
     }
     if state.last_referenced_file.is_none() {
-        state.last_referenced_file = indexed.last_referenced_file.clone();
+        state.last_referenced_file.clone_from(&indexed.last_referenced_file);
     }
     if state.workspace_id.is_none() {
-        state.workspace_id = indexed.workspace_id.clone();
+        state.workspace_id.clone_from(&indexed.workspace_id);
     }
     if state.title_override.is_none() {
-        state.title_override = indexed.title_override.clone();
+        state.title_override.clone_from(&indexed.title_override);
     }
     if indexed.archived {
         state.archived = true;

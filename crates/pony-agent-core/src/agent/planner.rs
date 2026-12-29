@@ -175,6 +175,7 @@ pub trait TurnPlanner: Send + Sync {
     }
 }
 
+#[derive(Debug)]
 pub struct GraphPlanningContext<'a> {
     pub run: GraphPlanningRunView<'a>,
     pub handoff: &'a GraphTurnHandoff,
@@ -182,7 +183,7 @@ pub struct GraphPlanningContext<'a> {
     pub session_id: Option<&'a str>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct GraphPlanningRunView<'a> {
     pub goal: &'a str,
     pub step_count: usize,
@@ -205,8 +206,10 @@ pub trait GraphPlanner: Send + Sync {
     fn decide_after_turn(&self, context: GraphPlanningContext<'_>) -> GraphDecision;
 }
 
+#[derive(Debug)]
 pub struct DefaultGraphPlanner;
 
+#[derive(Debug)]
 pub struct LocalTurnPlanner;
 
 fn model_tool_name(primitive_name: &str) -> String {

@@ -142,6 +142,12 @@ pub struct SearchEngine {
     clock: Box<dyn RuntimeClock>,
 }
 
+impl std::fmt::Debug for SearchEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchEngine").finish_non_exhaustive()
+    }
+}
+
 impl SearchEngine {
     pub fn new() -> Self {
         Self {
@@ -403,8 +409,7 @@ fn glob_matches(matcher: &GlobMatcher, relative: &str) -> bool {
     relative
         .rsplit('/')
         .next()
-        .map(|basename| matcher.is_match(basename))
-        .unwrap_or(false)
+        .is_some_and(|basename| matcher.is_match(basename))
 }
 
 /// Glob 匹配优先；当原始模式不含 glob 元字符（`*?[]{}` 等）时，按"路径子串过滤"回退：
@@ -423,8 +428,7 @@ fn glob_matches_with_substring(matcher: &GlobMatcher, raw_pattern: &str, relativ
         if relative
             .rsplit('/')
             .next()
-            .map(|basename| basename.to_lowercase().contains(&lower_pattern))
-            .unwrap_or(false)
+            .is_some_and(|basename| basename.to_lowercase().contains(&lower_pattern))
         {
             return true;
         }

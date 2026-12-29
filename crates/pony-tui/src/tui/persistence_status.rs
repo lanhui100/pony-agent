@@ -55,6 +55,7 @@ pub fn session_persistence_evidence(session_id: &str) -> PersistenceEvidence {
 /// 为什么用日志而不是计数器：提交失败目前只 `eprintln!`（`store_stage0::commit_store`），
 /// 而 TUI 的 stderr 已被 dup2 进运行日志——那段日志就是现成的、零侵入的事实源。记录启动
 /// 时的文件长度，退出时只看新增部分，历史运行里的旧失败不会被算进本次。
+#[derive(Debug)]
 pub struct SaveFailureWitness {
     path: Option<PathBuf>,
     offset: u64,
@@ -82,8 +83,7 @@ impl SaveFailureWitness {
     pub fn capture(path: Option<&Path>) -> Self {
         let offset = path
             .and_then(|path| std::fs::metadata(path).ok())
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+            .map_or(0, |metadata| metadata.len());
         Self {
             path: path.map(Path::to_path_buf),
             offset,
@@ -127,9 +127,7 @@ fn segment_reports_save_failure(segment: &str) -> bool {
 pub fn runtime_log_display(path: Option<&Path>) -> String {
     match path {
         Some(path) => path.display().to_string(),
-        None => super::tui_runtime_log_path()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "(未启用运行日志)".to_string()),
+        None => super::tui_runtime_log_path().map_or_else(|| "(未启用运行日志)".to_string(), |path| path.display().to_string()),
     }
 }
 

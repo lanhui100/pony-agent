@@ -160,7 +160,7 @@ fn derive_events_from_session(
                     step: 0,
                     call_id: activity.id.clone(),
                     result: activity.result_text.clone(),
-                    error: activity.error.as_ref().map(|e| e.to_string()),
+                    error: activity.error.as_ref().map(std::string::ToString::to_string),
                     status: Some(activity.status.clone()),
                     duration_ms: activity.duration_seconds.map(|s| (s * 1000.0) as u64),
                     artifacts: activity.artifacts.clone(),
@@ -226,6 +226,7 @@ fn derive_events_from_session(
 /// `CREATE TABLE IF NOT EXISTS`, fsync-ing the WAL header — on every save made
 /// each save cost tens of milliseconds and churned the WAL. Reusing one
 /// connection turns those repeated saves into cheap in-process transactions.
+#[derive(Debug)]
 pub struct SqliteSessionBackend {
     db_path: PathBuf,
     attachment_root: PathBuf,
@@ -2043,7 +2044,7 @@ impl SqliteSessionBackend {
 
             // traces → turn_trace_history（批量预取）
             let table_traces = all_traces.get(&session_id).cloned().unwrap_or_default();
-            session.turn_trace_history = table_traces.clone();
+            session.turn_trace_history.clone_from(&table_traces);
 
             // history_nodes（批量预取）
             let node_rows = all_nodes
@@ -2159,7 +2160,7 @@ impl SqliteSessionBackend {
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
                             .unwrap_or_default();
                         node.turn_count =
-                            snap.get("turnCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            snap.get("turnCount").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         node.last_referenced_file = snap
                             .get("lastReferencedFile")
                             .and_then(|v| v.as_str())
@@ -2489,7 +2490,7 @@ impl SqliteSessionBackend {
                 let (id, data) = result.ok()?;
                 let mut session: SessionState = serde_json::from_str(&data).ok()?;
                 if session.conversation_id != id {
-                    session.conversation_id = id.clone();
+                    session.conversation_id.clone_from(&id);
                 }
                 // 轻量行不读 legacy trace 表：真源是日志/规范化投影（逐会话扫 205MB 表是启动主项）。
                 if commit::is_index_only_row(&data) {
@@ -2624,7 +2625,7 @@ impl SessionBackend for SqliteSessionBackend {
         else {
             return Vec::new();
         };
-        rows.filter_map(|row| row.ok()).collect()
+        rows.filter_map(std::result::Result::ok).collect()
     }
 
     /// PA-089 阶段 3：规范化双写命令（单事务写 blob + normalized_*；stale-epoch 由预检/事务双拒）。
@@ -3308,9 +3309,9 @@ impl SessionBackend for SqliteSessionBackend {
                 event_watermark: _,
             } => match self.update_turn_trace_row_tx(&tx, session_id, &turn_id, |trace| {
                 trace.session_id = Some(session_id.to_string());
-                trace.event_id = event_id.clone();
-                trace.event_type = event_type.clone();
-                trace.event_version = event_version.clone();
+                trace.event_id.clone_from(&event_id);
+                trace.event_type.clone_from(&event_type);
+                trace.event_version.clone_from(&event_version);
                 trace.sequence = sequence;
                 trace.emitted_at_ms = emitted_at_ms;
                 trace.updated_at = updated_at;

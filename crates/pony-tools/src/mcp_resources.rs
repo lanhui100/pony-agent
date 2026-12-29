@@ -140,6 +140,12 @@ pub struct McpResourceSurface {
     limits: McpResourceLimits,
 }
 
+impl std::fmt::Debug for McpResourceSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpResourceSurface").finish_non_exhaustive()
+    }
+}
+
 impl McpResourceSurface {
     pub fn new(transport: Arc<dyn McpTransport>, registry: ToolRegistrySnapshot) -> Self {
         Self {
@@ -149,6 +155,7 @@ impl McpResourceSurface {
         }
     }
 
+    #[must_use]
     pub fn with_limits(mut self, limits: McpResourceLimits) -> Self {
         self.limits = limits;
         self

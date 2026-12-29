@@ -211,7 +211,7 @@ fn fold_meta_into_view(
         Ok(result) => {
             let mut state = result.state;
             if state.conversation_id.is_empty() {
-                state.conversation_id = session_id.clone();
+                state.conversation_id.clone_from(&session_id);
             }
             outcome.folded.push(session_id.clone());
             view.insert(session_id, state);

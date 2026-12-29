@@ -264,6 +264,7 @@ pub trait TurnTelemetryBuilder: Send + Sync {
     ) -> Vec<TurnToolActivity>;
 }
 
+#[derive(Debug)]
 pub struct DefaultTurnTelemetryBuilder;
 
 impl TurnTelemetryBuilder for DefaultTurnTelemetryBuilder {
@@ -847,7 +848,7 @@ fn batch_child_plan(active_call: &ToolCall) -> ToolPlan {
                     let arguments = call
                         .get("arguments")
                         .cloned()
-                        .unwrap_or_else(|| Value::Object(Default::default()));
+                        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                     Some(ToolPlanStep {
                         name: name.to_string(),
                         summary: format!("Planned subcall #{} for `{}`.", index + 1, name),

@@ -143,11 +143,13 @@ impl Default for PluginHostConfig {
 }
 
 impl PluginHostConfig {
+    #[must_use]
     pub fn with_workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
         self.workspace_root = workspace_root.into();
         self
     }
 
+    #[must_use]
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
@@ -369,8 +371,7 @@ impl PluginSupervisor {
     pub fn is_running(&mut self) -> bool {
         self.transport
             .as_mut()
-            .map(PluginTransport::is_running)
-            .unwrap_or(false)
+            .is_some_and(PluginTransport::is_running)
     }
 
     /// 握手：`initialize`（`apiVersion` + 能力协商）→ `notifications/initialized`
@@ -703,9 +704,7 @@ impl PluginSupervisor {
                 name,
                 description: entry
                     .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| declared.description.clone()),
+                    .and_then(Value::as_str).map_or_else(|| declared.description.clone(), str::to_string),
                 input_schema: entry
                     .get("inputSchema")
                     .filter(|schema| schema.is_object())

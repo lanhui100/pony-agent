@@ -78,7 +78,7 @@ pub use self::client::*;
 /// PA-174 F2：`Clone` 的唯一用途是给**同步入口**派生一份带「跨 attempt 总 deadline」的
 /// 执行体（见 `ProviderManager::with_aggregate_sync_deadline`）——入口方法是 `&self`，
 /// 而 deadline 是 `attempt_deadline` 字段，故按值派生一份执行体，不改调用面。
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct ProviderManager {
     config: ResolvedProviderSelection,
     /// PA-172 §2.1：上游调用策略；`new()` 时恒为 `UpstreamPolicy::default()`（G2）。
@@ -116,6 +116,7 @@ impl ProviderManager {
     }
 
     /// P0-C：注入实例级冷却注册表（实现多 `HostControlPlane` 冷却隔离）。
+    #[must_use]
     pub fn with_cooldown_registry(
         mut self,
         registry: std::sync::Arc<ProviderCooldownRegistry>,
@@ -859,7 +860,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_openai_tool_followup_request(
                             request,
                             tools,
@@ -895,7 +896,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_responses_tool_followup_request(
                             request,
                             tools,
@@ -932,7 +933,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_anthropic_tool_followup_request(
                             request,
                             tools,
@@ -1157,7 +1158,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_openai_tool_followup_batch_request(
                         request,
                         tools,
@@ -1176,7 +1177,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_responses_tool_followup_batch_request(
                         request,
                         tools,
@@ -1195,7 +1196,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_anthropic_tool_followup_batch_request(
                         request,
                         tools,

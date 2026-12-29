@@ -106,7 +106,7 @@ impl PipelineContext {
             turn_id: turn_id.into(),
             phase,
             payload,
-            metadata: Value::Object(Default::default()),
+            metadata: Value::Object(serde_json::Map::new()),
             traces: Vec::new(),
         }
     }
@@ -171,6 +171,7 @@ pub trait Pipeline: Send + Sync {
 }
 
 /// A pure no-op stub implementation of `PipelineMiddleware`.
+#[derive(Debug)]
 pub struct NoopPipelineMiddleware {
     name: String,
 }
@@ -218,6 +219,12 @@ pub struct PipelineStub {
     default_timeout: Option<Duration>,
 }
 
+impl std::fmt::Debug for PipelineStub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipelineStub").finish_non_exhaustive()
+    }
+}
+
 impl PipelineStub {
     pub fn new() -> Self {
         Self {
@@ -227,11 +234,13 @@ impl PipelineStub {
         }
     }
 
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.default_timeout = Some(timeout);
         self
     }
 
+    #[must_use]
     pub fn with_max_depth(mut self, depth: usize) -> Self {
         self.max_depth = depth;
         self

@@ -147,12 +147,10 @@ fn check_provider_api_key(state: &TuiState) -> Result<String, (String, String)> 
     let view = registry.load_view();
     let prov_cfg = view.providers.iter().find(|p| p.id == prov_id);
     let env_name = prov_cfg
-        .map(|p| p.api_key_env_var.as_str())
-        .unwrap_or("API_KEY")
+        .map_or("API_KEY", |p| p.api_key_env_var.as_str())
         .to_string();
     let prov_name = prov_cfg
-        .map(|p| p.name.as_str())
-        .unwrap_or(&prov_id)
+        .map_or(prov_id.as_str(), |p| p.name.as_str())
         .to_string();
     Err((prov_name, env_name))
 }

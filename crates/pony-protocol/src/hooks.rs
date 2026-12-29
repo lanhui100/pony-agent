@@ -894,6 +894,7 @@ impl HookExecutionResult {
     }
 }
 
+#[derive(Debug)]
 pub struct AgentHookRegistry {
     descriptors: Vec<AgentHookDescriptor>,
 }
@@ -979,6 +980,7 @@ pub trait AgentHookExecutor: Send + Sync {
     }
 }
 
+#[derive(Debug)]
 pub struct NoopHookExecutor;
 
 pub trait MemoryWriteHookExecutor: Send + Sync {
@@ -988,6 +990,7 @@ pub trait MemoryWriteHookExecutor: Send + Sync {
     ) -> Result<Vec<HookExecutionResult>, String>;
 }
 
+#[derive(Debug)]
 pub struct NoopMemoryWriteHookExecutor;
 
 pub trait HistoryStateHookExecutor: Send + Sync {
@@ -997,6 +1000,7 @@ pub trait HistoryStateHookExecutor: Send + Sync {
     ) -> Result<Vec<HookExecutionResult>, String>;
 }
 
+#[derive(Debug)]
 pub struct NoopHistoryStateHookExecutor;
 
 impl AgentHookExecutor for NoopHookExecutor {

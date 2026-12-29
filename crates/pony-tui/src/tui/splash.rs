@@ -27,11 +27,10 @@ const SPLASH_TWO_COL_MIN_WIDTH: usize = 76;
 
 /// 真彩门禁：`COLORTERM` 含 `truecolor` / `24bit` 才启用 alpha 抗锯齿（纯函数、零 I/O）。
 fn colorterm_supports_truecolor(raw: Option<&str>) -> bool {
-    raw.map(|value| {
+    raw.is_some_and(|value| {
         let value = value.to_ascii_lowercase();
         value.contains("truecolor") || value.contains("24bit")
     })
-    .unwrap_or(false)
 }
 
 /// 读取进程 `COLORTERM` 判定 AA 是否可用（只读环境变量，不触碰 stdio）。

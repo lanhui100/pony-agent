@@ -153,6 +153,12 @@ pub struct HostControlPlane {
     model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
 }
 
+impl std::fmt::Debug for HostControlPlane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostControlPlane").finish_non_exhaustive()
+    }
+}
+
 impl HostControlPlane {
     /// PA-095 #3：取本控制面事件持久化通道句柄（测试面：会话绑定路由）。
     #[cfg(test)]
@@ -195,6 +201,12 @@ pub struct HostControlPlaneBuilder {
     load_local_plugins: bool,
     default_ask_timeout_seconds: Option<i64>,
     lease_store_path: Option<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for HostControlPlaneBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostControlPlaneBuilder").finish_non_exhaustive()
+    }
 }
 
 fn wire_session_event_channels(
@@ -398,38 +410,45 @@ impl HostControlPlaneBuilder {
         Self::new().graph_run_store(default_graph_run_store())
     }
 
+    #[must_use]
     pub fn runtime(mut self, runtime: AgentRuntime) -> Self {
         self.runtime = Some(runtime);
         self.runtime_builder = None;
         self
     }
 
+    #[must_use]
     pub fn runtime_builder(mut self, runtime_builder: AgentRuntimeBuilder) -> Self {
         self.runtime_builder = Some(runtime_builder);
         self.runtime = None;
         self
     }
 
+    #[must_use]
     pub fn execution_control(mut self, execution_control: ExecutionControlRegistry) -> Self {
         self.execution_control = Some(execution_control);
         self
     }
 
+    #[must_use]
     pub fn graph_run_store(mut self, graph_runs: GraphRunStore) -> Self {
         self.graph_runs = Some(graph_runs);
         self
     }
 
+    #[must_use]
     pub fn graph_runner(mut self, graph_runner: GraphRunner) -> Self {
         self.graph_runner = Some(graph_runner);
         self
     }
 
+    #[must_use]
     pub fn graph_planner(mut self, graph_planner: Box<dyn GraphPlanner>) -> Self {
         self.graph_planner = Some(graph_planner);
         self
     }
 
+    #[must_use]
     pub fn ask_dispatcher(mut self, ask_dispatcher: Arc<GovernedDispatcher>) -> Self {
         self.ask_dispatcher = Some(ask_dispatcher);
         self
@@ -438,6 +457,7 @@ impl HostControlPlaneBuilder {
     /// ADR 0074: inject the durable Ask store. Left unset, the builder adopts the store opened by
     /// the runtime's SQLite session store (`SessionStore::new()`), so pending Asks are recovered
     /// from the same `sessions.db` after a restart.
+    #[must_use]
     pub fn ask_store(
         mut self,
         ask_store: Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>,
@@ -447,6 +467,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// wave-60 C5：注入宽限期收口监督者（测试用毫秒级小值；生产用缺省 2000/250 ms）。
+    #[must_use]
     pub fn stop_escalation(
         mut self,
         stop_escalation: Arc<crate::agent::stop_escalation::StopEscalation>,
@@ -808,6 +829,7 @@ fn strip_protocol_from_persisted_event(
     event
 }
 
+#[derive(Debug)]
 pub struct DesktopHostPreset;
 
 impl DesktopHostPreset {

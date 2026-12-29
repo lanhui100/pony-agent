@@ -98,7 +98,7 @@ pub fn current_platform() -> Option<&'static str> {
 ///
 /// 不变量：`schema` 必须等于 `"pony-cli-manifest"`；`version` 必须是可解析的语义化版本；
 /// `platforms` 的每个条目都必须带 64 位小写 hex 的 `sha256`。
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CliManifest {
     pub schema: String,
     pub version: String,
@@ -108,7 +108,7 @@ pub struct CliManifest {
 }
 
 /// 单个平台的制品声明：资产文件名、sha256（64 位小写 hex）、字节数。
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct PlatformAsset {
     pub asset: String,
     pub sha256: String,

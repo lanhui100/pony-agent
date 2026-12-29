@@ -33,6 +33,12 @@ pub struct AgentRuntimeBuilder {
     unified_hooks: Option<Arc<crate::agent::hook_executors::UnifiedHookDispatcher>>,
 }
 
+impl std::fmt::Debug for AgentRuntimeBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntimeBuilder").finish_non_exhaustive()
+    }
+}
+
 
 impl AgentRuntimeBuilder {
     pub fn new() -> Self {
@@ -71,6 +77,7 @@ impl AgentRuntimeBuilder {
         Self::new()
     }
 
+    #[must_use]
     pub fn session_store(mut self, sessions: SessionStore) -> Self {
         self.sessions = Some(sessions);
         self
@@ -81,6 +88,7 @@ impl AgentRuntimeBuilder {
     /// 优先级：本方法注入的 Arc > [`AgentRuntimeBuilder::session_store`] 传入的自有 store >
     /// 默认 `SessionStore::new()`。注入后 `build()` 会把**同一个** Arc 交给注册的
     /// `HostTurnEngine`，队友 turn 的会话落库因此直接可见于宿主 `list_sessions()`。
+    #[must_use]
     pub fn shared_session_store(
         mut self,
         sessions: Arc<RwLock<SessionStore>>,
@@ -89,6 +97,7 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
     pub fn provider_resolver(
         mut self,
         provider_resolver: Box<dyn ProviderSelectionResolver>,
@@ -97,21 +106,25 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
     pub fn tool_executor(mut self, tool_executor: Box<dyn ToolExecutor>) -> Self {
         self.tool_executor = Some(tool_executor);
         self
     }
 
+    #[must_use]
     pub fn planner(mut self, planner: Box<dyn TurnPlanner>) -> Self {
         self.planner = Some(planner);
         self
     }
 
+    #[must_use]
     pub fn context_builder(mut self, context_builder: Box<dyn TurnContextBuilder>) -> Self {
         self.context_builder = Some(context_builder);
         self
     }
 
+    #[must_use]
     pub fn telemetry_builder(mut self, telemetry_builder: Box<dyn TurnTelemetryBuilder>) -> Self {
         self.telemetry_builder = Some(telemetry_builder);
         self
@@ -120,6 +133,7 @@ impl AgentRuntimeBuilder {
     /// Seeds the workspace root used by the default (governed) tool executor. This does not
     /// select a specific executor: an explicit `tool_executor(...)` override still wins, and the
     /// default engine is `build_governed_executor(Some(root))` (PA-076 runtime switch).
+    #[must_use]
     pub fn workspace_root(mut self, workspace_root: impl Into<std::path::PathBuf>) -> Self {
         self.workspace_root = Some(workspace_root.into());
         self
@@ -129,6 +143,7 @@ impl AgentRuntimeBuilder {
     ///
     /// 默认 `false` —— 桌面（`src-tauri`）与 CLI 不调用本方法，行为逐字不变（挂起仍
     /// fail-fast `approval_resume_unavailable`）。唯一消费点是 TUI 宿主建栈。
+    #[must_use]
     pub fn host_approval_resume(mut self, enabled: bool) -> Self {
         self.host_approval_resume = enabled;
         self
@@ -428,6 +443,7 @@ impl Default for AgentRuntimeBuilder {
 }
 
 
+#[derive(Debug)]
 pub struct DesktopRuntimePreset;
 
 

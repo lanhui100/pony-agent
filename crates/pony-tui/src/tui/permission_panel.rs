@@ -37,7 +37,7 @@ pub(super) fn inline_permission_height(state: &TuiState, available_height: u16) 
 }
 
 /// 渲染内联权限面板：无边框、CANVAS 底色，下缘贴基座（由调用方给几何）。
-pub(super) fn render_permission_inline(f: &mut Frame, area: Rect, state: &TuiState) {
+pub(super) fn render_permission_inline(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let Some(perm) = state.permission_state.as_ref() else {
         return;
     };

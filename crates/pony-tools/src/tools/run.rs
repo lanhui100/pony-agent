@@ -598,7 +598,7 @@ impl ToolRouter {
             // 直接给出去向明确的纠错提示（真实 trace 连续两条生产轮次的首个命令即撞 9009）。
             let base_message = format!(
                 "命令执行完成，但退出码为 {}。",
-                exit_code.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
+                exit_code.map_or_else(|| "null".to_string(), |value| value.to_string())
             );
             let message = match windows_command_not_found_hint(cfg!(windows), exit_code, command) {
                 Some(hint) => format!("{base_message}{hint}"),
@@ -641,7 +641,7 @@ impl ToolRouter {
                     "text": format!(
                         "命令在 {} 执行完成，退出码为 {}。",
                         self.display_workspace_relative(&cwd),
-                        exit_code.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
+                        exit_code.map_or_else(|| "null".to_string(), |value| value.to_string())
                     )
                 },
                 "permission": {
@@ -1164,8 +1164,7 @@ pub(super) fn is_windows_format_command(tokens: &[&str]) -> bool {
             && token
                 .chars()
                 .next()
-                .map(|value| value.is_ascii_alphabetic())
-                .unwrap_or(false)
+                .is_some_and(|value| value.is_ascii_alphabetic())
     })
 }
 

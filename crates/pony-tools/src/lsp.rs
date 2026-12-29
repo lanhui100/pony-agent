@@ -35,6 +35,7 @@ pub enum LspClientError {
     NotConnected,
 }
 
+#[derive(Debug)]
 pub struct LspClient {
     child: Child,
     stdin: Mutex<Option<ChildStdin>>,

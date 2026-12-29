@@ -395,10 +395,12 @@ pub struct GraphTurnHandoff {
     pub provider_model: String,
 }
 
+#[derive(Debug)]
 pub struct GraphEngine {
     name: &'static str,
 }
 
+#[derive(Debug)]
 pub struct GraphRunStore {
     runs: GraphRunMap,
     /// Pending Ask wait bindings keyed by run id (design.md Decision 5). Persisted alongside the
@@ -414,6 +416,7 @@ pub struct GraphRunStore {
     storage_path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
 pub struct GraphRunner;
 
 impl GraphEngine {
@@ -850,7 +853,7 @@ impl GraphRunner {
             .or_else(|| Some(handoff.conversation_id.clone()));
         run.phase = effective_decision.target_phase.clone();
         run.active_turn_id = None;
-        run.last_completed_turn_id = handoff.turn_id.clone();
+        run.last_completed_turn_id.clone_from(&handoff.turn_id);
         run.last_handoff = Some(handoff.clone());
         run.stop_reason = match effective_decision.kind {
             GraphDecisionKind::Pause => run.stop_reason.or(Some(GraphRunStopReason::UserStop)),

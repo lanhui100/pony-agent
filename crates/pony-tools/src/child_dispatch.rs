@@ -110,6 +110,12 @@ pub struct ChildDispatch {
     context: ChildDispatchContext,
 }
 
+impl std::fmt::Debug for ChildDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildDispatch").finish_non_exhaustive()
+    }
+}
+
 impl ChildDispatch {
     pub fn new(
         runner: Arc<dyn ChildDispatchRunner>,
@@ -566,8 +572,7 @@ pub fn build_child_record(
     started: Instant,
 ) -> DispatchLifecycleRecord {
     build_lifecycle_record(
-        ready.map(|item| item.descriptor.identity.descriptor_id.clone())
-            .unwrap_or_else(|| request.descriptor_id.clone()),
+        ready.map_or_else(|| request.descriptor_id.clone(), |item| item.descriptor.identity.descriptor_id.clone()),
         request.call_id.clone(),
         Some(context.parent_call_id.clone()),
         InvocationOrigin::Child,

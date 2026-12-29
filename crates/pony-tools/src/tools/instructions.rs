@@ -125,8 +125,7 @@ pub(super) fn seed_root_instruction_baseline(bucket_key: &str, workspace_root: &
         if memory
             .sessions
             .get(bucket_key)
-            .map(|session| session.root_seeded)
-            .unwrap_or(false)
+            .is_some_and(|session| session.root_seeded)
         {
             return;
         }
@@ -334,7 +333,7 @@ impl ToolRouter {
         let workspace_root = normalize_if_verbatim(&canonical_root);
         let touched_path = normalize_if_verbatim(&raw_touched);
         // L3-B F7：无会话时由分桶函数按 workspace root 分桶（空串 = 无 session 上下文）。
-        let session_id = context.session_id.as_deref().map(str::trim).unwrap_or("");
+        let session_id = context.session_id.as_deref().map_or("", str::trim);
         let prelude = take_touched_instruction_prelude(&workspace_root, &touched_path, session_id);
         if prelude.is_empty() {
             return result;

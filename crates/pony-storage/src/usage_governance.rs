@@ -503,7 +503,7 @@ fn policy_slot() -> &'static Mutex<Option<UsagePolicy>> {
 pub fn set_policy(policy: Option<UsagePolicy>) {
     let mut guard = policy_slot()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *guard = policy;
 }
 
@@ -511,7 +511,7 @@ pub fn set_policy(policy: Option<UsagePolicy>) {
 pub fn policy() -> UsagePolicy {
     policy_slot()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_default()
 }

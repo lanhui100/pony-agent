@@ -271,6 +271,12 @@ pub struct SessionStore {
     pub(super) event_flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
 }
 
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedStore {
@@ -300,6 +306,12 @@ pub struct PersistedStore {
     /// Authoritative 会话的全量 traces 集合（由 to_persisted_store 收集，在 commit_boundary 单一事务内统一写入）。
     #[serde(default)]
     pub authoritative_traces: HashMap<String, Vec<TurnTraceRecord>>,
+}
+
+impl std::fmt::Debug for PersistedStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistedStore").finish_non_exhaustive()
+    }
 }
 
 impl PersistedStore {
@@ -2332,7 +2344,7 @@ impl SessionStore {
             Err(error) => {
                 self.event_stream_degraded
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(session_id.to_string());
                 Err(error)
             }
@@ -2344,7 +2356,7 @@ impl SessionStore {
     pub fn is_event_stream_degraded(&self, session_id: &str) -> bool {
         self.event_stream_degraded
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(session_id)
     }
 
@@ -2694,7 +2706,7 @@ impl SessionStore {
                     .and_then(|b| b.head_node_id.clone());
                 view.history_cursor.visible_node_id = Some(node.node_id.clone());
                 view.history_cursor.active_branch_id = Some(node.branch_id.clone());
-                view.history_cursor.branch_head_node_id = branch_head_node_id.clone();
+                view.history_cursor.branch_head_node_id.clone_from(&branch_head_node_id);
                 view.history_cursor.workspace_node_id = Some(node.node_id.clone());
                 view.history_cursor.mode =
                     if branch_head_node_id.as_deref() == Some(node.node_id.as_str()) {
@@ -3176,11 +3188,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
                     .and_then(|branch| branch.head_node_id.clone())
             });
     if session.history_cursor.branch_head_node_id != active_branch_head_node_id {
-        session.history_cursor.branch_head_node_id = active_branch_head_node_id.clone();
+        session.history_cursor.branch_head_node_id.clone_from(&active_branch_head_node_id);
         changed = true;
     }
     if session.history_cursor.visible_node_id.is_none() {
-        session.history_cursor.visible_node_id = active_branch_head_node_id.clone();
+        session.history_cursor.visible_node_id.clone_from(&active_branch_head_node_id);
         changed = true;
     }
     // (removed: head 口径已包含 TurnCancelled，无需归一化 visible)
@@ -3445,17 +3457,17 @@ pub(in crate::session) fn hydrate_session_from_projection(
     history: Vec<TurnHistoryMessage>,
     trace: Vec<TurnTraceRecord>,
 ) {
-    session.title = node.title.clone();
-    session.summary = node.summary.clone();
+    session.title.clone_from(&node.title);
+    session.summary.clone_from(&node.summary);
     session.history = history;
     session.display_history.clear(); session.replace_generation = 0;
-    session.provider_native_transcript = node.provider_native_transcript.clone();
+    session.provider_native_transcript.clone_from(&node.provider_native_transcript);
     session.turn_trace_history = trace;
-    session.long_term_memory_entries = node.long_term_memory_entries.clone();
-    session.memory_write_evidence = node.memory_write_evidence.clone();
-    session.memory_write_hook_trace_records = node.memory_write_hook_trace_records.clone();
+    session.long_term_memory_entries.clone_from(&node.long_term_memory_entries);
+    session.memory_write_evidence.clone_from(&node.memory_write_evidence);
+    session.memory_write_hook_trace_records.clone_from(&node.memory_write_hook_trace_records);
     session.turn_count = node.turn_count;
-    session.last_referenced_file = node.last_referenced_file.clone();
+    session.last_referenced_file.clone_from(&node.last_referenced_file);
 }
 
 /// PA-096 Phase 2：事件流 → 会话视图（history/trace 双投影，按 Ancestor DAG 路径过滤）。
@@ -3793,17 +3805,17 @@ fn build_history_state_hook_envelope(
         hook_point: hook_point.clone(),
         command_kind,
         source_boundary: history_state_boundary_label(&hook_point)?.to_string(),
-        requested_node_id: requested_node_id.map(|value| value.to_string()),
-        requested_branch_id: requested_branch_id.map(|value| value.to_string()),
+        requested_node_id: requested_node_id.map(std::string::ToString::to_string),
+        requested_branch_id: requested_branch_id.map(std::string::ToString::to_string),
         requested_checkout_mode: requested_mode
             .map(|value| history_checkout_mode_label(value).to_string()),
-        resolved_node_id: resolved_node_id.map(|value| value.to_string()),
-        resolved_branch_id: resolved_branch_id.map(|value| value.to_string()),
+        resolved_node_id: resolved_node_id.map(std::string::ToString::to_string),
+        resolved_branch_id: resolved_branch_id.map(std::string::ToString::to_string),
         transcript_restore_applied,
         workspace_rollback_capable,
         workspace_rollback_applied,
         degraded,
-        degradation_reason: degradation_reason.map(|value| value.to_string()),
+        degradation_reason: degradation_reason.map(std::string::ToString::to_string),
         cursor_summary: build_history_state_cursor_summary(&session.history_cursor),
     })
 }
@@ -5064,10 +5076,10 @@ fn merge_session_attachment_assets(sessions: &SessionMap, assets: &mut Attachmen
                     expires_at_ms: None,
                 });
             asset.id = asset_id;
-            asset.session_id = session.conversation_id.clone();
+            asset.session_id.clone_from(&session.conversation_id);
             asset.name = attachment.name.clone().or(asset.name.clone());
             if !attachment.mime_type.trim().is_empty() {
-                asset.mime_type = attachment.mime_type.clone();
+                asset.mime_type.clone_from(&attachment.mime_type);
             }
             asset.relative_path = attachment.relative_path.replace('\\', "/");
             if attachment.size_bytes > 0 {
@@ -5262,7 +5274,7 @@ fn scan_attachment_assets(
                     name: Some(infer_attachment_name(file_name)),
                     mime_type: infer_attachment_mime_type(&path),
                     relative_path: relative_path.clone(),
-                    size_bytes: metadata.as_ref().map_or(0, |value| value.len()),
+                    size_bytes: metadata.as_ref().map_or(0, std::fs::Metadata::len),
                     created_at_ms: metadata
                         .and_then(|value| value.modified().ok())
                         .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())

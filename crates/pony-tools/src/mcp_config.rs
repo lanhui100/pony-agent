@@ -1041,7 +1041,7 @@ pub fn redact_secrets(text: &str) -> String {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// 一组 MCP server 的受治理通道。
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct McpToolChannel {
     providers: Vec<Arc<McpToolProvider>>,
     /// 连接失败的 server（fail-soft：不影响其它 server 与会话启动）。
@@ -1216,8 +1216,7 @@ pub fn install_mcp_tool_channel(channel: Arc<McpToolChannel>) {
 /// 也是 `PrefixMutationReason::ToolSurfaceDynamic` 的判定。
 pub fn tool_surface_is_dynamic() -> bool {
     installed_mcp_tool_channel()
-        .map(|channel| !channel.tool_definitions().is_empty())
-        .unwrap_or(false)
+        .is_some_and(|channel| !channel.tool_definitions().is_empty())
 }
 
 pub fn installed_mcp_tool_channel() -> Option<Arc<McpToolChannel>> {

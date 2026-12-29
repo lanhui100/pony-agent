@@ -456,12 +456,14 @@ impl SessionLogMeta {
     }
 
     /// 附上「从 blob 迁移」来源标记（header 会写 `source` 字段）。
+    #[must_use]
     pub fn with_source(mut self, source: SessionLogSource) -> Self {
         self.source = Some(source);
         self
     }
 
     /// 指定 `created_at`（迁移时用会话自身的 `updated_at_ms` 作近似）。
+    #[must_use]
     pub fn with_created_at(mut self, created_at: i64) -> Self {
         self.created_at = created_at;
         self

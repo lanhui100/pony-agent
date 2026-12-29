@@ -93,6 +93,7 @@ impl Default for RecoveryPipelineConfig {
 }
 
 /// 统一恢复管线策略器
+#[derive(Debug)]
 pub struct ExecutionRecoveryPolicy {
     config: RecoveryPipelineConfig,
 }

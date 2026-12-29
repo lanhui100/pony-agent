@@ -61,7 +61,7 @@ pub(in crate::session) fn enrich_history_from_traces(
         if let Some(trace) = turn_trace_history.get(trace_idx) {
             if msg.role == "assistant" {
                 msg.turn_id = Some(trace.turn_id.clone());
-                msg.model_name = trace.provider_model.clone();
+                msg.model_name.clone_from(&trace.provider_model);
                 msg.token_count = trace.output_tokens;
                 msg.reasoning_content = extract_reasoning_content(trace);
                 msg.status = Some(derive_status_from_trace(trace));

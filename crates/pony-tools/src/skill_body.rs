@@ -11,6 +11,7 @@ use super::path_permission::{trusted_skill_roots_with_policy, SkillTrustRoot};
 use super::workspace_hotloader::{AgentScope, HotloadedSkill, WorkspaceHotloader};
 
 /// 加载成功的技能正文。
+#[derive(Debug)]
 pub struct SkillBody {
     pub name: String,
     pub scope: AgentScope,

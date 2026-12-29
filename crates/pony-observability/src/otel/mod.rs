@@ -766,6 +766,7 @@ fn authorization_header_value(token: &str) -> String {
 /// 契约：由 [`TurnScope::new`] 构造（外部不可字面量构造），生命周期覆盖一个 turn；
 /// 必须显式调用 [`TurnScope::end`] 结束 span（本类型不实现 `Drop`）。
 /// 全局开关关闭时，构造出的守卫等价空操作（零分配零导出）。
+#[derive(Debug)]
 pub struct TurnScope {
     span: Option<opentelemetry_sdk::trace::Span>,
     trace_id: Option<String>,
@@ -1295,6 +1296,12 @@ pub struct TurnTraceGuard {
     input_preview: Option<String>,
     /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
     output_preview: Option<String>,
+}
+
+impl std::fmt::Debug for TurnTraceGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnTraceGuard").finish_non_exhaustive()
+    }
 }
 
 impl TurnTraceGuard {

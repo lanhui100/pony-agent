@@ -89,7 +89,7 @@ fn row_style(text: &str, stopped: Option<SystemMessageSeverity>) -> Style {
 }
 
 /// Ctrl+G 覆盖层渲染：居中覆盖层，宽/高按终端尺寸饱和裁剪。
-pub(super) fn render(f: &mut Frame, area: Rect, state: &TuiState) {
+pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();

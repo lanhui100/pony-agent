@@ -127,12 +127,10 @@ pub fn ask_key_hint(ask: &AskUserState) -> &'static str {
     }
     let has_options = ask
         .current_question()
-        .map(|question| !question.options.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|question| !question.options.is_empty());
     let multi = ask
         .current_question()
-        .map(|question| question.multi_select)
-        .unwrap_or(false);
+        .is_some_and(|question| question.multi_select);
     if !has_options {
         "输入回答 · ↵ 提交 · esc 忽略此提问"
     } else if ask.is_custom_input_active {
@@ -339,7 +337,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
     let question_rows = ask_question_lines(prompt, question_width).len().max(1);
     let option_rows = ask
         .current_question()
-        .map(|question| {
+        .map_or(0, |question| {
             let mut rows = 0usize;
             for (index, option) in question.options.iter().enumerate() {
                 let focused = index == ask.selected_option_index;
@@ -360,8 +358,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
                 width,
             )
             .len()
-        })
-        .unwrap_or(0);
+        });
     let needed = 6 + question_rows + option_rows;
     let cap = if width >= 60 { 40 } else { 24 };
     (needed as u16).min(cap).max(4)
@@ -383,7 +380,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
 ///   ↑↓ 移动 · space 勾选 · ↵ 提交 · esc 忽略此提问
 ///
 /// ```
-pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
+pub fn render_ask_inline(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let Some(ask) = &state.ask_user_state else {
         return;
     };

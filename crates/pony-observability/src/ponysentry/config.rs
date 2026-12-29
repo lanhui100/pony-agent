@@ -160,6 +160,7 @@ impl PonySentryConfig {
     /// 与 [`Self::from_env`] 的差异（契约 PA51-C1-T5）：env `APP_RELEASE` 路径**保留原值不 trim**，
     /// 本构造器 trim 后写入 —— 既有 env 语义不改，差异如实登记在契约矩阵。
     /// 纯构造器语义：不读取 env、不产生 IO、不改动其它字段。
+    #[must_use]
     pub fn with_release(self, release: Option<&str>) -> Self {
         let Some(release) = release.and_then(normalize_release_value) else {
             return self;

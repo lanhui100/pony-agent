@@ -332,7 +332,7 @@ pub fn tokenize_code_segment(segment: &str) -> Vec<Span<'static>> {
         }
 
         // 类型 (首字母大写)
-        if token.chars().next().map(char::is_uppercase).unwrap_or(false) {
+        if token.chars().next().is_some_and(char::is_uppercase) {
             spans.push(Span::styled(
                 token,
                 Style::default().fg(theme::VSCODE_TYPE),

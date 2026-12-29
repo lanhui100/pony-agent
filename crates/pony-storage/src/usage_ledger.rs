@@ -214,7 +214,7 @@ pub fn append_entry_resilient(conn: &Connection, entry: &LedgerEntry) -> Result<
 fn spool(entry: LedgerEntry) {
     let mut guard = SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() >= SPOOL_CAPACITY {
         guard.remove(0);
     }
@@ -225,7 +225,7 @@ fn spool(entry: LedgerEntry) {
 pub fn drain_spool() -> Vec<LedgerEntry> {
     let mut guard = SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::mem::take(&mut *guard)
 }
 
@@ -233,7 +233,7 @@ pub fn drain_spool() -> Vec<LedgerEntry> {
 pub fn spool_len() -> usize {
     SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .len()
 }
 

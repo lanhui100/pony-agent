@@ -31,6 +31,7 @@ pub use crate::agent::turn_flow_registry::{
 use crate::agent::turn_flow_registry::has_event_persist_channel;
 
 
+#[derive(Debug)]
 pub struct PreparedTurn {
     pub user_message: String,
     pub display_message: String,
@@ -61,6 +62,7 @@ pub struct PreparedTurn {
     pub post_user_native_tail: Vec<serde_json::Value>,
 }
 
+#[derive(Debug)]
 pub struct PlannedTurn {
     pub first_decision: ProviderDecision,
     pub resolved_tool_call: Option<ToolCall>,
@@ -71,6 +73,7 @@ pub struct PlannedTurn {
     pub planner_hook_trace_records: Vec<HookTraceRecord>,
 }
 
+#[derive(Debug)]
 pub struct PersistedTurnOutcome {
     pub session_summary: String,
     pub input_tokens: Option<u64>,
@@ -80,7 +83,7 @@ pub struct PersistedTurnOutcome {
     pub total_tokens: Option<u64>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct TurnEventEnvelope {
     pub event_id: String,
     pub event_type: String,
@@ -89,11 +92,13 @@ pub struct TurnEventEnvelope {
     pub emitted_at_ms: u64,
 }
 
+#[derive(Debug)]
 pub struct ModelHopTraceContent {
     pub text: String,
     pub reasoning_content: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct SyncToolTurnOutcome {
     pub assistant_message: String,
     pub assistant_reasoning_content: Option<String>,

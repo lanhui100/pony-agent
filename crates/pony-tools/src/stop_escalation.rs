@@ -111,6 +111,12 @@ pub struct StopEscalation {
     emitters: Mutex<HashMap<String, Arc<dyn TerminalEmitter>>>,
 }
 
+impl std::fmt::Debug for StopEscalation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StopEscalation").finish_non_exhaustive()
+    }
+}
+
 impl StopEscalation {
     pub fn new(config: StopEscalationConfig) -> Self {
         Self {

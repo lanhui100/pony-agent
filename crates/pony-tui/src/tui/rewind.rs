@@ -38,11 +38,10 @@ impl RewindEscArm {
     pub(super) fn press(&mut self, session_id: &str, now_ms: u64, window_ms: u64) -> bool {
         let hit = self
             .armed_at_ms
-            .map(|armed| {
+            .is_some_and(|armed| {
                 self.session_id.as_deref() == Some(session_id)
                     && now_ms.saturating_sub(armed) <= window_ms
-            })
-            .unwrap_or(false);
+            });
         self.session_id = Some(session_id.to_string());
         self.armed_at_ms = if hit { None } else { Some(now_ms) };
         hit
@@ -100,8 +99,7 @@ impl RewindState {
     pub fn scope(&self) -> RewindMode {
         REWIND_SCOPE_ROWS
             .get(self.selected_scope)
-            .map(|(_, mode)| *mode)
-            .unwrap_or(RewindMode::ConversationOnly)
+            .map_or(RewindMode::ConversationOnly, |(_, mode)| *mode)
     }
 
     /// ↑：新→旧列表里向上 = 更近的轮次（下标 -1）。
@@ -258,7 +256,7 @@ pub(super) fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 渲染撤回面板（居中覆盖层，与其它选择器同一视觉语言）。
-pub(super) fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
+pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState, max_rows: usize) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         return;
     };
@@ -302,12 +300,12 @@ pub(super) fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usiz
         }
         RewindStage::Scope => {
             let point = overlay.current_point();
-            let turn_index = point.map(|point| point.turn_index).unwrap_or(0);
+            let turn_index = point.map_or(0, |point| point.turn_index);
             let title = format!("撤回 · 第 {turn_index} 轮之前");
             let rect = panel_rect(88, REWIND_SCOPE_ROWS.len() as u16 + 5);
             let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 返回");
             let inner_w = body.width as usize;
-            let files = point.map(|point| point.files_tracked).unwrap_or(0);
+            let files = point.map_or(0, |point| point.files_tracked);
             let mut lines_out: Vec<Line<'static>> = Vec::new();
             if let Some(message) = point.map(|point| point.user_message.clone()) {
                 let preview = truncate_width(

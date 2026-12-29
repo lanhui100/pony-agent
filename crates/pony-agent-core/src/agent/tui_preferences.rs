@@ -52,6 +52,7 @@ impl Default for TuiPreferences {
 }
 
 /// JSON 文件存储（原子写：先写临时文件再 rename，避免半截文件）。
+#[derive(Debug)]
 pub struct TuiPreferencesStore {
     path: PathBuf,
 }

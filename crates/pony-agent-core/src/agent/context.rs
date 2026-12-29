@@ -210,6 +210,7 @@ impl RetrievedContextState {
     }
 }
 
+#[derive(Debug)]
 pub struct ContextStateQuery<'a> {
     pub user_message: &'a str,
     pub images: &'a [TurnInputImage],
@@ -223,6 +224,7 @@ pub trait ContextStateRetriever: Send {
     fn retrieve(&self, query: ContextStateQuery<'_>) -> RetrievedContextState;
 }
 
+#[derive(Debug)]
 pub struct DefaultContextStateRetriever;
 
 pub trait TurnContextBuilder: Send + Sync {
@@ -266,6 +268,7 @@ pub trait TurnContextBuilder: Send + Sync {
     ) -> String;
 }
 
+#[derive(Debug)]
 pub struct DefaultTurnContextBuilder;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

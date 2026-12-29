@@ -236,6 +236,12 @@ pub struct AgentRuntime {
     unified_hooks: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
 }
 
+impl std::fmt::Debug for AgentRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntime").finish_non_exhaustive()
+    }
+}
+
 impl Default for AgentRuntime {
     fn default() -> Self {
         Self::new()

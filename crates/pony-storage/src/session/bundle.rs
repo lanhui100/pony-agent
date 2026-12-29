@@ -827,7 +827,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
                 format!("`files[{index}].sha256` 必须是 64 位十六进制（实际 `{sha}`）"),
             ));
         }
-        if entry.get("bytes").and_then(|value| value.as_u64()).is_none() {
+        if entry.get("bytes").and_then(serde_json::Value::as_u64).is_none() {
             return Err(validation(
                 "manifest",
                 format!("`files[{index}].bytes` 必须是非负整数"),
@@ -851,7 +851,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
     }
     if source
         .get("exportedAtMs")
-        .and_then(|value| value.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .is_none()
     {
         return Err(validation(
@@ -1118,7 +1118,7 @@ fn classify_bundle_header(events_bytes: &[u8]) -> Result<super::log_store::Sessi
     })?;
     let version = value
         .get("version")
-        .and_then(|value| value.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| validation("header", "`events.jsonl` 首行缺 version"))?;
     if version != super::log_store::SESSION_LOG_FORMAT_VERSION {
         return Err(validation(
@@ -1148,7 +1148,7 @@ fn classify_bundle_header(events_bytes: &[u8]) -> Result<super::log_store::Sessi
         .to_string();
     let created_at = value
         .get("createdAt")
-        .and_then(|value| value.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .ok_or_else(|| validation("header", "`events.jsonl` 首行缺 createdAt"))?;
     Ok(super::log_store::SessionLogHeader {
         version,
@@ -1191,7 +1191,7 @@ fn inspect_events(
         })?;
         let seq = value
             .get("seq")
-            .and_then(|value| value.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| {
                 validation(
                     "seq",

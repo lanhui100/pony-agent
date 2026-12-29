@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 
 /// 一条待落库的 trace 变更。
+#[derive(Debug)]
 pub struct TracePersistenceCommand {
     pub session_id: String,
     pub mutation: SessionTraceMutation,
@@ -19,6 +20,7 @@ pub struct TracePersistenceCommand {
 const TRACE_PERSISTENCE_QUEUE_CAPACITY: usize = 1024;
 
 /// 主对话侧持有的发送端；Drop 时断开 channel，worker 自动退出。
+#[derive(Debug)]
 pub struct TracePersistenceHandle {
     sender: SyncSender<TracePersistenceCommand>,
     _worker: Option<JoinHandle<()>>,

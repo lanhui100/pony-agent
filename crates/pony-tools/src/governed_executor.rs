@@ -286,6 +286,7 @@ impl GovernedPolicyEvaluator {
         self
     }
 
+    #[must_use]
     pub fn with_authorize_store(mut self, authorize_store: Arc<crate::path_permission::AuthorizeStore>) -> Self {
         self.authorize_store = Some(authorize_store);
         self

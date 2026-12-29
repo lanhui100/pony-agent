@@ -366,6 +366,12 @@ pub struct TerminalGuard {
     restore: Option<Box<dyn FnMut()>>,
 }
 
+impl std::fmt::Debug for TerminalGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalGuard").finish_non_exhaustive()
+    }
+}
+
 impl TerminalGuard {
     /// 接受任意 `FnMut() + 'static` 恢复闭包。
     ///

@@ -530,11 +530,10 @@ impl AgentRuntime {
                             executed_calls.clone(),
                             executed_results.clone(),
                         ));
-                        current_assistant_message = response.assistant_message.clone();
-                        current_assistant_output_text = response.output_text.clone();
-                        current_assistant_reasoning = response.reasoning_content.clone();
-                        current_assistant_reasoning_value =
-                            response.reasoning_content_value.clone();
+                        current_assistant_message.clone_from(&response.assistant_message);
+                        current_assistant_output_text.clone_from(&response.output_text);
+                        current_assistant_reasoning.clone_from(&response.reasoning_content);
+                        current_assistant_reasoning_value.clone_from(&response.reasoning_content_value);
                         current_tool_calls = next_tool_calls;
                         continue;
                     }

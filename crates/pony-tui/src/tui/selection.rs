@@ -294,11 +294,11 @@ pub fn extract_selected_text(lines: &[String], anchor: TextCoord, head: TextCoor
                     result.push(String::new());
                 }
             } else if line_idx == end_line {
-                if !chars.is_empty() {
+                if chars.is_empty() {
+                    result.push(String::new());
+                } else {
                     let end_col = end.col.min(chars.len().saturating_sub(1));
                     result.push(chars[..=end_col].iter().collect::<String>());
-                } else {
-                    result.push(String::new());
                 }
             } else {
                 result.push(line.clone());
@@ -537,12 +537,10 @@ pub fn snap_hit_col(state: &TuiState, line: usize, raw_col: usize) -> usize {
         state
             .last_input_lines
             .get(line - INPUT_LINE_BASE)
-            .map(|text| snap_col_to_glyph_start(text, raw_col))
-            .unwrap_or(raw_col)
+            .map_or(raw_col, |text| snap_col_to_glyph_start(text, raw_col))
     } else {
         chat_line_plain_text(state, line)
-            .map(|text| snap_col_to_glyph_start(&text, raw_col))
-            .unwrap_or(raw_col)
+            .map_or(raw_col, |text| snap_col_to_glyph_start(&text, raw_col))
     }
 }
 

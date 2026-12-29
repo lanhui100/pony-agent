@@ -379,7 +379,7 @@ impl JobSession {
                     } else {
                         "failed".to_string()
                     };
-                    *status_guard = status.clone();
+                    (*status_guard).clone_from(&status);
                     Some((status, code))
                 } else {
                     None
@@ -444,7 +444,7 @@ impl JobSession {
                     } else {
                         "failed".to_string()
                     };
-                    *status_guard = st.clone();
+                    (*status_guard).clone_from(&st);
                     (st, code, true)
                 }
                 Ok(None) => ("running".to_string(), None, false),

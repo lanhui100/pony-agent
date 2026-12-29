@@ -530,7 +530,7 @@ pub fn handler_failure(message: String) -> DispatchError {
 
 /// Concrete governed dispatcher. Owns the registry truth source, an injected clock, registered
 /// handlers/hooks/observers, the current turn tool view, and the in-memory control-request store.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct GovernedDispatcher {
     inner: Arc<Inner>,
 }
@@ -546,6 +546,12 @@ pub struct ToolSurfaceGeneration {
     registry: Arc<ToolRegistrySnapshot>,
     handlers: BTreeMap<String, Arc<dyn PrimitiveToolHandler>>,
     turn_view: TurnToolView,
+}
+
+impl std::fmt::Debug for ToolSurfaceGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolSurfaceGeneration").finish_non_exhaustive()
+    }
 }
 
 pub struct Inner {
@@ -567,6 +573,12 @@ pub struct Inner {
     default_context: RwLock<DispatchContext>,
     config: Mutex<DispatchBudgetConfig>,
     nonce_seq: AtomicU64,
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inner").finish_non_exhaustive()
+    }
 }
 
 impl Inner {
@@ -2137,6 +2149,7 @@ impl Inner {
 /// runner therefore owns the pinned `Arc` of the generation it was created for, so children
 /// resolve descriptors and handlers from **the same** generation — never a mix of old registry and
 /// new handlers.
+#[derive(Debug)]
 pub struct PinnedSurfaceRunner {
     inner: Arc<Inner>,
     surface: Arc<ToolSurfaceGeneration>,

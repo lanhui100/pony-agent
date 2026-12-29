@@ -473,9 +473,7 @@ fn terminate_range_path(
     // ② FENCE：先于任何信号、先于任何探测（C5）。
     match fence_verdict(pgid, entry.start_time_jiffies, leader_reaped) {
         FenceVerdict::Stale { recorded, observed } => {
-            let observed = observed
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "ENOENT".to_string());
+            let observed = observed.map_or_else(|| "ENOENT".to_string(), |value| value.to_string());
             tracing::warn!(
                 target: "pony_core",
                 code = "B206-fence-stale",
@@ -821,6 +819,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct ProcessManager {
     inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ProcessManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessManager").finish_non_exhaustive()
+    }
 }
 
 /// `start` 的可选 cwd 校验：必须指向一个已存在目录（端口不做 workspace 边界判定）。

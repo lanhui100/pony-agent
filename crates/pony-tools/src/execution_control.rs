@@ -89,6 +89,12 @@ pub struct ExecutionControlRegistry {
     state: std::sync::Arc<Mutex<RegistryState>>,
 }
 
+impl std::fmt::Debug for ExecutionControlRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutionControlRegistry").finish_non_exhaustive()
+    }
+}
+
 impl Default for ExecutionControlRegistry {
     fn default() -> Self {
         Self::new()

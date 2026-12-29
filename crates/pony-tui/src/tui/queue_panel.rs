@@ -96,7 +96,7 @@ pub fn inline_queue_height(state: &TuiState, width: usize) -> u16 {
 }
 
 /// 渲染内联排队面板（紧贴 Composer 色带之上；不参与消息区几何）。
-pub fn render_inline_queue(f: &mut Frame, area: Rect, state: &TuiState) {
+pub fn render_inline_queue(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     if area.height == 0 || area.width == 0 {
         return;
     }

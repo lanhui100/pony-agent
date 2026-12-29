@@ -98,7 +98,7 @@ pub const NO_RESUMABLE_SESSION_MESSAGE: &str =
 pub fn resolve_resume_target(requested: Option<&str>) -> Result<(String, bool), String> {
     let db_path = crate::sqlite_session::default_sqlite_path();
     let legacy_json = db_path.parent().map(|dir| dir.join("sessions.json"));
-    let has_legacy_json = legacy_json.as_deref().is_some_and(|path| path.exists());
+    let has_legacy_json = legacy_json.as_deref().is_some_and(std::path::Path::exists);
     let degraded = |reason: String| {
         // 快速路径不适用时退回唯一真值源（整库装载）：慢，但语义与旧实现逐字一致。
         eprintln!("[pony-tui] resume_meta_degraded: {reason} — 退回整库装载解析恢复目标");

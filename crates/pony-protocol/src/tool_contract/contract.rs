@@ -164,7 +164,7 @@ pub struct ToolDefinitionContractView {
     pub permission_facts: ToolPermissionFacts,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
     pub name: &'static str,

@@ -419,7 +419,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                         if pending.turn_id == *turn_id {
                             // 失败原因随 turn/end 事件到达（写路径同源载体）；仅本轮采纳。
                             // 旧日志无该字段 ⇒ None ⇒ 文本逐字退化为既有中断形态。
-                            pending.failure_reason = error.clone();
+                            pending.failure_reason.clone_from(error);
                         }
                         // B219：无 assistant 正文 ⇒ 合成检查点；已有正文 ⇒ 就地升级（不新增第二条）。
                         if pending.turn_id == *turn_id {
@@ -559,7 +559,7 @@ impl TraceProjectionState {
         let mut trace = self.by_turn.get(turn_id)?.clone();
         if trace.trace_timeline.is_empty() {
             if let Some(timeline) = self.timeline.get(turn_id) {
-                trace.trace_timeline = timeline.clone();
+                trace.trace_timeline.clone_from(timeline);
             }
         }
         Some(trace)
@@ -698,7 +698,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 // 同 call_id 去重：已存在的 running activity 不重复 push。
@@ -779,7 +779,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 // 更新对应 activity 的终态字段（按 call_id 匹配）。
@@ -792,10 +792,10 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                             "done".to_string()
                         }
                     });
-                    activity.result_text = result.clone();
+                    activity.result_text.clone_from(result);
                     activity.duration_seconds = duration_ms.map(|ms| ms as f64 / 1000.0);
-                    activity.artifacts = artifacts.clone();
-                    activity.capability_invocation = capability_invocation.clone();
+                    activity.artifacts.clone_from(artifacts);
+                    activity.capability_invocation.clone_from(capability_invocation);
                     activity.error = error.clone().map(serde_json::Value::String);
                     if parent_activity_id.is_some() { activity.parent_activity_id.clone_from(parent_activity_id); }
                 } else {
@@ -847,10 +847,10 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                             entry.tool_activities.iter_mut().find(|a| a.id == *call_id)
                         {
                             activity.status = status.clone().unwrap_or_else(|| "done".to_string());
-                            activity.result_text = result.clone();
+                            activity.result_text.clone_from(result);
                             activity.duration_seconds = duration_ms.map(|ms| ms as f64 / 1000.0);
-                            activity.artifacts = artifacts.clone();
-                            activity.capability_invocation = capability_invocation.clone();
+                            activity.artifacts.clone_from(artifacts);
+                            activity.capability_invocation.clone_from(capability_invocation);
                             activity.error = error.clone().map(serde_json::Value::String);
                         }
                         entry.state = normalized_status;
@@ -913,7 +913,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 if let Some(ref_value) = observation_ref {
@@ -978,7 +978,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 trace.turn_duration_ms = *turn_duration_ms;

@@ -78,6 +78,7 @@ pub struct FrontendTraceAppendCommand {
     pub stall_snapshots: Vec<FrontendStallSnapshot>,
 }
 
+#[derive(Debug)]
 pub struct FrontendDiagnosticsStore {
     db_path: PathBuf,
     connection: Mutex<Option<Connection>>,

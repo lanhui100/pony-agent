@@ -255,11 +255,13 @@ impl McpServerSpec {
         }
     }
 
+    #[must_use]
     pub fn with_arg(mut self, arg: impl Into<String>) -> Self {
         self.args.push(arg.into());
         self
     }
 
+    #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
         self
@@ -798,9 +800,7 @@ impl McpClient {
     fn error_message(error: &Value) -> String {
         error
             .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| error.to_string())
+            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)
     }
 
     fn extract_result(method: &str, value: Value) -> Result<Value, McpClientError> {

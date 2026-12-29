@@ -5,7 +5,7 @@ use crate::telemetry::{ProviderCallCacheRecord, TurnToolActivity, TurnTraceStep}
 use crate::turn_event::TurnEvent;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStreamEvent {
     pub event_id: Option<String>,
@@ -97,6 +97,7 @@ pub trait TurnEventSink {
     fn persist(&self, _event: TurnEvent) {}
 }
 
+#[derive(Debug)]
 pub struct NoopTurnEventSink;
 
 impl TurnEventSink for NoopTurnEventSink {

@@ -252,8 +252,7 @@ where
         .iter()
         .find(|key| {
             get(key)
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false)
+                .is_some_and(|value| !value.trim().is_empty())
         })
         .map(std::string::ToString::to_string)
 }
@@ -281,8 +280,7 @@ pub fn keyboard_enhancement_push_flags_for(
         return None;
     }
     if multiplexer
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false)
+        .is_some_and(|value| !value.trim().is_empty())
     {
         return Some(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES);
     }

@@ -301,7 +301,7 @@ fn warn_failover_candidate_ignored(provider_id: &str, reason: &str) {
     );
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderProtocolEndpoint {
     pub protocol: ProviderProtocol,
@@ -355,6 +355,12 @@ pub struct ProviderModelConfig {
     pub capabilities: ProviderModelCapabilities,
 }
 
+impl std::fmt::Debug for ProviderModelConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderModelConfig").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 struct ProviderModelCapabilityDeclaration {
     capability_preset: ProviderCapabilityPreset,
@@ -387,6 +393,33 @@ pub struct ProviderConfigView {
     pub endpoints: Vec<ProviderProtocolEndpoint>,
     pub models: Vec<ProviderModelConfig>,
     pub selected_model_id: Option<String>,
+}
+
+/// 手写而非 `derive`：`api_key_value` 在写入/反序列化路径可能携带明文密钥，必须脱敏。
+impl std::fmt::Debug for ProviderConfigView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfigView")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("auth_type", &self.auth_type)
+            .field("api_key_env_var", &self.api_key_env_var)
+            .field(
+                "api_key_value",
+                &if self.api_key_value.is_empty() {
+                    ""
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("api_key_present", &self.api_key_present)
+            .field("supported_protocols", &self.supported_protocols)
+            .field("endpoints", &self.endpoints)
+            .field("models", &self.models)
+            .field("selected_model_id", &self.selected_model_id)
+            .finish()
+    }
 }
 
 /// PA-172 §2.1：上游调用策略（超时 / 决策尝试次数 / 退避预算）。
@@ -720,7 +753,7 @@ impl From<UpstreamPolicyStorage> for UpstreamPolicy {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRegistryView {
     #[serde(default, deserialize_with = "de_upstream_policy_lenient")]
@@ -848,6 +881,12 @@ pub trait ProviderSelectionResolver: Send + Sync {
 pub struct ProviderRegistryStore {
     path: PathBuf,
     secret_store: Arc<dyn SecretStore>,
+}
+
+impl std::fmt::Debug for ProviderRegistryStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRegistryStore").finish_non_exhaustive()
+    }
 }
 
 impl Default for ProviderRegistryStore {

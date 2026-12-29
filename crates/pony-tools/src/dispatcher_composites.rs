@@ -67,6 +67,7 @@ const SUMMARY_ITEM_LIMIT: usize = 3;
 /// T2-1：本适配器**不持有**任何 turn 级状态。session/run/turn/workspace/授权模式等事实随每次
 /// 调用经 `ToolExecutionContext.dispatch_context` 传入；此前的共享 `Mutex<DispatchContext>`
 /// 会在并发 turn 之间互相覆盖（A 会话的调用带着 B 会话的授权模式进入治理链），已删除。
+#[derive(Debug)]
 pub struct GovernedToolExecutor {
     dispatcher: GovernedDispatcher,
 }
@@ -81,6 +82,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[derive(Debug)]
 pub struct ProviderSelectionScope {
     previous: Option<pony_provider::config::ResolvedProviderSelection>,
 }
@@ -129,7 +131,7 @@ impl ToolExecutor for GovernedToolExecutor {
         // 这里刻意不读任何全局或线程局部状态，避免把"隐式默认值"变成新的串扰源。
         let mut context = exec_context.dispatch_context.clone().unwrap_or_default();
         if context.session_id.is_none() {
-            context.session_id = exec_context.session_id.clone();
+            context.session_id.clone_from(&exec_context.session_id);
         }
         if context.turn_id.is_none() {
             context.turn_id.clone_from(&exec_context.turn_id);
@@ -384,13 +386,11 @@ impl CompositeToolHandler for GatherContextComposite {
         let limit = arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 100) as usize);
         let line_count = arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(DEFAULT_SEGMENT_LINES);
+            .map_or(DEFAULT_SEGMENT_LINES, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
         // PA-100：显式 startLine 全模式生效；未提供时文件模式=1、搜索模式自动定位。
         // T2-A 三态契约：`explicit_start_line` 供现有 `unwrap_or(1)` 链不动（零行为漂移），
         // `start_line_arg` 另行承载 Missing/Valid/Invalid 可观测回显（与 tools.rs 镜像同步）。
@@ -889,14 +889,12 @@ fn aggregate_nested_entries(
             json!({
                 "index": entry.index,
                 "tool": entry.tool,
-                "canonicalTool": canonical_tool_name(&entry.tool)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| entry.tool.clone()),
+                "canonicalTool": canonical_tool_name(&entry.tool).map_or_else(|| entry.tool.clone(), str::to_string),
                 "arguments": entry.arguments,
                 "status": status,
                 "aggregateStatus": aggregate_status,
                 "ok": aggregate_status == "ok",
-                "durationMs": entry.outcome.result.as_ref().map(|result| result.duration_ms).unwrap_or(0),
+                "durationMs": entry.outcome.result.as_ref().map_or(0, |result| result.duration_ms),
                 "error": output.get("error").cloned(),
                 "output": output,
             })
@@ -1017,14 +1015,13 @@ fn infer_decision(outcome: &ToolOutcome) -> PermissionDecision {
     let denied = outcome
         .result
         .as_ref()
-        .map(|result| {
+        .is_some_and(|result| {
             parse_tool_output(&result.output)
                 .get("error")
                 .and_then(|error| error.get("code"))
                 .and_then(Value::as_str)
                 == Some("permission_denied")
-        })
-        .unwrap_or(false);
+        });
     PermissionDecision {
         verdict: if denied {
             PermissionVerdict::Deny
@@ -1173,9 +1170,7 @@ fn build_batch_tool_plan(
             .iter()
             .enumerate()
             .map(|(index, request)| ToolPlanStep {
-                name: canonical_tool_name(&request.descriptor_id)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| request.descriptor_id.clone()),
+                name: canonical_tool_name(&request.descriptor_id).map_or_else(|| request.descriptor_id.clone(), str::to_string),
                 arguments: request.arguments.clone(),
                 summary: format!("第 {} 个子调用：`{}`。", index + 1, request.descriptor_id),
             })
@@ -1239,9 +1234,7 @@ fn build_nested_gather_plan(
         .iter()
         .enumerate()
         .map(|(index, entry)| ToolPlanStep {
-            name: canonical_tool_name(&entry.tool)
-                .map(str::to_string)
-                .unwrap_or_else(|| entry.tool.clone()),
+            name: canonical_tool_name(&entry.tool).map_or_else(|| entry.tool.clone(), str::to_string),
             arguments: entry.arguments.clone(),
             summary: format!("第 {} 个子调用：`{}`。", index + 1, entry.tool),
         })

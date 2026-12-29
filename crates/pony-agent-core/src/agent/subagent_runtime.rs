@@ -60,6 +60,7 @@ pub struct SubagentRunOutcome {
 /// 新增字段全部可选，既有调用方经 [`SubagentRunRequest::new`] 构造后行为与旧
 /// `run_turn_with_selection_and_parent` 逐字一致。
 #[expect(clippy::struct_excessive_bools, reason = "subagent dispatch request carries orthogonal boolean mode flags")]
+#[derive(Debug)]
 pub struct SubagentRunRequest<'a> {
     pub prompt: &'a str,
     pub timeout_ms: u64,
@@ -458,6 +459,12 @@ pub struct SubagentInflightGuard {
     _test_read: Option<SubagentTestReader>,
 }
 
+impl std::fmt::Debug for SubagentInflightGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentInflightGuard").finish_non_exhaustive()
+    }
+}
+
 /// 子代理入口统一门：prompt 字节 >200000 → `prompt_too_large`；
 /// 并发运行数已达生效上限（[`subagent_max_concurrent`]）→ `subagent_busy`。
 /// 返回的 guard Drop 时必然归还许可。
@@ -680,6 +687,7 @@ pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
 }
 
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
+#[derive(Debug)]
 pub struct HostTurnEngine {
     /// 父会话工作区根（wave-58 契约 F1-5）。
     ///
@@ -806,12 +814,14 @@ impl HostTurnEngine {
     }
 
     /// 注入父会话工作区根，返回自身（契约 F1-5）。
+    #[must_use]
     pub fn with_workspace_root(mut self, root: Option<PathBuf>) -> Self {
         self.workspace_root = root;
         self
     }
 
     /// W3b：注入宿主共享的会话存储（`None` = 保持独立 store 旧行为）。
+    #[must_use]
     pub fn with_shared_sessions(
         mut self,
         shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
@@ -2862,6 +2872,7 @@ thread_local! {
 }
 
 /// RAII 作用域守卫：在编排工具调用期间传递父会话 `ExecutionPolicy`，退出时恢复原值。
+#[derive(Debug)]
 pub struct ParentExecutionPolicyGuard {
     previous: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }

@@ -172,6 +172,7 @@ impl CassetteEntry {
 ///
 /// 严格按顺序消费 `cassette.entries`；若请求数超出录制条数，立即返回 HTTP 500
 /// (`cassette_exhausted`) 暴露异常循环或多余重试。
+#[derive(Debug)]
 pub struct CassetteReplayServer {
     base_url: String,
     addr: String,

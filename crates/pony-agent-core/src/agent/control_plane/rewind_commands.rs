@@ -13,7 +13,7 @@ use super::{Serialize, HistoryCheckoutResponse, HostControlPlane, CheckoutHistor
 use crate::agent::session::{RewindFileStore, RewindRestoreOutcome};
 
 /// 撤回点点位查询（当前会话；`None` = 默认会话）。
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RewindPointsQuery {
     pub session_id: Option<String>,
 }
@@ -42,7 +42,7 @@ pub enum RewindMode {
     ConversationAndFiles,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RewindSessionCommand {
     pub session_id: Option<String>,
     /// 要撤掉的那一轮的节点 id（不是它的父节点）。
@@ -76,6 +76,12 @@ pub struct RewindSessionResponse {
     pub file_restore_degraded: bool,
     /// 会话截断回执（复用既有 checkout 响应形状，便于宿主对拍）。
     pub checkout: HistoryCheckoutResponse,
+}
+
+impl std::fmt::Debug for RewindSessionResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RewindSessionResponse").finish_non_exhaustive()
+    }
 }
 
 impl HostControlPlane {

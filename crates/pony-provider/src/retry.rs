@@ -96,6 +96,7 @@ impl StreamState {
         matches!(self, Self::NoDelta | Self::ReasoningOnly)
     }
 
+    #[must_use]
     pub fn transition(self, kind: StreamEventKind) -> Self {
         if self == Self::ToolCallStarted {
             return Self::ToolCallStarted;
@@ -155,6 +156,7 @@ pub trait Sleeper: Send + Sync {
     ) -> Result<(), Cancelled>;
 }
 
+#[derive(Debug)]
 pub struct StdThreadSleeper;
 
 impl Sleeper for StdThreadSleeper {
@@ -179,6 +181,7 @@ impl Sleeper for StdThreadSleeper {
     }
 }
 
+#[derive(Debug)]
 pub struct FakeSleeper {
     pub total_slept: std::sync::atomic::AtomicU64,
 }
@@ -738,6 +741,12 @@ pub struct ProviderRetryPolicy {
     pub sleeper: Box<dyn Sleeper>,
     /// P1-4：重试档位（`Normal` 缺省 ⇒ 既有行为零变更）。
     pub mode: RetryMode,
+}
+
+impl std::fmt::Debug for ProviderRetryPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRetryPolicy").finish_non_exhaustive()
+    }
 }
 
 impl ProviderRetryPolicy {
@@ -1444,6 +1453,7 @@ pub struct RetryNotice {
 pub type RetryObserver = Box<dyn Fn(&RetryNotice)>;
 
 /// 观察者守卫：生命周期 = 宿主轮次线程生命周期，`drop` 即摘除（避免后续调用误投递）。
+#[derive(Debug)]
 pub struct RetryObserverGuard {
     installed: bool,
 }
@@ -1590,6 +1600,7 @@ fn persist_provider_retry_event(notice: &RetryNotice) {
 ///
 /// 只报告**真实发生**的重试（调用点都在 `RetryDecision::Retry` 分支内、sleep 之前）；
 /// 分母 `max_attempts` = `max_retries + 1`（含首次），与分子同源，不虚构进度。
+#[derive(Debug)]
 pub struct RetryNotifier {
     label: String,
     scope: &'static str,
@@ -1675,6 +1686,7 @@ pub enum ProviderPhase {
 pub type PhaseObserver = Box<dyn Fn(&ProviderPhase)>;
 
 /// 观察者守卫：生命周期 = 宿主轮次线程生命周期，`drop` 即摘除。
+#[derive(Debug)]
 pub struct PhaseObserverGuard {
     installed: bool,
 }

@@ -7,7 +7,7 @@ use crate::agent::telemetry::{ProviderCallCacheRecord, TurnToolActivity, TurnTra
 use serde_json::Value;
 
 // ── Tool loop outcome collected during execution ──
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ToolLoopOutcome {
     pub assistant_message: String,
     pub provider_native_transcript: Option<Vec<Value>>,

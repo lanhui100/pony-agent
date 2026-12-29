@@ -70,6 +70,7 @@ const CONTROLLED_TMP_DIR: &str = ".tmp";
 /// - **错误**：治理拒绝 → `Denied`（保留 `permission_error.code`）；不存在 → `NotFound`；
 ///   I/O 失败 → `Internal`（不向 agent 泄漏宿主绝对路径细节）。
 /// - **禁用面**：不绕过 `PathPermissionChecker`；不跟随符号链接逃逸（由 canonicalize 收口）。
+#[derive(Debug)]
 pub struct WorkspaceFsHandler {
     /// 会话 workspace root（canonical，来自 `ToolExecutionContext.workspace_root`）。
     workspace_root: PathBuf,
@@ -455,6 +456,12 @@ pub struct ManagedTerminalHandler {
     /// 缺省 [`ACP_DEFAULT_TURN_BUDGET`]（120s）。旧实现把 120s 写死在 `wait_for_exit` 里，
     /// 于是 `AcpAgentSession::set_turn_budget(300s)` 对长命令的等待毫无作用——预算被两处各说各话。
     turn_budget: Mutex<Duration>,
+}
+
+impl std::fmt::Debug for ManagedTerminalHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedTerminalHandler").finish_non_exhaustive()
+    }
 }
 
 impl ManagedTerminalHandler {
