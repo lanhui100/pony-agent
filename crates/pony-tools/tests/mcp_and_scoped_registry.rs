@@ -35,6 +35,7 @@ fn extract_header(req: &str, name: &str) -> Option<String> {
     None
 }
 
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn serve_mock_mcp_requests(
     listener: TcpListener,
     rec_clone: Arc<Mutex<Vec<(String, Option<String>)>>>,

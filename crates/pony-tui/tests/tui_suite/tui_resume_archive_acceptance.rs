@@ -304,6 +304,7 @@ fn t1_width_budget_invariant_across_widths() {
 fn t2_cross_workspace_prefix_truth_table() {
     // Arrange：(workspace_id, current_workspace_id, workspace_label, 期望前缀)
     // 前缀判定 = 两个 id 都非空 **且** 不相等；否则无前缀（左列 = 纯标题）。
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     let cases: [(Option<&str>, Option<&str>, Option<&str>, Option<&str>); 8] = [
         // 跨区 + 有别名 ⇒ 用别名
         (Some("ws-alpha"), Some("ws-beta"), Some("阿尔法"), Some("阿尔法")),

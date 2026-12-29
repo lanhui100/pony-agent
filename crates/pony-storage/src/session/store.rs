@@ -627,6 +627,7 @@ impl SessionStore {
     ///   能以「历史里有本轮消息」作为**唯一**持久化真值源（watchdog/监督者只写 trace，
     ///   不写历史，故 trace 不能当判据）；
     /// - `None` 仅用于直连 store 的老用法/老会话，读取侧逐字回放不变。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn append_turn_fallible_with_kind(
         &mut self,
         session_id: Option<&str>,
@@ -672,6 +673,7 @@ impl SessionStore {
     /// 同 [`SessionStore::append_turn`]，但显式声明 assistant 行是否为**运行时合成的
     /// 中断记录**（[`HistoryMessageKind`]）与本轮 `turn_id`。成功轮传 `None`；
     /// 取消/失败轮由运行时传入，展示层据此渲染一行状态条而不是把过程清单当模型正文直出。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn append_turn_with_kind(
         &mut self,
         session_id: Option<&str>,
@@ -790,6 +792,7 @@ impl SessionStore {
     }
 
     /// 仅做内存更新并返回待持久化的 trace 变更（供异步落库使用）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event_in_memory(
         &mut self,
         session_id: Option<&str>,
@@ -847,6 +850,7 @@ impl SessionStore {
         ))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event(
         &mut self,
         session_id: Option<&str>,
@@ -3674,6 +3678,7 @@ pub(super) fn session_state_for_backend(
     prepared
 }
 
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 enum TracePersistenceAction {
     ReplaceAll,
     UpsertOne {
@@ -3780,6 +3785,7 @@ fn history_state_boundary_label(hook_point: &HistoryStateHookPoint) -> Option<&'
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 fn build_history_state_hook_envelope(
     session: &SessionState,
     hook_point: HistoryStateHookPoint,

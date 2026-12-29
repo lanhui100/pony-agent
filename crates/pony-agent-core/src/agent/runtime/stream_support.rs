@@ -324,6 +324,7 @@ pub(super) fn emit_lightweight_delta(
     );
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub(super) fn build_provider_call_cache_record(
     request_kind: ProviderRequestKind,
     provider_source: Option<&str>,

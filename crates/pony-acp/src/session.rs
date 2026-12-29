@@ -112,6 +112,7 @@ pub enum AcpTurnOutcome {
 /// 只有 `capabilities_hint` 为 true 才构造真实 handler（hint 是上限；handler 存在性参与
 /// [`capabilities_for`] 推导 ⇒ hint=false 时 initialize 不声明）；permission 不在此处
 ///（CLI 无 Ask 面板 ⇒ 恒 `FailClosedPermissionHandler`）。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn cli_capability_handlers(
     spec: &AcpAgentSpec,
     cwd: &Path,
@@ -1311,6 +1312,7 @@ impl AcpAgentSession {
     ///   `running|done|failed|aborted`（父 turn 据此判 ToolCall/ToolResult）；
     /// - 无父上下文（未注入 / 三要素不完整）⇒ 直接返回，静默跳过（C1.3）；
     /// - 文本 chunk 不走本方法（C1.2：外部正文不得混入父 assistant 正文流）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn relay_parent_tool_activity(
         &self,
         tool_call_id: &str,

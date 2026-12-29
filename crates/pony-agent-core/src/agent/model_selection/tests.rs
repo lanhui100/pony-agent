@@ -1502,6 +1502,7 @@ impl WcWindowLoopback {
 }
 
 /// 处理一条回环连接：记录请求体，超窗口返回 400，否则按脚本吐下一个响应。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn wc_serve_connection(
     stream: &mut std::net::TcpStream,
     bodies: &Arc<Mutex<Vec<String>>>,
@@ -1528,6 +1529,7 @@ fn wc_serve_connection(
 }
 
 /// 超窗口 ⇒ 400 + `context_length_exceeded`（真实上游语义）；否则取脚本里的下一个响应。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn wc_response_for(
     body: &str,
     rejections: &Arc<Mutex<Vec<(String, usize, usize)>>>,

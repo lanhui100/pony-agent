@@ -246,9 +246,12 @@ pub struct AuthorizedPathEntry {
 /// 持久化由调用方注入的 `persist` 回调完成（每次变更即写）。
 /// 会话级允许（`session_external_read_all` / `session_allowed_descriptors`）仅驻留内存、按 `session_id` 隔离，
 /// 不进入持久化清单。
+pub type AuthorizedPathPersistCallback =
+    Arc<dyn Fn(&HashMap<PathBuf, AuthorizedPathEntry>) -> Result<(), String> + Send + Sync>;
+
 pub struct AuthorizeStore {
     entries: RwLock<HashMap<PathBuf, AuthorizedPathEntry>>,
-    persist: Option<Arc<dyn Fn(&HashMap<PathBuf, AuthorizedPathEntry>) -> Result<(), String> + Send + Sync>>,
+    persist: Option<AuthorizedPathPersistCallback>,
     /// 本会话内允许读取所有工作区外路径（仅内存，不持久化）。
     session_external_read_all: RwLock<HashSet<String>>,
     /// 本会话内免审批的工具描述符 `(session_id, descriptor_id)`（仅内存，不持久化）。
@@ -276,7 +279,7 @@ impl AuthorizeStore {
 
     /// 带持久化回调：每次 grant/revoke 后调用（写失败返回错误，条目已生效但调用方可告警）。
     pub fn with_persist(
-        persist: Arc<dyn Fn(&HashMap<PathBuf, AuthorizedPathEntry>) -> Result<(), String> + Send + Sync>,
+        persist: AuthorizedPathPersistCallback,
     ) -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
@@ -289,7 +292,7 @@ impl AuthorizeStore {
     /// 从既有条目恢复（重启加载）。
     pub fn from_entries(
         entries: Vec<AuthorizedPathEntry>,
-        persist: Option<Arc<dyn Fn(&HashMap<PathBuf, AuthorizedPathEntry>) -> Result<(), String> + Send + Sync>>,
+        persist: Option<AuthorizedPathPersistCallback>,
     ) -> Self {
         Self {
             entries: RwLock::new(

@@ -1152,6 +1152,7 @@ fn pragma_i64(conn: &Connection, name: &str) -> Result<i64, String> {
 /// - ADR 0107 §5 P1：**不存在**「锁降级实例」这一状态（日常实例恒可写），故这里只保留
 ///   长命 writer 缓存（`SessionLogSink::append_commands`）；「按批释放 flock」的
 ///   `append_commands_releasing` 退化为仅测试用的原语。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 pub fn append_session_log_to_file(
     backend: &super::SqliteSessionBackend,
     commands: &[crate::session::PersistCommand],

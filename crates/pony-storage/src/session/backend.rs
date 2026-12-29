@@ -75,6 +75,7 @@ pub enum SessionBackendMutationResult {
     Failed,
 }
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum SessionTraceMutation {
     ReplaceAll {
         traces: Vec<TurnTraceRecord>,
@@ -105,6 +106,7 @@ pub enum SessionTraceMutation {
 /// 每个命令由 SqliteSessionBackend 在**统一事务**内同时写 blob（旧 sessions 表）
 /// 与 normalized_* 表。`epoch` 用于迁移 barrier——旧 epoch 命令在 materialize 后拒绝。
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum PersistCommand {
     AppendMessage {
         epoch: u64,
@@ -619,6 +621,7 @@ pub trait SessionBackend: Send + Sync {
     ) -> SessionBackendMutationResult {
         SessionBackendMutationResult::Unsupported
     }
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn update_turn_trace_terminal_event(
         &self,
         _session_id: &str,

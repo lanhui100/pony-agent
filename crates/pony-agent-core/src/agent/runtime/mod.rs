@@ -722,6 +722,7 @@ impl AgentRuntime {
             .or_else(|| self.workspace_root.as_ref().map(PathBuf::from))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event(
         &self,
         session_id: Option<&str>,
@@ -862,6 +863,7 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 thread_local! {
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     static OBSERVED_DISPATCH_TURN_KINDS: std::cell::RefCell<
         Option<Vec<(Option<String>, crate::agent::dispatcher::TurnKind)>>,
     > = const { std::cell::RefCell::new(None) };

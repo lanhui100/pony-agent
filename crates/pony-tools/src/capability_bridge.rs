@@ -815,6 +815,7 @@ impl CapabilityRegistry {
         Ok(skill)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn register_mcp_tool_capability(
         &mut self,
         source_id: &str,
@@ -843,6 +844,7 @@ impl CapabilityRegistry {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn register_mcp_resource_capability(
         &mut self,
         source_id: &str,
@@ -871,6 +873,7 @@ impl CapabilityRegistry {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn register_mcp_prompt_template_capability(
         &mut self,
         source_id: &str,

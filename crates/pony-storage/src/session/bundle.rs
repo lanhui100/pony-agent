@@ -867,6 +867,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
 }
 
 /// 校验包目录，返回 `(manifest, events.jsonl 字节, 附件映射, 警告)`。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn load_and_validate(
     root: &Path,
 ) -> Result<
@@ -1297,7 +1298,7 @@ impl StagingDir {
         &self,
         target: &Path,
         format: BundleFormat,
-        entries: &mut Vec<(String, Vec<u8>)>,
+        entries: &mut [(String, Vec<u8>)],
     ) -> Result<(), BundleError> {
         match format {
             BundleFormat::Dir => {

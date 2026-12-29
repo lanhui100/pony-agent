@@ -26,6 +26,7 @@ pub struct ToolLoopOutcome {
 
 // ── Helper utilities ──
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn update_execution_checkpoint(
     control: &ExecutionControlRegistry,
     turn_id: &str,

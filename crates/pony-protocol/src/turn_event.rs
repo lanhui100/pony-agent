@@ -117,6 +117,7 @@ pub enum ToolRecoveryCode {
 /// （IO 错误，只记日志不阻断流）——两个失败面由调用方分层处理。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum TurnEvent {
     TurnStart {
         turn_id: String,

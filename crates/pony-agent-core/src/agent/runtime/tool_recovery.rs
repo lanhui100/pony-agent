@@ -6,6 +6,7 @@ use super::stream_support::StreamDeltaCoalescer;
 // 与 `is_interrupt_placeholder_text` 的整句判据共用同一字面量，本模块不再保留私有副本。
 use crate::agent::session::{UPSTREAM_INTERRUPTED_NOTE, USER_CANCELLED_NOTE};
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub(super) fn recover_tool_followup_completion<P: crate::agent::provider::ProviderClient>(
     provider: &P,
     planning_request: &ProviderRequest,

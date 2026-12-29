@@ -18,6 +18,7 @@ const MAX_STACK_FRAMES: usize = 32;
 const FLUSH_TIMEOUT_MS: u64 = 1_500;
 
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 enum SentryEvent {
     /// 一次上报：payload + 入队时（调用方上下文）已解析好的 traceparent + 待惰性符号化的原始栈。
     ///

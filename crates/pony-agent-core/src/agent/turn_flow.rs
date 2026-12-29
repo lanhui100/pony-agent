@@ -276,6 +276,7 @@ impl FailedTurnAttribution {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn emit_stream_failed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -903,6 +904,7 @@ pub fn build_terminal_turn_event_envelope(
     envelope
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn emit_turn_failed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -1560,6 +1562,7 @@ pub fn normalize_user_message(message: &str) -> String {
     }
 }
 
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 pub fn token_usage_parts(
     token_usage: Option<&TokenUsage>,
 ) -> (
@@ -1986,6 +1989,7 @@ mod tests {
         use crate::agent::turn_event::TurnEvent;
         use std::sync::{Arc, Mutex};
         // 注册测试持久化通道：收集 (session_id, turn_id, events, is_terminal)
+        #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
         let received: Arc<Mutex<Vec<(String, String, Vec<TurnEvent>, bool)>>> =
             Arc::new(Mutex::new(Vec::new()));
         let sink = RecordingSink::new();
@@ -3000,6 +3004,7 @@ pub fn provider_followup<P: ProviderClient>(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn provider_followup_with_mode<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -3254,6 +3259,7 @@ where
 }
 
 /// 兼容入口：等价于 [`provider_followup_stream_with_mode`] 传 [`LlmRequestMode::ToolFollowup`]。
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn provider_followup_stream<P, F>(
     provider: &P,
     request: &ProviderRequest,
@@ -3281,6 +3287,7 @@ where
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn provider_followup_stream_with_mode<P, F>(
     provider: &P,
     request: &ProviderRequest,

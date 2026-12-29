@@ -31,6 +31,7 @@ fn observer_test_guard() -> MutexGuard<'static, ()> {
 /// 收集分支会 `mem::take(payload.text)`，顺序一旦颠倒，观察者收到的是被掏空的事件。
 #[derive(Default)]
 struct RecordingSink {
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     seen: Mutex<Vec<(String, Option<String>, Option<String>)>>,
 }
 

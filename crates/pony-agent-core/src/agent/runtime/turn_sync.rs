@@ -23,6 +23,7 @@ impl AgentRuntime {
     ///   下一 hop 重新规划）；
     /// - **批长 1**（绝大多数场景）逐字走既有 1:1 路径：同一执行入口 + 同一 `provider_followup_with_mode`。
     #[expect(clippy::too_many_arguments, reason = "sync tool turn loop carries turn input, telemetry, provider state, and governed context")]
+    #[expect(clippy::result_large_err, reason = "error variant preserves full structured outcome/command without heap boxing")]
     fn handle_sync_tool_turn(
         &self,
         sync_turn_id: &str,

@@ -327,6 +327,7 @@ pub struct FoldedSession {
 // ---------------------------------------------------------------------------
 
 /// 解码后的命令（只保留折叠需要的字段；字段名与 `log_command.rs` 的编码逐一对齐）。
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 enum FoldCommand {
     AppendMessage {
         session_id: String,

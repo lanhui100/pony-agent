@@ -186,6 +186,7 @@ pub trait AskPersistenceStore: Send + Sync {
     }
 
     /// Scoped CAS **with the durable answer payload in the same transaction** (contract §4/§5).
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn transition_scoped_with_answer(
         &self,
         session_id: &str,
@@ -409,6 +410,7 @@ impl SqliteAskStore {
 
     /// Shared scoped CAS. When `answer` is provided it is committed **in the same transaction**
     /// (contract §4/§5), so the payload can never be missing for an `Answered` record.
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn transition_scoped_inner(
         &self,
         session_id: &str,

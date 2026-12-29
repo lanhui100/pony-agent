@@ -168,6 +168,7 @@ impl AgentRuntime {
     }
 
     #[allow(dead_code)]
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn decide_graph_after_turn_with_planner(
         &self,
         run: &GraphRun,

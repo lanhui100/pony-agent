@@ -956,6 +956,7 @@ impl ProviderManager {
     }
 
     /// 无守卫版本（保持既有调用面与测试替身语义）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn continue_with_tool_result_stream<F>(
         &self,
         request: &ProviderRequest,

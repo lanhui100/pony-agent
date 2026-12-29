@@ -1657,6 +1657,7 @@ impl AgentRuntime {
     /// the graph run's facts before each graph-run streamed turn so a persisted
     /// `PendingControlRequest` (Ask) is bound to the real run/turn; the plain entry uses `None`
     /// facts and still binds the input's session.
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     pub fn start_turn_stream_with_control_and_facts<S: TurnEventSink>(
         &self,
         sink: &S,

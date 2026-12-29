@@ -230,6 +230,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     struct FakeTitleResolver {
+        #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
         last_resolved: Arc<Mutex<Option<(Option<String>, Option<String>)>>>,
         has_api_key: bool,
     }

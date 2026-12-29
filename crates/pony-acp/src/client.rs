@@ -153,6 +153,7 @@ struct DelegatingRequestHandler {
 }
 
 impl DelegatingRequestHandler {
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     fn slot_snapshot(
         &self,
     ) -> (

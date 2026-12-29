@@ -188,6 +188,8 @@ pub const SUBAGENT_RUNTIME_WIRED: bool = true;
 /// 会话级 git 身份环境变量提供器函数类型（显式 DI 注入 `ToolRouter`）。
 pub type GitIdentityProviderFn = Arc<dyn Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync>;
 
+type WorkspaceRootResolver = Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
+
 pub struct ToolRouter {
     pub workspace_root: PathBuf,
     process_manager: ProcessManager,
@@ -200,7 +202,7 @@ pub struct ToolRouter {
     authorize_store: Arc<crate::path_permission::AuthorizeStore>,
     /// 会话级 root 解析器（PA-080）：由 host 注入（按 workspaceId 解析 root）；
     /// 无上下文时回退构造时的默认 root。
-    root_resolver: Option<Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>>,
+    root_resolver: Option<WorkspaceRootResolver>,
     /// 显式 DI 编排工具桥（由 pony-agent-core 构造期注入，替代全局 ORCHESTRATION_BRIDGE）。
     orchestration_bridge: Option<Arc<dyn OrchestrationToolBridge>>,
     /// 显式 DI 会话级 git 身份环境变量提供器（由 pony-agent-core 构造期注入，替代 L0 host_hooks）。

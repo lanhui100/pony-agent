@@ -244,6 +244,7 @@ impl ErrorCode {
 
     /// 线码 → 注册表。未注册码 Fail-Closed 为 `Unknown("unknown:<原文>")`，
     /// 永不 panic/吞错（C7.3）。
+    #[expect(clippy::should_implement_trait, reason = "infallible public wire-code parser returns Self rather than Result")]
     pub fn from_str(code: &str) -> Self {
         let trimmed = code.trim();
         if trimmed.starts_with("unknown:") && !trimmed["unknown:".len()..].is_empty() {

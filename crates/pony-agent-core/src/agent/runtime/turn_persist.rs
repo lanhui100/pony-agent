@@ -528,6 +528,7 @@ impl AgentRuntime {
         (degraded, tool_failures)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub(crate) fn fail_stream_turn_with_hook_dispatch(
         &self,
         sink: &impl TurnEventSink,
@@ -977,6 +978,7 @@ impl AgentRuntime {
         (assistant_text, transcript)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub(crate) fn persist_cancelled_turn_outcome(
         &self,
         session_id: Option<&str>,
@@ -1523,6 +1525,7 @@ impl AgentRuntime {
         );
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub(crate) fn update_execution_checkpoint(
         &self,
         control: &ExecutionControlRegistry,

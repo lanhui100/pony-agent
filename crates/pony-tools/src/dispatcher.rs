@@ -1582,6 +1582,7 @@ impl Inner {
         ))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn composite_child_context(
         &self,
         request: &ToolDispatchRequest,
@@ -2357,6 +2358,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
 // Shared helpers
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn build_lifecycle_record(
     descriptor_id: String,
     call_id: String,

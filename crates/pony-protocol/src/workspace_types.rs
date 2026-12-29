@@ -329,7 +329,7 @@ fn unique_display_name(records: &[WorkspaceRecord], base: &str) -> Result<String
 /// 重命名工作区：仅改显示名；id 与 root 不变。校验规则与 create 一致，
 /// 重名判定排除自身（改名回当前名为 no-op 成功）。未知 id 报错。
 pub fn rename_workspace_entry(
-    records: &mut Vec<WorkspaceRecord>,
+    records: &mut [WorkspaceRecord],
     workspace_id: &str,
     name: &str,
 ) -> Result<WorkspaceRecord, String> {

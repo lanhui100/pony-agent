@@ -27,6 +27,7 @@ pub struct TracePersistenceHandle {
 impl TracePersistenceHandle {
     /// 尽力入队；队列已满或 channel 已断开时返回 Err(原命令)，
     /// 由调用方决定回退同步落库或丢弃。
+    #[expect(clippy::result_large_err, reason = "error variant preserves full structured outcome/command without heap boxing")]
     pub fn try_enqueue(
         &self,
         command: TracePersistenceCommand,
