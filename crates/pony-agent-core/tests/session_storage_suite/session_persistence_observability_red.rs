@@ -59,7 +59,7 @@ impl Drop for TempDir {
 /// 归一化 `save_store` 的“失败上报形状”，从而不锁定实现签名：
 ///   - 保留 `()`：没有失败通道 ⇒ 任何失败都不可能被观测 ⇒ 视为“未上报”
 ///   - 改回 `Result<(), E>`：`Err` 即“已上报”
-/// 其它形状（如 `Option<String>` / 结构化结果）按同样语义补 impl 即可。
+///     其它形状（如 `Option<String>` / 结构化结果）按同样语义补 impl 即可。
 trait SaveReport {
     fn failure_reported(&self) -> bool;
 }

@@ -256,7 +256,7 @@ impl CassetteReplayServer {
 
                 let header = format!(
                     "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp_body.as_bytes().len()
+                    resp_body.len()
                 );
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.write_all(resp_body.as_bytes());

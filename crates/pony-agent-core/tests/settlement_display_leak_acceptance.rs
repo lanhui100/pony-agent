@@ -421,7 +421,7 @@ fn dual_projection_after_compaction_keeps_settlement_system_invariants() {
     // Assert —— 模型面
     assert_eq!(generation, 1, "压缩必须推进 replace_generation");
     assert_eq!(
-        model.first().map(|message| (message.role.as_str(), message.content.as_str(), message.kind.clone())),
+        model.first().map(|message| (message.role.as_str(), message.content.as_str(), message.kind)),
         Some(("user", "会话压缩摘要", Some(HistoryMessageKind::CompactionCheckpoint))),
         "模型面头部必须是压缩检查点，实际 = {model:?}"
     );
@@ -1713,7 +1713,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> String {
 fn write_http_json(stream: &mut TcpStream, body: &str) {
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     let _ = stream.write_all(payload.as_bytes());

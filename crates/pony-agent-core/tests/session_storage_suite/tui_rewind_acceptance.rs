@@ -79,7 +79,6 @@ fn isolated_workspace(test_name: &str) -> std::path::PathBuf {
 }
 
 /// 同进程用例共享沙箱会话库 ⇒ 串行夹具（不含断言）。
-
 fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }
@@ -274,7 +273,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> String {
 fn write_http_json(stream: &mut TcpStream, body: &str) {
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     let _ = stream.write_all(payload.as_bytes());

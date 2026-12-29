@@ -55,7 +55,6 @@ fn fixture_script() -> PathBuf {
 }
 
 /// 隔离环境（HOME / XDG_* / PONY_AGENT_HOME），进程级串行（env 是全局状态）。
-
 struct IsolatedEnv {
     _guard: MutexGuard<'static, ()>,
     root: PathBuf,

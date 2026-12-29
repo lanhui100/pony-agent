@@ -614,7 +614,7 @@ pub fn permission_request_from_pending(
 /// 规范写法（如 `"/plan"`、`"/compact"`）。未命中返回 `None`——调用方按普通消息发送
 /// （`/etc/hosts 是什么` 之类不新增拦截）。
 pub fn match_command_token(input: &str) -> Option<&'static str> {
-    let token = input.trim().split_whitespace().next()?;
+    let token = input.split_whitespace().next()?;
     AVAILABLE_COMMANDS
         .iter()
         .map(|(cmd, _)| *cmd)
@@ -653,7 +653,7 @@ pub const HISTORIC_COMMAND_ALIASES: &[&str] = &["/exit", "/effort", "/back"];
 /// - 裸 `/`、`/ ` 这类没有命令词的输入；
 /// - 已知命令后跟参数（`/clear 这个需求怎么拆`）——首 token 命中命令表。
 pub fn unknown_slash_command(input: &str) -> Option<&str> {
-    let token = input.trim().split_whitespace().next()?;
+    let token = input.split_whitespace().next()?;
     if token.starts_with("/skill:") {
         return None;
     }

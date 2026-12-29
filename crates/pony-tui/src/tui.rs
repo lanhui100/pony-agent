@@ -383,8 +383,8 @@ impl TerminalGuard {
     /// abort 进程并把终端留在 raw 态，这比丢一条诊断更糟。故这里捕获并写 stderr
     /// （stderr 已被 dup2 到 `~/.pony-agent/tui-logs/tui-runtime.log`）。
     pub fn restore(&mut self) {
-        if let Some(mut restore) = self.restore.take() {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| restore()));
+        if let Some(restore) = self.restore.take() {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(restore));
             if outcome.is_err() {
                 eprintln!(
                     "[pony-tui] terminal restore closure panicked; swallowed to keep Drop panic-free"

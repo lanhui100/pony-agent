@@ -1017,7 +1017,7 @@ pub fn list_subagent_runs_for_session(parent_session_id: &str) -> Vec<SubagentRu
 /// - 同步调用：成功填 `status:"completed"` + `output:Some(final_text)`；
 /// - `run_in_background=true`：spawn 线程执行并立即返回 `status:"running"` +
 ///   `output:None`，后台结果仅记录日志后丢弃。
-/// `workflow()` 保持 wave-38 范围现状，勿动。
+///   `workflow()` 保持 wave-38 范围现状，勿动。
 pub fn subagent(args: SubagentArgs) -> Result<SubagentResult, String> {
     subagent_in_workspace(args, None)
 }

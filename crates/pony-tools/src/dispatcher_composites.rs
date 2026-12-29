@@ -285,7 +285,7 @@ impl CompositeToolHandler for BatchExecuteComposite {
             // 子调用同样要求 `description`（with_description 必填）；模型遗漏时注入默认值，
             // 避免内部子调用被 schema 预检拦截（与 gather 内部子调用同一约束）。
             if let Some(object) = child_arguments.as_object_mut() {
-                if object.get("description").map_or(true, Value::is_null) {
+                if object.get("description").is_none_or(Value::is_null) {
                     object.insert(
                         "description".to_string(),
                         Value::String(format!("批量执行子调用：{resolved_name}")),

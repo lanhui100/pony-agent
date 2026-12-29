@@ -38,7 +38,6 @@ const SESSION: &str = "red-phase-deadlock-session";
 // ── 测试卫生：隔离生产数据目录 ──────────────────────────────────────────────────────────
 
 /// 一次性重定向进程数据目录的初始化守卫。
-
 /// 集成测试（`tests/*.rs`）编译依赖 crate 时**不启用** `cfg(test)`，因此
 /// `sqlite_session::default_sqlite_path()` 会走生产分支，指向用户真实
 /// `~/.local/share/PonyAgent/sessions.db`（见 sqlite_session.rs:3370-3390）。

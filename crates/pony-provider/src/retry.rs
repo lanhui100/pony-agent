@@ -183,6 +183,12 @@ pub struct FakeSleeper {
     pub total_slept: std::sync::atomic::AtomicU64,
 }
 
+impl Default for FakeSleeper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FakeSleeper {
     pub fn new() -> Self {
         Self {
@@ -1209,7 +1215,7 @@ pub fn is_rate_limit_cooldown_error(err: &str) -> bool {
 /// 2. UTC 重置时刻（`not asked again before 06:01 UTC` / `resets at 06:01 UTC`），
 ///    按 `now_utc_hm` 求到该时刻的**同日**距离；**复位时刻已过（`target <= now`）不跨日回绕**，
 ///    返回 60s 软窗口（语义：窗口已过去，下一次调用正常尝试，最多再被限流一次即重新校准）。
-/// 返回 `None` = 文本无任何窗口指示（调用方使用默认窗口/既有退避）。
+///    返回 `None` = 文本无任何窗口指示（调用方使用默认窗口/既有退避）。
 pub fn rate_limit_window_ms(err: &str, now_utc_hm: (u8, u8)) -> Option<u64> {
     if let Some(secs) = parse_retry_after_marker(err) {
         return Some(secs.saturating_mul(1_000));
@@ -2460,7 +2466,8 @@ mod tests {
             );
         }
         // 526 Invalid SSL Certificate（源站证书无效）：保持 NonRetryable（码表不命中 → None）
-        for code in ["526"] {
+        {
+            let code = "526";
             let probe = format!(
                 "provider 返回错误状态：{code} <unknown status code>；耗时=6097ms；响应正文："
             );

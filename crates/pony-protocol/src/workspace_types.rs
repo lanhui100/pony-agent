@@ -102,7 +102,7 @@ pub fn default_workspace_exists(records: &[WorkspaceRecord]) -> bool {
 /// - 否则 `home_dir Some` 且 `path_exists(home_dir/Documents)` → `Some(home_dir/Documents)`
 /// - 否则 `home_dir Some` → `Some(home_dir)`
 /// - 全 None → `None`
-/// `windows == false`（Unix 形态）：`home_dir Some → Some(home_dir)`；`None → None`。
+///   `windows == false`（Unix 形态）：`home_dir Some → Some(home_dir)`；`None → None`。
 ///
 /// R2-1：以参数而非 `cfg!(windows)` 表达平台分支，使 Windows 分支可在 Linux 上编译与测。
 pub fn resolve_default_workspace_base(
@@ -132,8 +132,8 @@ pub fn resolve_default_workspace_base(
 /// 默认工作区根目录（三级树安装期行为）：
 /// - Windows：`...\Documents\pony_agent`（Known-Folder 解析，尊重 OneDrive 重定向）
 /// - macOS/Linux：`$HOME/pony_agent`
-/// 纯逻辑解析（复用 `resolve_default_workspace_base`），目录创建由 `bootstrap` 负责；
-/// dirs 全失败返回 None，由调用方决定兜底策略（不再静默回退进程 cwd）。
+///   纯逻辑解析（复用 `resolve_default_workspace_base`），目录创建由 `bootstrap` 负责；
+///   dirs 全失败返回 None，由调用方决定兜底策略（不再静默回退进程 cwd）。
 pub fn compute_default_workspace_root() -> Option<PathBuf> {
     let base = resolve_default_workspace_base(
         dirs::document_dir().as_deref(),

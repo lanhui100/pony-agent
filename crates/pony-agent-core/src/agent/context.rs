@@ -538,7 +538,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         "提示层序被破坏：动态层不得排在稳定层之前"
     );
     let exceed_eighty_percent = |reserved_tokens: usize, history_tokens: usize| {
-        provider.context_window_tokens().map_or(true, |cw| {
+        provider.context_window_tokens().is_none_or(|cw| {
             reserved_tokens + history_tokens > (cw as f64 * 0.8) as usize
         })
     };
@@ -1419,7 +1419,7 @@ fn build_run_state(run: Option<&GraphRun>, checkpoint: Option<&ExecutionCheckpoi
     RunState {
         run_id: run.map(|item| item.id.clone()),
         goal: run.map(|item| item.goal.clone()),
-        phase: run.map(|item| graph_run_phase_label(item)),
+        phase: run.map(graph_run_phase_label),
         active_turn_id: run.and_then(|item| item.active_turn_id.clone()),
         last_completed_turn_id: run.and_then(|item| item.last_completed_turn_id.clone()),
         resume_count: run.map(|item| item.resume_count),

@@ -579,7 +579,7 @@ impl HostControlPlaneBuilder {
         // Ask control surface (`ask_answer` / `graph_resume_ask`) hits the exact pending-request
         // store and run bindings the runtime's turn loop persists (design.md Decision 5, P1-1).
         let graph_runs = Arc::new(Mutex::new(
-            self.graph_runs.unwrap_or_else(GraphRunStore::new),
+            self.graph_runs.unwrap_or_default(),
         ));
         runtime.set_graph_run_store(Arc::clone(&graph_runs));
         // 会话级模型选择：宿主面写、runtime 读，必须是同一个 `Arc`，否则「切了模型不生效」。
@@ -608,13 +608,13 @@ impl HostControlPlaneBuilder {
         }
         let execution_control = self
             .execution_control
-            .unwrap_or_else(ExecutionControlRegistry::new);
+            .unwrap_or_default();
         HostControlPlane {
             runtime: RwLock::new(runtime),
             sessions_rwlock,
             execution_control: execution_control.clone(),
             graph_runs,
-            graph_runner: self.graph_runner.unwrap_or_else(GraphRunner::new),
+            graph_runner: self.graph_runner.unwrap_or_default(),
             graph_planner: self.graph_planner.unwrap_or_else(|| Box::new(DefaultGraphPlanner)),
             capability_registry,
             frontend_diagnostics: FrontendDiagnosticsStore::new(default_frontend_diagnostics_sqlite_path()),

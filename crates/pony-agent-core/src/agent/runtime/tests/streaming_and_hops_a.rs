@@ -1380,19 +1380,16 @@ fn multi_hop_turn_rebuilds_timeline_with_per_hop_call_model_entries() {
         .collect();
     assert!(
         !hop_texts[0]
-            .as_deref()
             .is_some_and(|text| text.contains("找到了")),
         "hop1 entry must not contain followup-1 text"
     );
     assert!(
         hop_texts[1]
-            .as_deref()
             .is_some_and(|text| text.contains("找到了！让我读取文件内容：")),
         "followup-1 chunks aggregate into their own call_model entry"
     );
     assert!(
         hop_texts[2]
-            .as_deref()
             .is_some_and(|text| text.contains(final_text)),
         "final chunks aggregate into their own call_model entry"
     );

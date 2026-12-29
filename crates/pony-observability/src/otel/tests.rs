@@ -560,9 +560,8 @@ fn b1_local_context_exposes_current_ids_but_no_exported_trace_id() {
         None,
         "B1：门禁关闭时导出态 trace_id 必须为 None（否则 issue 会带不可检索的假关联）"
     );
-    assert_eq!(
+    assert!(
         scope.trace_id().is_some(),
-        true,
         "本地守卫的 trace_id() 仍应可读（日志用）"
     );
     assert_eq!(
@@ -1306,8 +1305,7 @@ fn begin_turn_trace_with_parent_inherits_trace_id_locally() {
 
     let scope = begin_turn_trace_with_parent("sess-w3-parent", "turn-w3-parent", 0, Some(parent));
     eprintln!(
-        "[w3-trace] parent_trace={} scope_trace={:?} current_traceparent={:?}",
-        "4bf92f3577b34da6a3ce929d0e0e4736",
+        "[w3-trace] parent_trace=4bf92f3577b34da6a3ce929d0e0e4736 scope_trace={:?} current_traceparent={:?}",
         scope.trace_id(),
         current_traceparent()
     );

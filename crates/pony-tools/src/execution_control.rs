@@ -89,6 +89,12 @@ pub struct ExecutionControlRegistry {
     state: std::sync::Arc<Mutex<RegistryState>>,
 }
 
+impl Default for ExecutionControlRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ExecutionControlRegistry {
     pub fn new() -> Self {
         Self {
@@ -492,9 +498,7 @@ fn projected_submission_command_for(checkpoint: &ExecutionCheckpoint) -> Option<
         return Some("start_graph_run_stream".to_string());
     }
 
-    if checkpoint.run_id.is_none() {
-        return None;
-    }
+    checkpoint.run_id.as_ref()?;
 
     let normalized_phase = normalize_phase_token(&checkpoint.phase);
     let normalized_status = normalize_phase_token(&checkpoint.status);

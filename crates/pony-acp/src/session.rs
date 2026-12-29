@@ -1523,8 +1523,8 @@ struct Labels {
 ///
 /// 键面 = 既有成功键（`ok/tool/agent/sessionId/stopReason/truncated/updates/warnings/summary`）
 /// + `finalText`（string）+ `finalTextTruncated`（bool）+ 有 `usage_update` 时的 `usage`。
-/// `finalTextTruncated` 语义 = **正文不完整**：本侧 32k 截断，或外部 agent 因输出/轮次上限提前收尾。
-/// 空正文时 `summary.text` 必须明示「未返回文本正文」，不得复用「已完成本轮任务」让调用方误判。
+///   `finalTextTruncated` 语义 = **正文不完整**：本侧 32k 截断，或外部 agent 因输出/轮次上限提前收尾。
+///   空正文时 `summary.text` 必须明示「未返回文本正文」，不得复用「已完成本轮任务」让调用方误判。
 fn build_ok_result_with_final_text(
     labels: &Labels,
     final_text: &DelegateFinalText,

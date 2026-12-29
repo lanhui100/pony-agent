@@ -135,7 +135,7 @@ impl ScriptedProvider {
                     reply.status,
                     reply.reason,
                     reply.content_type,
-                    reply.body.as_bytes().len()
+                    reply.body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(reply.body.as_bytes());

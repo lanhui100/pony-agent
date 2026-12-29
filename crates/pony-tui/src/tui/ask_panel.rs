@@ -8,7 +8,7 @@ use super::*;
 
 /// Ask 面板的呼吸节奏：2 帧交替（每帧约 450ms），只在问答等待期生效。
 pub fn ask_pulse_glyph(tick: usize) -> &'static str {
-    if tick % 2 == 0 {
+    if tick.is_multiple_of(2) {
         "◆"
     } else {
         "◇"
@@ -521,48 +521,6 @@ pub fn ask_timed_pending_hint(timeout_seconds: Option<i64>) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod timed_pending_hint_tests {
-    use super::*;
-    use crate::tui::protocol::{AskUserQuestion, AskUserState};
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    #[test]
-    fn render_ask_inline_displays_timed_pending_hint_only_when_non_negative() {
-        assert_eq!(
-            ask_timed_pending_hint(Some(120)).as_deref(),
-            Some("待答（120s 超时后保留可随时作答）")
-        );
-        assert_eq!(ask_timed_pending_hint(Some(-1)), None);
-        assert_eq!(ask_timed_pending_hint(None), None);
-
-        let mut state = TuiState::default();
-        let q = AskUserQuestion {
-            id: "q1".to_string(),
-            header: Some("确认".to_string()),
-            question: "是否继续？".to_string(),
-            options: vec![],
-            multi_select: false,
-            plan_review: None,
-        };
-        state.ask_user_state = Some(AskUserState::new("req-1".to_string(), vec![q]).with_timed_timeout(Some(120)));
-        let backend = TestBackend::new(80, 12);
-        let mut terminal = Terminal::new(backend).expect("test terminal");
-        terminal
-            .draw(|f| render_ask_inline(f, Rect::new(0, 0, 80, 12), &state))
-            .expect("draw ask inline");
-        let rendered: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(rendered.contains("120s"), "TUI 渲染应包含 timed 待答提示: {rendered}");
-    }
-}
-
 /// P1：专用方案审阅决策面板（`intent: plan_review`）。
 ///
 /// 在任意终端宽高下优先保证操作行/输入框与退出出口可见（预算紧张时先压缩空行与正文行数），
@@ -782,5 +740,47 @@ impl TuiState {
         }
         self.insert_paste(text);
         false
+    }
+}
+
+#[cfg(test)]
+mod timed_pending_hint_tests {
+    use super::*;
+    use crate::tui::protocol::{AskUserQuestion, AskUserState};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn render_ask_inline_displays_timed_pending_hint_only_when_non_negative() {
+        assert_eq!(
+            ask_timed_pending_hint(Some(120)).as_deref(),
+            Some("待答（120s 超时后保留可随时作答）")
+        );
+        assert_eq!(ask_timed_pending_hint(Some(-1)), None);
+        assert_eq!(ask_timed_pending_hint(None), None);
+
+        let mut state = TuiState::default();
+        let q = AskUserQuestion {
+            id: "q1".to_string(),
+            header: Some("确认".to_string()),
+            question: "是否继续？".to_string(),
+            options: vec![],
+            multi_select: false,
+            plan_review: None,
+        };
+        state.ask_user_state = Some(AskUserState::new("req-1".to_string(), vec![q]).with_timed_timeout(Some(120)));
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render_ask_inline(f, Rect::new(0, 0, 80, 12), &state))
+            .expect("draw ask inline");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("120s"), "TUI 渲染应包含 timed 待答提示: {rendered}");
     }
 }

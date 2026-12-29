@@ -146,7 +146,7 @@ fn splash_colorterm_truecolor_gate() {
 /// 验证全量 16 种硬边 2×2 象限块渲染（零 AA 灰边）：
 /// 1) 全空 → 无样式空格；2) 1~3 子像素 → 对应象限字形且只设纯色 `fg` 无 `bg`；
 /// 3) 全亮近色 → `█` 实心块消缝无 `bg`；4) 全亮大色差 → `▀` 带 `fg`+`bg` 保留纵向渐变；
-/// 且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`。
+///    且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`。
 #[test]
 fn splash_quadrant_pixel_span_covers_hard_edges_and_gradient_without_aa() {
     use ratatui::style::Color;

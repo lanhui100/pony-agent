@@ -206,13 +206,12 @@ impl SkillOmission {
         let name = sanitize_manifest_token(&self.name);
         let name = if name.is_empty() {
             sanitize_manifest_token(
-                &self
+                self
                     .path
                     .parent()
                     .and_then(|directory| directory.file_name())
                     .and_then(|folder| folder.to_str())
-                    .unwrap_or_default()
-                    .to_string(),
+                    .unwrap_or_default(),
             )
         } else {
             name
@@ -1863,7 +1862,7 @@ impl WorkspaceHotloader {
                     for marker in &markers {
                         prefix.push_str(marker);
                     }
-                    prefix.push_str("\n");
+                    prefix.push('\n');
                     return prefix;
                 }
                 // 超限收缩：先收缩 short_line，再将 full_line 降级为 short_line
@@ -1884,7 +1883,7 @@ impl WorkspaceHotloader {
                         for marker in &fallback {
                             prefix.push_str(marker);
                         }
-                        prefix.push_str("\n");
+                        prefix.push('\n');
                     }
                     return prefix;
                 }
@@ -2922,7 +2921,7 @@ fn read_block_scalar(lines: &[&str], start: usize, header: BlockScalarHeader) ->
     let common_indent = collected
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start_matches(|c| c == ' ' || c == '\t').len())
+        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
         .min()
         .unwrap_or(0);
     let dedented: Vec<&str> = collected
@@ -3673,7 +3672,7 @@ allowed-tools: Bash, Read
         let mut content = String::from("---\nname: split-multibyte\ndescription: b234\n---\n\n");
         // 调整前缀长度，使 `SKILL_FRONTMATTER_READ_LIMIT` 落在 3 字节字符 `中` 的中间。
         while content.len() < SKILL_FRONTMATTER_READ_LIMIT
-            && (SKILL_FRONTMATTER_READ_LIMIT - content.len()) % 3 == 0
+            && (SKILL_FRONTMATTER_READ_LIMIT - content.len()).is_multiple_of(3)
         {
             content.push(' ');
         }

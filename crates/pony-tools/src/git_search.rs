@@ -80,7 +80,7 @@ pub fn fuzzy_file_search(args: FuzzyFileSearchArgs) -> Result<FuzzyFileSearchRes
         .build();
 
     for entry in walker.filter_map(Result::ok) {
-        if entry.file_type().map_or(false, |ft| ft.is_file()) {
+        if entry.file_type().is_some_and(|ft| ft.is_file()) {
             if let Ok(rel) = entry.path().strip_prefix(&canonical_ws) {
                 let rel_str = rel.to_string_lossy().to_string();
                 if let Some(score) = compute_fuzzy_score(&args.query, &rel_str) {

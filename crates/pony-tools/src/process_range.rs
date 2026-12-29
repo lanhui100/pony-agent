@@ -503,10 +503,10 @@ fn real_runner(bin: &str, args: &[&str]) -> std::io::Result<Output> {
 /// 判据（刻意不用 `is-system-running`：它在本机 exit 1，但 bus 也可能存在）：
 /// 1. `systemd-run --version` 可执行且 exit 0；
 /// 2. `systemctl --user show-environment` exit 0 ⇒ user manager 可用。
-/// 已知代价（诚实声明）：探测只看「命令存在 + `show-environment` 退出码」，**不覆盖**策略层拒绝
-/// （`Delegate=`/`TasksMax=`/manager 配置禁止 scope）—— 那类失败要到首次 `systemd-run --scope`
-/// 才暴露。按 B207b 的硬规矩，此时 **spawn 直接 `Err`**（fail loud），**禁止**静默改用 `Pid` 重跑：
-/// 无法证明目标没执行过，重放可能重复副作用。
+///    已知代价（诚实声明）：探测只看「命令存在 + `show-environment` 退出码」，**不覆盖**策略层拒绝
+///    （`Delegate=`/`TasksMax=`/manager 配置禁止 scope）—— 那类失败要到首次 `systemd-run --scope`
+///    才暴露。按 B207b 的硬规矩，此时 **spawn 直接 `Err`**（fail loud），**禁止**静默改用 `Pid` 重跑：
+///    无法证明目标没执行过，重放可能重复副作用。
 pub fn detect_systemd_scope_support_with(runner: &ProbeRunner<'_>) -> Result<(), String> {
     let run_bin = bin_from_env(SYSTEMD_RUN_BIN_ENV, "systemd-run");
     let ctl_bin = bin_from_env(SYSTEMCTL_BIN_ENV, "systemctl");

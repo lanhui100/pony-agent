@@ -420,7 +420,7 @@ impl AcpAgentClient {
         // B175：能力声明只由调用方传入的 caps 推导（caps 已由 session 侧与 hint 取交集）；
         // 未声明的能力 ⇒ agent 不会发反向请求 ⇒ fail-closed（无 handler 时回 JSON-RPC error）。
         let wire_capabilities = ClientCapabilities {
-            fs: capabilities.fs.then(|| FileSystemCapabilities {
+            fs: capabilities.fs.then_some(FileSystemCapabilities {
                 read_text_file: true,
                 write_text_file: capabilities.fs_write,
             }),

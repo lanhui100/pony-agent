@@ -92,7 +92,7 @@ fn test_wide_padding_wrap_width_budget() {
     assert_eq!(content_width, 66);
 
     let text_len = 132usize;
-    let expected_rows = (text_len + content_width - 1) / content_width;
+    let expected_rows = text_len.div_ceil(content_width);
     assert_eq!(expected_rows, 2);
 }
 
@@ -970,8 +970,8 @@ fn test_resolver_registry_first_for_ponyllm() {
 ///    二进制内的并行用例（`tui.rs` 内嵌测试）会改写 `HOME` 做沙箱隔离 —— 于是本用例中
 ///    视图读取与函数内部读取可能落在**不同配置根**，读到「本机真实注册表」与「空注册表」各
 ///    一次，表现为机器状态相关的偶发假红（本机曾读到真实 `provider-ppx`）。
-/// 故改走产品既有接缝 `TuiState::provider_registry_path`（与 `registry_store()` 同源）：
-/// 注入临时注册表后读侧位置完全确定、零环境依赖，鉴别力更强（读错根/读空/造 id 都会红）。
+///    故改走产品既有接缝 `TuiState::provider_registry_path`（与 `registry_store()` 同源）：
+///    注入临时注册表后读侧位置完全确定、零环境依赖，鉴别力更强（读错根/读空/造 id 都会红）。
 #[test]
 fn test_resolve_active_provider_id_reads_default_registry() {
     use pony_agent_core::agent::config::{ProviderConfigView, ProviderRegistryStore};

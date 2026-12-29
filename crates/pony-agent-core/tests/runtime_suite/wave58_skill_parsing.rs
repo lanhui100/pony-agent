@@ -4,7 +4,7 @@
 //!   - F2-1 块标量（`|` / `>` / `|-` / `>-`）必须解析为真实描述文本
 //!   - F2-2 描述长度超过 1024 字符时按 UTF-8 边界截断
 //!   - F2-3 扫描与加载共用同一信任谓词（D1 分域：全局根符号链接可加载，
-//!         项目根越界符号链接不列出且留 `outside_root`）
+//!     项目根越界符号链接不列出且留 `outside_root`）
 //!   - F2-4 去重键 = `frontmatter.name`（缺省回落目录名），败者留 `duplicate_name`
 //!   - F2-5 超过 `MAX_SKILL_BODY_BYTES` 的技能被跳过并留 `too_large`
 //!   - F2-6 `SkillScanReport` / `scan_skills_report*` 报告通道，既有 `scan_skills*` 语义不变

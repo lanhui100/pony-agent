@@ -387,8 +387,7 @@ impl HostControlPlane {
                     cursor.visible_node_id.as_ref().filter(|visible| {
                         cursor
                             .branch_head_node_id
-                            .as_ref()
-                            .map_or(true, |head| *visible != head)
+                            .as_ref() != Some(*visible)
                     }).cloned()
                 })
         });

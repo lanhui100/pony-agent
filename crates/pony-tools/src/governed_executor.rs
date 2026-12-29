@@ -1557,7 +1557,7 @@ mod tests {
             .as_any()
             .and_then(|any| any.downcast_ref::<GovernedToolExecutor>())
             .expect("default governed executor must downcast to GovernedToolExecutor");
-        assert!(governed.dispatcher().registry().descriptors.len() > 0);
+        assert!(!governed.dispatcher().registry().descriptors.is_empty());
         // A non-governed executor exposes nothing (backward-compatible default).
         struct PlainExecutor;
         impl ToolExecutor for PlainExecutor {
@@ -1642,7 +1642,7 @@ mod tests {
         let workspace = temp_workspace();
         write_minimal_png(&workspace.join("photo.png"), 64, 64);
         let full_len =
-            std::fs::metadata(&workspace.join("photo.png")).unwrap().len();
+            std::fs::metadata(workspace.join("photo.png")).unwrap().len();
 
         let governed = build_governed_executor(Some(workspace.clone()), None);
         // includeBytes=true with a small maxBytes → capped, truncated.

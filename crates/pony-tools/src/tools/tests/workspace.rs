@@ -756,7 +756,7 @@ fn read_file_rejects_non_utf8_content() {
     let workspace = temp_workspace();
     // Write invalid UTF-8 bytes that fs::read_to_string will reject
     let bad_bytes = [0xFF, 0xFE, 0x00, 0x68, 0x69];
-    fs::write(workspace.join("binary.bin"), &bad_bytes).expect("write binary file");
+    fs::write(workspace.join("binary.bin"), bad_bytes).expect("write binary file");
     let router = ToolRouter::with_workspace_root(workspace);
 
     let result = router.execute(&ToolCall {
@@ -886,7 +886,7 @@ fn list_files_returns_directory_entries() {
 fn list_files_respects_limit() {
     let workspace = temp_workspace();
     for i in 0..5 {
-        fs::write(workspace.join(format!("file-{i}.txt")), &format!("{i}"))
+        fs::write(workspace.join(format!("file-{i}.txt")), format!("{i}"))
             .expect("write file");
     }
     let router = ToolRouter::with_workspace_root(workspace);

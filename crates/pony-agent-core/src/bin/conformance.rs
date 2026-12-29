@@ -610,7 +610,7 @@ impl<'a> Validator<'a> {
                     .map(|properties| properties.keys().collect())
                     .unwrap_or_default();
                 for (key, value) in map {
-                    if known.iter().any(|known_key| *known_key == key) {
+                    if known.contains(&key) {
                         continue;
                     }
                     match additional {

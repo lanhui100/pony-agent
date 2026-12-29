@@ -2682,7 +2682,7 @@ fn validate_object_arguments(
             let name = entry
                 .as_str()
                 .ok_or_else(|| format!("schema `required` entry at `{path}` must be a string"))?;
-            if object.get(name).map_or(true, Value::is_null) {
+            if object.get(name).is_none_or(Value::is_null) {
                 return Err(format!("missing required argument `{name}` at `{path}`"));
             }
         }
@@ -2794,7 +2794,6 @@ fn next_control_request_seq() -> u64 {
 /// 复现的缺陷：旧实现按「实参里有没有 path 键」判定 ⇒ `tool_rule_ask` /
 /// `external_requires_approval` 只要实参带 path 就被误标成 `path_authorization`，
 /// 于是被 runtime 判为可恢复（批准→续轮→再审批死循环），或 `authorize_path` 必败使 approve 永不执行。
-
 #[cfg(test)]
 #[path = "dispatcher_tests.rs"]
 mod tests;

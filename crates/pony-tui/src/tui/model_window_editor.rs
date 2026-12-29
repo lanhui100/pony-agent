@@ -689,7 +689,7 @@ fn field_label_span(
 }
 
 fn caret_span(tick: usize, active: CapabilityFocus, target: CapabilityFocus) -> Span<'static> {
-    let text = if tick % 2 == 0 && active == target {
+    let text = if tick.is_multiple_of(2) && active == target {
         CARET
     } else {
         ""

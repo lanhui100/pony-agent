@@ -462,7 +462,7 @@ pub struct SubagentInflightGuard {
 /// 并发运行数已达生效上限（[`subagent_max_concurrent`]）→ `subagent_busy`。
 /// 返回的 guard Drop 时必然归还许可。
 pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String> {
-    if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
+    if prompt.len() > SUBAGENT_MAX_PROMPT_BYTES {
         return Err("prompt_too_large".to_string());
     }
     #[cfg(test)]

@@ -538,7 +538,6 @@ mod tests {
 
     /// F2（session 侧，见 session/tests.rs `f2_session_cwd_agrees_with_normalized_id_resolution`）：
     /// 跨函数一致性由 session/tests.rs 持有（`session_workspace_cwd` 在 session 模块内可见）。
-
     /// F6：ToolRouter::new 兜底告警 seam（W2 契约，可注入判定）。
     /// `computed=None` → 与 control_plane 对齐的瞬时兜底告警 + 进程 cwd 兜底；
     /// `computed=Some` → computed 优先。红相：seam 不存在 → 编译失败。

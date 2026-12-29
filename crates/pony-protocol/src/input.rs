@@ -14,6 +14,6 @@ impl TurnInputImage {
     }
 
     pub fn payload_size_bytes(&self) -> u64 {
-        self.data_url.as_bytes().len() as u64
+        self.data_url.len() as u64
     }
 }

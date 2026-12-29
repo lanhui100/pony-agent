@@ -27,8 +27,8 @@
 //!    - 通用事件 [`SessionLogEvent`]：`{"seq","type","ts","payload"}`；
 //!    - 持久化命令信封 **`{"seq","ts","cmd"}`**（[`LogWriter::append_commands`] 写，
 //!      `cmd` 是序列化后的 `PersistCommand`）——写入真源实际用的是这一种。
-//!    判「已提交」只看行内 `seq`（[`SeqProbe`]），两种形态因此可以共存且 `seq`
-//!    严格连续、单调追加。
+//!      判「已提交」只看行内 `seq`（[`SeqProbe`]），两种形态因此可以共存且 `seq`
+//!      严格连续、单调追加。
 //!
 //! 本期不做（阶段后续）：`manifest.json`、附件、zstd 帧、远程 HTTP 实现、fold 投影。
 

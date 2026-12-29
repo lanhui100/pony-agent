@@ -34,7 +34,7 @@ const TOUCH_TRUNCATION_MARKER: &str = "\n[truncated]";
 ///
 /// L3-B F1（安全）：每个候选指令文件都必须通过「canonical 后仍在 canonical(workspace_root) 内
 /// + 元数据类型为普通文件」校验，否则跳过该级。这样 `sub/AGENTS.md -> /etc/passwd` 之类的
-/// 符号链接逃逸、FIFO/设备文件都不会被读入注入结果；不满足只是跳过，不报错、不阻断工具。
+///   符号链接逃逸、FIFO/设备文件都不会被读入注入结果；不满足只是跳过，不报错、不阻断工具。
 pub fn instructions_for_touched_path(
     workspace_root: &Path,
     touched_path: &Path,

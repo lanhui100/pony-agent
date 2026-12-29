@@ -505,7 +505,7 @@ impl MockProvider {
                     reply.status,
                     reply.reason,
                     reply.content_type,
-                    reply.body.as_bytes().len()
+                    reply.body.len()
                 );
                 head.push_str(reply.body);
                 let _ = stream.write_all(head.as_bytes());
@@ -931,4 +931,3 @@ fn d3_batch_failure_never_returns_empty_error_on_empty_body() {
         "PA-173 D3-v3：空正文下错误串必须保留原始状态码 `503`，实际：{error:?}"
     );
 }
-

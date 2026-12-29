@@ -696,7 +696,7 @@ fn registry_resource_tool_returns_not_found_error_for_unknown_capability() {
 
 #[test]
 fn governed_ask_host_answer_resumes_injects_unique_terminal_result_with_original_call_id() {
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("ask-resume-loop");
     let executor = build_governed_executor(Some(workspace.clone()), None);
     let mut store = GraphRunStore::new();
@@ -811,7 +811,7 @@ fn governed_ask_resume_injects_terminal_result_into_next_turn_provider_context()
     // (run -> Ready), the NEXT turn's provider request must carry the original assistant
     // tool-call + the terminal tool result (the answer) — injected as a completed tool
     // round, not a fresh user turn. The injection is one-shot.
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("ask-resume-inject-provider");
     let executor = build_governed_executor(Some(workspace.clone()), None);
     let mut store = GraphRunStore::new();

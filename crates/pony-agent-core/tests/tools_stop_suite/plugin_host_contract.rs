@@ -422,7 +422,7 @@ fn t3_manifest_rejects_unknown_api_version() {
     let parsed = PluginManifest::parse(&json_text);
 
     // Assert
-    let error = parsed.err().expect("apiVersion 不符的 manifest 必须被拒绝");
+    let error = parsed.expect_err("apiVersion 不符的 manifest 必须被拒绝");
     assert!(
         error.contains("api_version") || error.contains("apiVersion"),
         "拒绝原因必须可辨识为 apiVersion 不符，实际错误：{error}"
@@ -442,7 +442,7 @@ fn t3_manifest_rejects_unknown_capability() {
     let parsed = PluginManifest::parse(&json_text);
 
     // Assert
-    let error = parsed.err().expect("未知能力的 manifest 必须被拒绝");
+    let error = parsed.expect_err("未知能力的 manifest 必须被拒绝");
     assert!(
         error.contains("root_shell") && error.contains("capability"),
         "拒绝原因必须点名未知能力，实际错误：{error}"
@@ -458,7 +458,7 @@ fn t3_manifest_rejects_malformed_json() {
     let parsed = PluginManifest::parse(json_text);
 
     // Assert
-    let error = parsed.err().expect("畸形 manifest 必须被拒绝");
+    let error = parsed.expect_err("畸形 manifest 必须被拒绝");
     assert!(
         error.contains("manifest"),
         "拒绝原因必须可辨识为 manifest 非法，实际错误：{error}"
@@ -474,7 +474,7 @@ fn t3_manifest_rejects_empty_tool_less_namespace_name() {
     let parsed = PluginManifest::parse(&json_text);
 
     // Assert
-    let error = parsed.err().expect("含 `__` 的插件名必须被拒绝");
+    let error = parsed.expect_err("含 `__` 的插件名必须被拒绝");
     assert!(
         error.contains("__"),
         "拒绝原因必须点名非法命名空间分隔符，实际错误：{error}"
@@ -498,8 +498,7 @@ fn t3_handshake_rejects_plugin_api_version_mismatch() {
 
     // Assert
     let error = initialized
-        .err()
-        .expect("插件协商 apiVersion 不符时 initialize 必须拒绝");
+        .expect_err("插件协商 apiVersion 不符时 initialize 必须拒绝");
     assert!(
         error.contains("api_version") || error.contains("apiVersion"),
         "拒绝原因必须可辨识为 apiVersion 不符，实际错误：{error}"
@@ -519,8 +518,7 @@ fn t3_initialize_rejects_undeclared_tool_registration() {
 
     // Assert — 声明外一律拒绝（不得静默过滤后继续注册）
     let error = initialized
-        .err()
-        .expect("插件注册 manifest 未声明的工具时 initialize 必须拒绝");
+        .expect_err("插件注册 manifest 未声明的工具时 initialize 必须拒绝");
     assert!(
         error.contains("undeclared_tool"),
         "拒绝原因必须点名越界注册的工具，实际错误：{error}"
@@ -537,7 +535,7 @@ fn t3_call_tool_rejects_undeclared_tool_name() {
     let called = supervisor.call_tool("undeclared_tool", json!({}));
 
     // Assert
-    let error = called.err().expect("调用未注册的工具必须 fail-closed");
+    let error = called.expect_err("调用未注册的工具必须 fail-closed");
     assert!(
         error.contains("undeclared_tool"),
         "拒绝原因必须点名未知工具，实际错误：{error}"
@@ -563,7 +561,7 @@ fn t3_call_timeout_kills_process_group_without_residue() {
     let elapsed = started.elapsed();
 
     // Assert 1 — 调用必须以超时失败，而不是悬挂
-    let error = called.err().expect("超时调用必须返回错误而不是悬挂");
+    let error = called.expect_err("超时调用必须返回错误而不是悬挂");
     assert!(
         error.contains("timeout") || error.contains("超时"),
         "超时失败原因必须可辨识，实际错误：{error}"
@@ -591,7 +589,7 @@ fn t3_call_timeout_kills_process_group_without_residue() {
 
     // Assert 4 — 进入 fail-closed 后不得重启/重试（不重试风暴）
     let after = supervisor.call_tool("echo", json!({}));
-    let after_error = after.err().expect("超时 fail-closed 后的再次调用必须失败");
+    let after_error = after.expect_err("超时 fail-closed 后的再次调用必须失败");
     assert!(
         after_error.contains("unavailable") || after_error.contains("plugin_"),
         "fail-closed 后的再次调用必须以 plugin 来源错误码拒绝，实际错误：{after_error}"
@@ -615,7 +613,7 @@ fn t3_plugin_crash_fails_closed_without_restart() {
     let called = supervisor.call_tool("echo", json!({ "text": "boom" }));
 
     // Assert 1 — 崩溃以错误返回，不 panic、不悬挂
-    let error = called.err().expect("插件崩溃时调用必须 fail-closed");
+    let error = called.expect_err("插件崩溃时调用必须 fail-closed");
     assert!(
         !error.trim().is_empty(),
         "崩溃必须以可读错误返回，实际为空错误"

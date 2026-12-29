@@ -27,7 +27,6 @@ use pony_agent_core::agent::planner::DefaultGraphPlanner;
 const GOAL_STORE_PATH_ENV: &str = "PONY_AGENT_GOAL_STORE_PATH";
 
 /// 串行化所有会触碰进程级 goal store / env 的用例。
-
 fn wave1_guard() -> std::sync::MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

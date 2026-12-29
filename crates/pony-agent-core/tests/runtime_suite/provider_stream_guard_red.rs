@@ -7,7 +7,7 @@
 //! 注入缝（实现侧已交付，见 `provider/mod.rs:517` `ProviderStreamGuard`）：
 //!   - `ProviderStreamGuard::new(max_elapsed, cancel_tick, Option<&dyn Fn() -> bool>)`
 //!   - 错误码常量 `DEADLINE_ERROR_CODE` = `provider_stream_deadline_exceeded`
-//!                   `CANCELLED_ERROR_CODE` = `provider_stream_cancelled`
+//!     `CANCELLED_ERROR_CODE` = `provider_stream_cancelled`
 //!
 //! 本文件用**本机临时 TCP 服务**造慢速分块 SSE 流，秒级完成、绝不 sleep 长时长：
 //!   1. 取消在流中途生效 → 以 `provider_stream_cancelled` 终止，且取消后不再产生任何 delta；

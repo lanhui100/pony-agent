@@ -520,7 +520,7 @@ fn symbolize_backtrace(backtrace: &Backtrace) -> Vec<Frame> {
             let (filename, lineno) = split_location(location);
             let in_app = filename
                 .as_deref()
-                .map(|path| is_app_path(path))
+                .map(is_app_path)
                 .unwrap_or(false);
             let sanitized_filename = filename.map(|path| sanitize(&path));
             match current.as_mut() {

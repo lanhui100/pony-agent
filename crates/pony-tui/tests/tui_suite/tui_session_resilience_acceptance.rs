@@ -222,7 +222,7 @@ fn c7_exit_cancels_inflight_turn_restores_terminal_then_prints_resume_hint() {
     );
     let idle = exit_cleanup_plan(false, 50);
     assert!(
-        !idle.iter().any(|step| *step == "cancel"),
+        !idle.contains(&"cancel"),
         "C7：无在飞 turn 时不得伪造 cancel 步骤，实际 = {idle:?}"
     );
     assert!(
@@ -268,7 +268,7 @@ fn c8_terminal_restore_bytes_and_resume_hint_order_are_statically_enforced() {
         "[RED DEGRADED: STATIC-ONLY] C8：提示必须在终端还原之后、进程退出之前，实际 = {plan:?}"
     );
     assert!(
-        !plan.iter().any(|step| *step == "detach"),
+        !plan.contains(&"detach"),
         "[RED DEGRADED: STATIC-ONLY] C8：禁止 detach 后台线程继续持有 tty，实际 = {plan:?}"
     );
 }

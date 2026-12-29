@@ -182,7 +182,7 @@ fn legacy_state(session_id: &str, title: &str, workspace_id: Option<&str>) -> Se
         });
     }
     let root_node = format!("{session_id}-legacy-root");
-    let branch = format!("branch-main");
+    let branch = "branch-main".to_string();
     let head = format!("{session_id}-node-1");
     let nodes = vec![
         HistoryNode {
@@ -297,9 +297,7 @@ fn assert_parity(source: &SessionState, imported: &SessionState, context: &str) 
         .into_iter()
         .filter(|issue| {
             let field = issue.split(':').next().unwrap_or_default();
-            !pony_agent_core::agent::session::MIGRATION_PARITY_EXEMPTIONS
-                .iter()
-                .any(|exempt| field == *exempt)
+            !pony_agent_core::agent::session::MIGRATION_PARITY_EXEMPTIONS.contains(&field)
         })
         .collect();
     assert!(

@@ -124,14 +124,13 @@ impl ExecutionRecoveryPolicy {
         }
 
         // 2. 检查是否为模型过载且配置了备用模型（Claude-Code: PX5 / m71 机制）
-        if (err_lower.contains("overloaded") || err_lower.contains("529")) && ctx.fallback_model.is_some() {
-            if ctx.consecutive_failures >= 2 {
+        if (err_lower.contains("overloaded") || err_lower.contains("529")) && ctx.fallback_model.is_some()
+            && ctx.consecutive_failures >= 2 {
                 return RecoveryAction::SwitchModelFallback {
                     fallback_model: ctx.fallback_model.clone().unwrap(),
                     reason: "Repeated upstream overload (529); switching to fallback model".to_string(),
                 };
             }
-        }
 
         // 3. 检查流式中断降级为同步（StreamState 可降级）
         if let Some(stream_state) = ctx.stream_state {

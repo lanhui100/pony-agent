@@ -583,6 +583,12 @@ impl GraphEngine {
     }
 }
 
+impl Default for GraphRunStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GraphRunStore {
     pub fn new() -> Self {
         Self {
@@ -755,6 +761,12 @@ impl GraphRunStore {
             return;
         };
         let _ = fs::write(storage_path, serialized);
+    }
+}
+
+impl Default for GraphRunner {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

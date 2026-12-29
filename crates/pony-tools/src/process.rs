@@ -507,7 +507,7 @@ fn terminate_range_path(
     if is_pid_owner {
         let initial = probe_range(pgid);
         if initial.empty {
-            let _ = reap_direct_child(entry);
+            reap_direct_child(entry);
             drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             tracing::debug!(
                 target: "pony_core",

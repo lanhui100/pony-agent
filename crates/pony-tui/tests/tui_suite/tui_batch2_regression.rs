@@ -10,11 +10,11 @@
 //! - N7 `classify_input_poll`：`Ok(_)` → Continue，`Err(io::Error)` → Stop（输入泵不得在错误上死循环）；
 //! - N8 Esc 语义：**双层覆盖**。
 //!   (a) `n8_cancellation_stops_the_goal_round_loop_at_the_next_round`：用 N5 纯函数做组合断言，
-//!       模拟 goal 轮次循环，断言「按 Esc 后当轮即中止、未按 Esc 时恰好在上限轮中止」；
+//!   模拟 goal 轮次循环，断言「按 Esc 后当轮即中止、未按 Esc 时恰好在上限轮中止」；
 //!   (b) `n8b_cancel_token_drives_the_round_abort_decision`：exec-rust 已暴露可测入口
-//!       `GoalRoundCancelToken`（`new/cancel/reset/is_cancelled`，`Arc<AtomicBool>` 共享态），
-//!       故直接断言 Esc→`cancel()`→判定中止、新消息→`reset()`→恢复续轮，并额外锁住
-//!       **克隆句柄共享取消位**（深拷贝会让跨线程取消永远失效，是该类缺陷的典型形态）。
+//!   `GoalRoundCancelToken`（`new/cancel/reset/is_cancelled`，`Arc<AtomicBool>` 共享态），
+//!   故直接断言 Esc→`cancel()`→判定中止、新消息→`reset()`→恢复续轮，并额外锁住
+//!   **克隆句柄共享取消位**（深拷贝会让跨线程取消永远失效，是该类缺陷的典型形态）。
 //!
 //! 签名对齐说明：N5/N6/N7 的调用形状已与 exec-rust 落地签名核对一致，未做任何断言语义调整。
 //! 铁律：每条用例都有真实断言；无 `#[ignore]`/skip/「只运行不报错」；不修改任何实现代码。

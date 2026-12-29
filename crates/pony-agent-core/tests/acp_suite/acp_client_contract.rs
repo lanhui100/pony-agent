@@ -300,12 +300,9 @@ fn p1_02_relative_cwd_rejected() {
     let relative = Path::new("relative-workspace");
 
     // (1) connect 阶段的相对 cwd 必须被拒（transport 层绝对路径校验）。
-    match AcpAgentClient::connect(&spec, relative) {
-        Ok(mut client) => {
-            client.close();
-            panic!("P1-2 违约：相对 cwd 不得 connect 成功");
-        }
-        Err(_) => {}
+    if let Ok(mut client) = AcpAgentClient::connect(&spec, relative) {
+        client.close();
+        panic!("P1-2 违约：相对 cwd 不得 connect 成功");
     }
 
     // (2) 已握手后 session/new 传相对 cwd 仍必须被拒（plumbing 不得静默 canonicalize）。

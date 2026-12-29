@@ -380,7 +380,7 @@ fn compact_session_with_options(
     //    同样不改写历史（也**零 LLM 调用**）。provider 未声明窗口时退回「当前体积 × retain_ratio」。
     let retain_tokens = retain_override.unwrap_or_else(|| {
         retain_tokens_for(effective_threshold_provider, &config)
-            .unwrap_or_else(|| (before_tokens as f64 * config.retain_ratio) as usize)
+            .unwrap_or((before_tokens as f64 * config.retain_ratio) as usize)
     });
     let (to_compress, to_keep) =
         split_history_with_transcript(&base_history, &base_transcript, retain_tokens);

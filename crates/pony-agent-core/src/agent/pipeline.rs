@@ -322,44 +322,6 @@ impl Pipeline for PipelineStub {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pipeline_noop_contract() {
-        let mut pipeline = PipelineStub::new();
-        pipeline.use_middleware(Arc::new(NoopPipelineMiddleware::new("noop")));
-
-        let mut cx = PipelineContext::new("s1", "t1", PipelinePhase::TurnStart, Value::Null);
-        let decision = pipeline.execute(&mut cx).expect("execute ok");
-        assert_eq!(decision, InterceptDecision::Pass);
-        assert!(decision.is_pass());
-    }
-
-    #[test]
-    fn test_decision_variants() {
-        let block = InterceptDecision::Block {
-            reason: "blocked by policy".to_string(),
-            code: Some("E_BLOCKED".to_string()),
-        };
-        assert!(block.is_blocked());
-
-        let mutate = InterceptDecision::Mutate {
-            patch: serde_json::json!({"arg": "rewritten"}),
-        };
-        assert!(mutate.is_mutate());
-
-        let approval = InterceptDecision::ApprovalRequired {
-            request_id: "req-1".to_string(),
-            prompt: "Allow tool run?".to_string(),
-            context: None,
-            timeout: Some(Duration::from_secs(30)),
-        };
-        assert!(approval.is_approval_required());
-    }
-}
-
 // ============================================================================
 // Unified Hook Bridge (Step 1: PipelineMiddleware -> pony_protocol::unified_hooks)
 // ============================================================================
@@ -542,5 +504,43 @@ impl HookExecutor for PipelineMiddlewareAdapter {
                 })
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pipeline_noop_contract() {
+        let mut pipeline = PipelineStub::new();
+        pipeline.use_middleware(Arc::new(NoopPipelineMiddleware::new("noop")));
+
+        let mut cx = PipelineContext::new("s1", "t1", PipelinePhase::TurnStart, Value::Null);
+        let decision = pipeline.execute(&mut cx).expect("execute ok");
+        assert_eq!(decision, InterceptDecision::Pass);
+        assert!(decision.is_pass());
+    }
+
+    #[test]
+    fn test_decision_variants() {
+        let block = InterceptDecision::Block {
+            reason: "blocked by policy".to_string(),
+            code: Some("E_BLOCKED".to_string()),
+        };
+        assert!(block.is_blocked());
+
+        let mutate = InterceptDecision::Mutate {
+            patch: serde_json::json!({"arg": "rewritten"}),
+        };
+        assert!(mutate.is_mutate());
+
+        let approval = InterceptDecision::ApprovalRequired {
+            request_id: "req-1".to_string(),
+            prompt: "Allow tool run?".to_string(),
+            context: None,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        assert!(approval.is_approval_required());
     }
 }

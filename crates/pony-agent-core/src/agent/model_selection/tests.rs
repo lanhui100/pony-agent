@@ -601,7 +601,7 @@ fn a1_empty_or_blank_identity_is_rejected_without_partial_state() {
         ("双空", sel("", "")),
     ];
     for (label, bad) in malformed {
-        let _ = registry.set_pending(SESSION_A, bad);
+        registry.set_pending(SESSION_A, bad);
         assert_eq!(
             registry
                 .current(SESSION_A)
@@ -613,7 +613,7 @@ fn a1_empty_or_blank_identity_is_rejected_without_partial_state() {
     }
 
     // Assert：畸形写入不得在**新会话**上留下半有效状态
-    let _ = registry.set_pending("session-only-malformed", sel("p-a", "  "));
+    registry.set_pending("session-only-malformed", sel("p-a", "  "));
     assert_eq!(
         registry.current("session-only-malformed"),
         None,
@@ -633,7 +633,7 @@ fn a2_unregistered_model_is_accepted_and_read_back_verbatim() {
     let unknown_model = sel("provider-not-in-registry", "model-not-in-registry");
 
     // Act
-    let _ = registry.set_pending(SESSION_A, unknown_model.clone());
+    registry.set_pending(SESSION_A, unknown_model.clone());
 
     // Assert
     assert_eq!(
@@ -666,7 +666,7 @@ fn a3_hundred_threads_alternating_writes_leave_one_whole_write() {
                 for round in 0..iterations_per_thread {
                     // 同一线程内交替两种写入路径，制造「折叠语义交叉」的窗口
                     if round % 2 == 0 {
-                        let _ = registry.set_pending(
+                        registry.set_pending(
                             SESSION_A,
                             sel(&format!("p-{writer}"), &format!("m-{writer}")),
                         );

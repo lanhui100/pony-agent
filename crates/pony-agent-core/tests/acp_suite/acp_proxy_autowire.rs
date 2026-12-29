@@ -31,7 +31,6 @@ use serde_json::Value;
 
 static TEMP_SEQ: AtomicU32 = AtomicU32::new(0);
 /// HOME 是进程级全局状态 ⇒ 环境类用例串行执行。
-
 fn temp_dir(tag: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!(

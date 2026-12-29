@@ -603,7 +603,7 @@ impl ToolRouter {
                 "命令执行完成，但退出码为 {}。",
                 exit_code.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
             );
-            let message = match windows_command_not_found_hint(cfg!(windows), exit_code, &command) {
+            let message = match windows_command_not_found_hint(cfg!(windows), exit_code, command) {
                 Some(hint) => format!("{base_message}{hint}"),
                 None => base_message,
             };

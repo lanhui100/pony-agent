@@ -128,7 +128,6 @@ fn prompt_blocks(text: &str) -> Vec<ContentBlock> {
 // ── 用户清单注入（`resolve_agent` 的唯一公开入口是 `<XDG_CONFIG_HOME>/pony-agent/acp-agents.json`） ──
 
 /// 进程级 XDG 隔离的串行闸：清单路径是进程环境，测试并行时必须互斥。
-
 /// `XDG_CONFIG_HOME` 守卫（Drop 时还原环境并释放串行闸）。
 struct XdgConfig {
     _lock: MutexGuard<'static, ()>,

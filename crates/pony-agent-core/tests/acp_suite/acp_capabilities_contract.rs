@@ -163,7 +163,7 @@ fn spec_probing_terminal(hint: AcpCapabilitiesHint, cwd: &Path, marker_file: &Pa
         &[
             shell_path(&init_file).as_str(),
             shell_path(&resp_file).as_str(),
-            shell_path(&marker_file).as_str(),
+            shell_path(marker_file).as_str(),
         ],
     )
 }

@@ -2035,12 +2035,12 @@ mod tests {
         // PA-095 #4：started 额外发射 step/start（初始 call 的 StepStart{0}），
         // 通道记录 5 → 6：[turn/start, step/start, chunk, chunk, assistant/message, turn/end]。
         assert_eq!(own.len(), 6, "every emitted event reaches persist");
-        assert_eq!(own[0].3, false, "started not terminal");
-        assert_eq!(
-            own[4].3, false,
+        assert!(!own[0].3, "started not terminal");
+        assert!(
+            !own[4].3,
             "completed assistant/message not terminal (deferred)"
         );
-        assert_eq!(own[5].3, true, "completed turn/end is terminal");
+        assert!(own[5].3, "completed turn/end is terminal");
         assert_eq!(own[0].2[0].type_name(), "turn/start");
         assert_eq!(own[1].2[0].type_name(), "step/start");
         assert_eq!(own[2].2[0].type_name(), "assistant/chunk");

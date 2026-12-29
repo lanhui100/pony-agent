@@ -1457,6 +1457,21 @@ fn sync_tool_batch(resolved_first: ToolCall, decision_calls: &[ToolCall]) -> Vec
     batch
 }
 
+impl AgentRuntime {
+    fn drain_sync_step_settlements(
+        &self,
+        session_id: Option<&str>,
+        executed_results: &mut [ToolResult],
+    ) {
+        if !self.is_turn_cancelled() {
+            let _ = super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results_sync(
+                session_id,
+                executed_results,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod b1796393376646_sync_trace_tests {
     use super::*;
@@ -1676,20 +1691,5 @@ mod b1796393376646_sync_trace_tests {
             .find(|t| t.turn_id == turn_id)
             .expect("early boundary failure must persist failed turn trace");
         assert_eq!(found.phase, "failed");
-    }
-}
-
-impl AgentRuntime {
-    fn drain_sync_step_settlements(
-        &self,
-        session_id: Option<&str>,
-        executed_results: &mut [ToolResult],
-    ) {
-        if !self.is_turn_cancelled() {
-            let _ = super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results_sync(
-                session_id,
-                executed_results,
-            );
-        }
     }
 }

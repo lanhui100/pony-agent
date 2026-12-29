@@ -860,7 +860,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
 ///
 /// 真源：`ToolExecutionContext.session_id`（父会话）+ `dispatch_context.turn_id`（父 turn）
 /// + `ToolCall.call_id`（本次委派调用 id）。任一缺失/空白 ⇒ `None` ⇒ 归集静默跳过，
-/// **绝不**用 ACP session id 冒充父 turn id（C1.5）。
+///   **绝不**用 ACP session id 冒充父 turn id（C1.5）。
 fn parent_turn_ref(
     context: &ToolExecutionContext,
     call: &ToolCall,

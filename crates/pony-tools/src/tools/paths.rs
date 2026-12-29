@@ -598,7 +598,7 @@ impl ToolRouter {
     ) -> Result<PathBuf, (String, String)> {
         let ws_id = workspace_id.or(context.workspace_id.as_deref());
         let raw_root = self.resolved_workspace_root(context, ws_id)?;
-        let canonical = raw_root.canonicalize().unwrap_or_else(|_| raw_root);
+        let canonical = raw_root.canonicalize().unwrap_or(raw_root);
         Ok(crate::path_permission::normalize_canonical(
             &canonical,
         ))

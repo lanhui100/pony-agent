@@ -92,7 +92,6 @@ pub struct TurnStreamEvent {
 
 /// 取消回合哨兵句：字符串真源在 `session::CANCELLED_TURN_SENTINEL`（这里只是本模块别名，
 /// 避免同一条线协议出现第二个字面量）。
-
 pub trait TurnEventSink {
     fn emit(&self, name: &str, payload: TurnStreamEvent);
     fn persist(&self, _event: TurnEvent) {}

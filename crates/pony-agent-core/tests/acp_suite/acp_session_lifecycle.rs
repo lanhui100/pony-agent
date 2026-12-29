@@ -473,10 +473,8 @@ fn l5_additional_directories_fail_closed_and_canonicalized() {
     let dirs = wire["params"]["additionalDirectories"]
         .as_array()
         .unwrap_or_else(|| panic!("L5 违约：session/new 必须携带 additionalDirectories，实际 {wire}"));
-    let expected = vec![
-        dir_a.canonicalize().expect("canonicalize a").to_string_lossy().into_owned(),
-        dir_b.canonicalize().expect("canonicalize b").to_string_lossy().into_owned(),
-    ];
+    let expected = [dir_a.canonicalize().expect("canonicalize a").to_string_lossy().into_owned(),
+        dir_b.canonicalize().expect("canonicalize b").to_string_lossy().into_owned()];
     assert_eq!(
         dirs,
         &expected

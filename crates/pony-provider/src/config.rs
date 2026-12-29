@@ -850,6 +850,12 @@ pub struct ProviderRegistryStore {
     secret_store: Arc<dyn SecretStore>,
 }
 
+impl Default for ProviderRegistryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProviderRegistryStore {
     pub fn new() -> Self {
         let mut path = config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -1071,7 +1077,7 @@ impl ProviderRegistryStore {
             model: model.model.clone(),
             temperature: model.temperature,
             max_output_tokens: model.max_output_tokens,
-            reasoning_effort: model.reasoning_effort.clone(),
+            reasoning_effort: model.reasoning_effort,
             reasoning_budget_tokens: model.reasoning_budget_tokens,
             capabilities: model.capabilities.clone(),
             thinking_param_pattern: resolve_thinking_param_pattern(
@@ -1164,7 +1170,7 @@ impl ProviderSelectionResolver for ProviderRegistryStore {
             primary.base_url.clone(),
         )];
         for provider_id in storage.failover_provider_ids {
-            if !known_ids.iter().any(|known| *known == provider_id) {
+            if !known_ids.contains(&provider_id) {
                 warn_failover_candidate_ignored(&provider_id, "unknown");
                 continue;
             }
@@ -1993,7 +1999,7 @@ fn normalize_model_user_policy(
         temperature: model.temperature,
         max_output_tokens: model.max_output_tokens,
         reasoning_effort: if capabilities.supports_reasoning {
-            model.reasoning_effort.clone()
+            model.reasoning_effort
         } else {
             None
         },

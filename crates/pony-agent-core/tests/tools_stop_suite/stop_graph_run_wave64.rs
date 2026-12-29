@@ -62,7 +62,6 @@ const WAIT_BUDGET_MS: u64 = 5_000;
 /// 会走生产分支指向用户真实 `~/.local/share/PonyAgent/sessions.db`。这里在**任何**
 /// 控制面/运行时构造之前（`Once` 保证顺序）把数据目录基准重定向到本测试二进制独有的
 /// 临时沙箱，确保集成测试绝不读写生产数据（与 graph_run_lock_concurrency_red.rs 同法）。
-
 struct SandboxEnvGuard {
     prev_xdg: Option<std::ffi::OsString>,
     prev_home: Option<std::ffi::OsString>,
@@ -270,7 +269,7 @@ fn r1_stop_graph_run_dispatches_single_stop_requested_and_grace_cancels_turn() {
     );
 
     // Assert ②：宽限监督到点收口（注入 60ms，禁 sleep 2s）⇒ 恰好一条 turn:cancelled
-    let cancelled_arrived = wait_until(|| sink.events_named("turn:cancelled").len() >= 1, WAIT_BUDGET_MS);
+    let cancelled_arrived = wait_until(|| !sink.events_named("turn:cancelled").is_empty(), WAIT_BUDGET_MS);
     assert!(
         cancelled_arrived,
         "R1：宽限期（注入 {TEST_GRACE_MS}ms）内循环未退出时，监督者必须在 {WAIT_BUDGET_MS}ms 内收口并派发 turn:cancelled；实际事件序列 = {:?}",
@@ -520,7 +519,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> String {
 fn write_http_json(stream: &mut TcpStream, body: &str) {
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     let _ = stream.write_all(payload.as_bytes());
@@ -909,7 +908,7 @@ fn r3_in_band_closure_after_grace_escalation_keeps_single_cancelled_terminal() {
 
     // Act ②：等宽限监督 escalate（第一条 turn:cancelled 已落盘）
     let escalated = wait_until(
-        || sink.events_named("turn:cancelled").len() >= 1,
+        || !sink.events_named("turn:cancelled").is_empty(),
         WAIT_BUDGET_MS,
     );
     assert!(

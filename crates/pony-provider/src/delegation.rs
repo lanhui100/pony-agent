@@ -1070,7 +1070,7 @@ mod tests {
                 model: model.model.clone(),
                 temperature: model.temperature,
                 max_output_tokens: model.max_output_tokens,
-                reasoning_effort: model.reasoning_effort.clone(),
+                reasoning_effort: model.reasoning_effort,
                 reasoning_budget_tokens: model.reasoning_budget_tokens,
                 capabilities: model.capabilities.clone(),
                 thinking_param_pattern: ThinkingParamPattern::EffortStandard,

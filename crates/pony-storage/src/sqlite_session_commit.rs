@@ -344,7 +344,6 @@ impl SqliteSessionBackend {
     }
 
     /// 与 [`Self::upsert_session_row_bump`] 同义（行写入本体见 `write_session_row`）。
-
     /// 把索引侧的 **observation 投影**补到日志 fold 出的 trace 行上（PA-095 #7 / 阶段 2-D）。
     ///
     /// 背景：`buildContextObservation` 的外置是「flush 与回填同事务」写在**索引行**上的
@@ -493,7 +492,6 @@ impl SqliteSessionBackend {
     /// 语义：自愈（索引投影补全 / observation 投影 / 事件重建）是**维护动作**——跳过它的代价
     /// 只是「本轮列表里个别会话内容为空」，下一轮启动会再补；而无预算的整库补全会把 TUI 启动
     /// 卡在「读完整库」上（生产库 1.2GB 时是真实事故面）。
-
     /// 解析自愈预算为**绝对截止时刻**（进程内首次调用冻结）；`None` = 不设上限。
     pub fn startup_self_heal_deadline() -> Option<std::time::Instant> {
         crate::session::startup_repair::startup_budget_deadline()

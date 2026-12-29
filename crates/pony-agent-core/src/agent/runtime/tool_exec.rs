@@ -8,7 +8,7 @@ impl AgentRuntime {
             input.session_id.as_deref(),
             input.provider_id.as_deref(),
             input.model_id.as_deref(),
-            input.reasoning_effort.clone(),
+            input.reasoning_effort,
         )
     }
 

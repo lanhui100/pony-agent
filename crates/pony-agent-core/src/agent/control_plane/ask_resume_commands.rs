@@ -902,7 +902,7 @@ mod ask_resume_fallback_tests {
                 let payload = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                      Connection: close\r\n\r\n{}",
-                    response_body.as_bytes().len(),
+                    response_body.len(),
                     response_body
                 );
                 let _ = stream.write_all(payload.as_bytes());

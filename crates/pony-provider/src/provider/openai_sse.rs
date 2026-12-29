@@ -518,11 +518,11 @@ fn merge_openai_stream_tool_calls(
             .get("function")
             .and_then(|f| f.get("name"))
             .and_then(Value::as_str)
-            .map_or(false, |n| !n.is_empty());
+            .is_some_and(|n| !n.is_empty());
         let has_name_direct = item
             .get("name")
             .and_then(Value::as_str)
-            .map_or(false, |n| !n.is_empty());
+            .is_some_and(|n| !n.is_empty());
         if has_arguments && !has_name_via_function && !has_name_direct {
             // B060 降噪：同一 index 每流只输出 1 条诊断行，重复观测仅累计计数
             // （汇总由 `finish()` 至多输出 1 条）。前缀/字段/preview 上限保持不变。

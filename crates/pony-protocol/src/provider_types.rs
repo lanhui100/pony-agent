@@ -31,18 +31,15 @@ impl ProviderProtocol {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum ProviderAuthType {
+    #[default]
     Auto,
     Bearer,
     #[serde(rename = "x-api-key")]
     XApiKey,
 }
 
-impl Default for ProviderAuthType {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

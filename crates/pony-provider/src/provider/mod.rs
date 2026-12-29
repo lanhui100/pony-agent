@@ -872,9 +872,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -909,9 +908,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -947,9 +945,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -1173,9 +1170,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),
@@ -1193,9 +1189,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),
@@ -1213,9 +1208,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),

@@ -334,7 +334,7 @@ pub fn current_release_version() -> String {
 /// 1. `service_version` 显式入参（经 `normalize_service_version` 合法化，不合规视为未设置）；
 /// 2. env [`ENV_PONY_OTEL_SERVICE_VERSION`]（trim-only，既有语义）；
 /// 3. 本 crate 的 `CARGO_PKG_VERSION`（兜底）。
-/// 纯函数（env 由调用方注入）：实现期单测据此覆盖 release 分支与空白串回退。
+///    纯函数（env 由调用方注入）：实现期单测据此覆盖 release 分支与空白串回退。
 pub fn resolve_resource_attributes(
     env: impl Fn(&str) -> Option<String>,
     service_version: Option<&str>,
@@ -931,7 +931,7 @@ pub fn current_trace_id() -> Option<String> {
 /// 1. 存在**真实 SDK root span** 建立的登记（本地降级上下文不算）；
 /// 2. `span_context.is_valid()`；
 /// 3. `span_context.is_sampled()`（未被采样 ⇒ 上游无此 trace，返回 id 只会误导）。
-/// 门禁关闭 / 未 init / 未采样 ⇒ `None`，**严禁**回落到 [`current_trace_id`]。
+///    门禁关闭 / 未 init / 未采样 ⇒ `None`，**严禁**回落到 [`current_trace_id`]。
 pub fn exported_trace_id() -> Option<String> {
     let entry = current_active_turn()?;
     if !entry.exported || !entry.span_context.is_valid() || !entry.span_context.is_sampled() {
@@ -1222,7 +1222,7 @@ pub fn begin_turn_trace_with_parent(
                 attributes.retain(|kv| !matches!(kv.key.as_str(), ATTR_LANGFUSE_SESSION_ID | ATTR_LANGFUSE_TRACE_NAME));
                 attributes.push(KeyValue::new(ATTR_PONY_CHILD_SESSION_ID, session_id.to_string()));
             }
-            let parent = parent_context.clone().unwrap_or_else(Context::new);
+            let parent = parent_context.clone().unwrap_or_default();
             let mut span = state.tracer.build_with_context(
                 opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
                     .with_kind(opentelemetry::trace::SpanKind::Internal)
@@ -1716,8 +1716,8 @@ const EXPORT_RETRY_DELAY_MS: u64 = 200;
 /// 预算分配（NFR 字段 `observability.exporter_flush_timeout_ms` 上限 3000 是 **flush 步**的上限）：
 /// - [`EXIT_FLUSH_BUDGET_MS`] = [`EXPORT_TIMEOUT_MS`] = 3000ms，用满不超额，覆盖一次导出最坏耗时；
 /// - 本常量 100ms 只承担「队列已空时的关闭握手」，成功路径实测 µs 级返回。
-/// 两者是**顺序上限而非求和常态**：flush 成功 ⇒ 队列已空 ⇒ 关闭立即返回，真实退出耗时 ≈ 导出耗时。
-/// 只有「flush 超时 + 关闭超时」同时发生才会累加到 3100ms，而该场景下尾批 span 无论如何都会丢。
+///   两者是**顺序上限而非求和常态**：flush 成功 ⇒ 队列已空 ⇒ 关闭立即返回，真实退出耗时 ≈ 导出耗时。
+///   只有「flush 超时 + 关闭超时」同时发生才会累加到 3100ms，而该场景下尾批 span 无论如何都会丢。
 const SHUTDOWN_TIMEOUT_MS: u64 = 100;
 /// 降级日志单条最大字符数（超出截断，避免把超长响应体写进日志面）。
 const WARN_MESSAGE_MAX_CHARS: usize = 512;
@@ -1888,7 +1888,7 @@ fn sampled_trace_id(span: &mut opentelemetry_sdk::trace::Span) -> Option<String>
 /// - `true`：由**真实 SDK root span** 建立（可导出、可在 Tempo/Langfuse 检索）；
 /// - `false`：门禁关闭 / provider 未装配时的**本地相关性**上下文（只服务日志与出网
 ///   traceparent 的轮内关联，永不导出）。
-/// 只有 `exported == true` 的登记才允许作为子 span 的 parent —— 否则会造出无 root 的孤儿 trace。
+///   只有 `exported == true` 的登记才允许作为子 span 的 parent —— 否则会造出无 root 的孤儿 trace。
 #[derive(Clone)]
 struct ActiveTurn {
     turn_id: String,
@@ -2574,7 +2574,7 @@ fn start_child_span(
         return None;
     }
     let state = current_state()?;
-    let parent = active_exported_turn_context().unwrap_or_else(Context::new);
+    let parent = active_exported_turn_context().unwrap_or_default();
     Some(state.tracer.build_with_context(
         opentelemetry::trace::SpanBuilder::from_name(name.to_string())
             .with_kind(SpanKind::Internal)
@@ -2620,7 +2620,7 @@ fn start_child_span_at(
         return None;
     }
     let state = current_state()?;
-    let parent = active_exported_turn_context().unwrap_or_else(Context::new);
+    let parent = active_exported_turn_context().unwrap_or_default();
     Some(state.tracer.build_with_context(
         opentelemetry::trace::SpanBuilder::from_name(name.to_string())
             .with_kind(SpanKind::Internal)

@@ -225,7 +225,7 @@ pub(super) fn infer_tool_name_from_arguments(arguments: &Value) -> Option<String
     if object
         .get("calls")
         .and_then(Value::as_array)
-        .map_or(false, |calls| !calls.is_empty())
+        .is_some_and(|calls| !calls.is_empty())
     {
         return Some("BatchExecute".to_string());
     }
@@ -642,7 +642,7 @@ fn strip_inline_env_assignment(input: &str) -> Option<&str> {
 fn strip_one_inline_env_prefix(input: &str) -> Option<&str> {
     if input
         .get(..4)
-        .map_or(false, |head| head.eq_ignore_ascii_case("set "))
+        .is_some_and(|head| head.eq_ignore_ascii_case("set "))
     {
         if let Some(after_value) = strip_inline_env_assignment(&input[4..]) {
             if let Some(rest) = after_value.trim_start().strip_prefix("&&") {

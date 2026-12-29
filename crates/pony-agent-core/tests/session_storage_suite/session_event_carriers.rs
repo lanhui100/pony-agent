@@ -587,7 +587,7 @@ fn migration_now_reproduces_transcript_and_memory() {
         .into_iter()
         .filter(|issue| {
             let field = issue.split(':').next().unwrap_or_default();
-            !MIGRATION_PARITY_EXEMPTIONS.iter().any(|exempt| field == *exempt)
+            !MIGRATION_PARITY_EXEMPTIONS.contains(&field)
         })
         .collect();
     assert!(issues.is_empty(), "迁移后 fold 与 blob 必须逐字段一致：{issues:#?}");

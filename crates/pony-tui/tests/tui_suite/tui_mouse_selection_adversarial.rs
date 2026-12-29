@@ -48,7 +48,7 @@ fn test_mouse_selection_debounce_simulation_and_burst_updates() {
     state.debounce_until = Some(expired_until);
 
     // Assert 2: 判定防抖已到期，允许执行重量级重绘/更新
-    let is_expired = state.debounce_until.map_or(true, |t| Instant::now() >= t);
+    let is_expired = state.debounce_until.is_none_or(|t| Instant::now() >= t);
     assert!(is_expired, "超过 debounce_until 时间戳后判定应为已就绪");
 }
 

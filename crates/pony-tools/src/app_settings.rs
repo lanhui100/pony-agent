@@ -5,16 +5,13 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum WorkspaceMode {
+    #[default]
     Coding,
     Work,
 }
 
-impl Default for WorkspaceMode {
-    fn default() -> Self {
-        Self::Coding
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -317,6 +314,12 @@ pub fn resolve_sandbox_allow_network(settings_value: Option<bool>) -> bool {
 
 pub struct AppSettingsStore {
     path: PathBuf,
+}
+
+impl Default for AppSettingsStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppSettingsStore {

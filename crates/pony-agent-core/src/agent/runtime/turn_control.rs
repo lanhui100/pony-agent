@@ -222,8 +222,8 @@ impl AgentRuntime {
     /// 为什么**不能**再用 trace 腿（本轮已删除）：先 claim 方可能是
     /// 1. C5 宽限监督者（`stop_escalation::escalate_now` → `turn_flow::emit_supervisor_cancelled`），或
     /// 2. watchdog 兜底（`persist_watchdog_failed_turn` → `record_turn_trace_in_memory`）；
-    /// 二者都**不写历史**，其中 watchdog 会留下 trace 行 ⇒ trace 腿会让本闸门恒真，
-    /// 0 步取消轮的用户消息便再也补不回来。
+    ///    二者都**不写历史**，其中 watchdog 会留下 trace 行 ⇒ trace 腿会让本闸门恒真，
+    ///    0 步取消轮的用户消息便再也补不回来。
     ///
     /// 于是「已有终态 + 无历史消息」= 真正的持久化缺口 ⇒ 返回 `false`，
     /// 调用方（`cancel_stream_turn` 的 claim 失败分支）据此补齐历史而不产生重复；

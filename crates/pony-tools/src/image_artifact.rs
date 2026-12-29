@@ -371,7 +371,7 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                     "cannot determine dimensions for a non-keyframe WebP lossy image".to_string()
                 );
             }
-            if &header[23..26] != &[0x9D, 0x01, 0x2A] {
+            if header[23..26] != [0x9D, 0x01, 0x2A] {
                 return Err("malformed WebP lossy header (missing sync code)".to_string());
             }
             let width = (u16::from_le_bytes([header[26], header[27]]) & 0x3FFF) as u64;
@@ -891,7 +891,7 @@ mod tests {
     fn handler_max_bytes_override_caps_and_marks_truncated() {
         let workspace = TempWorkspace::new("handler_cap");
         write_png(&workspace.path().join("photo.png"), 64, 64);
-        let full_len = std::fs::metadata(&workspace.path().join("photo.png"))
+        let full_len = std::fs::metadata(workspace.path().join("photo.png"))
             .unwrap()
             .len();
         assert!(full_len > 16);

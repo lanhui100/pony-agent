@@ -648,7 +648,7 @@ fn is_foreign_native_message(message: &Value) -> bool {
 fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
     if messages
         .iter()
-        .any(|message| is_foreign_native_message(message))
+        .any(is_foreign_native_message)
     {
         return None;
     }
@@ -1603,10 +1603,7 @@ mod tests {
             "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exceeded\"}}}\n\n"
         );
         let mut deltas = Vec::new();
-        let error = collect_responses_sse_message(raw, &mut |chunk| match chunk {
-            ProviderStreamChunk::Text(text) => deltas.push(text),
-            _ => {}
-        })
+        let error = collect_responses_sse_message(raw, &mut |chunk| if let ProviderStreamChunk::Text(text) = chunk { deltas.push(text) })
         .expect_err("failed terminal must surface as error");
 
         assert!(error.contains("response.failed"));

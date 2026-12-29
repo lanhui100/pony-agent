@@ -143,7 +143,7 @@ pub fn format_ratio_percent(numerator: u64, denominator: u64) -> Option<String> 
 ///
 /// 非有限 / `< 0` / `> 1` ⇒ `None`（fail-closed）；`1.0` ⇒ `"100"`；其余同上。
 pub fn format_unit_fraction_percent(ratio: f64) -> Option<String> {
-    if !ratio.is_finite() || ratio < 0.0 || ratio > 1.0 {
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
         return None;
     }
     if ratio == 1.0 {

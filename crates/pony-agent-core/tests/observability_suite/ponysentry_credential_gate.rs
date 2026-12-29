@@ -26,7 +26,6 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 /// 同二进制内 env 用例的串行锁（跨二进制由 cargo 顺序执行测试目标保证）。
-
 /// 本契约涉及的 env 键全集；每个用例前后都必须清空，避免宿主环境泄漏进断言。
 const MANAGED_ENV_KEYS: [&str; 5] = [
     "PONYSENTRY_CLIENT_TOKEN",

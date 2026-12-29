@@ -412,7 +412,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> Option<String> {
 }
 
 fn write_http_response(stream: &mut TcpStream, response: MockHttpResponse) {
-    let body_len = response.body.as_bytes().len();
+    let body_len = response.body.len();
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         response.content_type, body_len, response.body

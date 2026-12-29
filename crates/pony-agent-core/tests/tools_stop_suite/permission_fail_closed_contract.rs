@@ -36,7 +36,7 @@
 //! - 把本文件注入的 `RuleAction::Ask` 改成 `Allow`（模拟"审批闸门被摘除"）→ 契约 2/3
 //!   **立刻 FAILED**；
 //! - 把 Plan 模式置为未激活（模拟"Plan 模式门禁消失"）→ 契约 1 **立刻 FAILED**。
-//! 即三条断言都会随对应产品能力退化而变红，不是恒真断言。
+//!   即三条断言都会随对应产品能力退化而变红，不是恒真断言。
 use pony_agent_core::agent::dispatcher::GovernedDispatcher;
 use pony_agent_core::agent::governed_executor::{build_governed_executor, GovernedPolicyEvaluator};
 use pony_agent_core::agent::tool_runtime::{

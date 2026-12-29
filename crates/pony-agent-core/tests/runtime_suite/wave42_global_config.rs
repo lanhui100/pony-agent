@@ -36,7 +36,6 @@ use std::sync::{Arc, Barrier, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[allow(dead_code)] // 同上：占位串行锁，保留给未来用例。
-
 fn env_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }
@@ -902,9 +901,9 @@ fn c2_huge_project_layer_is_truncated_not_dropped() {
         rendered.chars().take(200).collect::<String>()
     );
     assert!(
-        rendered.as_bytes().len() <= budget.max_bytes + 128,
+        rendered.len() <= budget.max_bytes + 128,
         "C2-5：截断结果必须落在 max_bytes(65536)+128 标记留白内，实际 {} 字节",
-        rendered.as_bytes().len()
+        rendered.len()
     );
     assert!(
         !rendered.contains("omitted"),
@@ -1190,9 +1189,9 @@ fn c2_rendered_bytes_never_exceed_budget() {
         budget,
     );
     assert!(
-        rendered.as_bytes().len() <= budget.max_bytes,
+        rendered.len() <= budget.max_bytes,
         "C2-7：渲染字节 {} 超过 max_bytes({})（标题/分隔/标记不得占用额外预算），实际：{rendered:?}",
-        rendered.as_bytes().len(),
+        rendered.len(),
         budget.max_bytes
     );
 
@@ -1214,9 +1213,9 @@ fn c2_rendered_bytes_never_exceed_budget() {
         "C2-7：极紧预算下结果不得为空（必须保留可判读的截断信号）"
     );
     assert!(
-        tiny.as_bytes().len() <= tiny_budget.max_bytes,
+        tiny.len() <= tiny_budget.max_bytes,
         "C2-7：极紧预算下渲染字节 {} 超过 max_bytes({})，实际：{tiny:?}",
-        tiny.as_bytes().len(),
+        tiny.len(),
         tiny_budget.max_bytes
     );
 }
@@ -1246,7 +1245,7 @@ fn c2_oversize_global_top_layer_is_truncated_not_omitted() {
     assert!(
         rendered.contains("# HUGE-GLOBAL-TOP"),
         "C2-8：全局带唯一/最高优先级层超预算时必须截断保留首部，实际渲染 {} 字节：{:?}",
-        rendered.as_bytes().len(),
+        rendered.len(),
         rendered.chars().take(200).collect::<String>()
     );
     assert!(
@@ -1260,10 +1259,10 @@ fn c2_oversize_global_top_layer_is_truncated_not_omitted() {
         rendered.chars().take(200).collect::<String>()
     );
     assert!(
-        rendered.as_bytes().len() <= budget.max_bytes,
+        rendered.len() <= budget.max_bytes,
         "C2-8：截断结果必须落在 max_bytes({}) 内，实际 {} 字节",
         budget.max_bytes,
-        rendered.as_bytes().len()
+        rendered.len()
     );
 }
 
@@ -1387,7 +1386,7 @@ fn c3_symlinked_constitution_outside_workspace_is_not_injected() {
     assert!(
         !rendered.contains("SECRET-CONSTITUTION"),
         "C3-8：符号链接指向 workspace 外时不得注入其内容，实际渲染 {} 字节：{:?}",
-        rendered.as_bytes().len(),
+        rendered.len(),
         rendered.chars().take(200).collect::<String>()
     );
 

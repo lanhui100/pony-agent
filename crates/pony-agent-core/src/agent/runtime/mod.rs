@@ -236,6 +236,12 @@ pub struct AgentRuntime {
     unified_hooks: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
 }
 
+impl Default for AgentRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AgentRuntime {
     pub fn new() -> Self {
         DesktopRuntimePreset::build()
@@ -601,9 +607,7 @@ impl AgentRuntime {
             .tool_executor
             .as_any()
             .and_then(|any| any.downcast_ref::<GovernedToolExecutor>());
-        if governed.is_none() {
-            return None;
-        }
+        governed?;
         // PA-096 Phase 1：会话级 workspace root 解析——严格 Fail-closed 边界。
         // 若 stamped_owner 显式存在但无法解析（已删除/未注册），严禁回退宿主 root，
         // 传递 None 使下游工具层严格阻断。

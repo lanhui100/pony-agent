@@ -1199,6 +1199,39 @@ pub(super) fn run_version_flag_if_requested(args: &[String], program_name: &str)
     Some(ExitCode::Success.code())
 }
 
+/// B184：面向 stdout 的输出统一收口（EPIPE **方案②**：不恢复 SIGPIPE 默认处置）。
+///
+/// 缘由：Rust 默认忽略 SIGPIPE，`pony ... | head -1` 提前关闭管道后 `println!` 会触发
+/// `ErrorKind::BrokenPipe` 并从 print 宏 panic（实测 exit 101）。方案②比「恢复 SIG_DFL」
+/// 更可控：BrokenPipe ⇒ 返回 `true`，由调用方以退出码 0 优雅收尾（下游截断是正常用法，
+/// 不是错误）；其余 IO 错误照旧在 stderr 上报，不吞。覆盖输出点：`models list` /
+/// `acp --list` / `acp` 的 JSONL/SSE/text 事件。
+pub(super) fn emit_stdout_bytes(bytes: &[u8], program_name: &str) -> bool {
+    use std::io::Write;
+    let result = {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(bytes).and_then(|()| stdout.flush())
+    };
+    match result {
+        Ok(()) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => true,
+        Err(error) => {
+            eprintln!(
+                "{}",
+                pl!(program_name, "[{prog}] stdout 写入失败：{error}")
+            );
+            false
+        }
+    }
+}
+
+pub(super) fn emit_stdout_line(line: &str, program_name: &str) -> bool {
+    let mut payload = String::with_capacity(line.len() + 1);
+    payload.push_str(line);
+    payload.push('\n');
+    emit_stdout_bytes(payload.as_bytes(), program_name)
+}
+
 /// 维护子命令的 `--help` 护栏（B046 事故现场回归）。
 #[cfg(test)]
 mod maintenance_help_guard_tests {
@@ -1237,37 +1270,4 @@ mod maintenance_help_guard_tests {
             );
         }
     }
-}
-
-/// B184：面向 stdout 的输出统一收口（EPIPE **方案②**：不恢复 SIGPIPE 默认处置）。
-///
-/// 缘由：Rust 默认忽略 SIGPIPE，`pony ... | head -1` 提前关闭管道后 `println!` 会触发
-/// `ErrorKind::BrokenPipe` 并从 print 宏 panic（实测 exit 101）。方案②比「恢复 SIG_DFL」
-/// 更可控：BrokenPipe ⇒ 返回 `true`，由调用方以退出码 0 优雅收尾（下游截断是正常用法，
-/// 不是错误）；其余 IO 错误照旧在 stderr 上报，不吞。覆盖输出点：`models list` /
-/// `acp --list` / `acp` 的 JSONL/SSE/text 事件。
-pub(super) fn emit_stdout_bytes(bytes: &[u8], program_name: &str) -> bool {
-    use std::io::Write;
-    let result = {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(bytes).and_then(|()| stdout.flush())
-    };
-    match result {
-        Ok(()) => false,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => true,
-        Err(error) => {
-            eprintln!(
-                "{}",
-                pl!(program_name, "[{prog}] stdout 写入失败：{error}")
-            );
-            false
-        }
-    }
-}
-
-pub(super) fn emit_stdout_line(line: &str, program_name: &str) -> bool {
-    let mut payload = String::with_capacity(line.len() + 1);
-    payload.push_str(line);
-    payload.push('\n');
-    emit_stdout_bytes(payload.as_bytes(), program_name)
 }

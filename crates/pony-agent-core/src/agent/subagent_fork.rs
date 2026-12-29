@@ -516,6 +516,54 @@ pub(crate) fn validate_subagent_target_ownership<'a>(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "worker thread forwards independent scope, cancellation, permit, and isolation handles"
+)]
+pub(crate) fn spawn_scoped_worker_thread<T, G, F>(
+    child_depth: u32,
+    worker_scope: Option<std::sync::Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
+    worker_cancel_token: Option<crate::agent::cancel_tree::CancelToken>,
+    worker_turn_cancel: std::sync::Arc<pony_protocol::budget::CancellationToken>,
+    inflight: G,
+    inherited_isolation: Option<std::sync::Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
+    inherited_team: std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry>,
+    run_turn: F,
+) -> (
+    std::thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<Result<T, String>>,
+)
+where
+    T: Send + 'static,
+    G: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel::<Result<T, String>>();
+    let worker = std::thread::spawn(move || {
+        let run_worker = move || {
+            let _scope_ctx =
+                worker_scope.map(crate::agent::subagent_runtime::enter_active_subagent_scope);
+            let _depth_guard = crate::agent::subagent_runtime::enter_subagent_depth(child_depth);
+            if worker_cancel_token
+                .as_ref()
+                .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+                || worker_turn_cancel.is_cancelled()
+            {
+                let _ = tx.send(Err("subagent_cancelled".to_string()));
+                return;
+            }
+            let _inflight = inflight;
+            let _ = tx.send(run_turn());
+        };
+        if let Some(iso) = inherited_isolation {
+            iso.enter_arc(run_worker);
+        } else {
+            crate::agent::orchestration_registry::with_team_registry(inherited_team, run_worker);
+        }
+    });
+    (worker, rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,52 +1008,4 @@ mod tests {
             finish_subagent_run(&running_id, SubagentRunStatus::Completed, None);
         }
     }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "worker thread forwards independent scope, cancellation, permit, and isolation handles"
-)]
-pub(crate) fn spawn_scoped_worker_thread<T, G, F>(
-    child_depth: u32,
-    worker_scope: Option<std::sync::Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
-    worker_cancel_token: Option<crate::agent::cancel_tree::CancelToken>,
-    worker_turn_cancel: std::sync::Arc<pony_protocol::budget::CancellationToken>,
-    inflight: G,
-    inherited_isolation: Option<std::sync::Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
-    inherited_team: std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry>,
-    run_turn: F,
-) -> (
-    std::thread::JoinHandle<()>,
-    std::sync::mpsc::Receiver<Result<T, String>>,
-)
-where
-    T: Send + 'static,
-    G: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
-{
-    let (tx, rx) = std::sync::mpsc::channel::<Result<T, String>>();
-    let worker = std::thread::spawn(move || {
-        let run_worker = move || {
-            let _scope_ctx =
-                worker_scope.map(crate::agent::subagent_runtime::enter_active_subagent_scope);
-            let _depth_guard = crate::agent::subagent_runtime::enter_subagent_depth(child_depth);
-            if worker_cancel_token
-                .as_ref()
-                .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                || worker_turn_cancel.is_cancelled()
-            {
-                let _ = tx.send(Err("subagent_cancelled".to_string()));
-                return;
-            }
-            let _inflight = inflight;
-            let _ = tx.send(run_turn());
-        };
-        if let Some(iso) = inherited_isolation {
-            iso.enter_arc(run_worker);
-        } else {
-            crate::agent::orchestration_registry::with_team_registry(inherited_team, run_worker);
-        }
-    });
-    (worker, rx)
 }

@@ -212,11 +212,7 @@ impl RingBuffer {
         if offset >= total {
             return (Vec::new(), total);
         }
-        let start_idx = if offset <= self.head_cursor {
-            0
-        } else {
-            offset - self.head_cursor
-        };
+        let start_idx = offset.saturating_sub(self.head_cursor);
         let mut slice = Vec::with_capacity(self.data.len().saturating_sub(start_idx));
         for i in start_idx..self.data.len() {
             slice.push(self.data[i]);

@@ -410,6 +410,12 @@ fn unsupported_tool_result(call: &ToolCall) -> ToolResult {
     )
 }
 
+impl Default for ToolRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ToolRouter {
     pub fn new() -> Self {
         Self {
@@ -451,7 +457,6 @@ impl ToolRouter {
 
     /// 注入共享授权清单（PA-080）：host control plane 与工具执行器共享同一 `Arc`，
     /// `authorize_path` / `revoke_authorization` 的变更即时对工具判定生效。
-
     pub fn with_authorize_store(
         mut self,
         authorize_store: Arc<crate::path_permission::AuthorizeStore>,
@@ -463,7 +468,6 @@ impl ToolRouter {
     /// 注入会话级 root 解析器（PA-080）：`Fn(workspaceId) -> Option<root>`，
     /// 由 host 在构造时注入（按注册表解析）；无上下文（legacy 会话、直接调用、回归套件）
     /// 回退构造时的默认 root。
-
     pub fn with_root_resolver<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&str) -> Option<std::path::PathBuf> + Send + Sync + 'static,
@@ -511,7 +515,6 @@ impl ToolRouter {
     }
 
     /// 当前生效的授权清单（PA-080）。
-
     pub fn authorize_store(&self) -> &Arc<crate::path_permission::AuthorizeStore> {
         &self.authorize_store
     }
@@ -527,7 +530,6 @@ impl ToolRouter {
     /// it treats the request as `NoSandboxBackend` (Unavailable), so an autonomous Run is
     /// `sandbox_denied` — never a silent downgrade to a full-parent-environment shell
     /// (design Decision 7, phase-5 review P1-2). See the module documentation.
-
     pub fn with_sandbox_backend<B: SandboxBackend + 'static>(mut self, backend: B) -> Self {
         self.sandbox_backend = Some(Arc::new(backend));
         self
@@ -553,7 +555,6 @@ impl ToolRouter {
     /// resolver uses. When injected, hostname URLs are resolved through it, validated, and every
     /// connection is pinned to the validated addresses — there is no "validate then let the
     /// default client re-resolve" weak mode.
-
     pub fn with_web_resolver<R: WebResolver + 'static>(mut self, resolver: R) -> Self {
         self.web_resolver = Arc::new(resolver);
         self
@@ -570,7 +571,6 @@ impl ToolRouter {
     /// 实现采用**显式不可变调用上下文**（`ToolExecutionContext`）贯穿整条工具方法链，
     /// 不使用共享可变状态：并发多会话工具执行（同一 `Arc<ToolRouter>`）不会串扰，
     /// `workspace_batch` 并行子调用克隆同一上下文，panic 也不会残留状态。
-
     pub fn execute_with_workspace_root(
         &self,
         call: &ToolCall,
