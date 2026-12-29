@@ -1093,6 +1093,7 @@ pub fn build_governed_executor_with_capabilities(
     )
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn build_governed_executor_inner(
     workspace_root: Option<PathBuf>,
     authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,

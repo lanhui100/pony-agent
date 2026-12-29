@@ -92,7 +92,10 @@ impl UsagePolicy {
             self.enforcement,
         );
         let digest = Sha256::digest(canonical.as_bytes());
-        digest[..6].iter().map(|byte| format!("{byte:02x}")).collect()
+        digest[..6].iter().fold(String::with_capacity(12), |mut out, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+            out
+        })
     }
 }
 

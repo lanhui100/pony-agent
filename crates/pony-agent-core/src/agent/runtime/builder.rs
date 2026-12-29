@@ -144,6 +144,7 @@ impl AgentRuntimeBuilder {
     /// 默认 `false` —— 桌面（`src-tauri`）与 CLI 不调用本方法，行为逐字不变（挂起仍
     /// fail-fast `approval_resume_unavailable`）。唯一消费点是 TUI 宿主建栈。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn host_approval_resume(mut self, enabled: bool) -> Self {
         self.host_approval_resume = enabled;
         self

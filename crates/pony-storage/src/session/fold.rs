@@ -220,6 +220,7 @@ pub fn read_log_events(
     read_log_events_from_path(&path)
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
     let zstd_path = path.with_file_name(super::log_zstd::SESSION_LOG_ZSTD_FILE_NAME);
     let raw = if path.is_file() {
@@ -956,6 +957,7 @@ impl Folder {
         Ok(())
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
     fn finish(mut self) -> Result<FoldedSession, FoldError> {
         let session_id = self.session_id.clone().unwrap_or_default();
         let saw_append_message = self.saw_append_message;
@@ -1643,6 +1645,7 @@ pub struct RebuildReport {
 
 impl RebuildReport {
     /// 汇总一行，供 CLI / 日志使用。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn summary_line(&self, dry_run: bool) -> String {
         format!(
             "mode={} scanned={} rebuilt={} skipped_no_log={} skipped_deleted={} failed={} mismatched={}",
@@ -2080,6 +2083,7 @@ pub fn append_memory_command_if_changed(
 /// 字段、读路径又以日志为准 ⇒ 这些元数据必须同样进日志命令流，否则重命名 / 归档在重启后
 /// 会读回旧值（真用户可见的回归）。后端不支持命令流（Memory / File）时返回 `false`，
 /// 调用方仍靠整包写兜底。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn persist_session_meta_command(
     backend: &dyn SessionBackend,
     session_id: &str,

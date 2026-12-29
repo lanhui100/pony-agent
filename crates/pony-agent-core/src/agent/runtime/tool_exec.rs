@@ -169,6 +169,7 @@ impl AgentRuntime {
             .with_cooldown_registry(Arc::clone(&self.cooldown_registry))
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(crate) fn resolve_tool_call(
         &self,
         user_message: &str,

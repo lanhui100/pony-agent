@@ -347,6 +347,7 @@ fn summarize_request(body: &Value) -> CassetteRequestSummary {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn http_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",

@@ -7,6 +7,7 @@ use super::exec::json_string;
 use super::run::{denied_run_command_reason, run_sandbox_request};
 
 impl ToolRouter {
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_todo_write(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<TodoWriteArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -35,6 +36,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_todo_list(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<TodoListArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -63,6 +65,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_spill_read(&self, call: &ToolCall) -> ToolResult {
         let args: Result<SpillReadArgs, _> = serde_json::from_value(call.arguments.clone());
         match args {
@@ -114,6 +117,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_create_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let Some(dispatch_ctx) = context.dispatch_context.as_ref() else {
             return error_result(
@@ -162,6 +166,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_get_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<GetGoalArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -190,6 +195,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_update_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<UpdateGoalArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -525,6 +531,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_output(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let args: JobOutputArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
@@ -552,6 +559,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_kill(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let args: JobKillArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
@@ -579,6 +587,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_list(&self, context: &ToolExecutionContext) -> ToolResult {
         // 契约 B012：非 owner 的作业在 lib 层被过滤掉（列表接口不泄露存在性）。
         match job_list_scoped(JobListArgs {}, context.session_id.as_deref()) {
@@ -695,6 +704,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn time_now(&self) -> ToolResult {
         let unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -716,6 +726,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn echo_input(&self, call: &ToolCall) -> ToolResult {
         let text = call
             .arguments

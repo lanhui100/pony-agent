@@ -290,6 +290,7 @@ fn cancelled_permission_response(reason: &str) {
     pony_observability::otel::log::log_json("warn", reason, None);
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn invalid_params(method: &str, error: String) -> AcpInboundResponse {
     AcpInboundResponse::Error {
         code: JSONRPC_INVALID_PARAMS,

@@ -664,6 +664,8 @@ impl ToolRouter {
         )
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn aggregate_nested_results(
         &self,
         tool_name: &str,
@@ -853,6 +855,7 @@ pub(super) fn is_read_only_batch_child_primitive(primitive: &str) -> bool {
 /// Human-readable permission scope for a `workspace_batch` child, used in the
 /// fail-closed `unsupported_composite_child` rejection. Unknown (non-builtin)
 /// names fail closed as `external` instead of being executed.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn composite_child_scope(primitive: Option<&'static str>) -> &'static str {
     match primitive {
         Some(TOOL_WORKSPACE_WRITE_FILE | TOOL_WORKSPACE_EDIT_FILE) => "workspace.write",
@@ -868,6 +871,7 @@ pub(super) fn composite_child_scope(primitive: Option<&'static str>) -> &'static
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn build_batch_tool_plan(
     nested_calls: &[ToolCall],
     parallel: bool,

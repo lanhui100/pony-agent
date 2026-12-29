@@ -285,6 +285,7 @@ pub struct TrustedSkillFile {
 /// 8. 大小必须 ≤ `max_bytes`（扫描侧传 [`MAX_SKILL_BODY_BYTES`]，加载侧传本次加载上限）。
 ///
 /// **根归属（1-7）先于尺寸（8）**：越界目标不得以 `TooLarge` 形式回显体积（L3 审查 B3）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn trust_skill_file_with_limit(
     path: &Path,
     trusted_root: &Path,
@@ -338,6 +339,7 @@ pub fn trust_skill_file_with_limit(
 }
 
 /// 扫描侧入口：固定按 [`MAX_SKILL_BODY_BYTES`] 判尺寸。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn trust_skill_file(
     path: &Path,
     trusted_root: &Path,
@@ -369,6 +371,7 @@ pub fn trust_skill_file(
 ///
 /// 实现委托 [`trust_skill_file`]（同一实现，扫描侧复用其精细原因）；加载侧按本次加载上限
 /// 调用 `is_trusted_skill_file_with_limit`，仍是**同一个**判定的尺寸参数化投影。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn is_trusted_skill_file(path: &Path, trusted_root: &Path, allow_symlink_escape: bool) -> bool {
     trust_skill_file(path, trusted_root, allow_symlink_escape).is_ok()
 }

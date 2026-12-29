@@ -320,6 +320,7 @@ pub fn select_platform_asset<'a>(
 ///
 /// 「已是最新」不走错误面：与当前版本相同且非 `force` ⇒ 返回 `Ok(UpdatePlan { is_same: true,
 /// .. })`，由调用方映射为成功态（「当前已是最新版本（`v<ver>`）」、退出码 0）；`force` 时允许重装。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn plan_update(
     manifest: &CliManifest,
     platform: &str,
@@ -1807,6 +1808,7 @@ fn part_path(target: &Path) -> PathBuf {
 }
 
 /// io 失败归类：权限类 ⇒ `NotWritable`（退出码 4 且给出 sudo / 换目录出路），其余 ⇒ `Io`。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn write_error(path: &Path, error: std::io::Error) -> UpdateError {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {

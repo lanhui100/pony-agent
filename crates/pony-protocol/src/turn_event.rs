@@ -55,6 +55,7 @@ impl TurnEndReason {
 }
 
 impl<'de> Deserialize<'de> for TurnEndReason {
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,

@@ -153,6 +153,7 @@ fn fit_widths(mut widths: Vec<usize>, width: usize) -> Option<Vec<usize>> {
 }
 
 /// 单元格行内样式：数据行沿用 `parse_inline_formatting`，表头追加 BOLD + `INK`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn cell_line(cell: &str, header: bool) -> Line<'static> {
     let mut spans = parse_inline_formatting(cell);
     if header {
@@ -164,6 +165,7 @@ fn cell_line(cell: &str, header: bool) -> Line<'static> {
 }
 
 /// 把一段内容按对齐补到列宽；最后一列不补尾随空格（复制出来不留脏空白）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn push_padded(
     out: &mut Vec<Span<'static>>,
     spans: Vec<Span<'static>>,
@@ -192,6 +194,7 @@ fn push_padded(
 }
 
 /// 渲染一行：逐单元格按列宽折行，再按视觉行拼接（列间 2 空格，无竖线）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn render_row(cells: &[String], widths: &[usize], aligns: &[Align], header: bool) -> Vec<Line<'static>> {
     let mut wrapped: Vec<Vec<Line<'static>>> = Vec::with_capacity(cells.len());
     for (index, cell) in cells.iter().enumerate() {

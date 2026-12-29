@@ -134,6 +134,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn web_search(&self, call: &ToolCall) -> ToolResult {
         let Some(query) = call.arguments.get("query").and_then(Value::as_str) else {
             return error_result(
@@ -675,6 +676,7 @@ pub(super) fn pinned_fetch_error_message(error: &PinnedFetchError) -> String {
 }
 
 /// Human-readable message for a [`WebFetchTransportError`].
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn web_fetch_transport_message(error: &WebFetchTransportError) -> String {
     match error {
         WebFetchTransportError::ClientBuild(message) => message.clone(),

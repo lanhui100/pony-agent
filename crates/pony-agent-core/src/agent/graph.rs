@@ -814,6 +814,7 @@ impl GraphRunner {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn apply_turn_result(
         &self,
         store: &mut GraphRunStore,
@@ -1251,6 +1252,7 @@ fn looks_like_task_id(token: &str) -> bool {
         && number.chars().all(|ch| ch.is_ascii_digit())
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn normalize_phase_label(value: &str) -> &str {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "completed" => "completed",

@@ -607,6 +607,7 @@ impl Inner {
 }
 
 impl GovernedDispatcher {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn new(registry: Arc<ToolRegistrySnapshot>, clock: Arc<dyn RuntimeClock>) -> Self {
         let turn_view = registry.default_turn_tool_view();
         let inner = Arc::new(Inner {
@@ -784,6 +785,7 @@ impl GovernedDispatcher {
     /// can never leave a stale `Arc<dyn ToolProvider>` (and, for MCP, a live child process) bound
     /// to a descriptor the new snapshot no longer owns. The pruned bindings are dropped as part of
     /// the publish; `McpToolProvider`/`McpClient` release their child process in `Drop`.
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn register_tool_provider(
         &self,
         provider: Arc<dyn crate::tools::ToolProvider>,
@@ -1341,6 +1343,7 @@ impl Inner {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn authorize_origin(
         &self,
         origin: &InvocationOrigin,
@@ -1517,6 +1520,7 @@ impl Inner {
         })
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn requires_sandbox(&self, descriptor: &ToolDescriptor) -> bool {
         descriptor.kind == ToolKind::Execute
             || descriptor
@@ -1615,6 +1619,8 @@ impl Inner {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn finalize_execution(
         &self,
         descriptor: &ToolDescriptor,
@@ -2516,6 +2522,7 @@ fn approval_kind_from_decision_source(decision_source: &str) -> &'static str {
 /// `{"approvalKind":<成因>,"tool":<model 名>,"path":<原始 path>,"scope":"read"}`；
 /// 非路径授权类成因（`approvalKind == "approval"`）**不带 `path` 键**（R3：避免 TUI 把规则类
 /// 审批的 path 实参当成待授权路径），故为 `{"approvalKind":"approval","tool":<model 名>}`。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn approval_options_from_arguments(
     decision_source: &str,
     tool_name: &str,

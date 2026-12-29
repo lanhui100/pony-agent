@@ -627,6 +627,7 @@ impl McpClient {
     }
 
     /// `tools/call`：调用工具并返回 `result` 对象。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpClientError> {
         self.request("tools/call", json!({ "name": name, "arguments": arguments }))
     }
@@ -659,6 +660,7 @@ impl McpClient {
     }
 
     /// 发送通知（无 id、不等响应）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), McpClientError> {
         let payload = json!({
             "jsonrpc": "2.0",
@@ -684,6 +686,7 @@ impl McpClient {
         self.request_with_timeout(method, self.timeout, params)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn request_with_timeout(
         &self,
         method: &str,
@@ -803,6 +806,7 @@ impl McpClient {
             .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn extract_result(method: &str, value: Value) -> Result<Value, McpClientError> {
         if let Some(error) = value.get("error") {
             return Err(McpClientError::Server(format!(

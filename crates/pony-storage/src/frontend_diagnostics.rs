@@ -111,6 +111,7 @@ impl FrontendDiagnosticsStore {
         Ok(slot)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn ensure_schema(&self, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS frontend_trace_event (
@@ -240,6 +241,7 @@ impl FrontendDiagnosticsStore {
         self.clear_before(ts_wall_ms)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn query_window(
         &self,
         query: FrontendTraceQuery,
@@ -313,6 +315,7 @@ impl FrontendDiagnosticsStore {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn query_stall_snapshots(
         &self,
         query: FrontendTraceQuery,
@@ -361,6 +364,7 @@ impl FrontendDiagnosticsStore {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn export_json(
         &self,
         query: FrontendTraceQuery,
@@ -388,6 +392,7 @@ impl FrontendDiagnosticsStore {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn export_chrome_trace(
         &self,
         query: FrontendTraceQuery,
@@ -509,6 +514,7 @@ pub fn default_frontend_diagnostics_sqlite_path() -> PathBuf {
     }
 }
 
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
 fn build_export_file_name(format: &str, session_id: &Option<String>) -> String {
     let safe_session_id = session_id
         .as_deref()

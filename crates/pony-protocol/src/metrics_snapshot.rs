@@ -146,7 +146,7 @@ pub fn format_unit_fraction_percent(ratio: f64) -> Option<String> {
     if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
         return None;
     }
-    if ratio == 1.0 {
+    if ratio >= 1.0 {
         return Some("100".to_string());
     }
     Some(percent_text(ratio))

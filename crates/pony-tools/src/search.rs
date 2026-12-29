@@ -84,6 +84,7 @@ pub struct GlobResult {
 /// Scan budgets and traversal policy for one search.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "保持既有配置/状态结构体的布尔字段布局与序列化契约")]
 pub struct SearchOptions {
     /// Optional glob restricting which files are searched (matched against the path relative
     /// to the root and against the basename, so `*.rs` matches in any subdirectory).
@@ -162,6 +163,7 @@ impl SearchEngine {
 
     /// Search `root` for lines matching `query_regex`. Returns a structured result; scan
     /// budget exhaustion is reported via `truncated`/`truncation_reason`, never hidden.
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn search_text(
         &self,
         query_regex: &str,
@@ -292,6 +294,8 @@ impl SearchEngine {
     /// Expand `pattern` under `root`, returning sorted, deduplicated, root-relative paths.
     /// When more matches exist than `limit`, the returned list is truncated to `limit` and
     /// `truncated` is set with a reason.
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn glob_files(&self, pattern: &str, root: &Path, limit: usize) -> Result<GlobResult, String> {
         require_directory(root)?;
         let matcher = compile_glob(pattern, true)?;
@@ -389,6 +393,7 @@ fn build_walker(root: &Path, opts: &SearchOptions) -> ignore::Walk {
     builder.build()
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn compile_glob(pattern: &str, case_insensitive: bool) -> Result<GlobMatcher, String> {
     let glob = globset::GlobBuilder::new(pattern)
         .case_insensitive(case_insensitive)

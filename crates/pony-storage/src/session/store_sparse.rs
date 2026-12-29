@@ -432,6 +432,7 @@ impl SessionStore {
     }
 
     /// 未装载读取（`get_session` 等只读入口）的显式拒绝日志。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn warn_unloaded_read(&self, session_id: &str, reader: &str) {
         eprintln!(
             "[pony-agent][session] session_read_unloaded_denied: session={session_id} reader={reader} — 返回 None（未装载 ≠ 不存在）"
@@ -439,6 +440,7 @@ impl SessionStore {
     }
 
     /// 元数据索引里的 workspace 归属兜底（未装载会话也能回答归属，不返回伪 None）。
+    #[expect(clippy::option_option, reason = "保留双层 Option 以区分未提供与显式清空语义")]
     pub(super) fn lazy_meta_workspace_owner(
         &self,
         session_id: &str,

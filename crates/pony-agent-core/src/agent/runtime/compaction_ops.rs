@@ -244,6 +244,7 @@ pub(super) enum CompactionMode {
 ///
 /// 三段式：短读快照 → 无锁摘要 → 短写回写。控制面只在解析 provider 与前缀上下文时持短读锁，
 /// 之后带着 `sessions` 的 `Arc` 直接调用本函数（审查 F2a：网络调用期间零持锁）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(crate) fn compact_session_with_sessions_and_context(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,

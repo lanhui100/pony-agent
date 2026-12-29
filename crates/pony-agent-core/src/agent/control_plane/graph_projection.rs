@@ -286,6 +286,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub(crate) fn resolve_submission_command_against_run(
         run: Option<&GraphRun>,
         requested_command: &str,
@@ -577,6 +578,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn history_checkout_mode_from_session(
         mode: crate::agent::session::HistoryCheckoutMode,
     ) -> HistoryCheckoutMode {

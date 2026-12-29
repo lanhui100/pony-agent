@@ -106,6 +106,7 @@ pub(crate) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
 
 
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub(crate) fn push_wrapped(lines: &mut Vec<Line<'static>>, line: Line<'static>, width: usize) {
     let mut wrapped = wrap_line(&line, width);
     // 行首禁则（跨行）：模型自带换行后若行首是标点，悬挂回上一行行尾。
@@ -148,6 +149,7 @@ pub(crate) fn pad_line_with_bg(mut line: Line<'static>, width: usize, bg: ratatu
 }
 
 /// 轨道缩进折行：首行用 first 前缀、续行用 cont 前缀，正文宽度统一。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub(crate) fn push_prefixed(
     lines: &mut Vec<Line<'static>>,
     first: Vec<Span<'static>>,

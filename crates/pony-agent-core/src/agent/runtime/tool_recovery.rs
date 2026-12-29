@@ -545,6 +545,7 @@ pub(super) fn local_tool_result_summary(tool_result: &crate::agent::tools::ToolR
 }
 
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 pub(super) fn native_transcript_for_tool_turn(
     protocol: &crate::agent::provider::ProviderProtocol,
     user_message: &str,

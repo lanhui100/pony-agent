@@ -194,6 +194,7 @@ impl TerminalSession {
         }
     }
 
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn send_signal(&self, signal: TerminalSignal) -> Result<(), String> {
         let alive = self.check_alive();
         if !alive {
@@ -252,6 +253,8 @@ impl TerminalSession {
         }
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn close(&self, force: bool) -> Result<Option<i32>, String> {
         let _ = force;
         // CONC-01: First send kill/term signal to process so any pending blocked stdin writes abort/unblock
@@ -451,6 +454,8 @@ pub fn terminal_open(args: TerminalOpenArgs) -> Result<TerminalOpenResult, Strin
 
 /// Session-anchored variant (TASK-2-WIRE target): `workspace_root=Some(ws)` pins the default
 /// cwd and the boundary check to the session workspace root.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_open_with_workspace_root(
     args: TerminalOpenArgs,
     workspace_root: Option<&Path>,
@@ -627,6 +632,7 @@ pub fn terminal_open_with_workspace_root(
     Ok(TerminalOpenResult { terminal_id, pid })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -649,6 +655,7 @@ pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, Strin
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -692,6 +699,7 @@ pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, Strin
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -705,6 +713,7 @@ pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult,
     Ok(TerminalSignalResult { success: true })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_close(args: TerminalCloseArgs) -> Result<TerminalCloseResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);

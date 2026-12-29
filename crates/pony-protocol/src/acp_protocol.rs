@@ -89,6 +89,7 @@ pub struct AuthMethod {
     pub method_type: AuthMethodType,
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn is_default_auth_method_type(value: &AuthMethodType) -> bool {
     *value == AuthMethodType::Agent
 }

@@ -270,10 +270,12 @@ impl McpResourceSurface {
         Ok(())
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn argument_echo_error(&self) -> String {
         "MCP resource response echoes the query arguments and is refused as untrusted".to_string()
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn parse_resource_list(
         &self,
         response: McpTransportResponse,
@@ -327,6 +329,7 @@ impl McpResourceSurface {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn parse_resource_template_list(
         &self,
         response: McpTransportResponse,
@@ -392,6 +395,7 @@ impl McpResourceSurface {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn parse_resource_read(
         &self,
         response: McpTransportResponse,
@@ -471,6 +475,7 @@ impl McpResourceSurface {
         })
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn truncate_string(&self, value: &str, limit: usize, truncated: &mut bool) -> String {
         if value.chars().count() > limit {
             *truncated = true;

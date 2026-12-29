@@ -252,6 +252,7 @@ impl Pipeline for PipelineStub {
         self.middlewares.push(middleware);
     }
 
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn execute(&self, cx: &mut PipelineContext) -> Result<InterceptDecision, PipelineError> {
         let matching: Vec<Arc<dyn PipelineMiddleware>> = self
             .middlewares

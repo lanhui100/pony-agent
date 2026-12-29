@@ -19,6 +19,7 @@ fn extract_reasoning_content(trace: &TurnTraceRecord) -> Option<String> {
 }
 
 /// TurnTraceRecord.phase → MessageStatus 映射
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn derive_status_from_trace(trace: &TurnTraceRecord) -> MessageStatus {
     match trace.phase.as_str() {
         "completed" => MessageStatus::Done,

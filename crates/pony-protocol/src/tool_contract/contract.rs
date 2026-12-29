@@ -672,6 +672,7 @@ pub fn is_reserved_builtin_alias(alias: &str) -> bool {
         )
 }
 
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 pub(super) fn validate_composite_dependencies(
     descriptors: &[ToolDescriptor],
     descriptor_ids: &std::collections::BTreeSet<String>,

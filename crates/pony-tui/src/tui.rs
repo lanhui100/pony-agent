@@ -337,11 +337,11 @@ pub fn format_update_feedback(outcome: &UpdateCheckOutcome) -> String {
         if let Some(notes) = &outcome.release_notes {
             let trimmed = notes.trim();
             if !trimmed.is_empty() {
-                msg.push_str(&format!("\n📝 更新说明：\n{trimmed}\n"));
+                let _ = std::fmt::Write::write_fmt(&mut msg, format_args!("\n📝 更新说明：\n{trimmed}\n"));
             }
         }
         if let Some(url) = &outcome.release_url {
-            msg.push_str(&format!("\n🔗 发布页面：{url}"));
+            let _ = std::fmt::Write::write_fmt(&mut msg, format_args!("\n🔗 发布页面：{url}"));
         }
         msg.push_str(
             "\n\n💡 升级指引：\n- 源码开发环境：git pull && npm run cli:build\n- 桌面端：在设置中点击「检查更新」并一键升级\n- 本机升级（CLI 二进制）：pony update",
@@ -469,6 +469,7 @@ impl GoalRoundCancelToken {
 /// 契约 F-G：goal 自动续轮的轮次边界判定（纯函数，可单测）。
 ///
 /// `cancelled`（用户已按 Esc）或已用满预算（`consecutive >= max`）都必须中止下一轮。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_abort_goal_rounds(cancelled: bool, consecutive: u32, max: u32) -> bool {
     cancelled || consecutive >= max
 }
@@ -557,6 +558,7 @@ pub fn next_stop_identity(
 /// 契约 P-5：状态提示是否应当渲染（纯函数）。
 ///
 /// 流式期让位给进度短语（思考中/生成中/执行中），非流式期在 TTL 内显示一次性提示。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_render_status_notice(is_streaming: bool, age_ms: u64, ttl_ms: u64) -> bool {
     !is_streaming && age_ms < ttl_ms
 }
@@ -564,6 +566,7 @@ pub fn should_render_status_notice(is_streaming: bool, age_ms: u64, ttl_ms: u64)
 /// 契约 F-N：计划模式横幅（诚实措辞）。
 ///
 /// `/plan` 只是界面提示，**不限制工具执行**；旧文案容易让人误以为进入只读模式。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn plan_mode_banner(active: bool) -> Option<&'static str> {
     if active {
         Some("计划模式 · 仅界面提示，不限制工具执行")
@@ -584,6 +587,7 @@ pub enum AskSubmitVerdict {
 /// 自由输入非空白 ⇒ 直接可提交（无选项的问题只有这一条路）；
 /// 否则必须有选项且已选中一项才可提交 —— 任何「空白提交」都必须被拒绝并给出可读理由，
 /// 而不是靠伪造的「确认/取消」两项让一次 Enter 蒙混过关。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn ask_submit_verdict(
     has_options: bool,
     selected: Option<usize>,

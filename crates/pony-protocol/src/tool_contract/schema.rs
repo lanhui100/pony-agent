@@ -1172,6 +1172,7 @@ fn acp_delegate_tool_definition() -> ToolDefinition {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn contract_priority(view: &ToolDefinitionContractView) -> u8 {
     match view.execution_primitive.as_str() {
         TOOL_TIME_NOW => 10,

@@ -128,6 +128,7 @@ impl ChildDispatch {
     /// encoded as `Error`/`Cancelled` outcomes, so `Err` is reserved for internal errors. Once
     /// any sibling through this context has entered a pending control state, subsequent children
     /// return a `not_started` outcome (no un-started sibling may run while approval is pending).
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn dispatch(&self, request: ChildDispatchRequest) -> Result<ToolOutcome, String> {
         let started = Instant::now();
         if is_child_cancelled(&self.context) {
@@ -462,6 +463,7 @@ fn invoke_child_shared(
 }
 
 /// Run a composite child handler with a freshly bounded child context.
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn execute_composite_shared(
     runner: &Arc<dyn ChildDispatchRunner>,
     context: &ChildDispatchContext,

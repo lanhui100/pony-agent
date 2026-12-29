@@ -22,6 +22,7 @@ fn visible_stop_reason(
     }
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn phase_label(phase: &GoalPhase) -> &'static str {
     match phase {
         GoalPhase::Active => "进行中",

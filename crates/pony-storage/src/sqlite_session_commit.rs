@@ -264,6 +264,7 @@ impl SqliteSessionBackend {
     /// （grandfather，行为与停写前逐字节一致）。
     ///
     /// `sessions` 无 `version` 列（PA-089 6a 视图形态）时退化为既有 4 列 `INSERT OR REPLACE`。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn upsert_session_row_bump_with_log_check(
         &self,
         conn: &Connection,
@@ -311,6 +312,7 @@ impl SqliteSessionBackend {
     }
 
     /// 行写入本体（`version` CAS 前进点 + 4 列退化路径）。payload 由调用方决定。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn write_session_row(
         &self,
         conn: &Connection,
@@ -1169,6 +1171,7 @@ pub fn append_session_log_to_file(
 /// ADR 0107 P0.3：事务拒 stale-epoch 时**回滚本批已写日志**（预检与事务之间的竞态窗口兜底）。
 ///
 /// 只回滚 `StaleEpoch`：`Failed` 时日志本来就没写成；`LogPersisted`（索引滞后）必须保留日志。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn rollback_stale_batch_log(
     backend: &super::SqliteSessionBackend,
     written: bool,
@@ -1209,6 +1212,7 @@ pub enum EpochRejection {
 /// 与事务内校验的关系：两者是**双保险**——预检挡掉绝大多数过期批次；事务内校验在竞态窗口
 /// （另一进程在预检与写入之间推进 barrier）里仍可能拒收，此时批次日志由
 /// [`rollback_stale_batch_log`] 回滚，真源不留被拒命令。
+#[expect(clippy::redundant_closure_for_method_calls, reason = "目标类型所在模块私有，需经闭包调用方法以通过可见性检查")]
 pub fn precheck_stale_epoch(
     backend: &super::SqliteSessionBackend,
     commands: &[crate::session::PersistCommand],
@@ -1272,6 +1276,7 @@ pub fn refuse_epoch_precheck(
 }
 
 /// 日志（真源）写入失败：统一打印并整批判 `Failed`（SQLite 一行都不改）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn log_write_failure(error: String) -> crate::session::PersistCommandOutcome {
     use crate::session::PersistCommandOutcome;
     // ADR 0107 §5 P1 / D4：会话日志 flock 冲突 ≠ 数据损坏 ≠ 索引故障。
@@ -1299,6 +1304,7 @@ pub fn is_session_writer_busy(error: &str) -> bool {
 ///
 /// `Succeeded` / `Unsupported` / `StaleEpoch` 原样透传（语义不变，R1：命令被拒 ≠ 索引故障）；
 /// 只有 `Failed` **且日志确实写入了字节**（`log_written`，R5）时才等价于「索引滞后」。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn index_failure_after_log(
     outcome: crate::session::PersistCommandOutcome,
     log_written: bool,
@@ -1647,6 +1653,7 @@ impl SqliteSessionBackend {
         self.write_store_metadata_tx(tx, store)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn write_store_metadata_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1848,6 +1855,7 @@ impl SqliteSessionBackend {
         self.backfill_orphans(true)
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn backfill_orphans(&self, dry_run: bool) -> Result<BackfillReport, String> {
         // ADR 0107 §5 P1：全库回填属于破坏性维护，非 dry-run 必须独占 `<db>.lock`。
         let _maintenance_guard = if dry_run {

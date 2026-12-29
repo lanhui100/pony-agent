@@ -130,6 +130,7 @@ pub struct ToolPlan {
 }
 
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn error_result(tool_name: &str, code: &str, message: String, hint: Option<String>) -> ToolResult {
     ToolResult {
         tool_name: tool_name.to_string(),
@@ -196,6 +197,7 @@ pub fn tool_error_from_output(status: &str, parsed: &Value) -> Option<ToolError>
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn aborted_result(tool_name: &str, code: &str, message: String) -> ToolResult {
     ToolResult {
         tool_name: tool_name.to_string(),
@@ -220,6 +222,7 @@ pub fn aborted_result(tool_name: &str, code: &str, message: String) -> ToolResul
 ///
 /// `error_result` 既有语义保持不变（不含证据键）；本 helper 只服务于「错误必须携带已采集物理
 /// 证据」的场景（run_command 超时）。`evidence` 的键名由调用方保证与成功路径一致（禁止别名）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn error_result_with_evidence(
     tool_name: &str,
     code: &str,
@@ -256,6 +259,7 @@ pub fn error_result_with_evidence(
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn json_string(value: Value) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
 }

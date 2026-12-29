@@ -1250,6 +1250,7 @@ impl HostTurnEngine {
         })
     }
 
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn await_subagent_worker_outcome(
         &self,
         ctx: AwaitWorkerCtx<'_>,

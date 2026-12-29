@@ -282,6 +282,7 @@ impl FsHandler for WorkspaceFsHandler {
 }
 
 /// `classify` 的治理拒绝 → `AcpHandlerError::Denied`（保留真源码 `permission_denied` 等）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn map_permission_error(error: PermissionError) -> AcpHandlerError {
     AcpHandlerError::Denied(format!("{}: {}", error.code.as_str(), error.message))
 }
@@ -376,6 +377,7 @@ impl TerminalBuffer {
     /// - 一旦某流被截断，`*_truncated` 永久置真，后续分片**不再**累加该流（既不会
     ///   「重复累积已丢弃字节」，也不会把缓冲顶破上限）；
     /// - 截断点按 UTF-8 字符边界回退，绝不切出非法字符串（不会 panic）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn append(&mut self, limit: usize, chunk: &str, upstream_truncated: bool, stderr: bool) {
         if chunk.is_empty() {
             return;

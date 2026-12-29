@@ -1184,6 +1184,7 @@ fn dedupe_instruction_sources(sources: Vec<String>) -> Vec<String> {
     deduped
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn collect_prefix_mutation_reasons(
     retrieved: &RetrievedContextState,
     planner_skills: &[SkillDescriptor],
@@ -1268,6 +1269,7 @@ fn dedupe_prefix_mutation_reasons(reasons: Vec<PrefixMutationReason>) -> Vec<Pre
     deduped
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn image_capability_note(
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
@@ -1513,6 +1515,7 @@ fn path_looks_like_image(path: &str) -> bool {
         .any(|suffix| lower.ends_with(suffix))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 pub(crate) fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
     // 窗口未声明 ⇒ 保守兜底预算（`compression::FALLBACK_INPUT_BUDGET_TOKENS`）：
     // 旧实现返回 `None`，等于完全没有上界（那时靠 24 条条数滑窗兜着）。

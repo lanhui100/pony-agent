@@ -38,6 +38,7 @@ fn job_description_from_arguments(arguments: &Value) -> Option<String> {
 }
 
 impl ToolRouter {
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     pub(super) fn run_command(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let job_description = job_description_from_arguments(&call.arguments);
         let Some(command) = call.arguments.get("command").and_then(Value::as_str) else {
@@ -896,6 +897,7 @@ fn command_basename(token: &str) -> &str {
 /// 语义边界：只**追加上下文提示**，不改变 `code` / `kind` / `exitCode` 任何既有字段，
 /// 也不把失败改写成成功（非零退出仍是 error）。
 /// `is_windows` 作显式入参 ⇒ 纯函数可在 Linux CI 上被单测覆盖。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn windows_command_not_found_hint(
     is_windows: bool,
     exit_code: Option<i32>,

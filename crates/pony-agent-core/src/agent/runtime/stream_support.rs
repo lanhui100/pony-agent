@@ -24,6 +24,7 @@ pub(super) fn drain_next_tool_calls(response: &mut ProviderResponse) -> Vec<Tool
 ///
 /// 语义契约：允许合并，禁止丢最终帧——收尾点若因窗口未到而丢帧，前端会少最后一段正文。
 /// 从 `turn_stream.rs::handle_stream_tool_turn` 外移（该函数已顶到规模基线）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub(super) fn flush_tail_delta_frames<S: TurnEventSink>(
     sink: &S,
     coalescer: &std::cell::RefCell<StreamDeltaCoalescer>,
@@ -919,6 +920,7 @@ impl SameSignatureTracker {
 
     /// 唯一记账点：仅在工具调用真正被放行执行时调用。
     /// `changed_world` = 本次执行是否改变了世界（见 `tool_execution_changed_world`）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(super) fn record_executed(&mut self, signature: String, changed_world: bool) {
         // 写类成功 ⇒ 任务已被推进，其它签名的历史计数不再代表「打转」，整体清空；
         // 但**保留自身**（`retain` 只留 `signature`），否则「反复写同一处」会自我清空而无限放行。
@@ -1162,6 +1164,7 @@ pub(super) fn match_pending_control_request<'a>(
 }
 
 impl StreamReasoningBatcher {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(super) fn push(&mut self, reasoning: String) -> Option<String> {
         self.buffer.push_str(&reasoning);
         if self.buffer.chars().count() >= STREAM_REASONING_BATCH_CHARS {

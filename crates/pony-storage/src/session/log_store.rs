@@ -870,6 +870,7 @@ impl SessionLogStore {
     ///
     /// 非 current 的 header（迁移中 / 更高版本 / 损坏）不在列表中出现：列表是派生视图，
     /// 它们的正文仍留在磁盘上，由显式 `read_session_header` 暴露分类。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn list_sessions(&self) -> Result<Vec<SessionLogMeta>, LogStoreError> {
         let mut metas = Vec::new();
         for group in self.cwd_groups()? {
@@ -1097,6 +1098,7 @@ impl LogWriter {
     }
 
     /// 追加一条事件，返回分配的 `seq`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn append_one(&mut self, event: NewSessionLogEvent) -> Result<u64, LogStoreError> {
         let mut seqs = self.append(std::slice::from_ref(&event))?;
         seqs.pop().ok_or_else(|| LogStoreError::Serialize {
@@ -1286,6 +1288,7 @@ impl LogReader {
     /// 下一条事件；流结束（含撕裂尾行）返回 `Ok(None)`。
     ///
     /// 撕裂尾行不是错误：`open_write` 下次打开会把它截断，读侧只需保留前缀。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn next_event(&mut self) -> Result<Option<SessionLogEvent>, LogStoreError> {
         let mut line = String::new();
         loop {

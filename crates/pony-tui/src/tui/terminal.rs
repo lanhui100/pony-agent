@@ -428,6 +428,7 @@ pub enum PersistenceEvidence {
 /// ADR 0075 C9：续接提示块 —— 续接行恒在，**仅当**还原不完整时才追加手工恢复命令。
 ///
 /// 语义等值于「已落库且没有保存失败」的历史行为（老调用点/老测试保持逐字不变）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn resume_hint_block(session_id: &str, restore_incomplete: bool) -> String {
     resume_hint_block_with_evidence(
         session_id,
@@ -448,6 +449,7 @@ pub fn resume_hint_block(session_id: &str, restore_incomplete: bool) -> String {
 /// - `restore_incomplete`：终端自救命令恒排在最后（它和会话内容无关）。
 ///
 /// 纯字符串函数：数据采集全部由调用点完成（本模块不碰 IO），因此可直接单测。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn resume_hint_block_with_evidence(
     session_id: &str,
     restore_incomplete: bool,
@@ -512,6 +514,7 @@ pub fn print_resume_hint(session_id: &str) {
 /// 退出提示（带持久化事实）：调用点必须先**确认**该 id 真的落库，再决定给不给续接承诺。
 ///
 /// 写入通道与 `write_hint_block` 同源；`print_resume_hint` 是它的「无失败、已落库」特例。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn print_resume_hint_with_evidence(
     session_id: &str,
     evidence: PersistenceEvidence,
@@ -557,6 +560,7 @@ fn write_hint_block(block: &str, line_ending: HintLineEnding) {
 
 /// C7/C8：退出清理计划（取消在飞 turn → 有界等待 → 终端还原 → 打印 resume 提示 → 退出）。
 /// `inflight_turn=true` 时计划必须包含 cancel；等待上限由 NFR 基准 external_call_timeout_ms 约束。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn exit_cleanup_plan(inflight_turn: bool, timeout_ms: u64) -> Vec<&'static str> {
     let _bounded_timeout_ms = timeout_ms.min(3000);
     if inflight_turn {
@@ -658,6 +662,7 @@ pub enum TerminalReentryStep {
 /// 终端重入计划。顺序与启动初始化一致，`ClearAndRedraw` 恒在末尾。
 ///
 /// `mouse_capture=false`（用户按 F2 关过）时跳过鼠标重建：恢复执行不得悄悄改回用户选择。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn terminal_reentry_plan(mouse_capture: bool) -> Vec<TerminalReentryStep> {
     // **顺序不变量（B277）**：`KeyboardEnhancement` 必须排在 `AlternateScreen` 之后，
     // 与启动路径同序。pty 代理层（herdr）在 pane 进入备用屏时会清掉逐 pane 记录的

@@ -54,6 +54,7 @@ pub(super) fn recalled_image_limit(user_message: &str) -> usize {
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn native_transcript_for_completed_turn(
     user_message: &str,
     decision: &ProviderDecision,
@@ -121,6 +122,7 @@ pub(super) fn timeline_state_for_phase(phase: &str) -> String {
 ///
 /// 取不到结构化错误时返回 `None`——刻意不回退 description：同一 timeline 条目的
 /// text 字段已经承载描述文本，error 回退同一字符串只会复现「错误栏显示描述」的假象。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 pub(super) fn turn_tool_activity_error_text(activity: &TurnToolActivity) -> Option<String> {
     if activity.status != "error" && activity.status != "aborted" {
         return None;
@@ -536,7 +538,7 @@ pub(super) fn build_stream_progress_trace_timeline(
 /// 薄委托给 `build_persisted_trace_timeline_with_provider_calls(..., &[])`。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_persisted_trace_timeline(
-    _user_message: &str,
+    user_message: &str,
     phase: &str,
     provider_meta: Option<&ProviderEventMeta>,
     provider_source: Option<&str>,
@@ -557,7 +559,7 @@ pub(super) fn build_persisted_trace_timeline(
     turn_duration_ms: Option<u64>,
 ) -> Vec<TraceTimelineEntry> {
     build_persisted_trace_timeline_with_provider_calls(
-        _user_message,
+        user_message,
         phase,
         provider_meta,
         provider_source,

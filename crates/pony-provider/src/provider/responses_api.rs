@@ -182,6 +182,7 @@ where
 }
 
 /// 帧循环核心（T9 守卫 + C4 停滞读节拍）：唯一一份帧骨架，两种取数方式共用。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn read_sse_data_lines_core<B, E>(
     started_at: Instant,
     endpoint: &str,
@@ -823,6 +824,7 @@ pub(super) fn responses_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
 /// - reasoning 模型附加 `"reasoning":{"effort":...}` 且此时省略 temperature
 ///   （o 系/GPT-5 拒收 temperature）；
 /// - 工具能力裁剪沿用 completions 的 `apply_openai_tool_capability`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn build_responses_request_body(
     request: &ProviderRequest,
     tools: &[ToolDefinition],

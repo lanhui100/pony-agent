@@ -267,6 +267,7 @@ fn process_env_pairs() -> Vec<(String, String)> {
 /// - 优先级 2（构建期发布标记）：若设置了 `PONY_RELEASE_BUILD=1`（release.yml CI 流程注入），则为 `production`；
 /// - 优先级 3（构建档位兜底）：仅当 `PONY_RELEASE_BUILD` 未设时，缺省判定为 `development`（即使 debug_assertions=false
 ///   也是本地 release 构建的开发/调试会话，避免误标 production）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn default_deployment_environment_with_release_flag(
     debug_assertions: bool,
     release_build: Option<&str>,
@@ -280,6 +281,7 @@ pub fn default_deployment_environment_with_release_flag(
     ENVIRONMENT_DEVELOPMENT
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn default_deployment_environment(debug_assertions: bool) -> &'static str {
     default_deployment_environment_with_release_flag(debug_assertions, option_env!("PONY_RELEASE_BUILD"))
 }
@@ -617,6 +619,7 @@ pub fn flush_on_exit(stage: &str) {
 /// 调用方：宿主设置读取/保存路径（启动时按持久化值回填 + 用户改开关即时生效）。
 /// 语义：`false` 时不得分配 span、不得产生任何网络出口；`true` 时按采样率上报。
 /// 幂等：并发/重复调用不得 panic，末态等于最后一次写入值。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_reporting_enabled(enabled: bool) {
     OtelRuntimeHandle::global().set_reporting_enabled(enabled);
 }
@@ -685,6 +688,7 @@ fn cost_details_json(input_cost_usd: Option<f64>, output_cost_usd: Option<f64>, 
 /// 调用方：Tauri 侧 `load_app_settings` / `save_app_settings`（D7：启动即按持久化值生效，
 /// 保存即生效）。语义：等价于 [`set_reporting_enabled`]，仅为宿主提供语义明确的入口，
 /// 便于静态断言「设置读写双路径都做了同步」。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_agent_trace_reporting(enabled: bool) {
     set_reporting_enabled(enabled);
 }
@@ -885,11 +889,11 @@ impl W3cTraceContext {
 /// 契约约定：
 /// - 若当前上下文存在有效 trace_id 与 span_id，则格式化并设置 `traceparent` 请求头。
 /// - 若不存在或上报门禁关闭，保持空桩或透传既有 headers。
-pub fn inject_traceparent_header<H>(headers: &mut H, _context: Option<&W3cTraceContext>)
+pub fn inject_traceparent_header<H>(headers: &mut H, context: Option<&W3cTraceContext>)
 where
     H: AsMut<reqwest::header::HeaderMap>,
 {
-    if let Some(ctx) = _context {
+    if let Some(ctx) = context {
         if let Ok(val) = reqwest::header::HeaderValue::from_str(&ctx.to_header_value()) {
             headers.as_mut().insert("traceparent", val);
         }
@@ -1064,6 +1068,7 @@ fn local_span_context() -> opentelemetry::trace::SpanContext {
 ///
 /// 用途：导出关闭/门禁拒绝时的降级通路 —— 让队友 turn 的日志 `trace_id` 与出网
 /// `traceparent` 与宿主保持同一 trace，同时保持「本地上下文永不作真实导出父」的既定契约。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn local_child_span_context(
     parent: opentelemetry::trace::SpanContext,
 ) -> opentelemetry::trace::SpanContext {
@@ -1991,6 +1996,8 @@ struct ActiveTurnSlot {
 /// 语义：门禁判定由调用方（[`begin_turn_trace`]）负责；本函数只做登记，
 /// 同时支持「真实 span 上下文」（`exported = true`）与「本地降级上下文」（`exported = false`）。
 /// 嵌套语义（L3-A#2）：同一 task/线程内再次登记会**保存前值**，Drop 时恢复而非丢弃。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn register_active_turn(
     turn_id: &str,
     session_id: &str,
@@ -2265,6 +2272,7 @@ fn read_active_turn_call_truth() -> ActiveTurnCallTruth {
 /// `Some(0)` 是有效采集结果 ⇒ 置位并累加 0（根 span 必须输出 0，不得当缺失）。
 /// 累加用 `saturating_add`：`u64` 溢出只会饱和到 `u64::MAX`（随后由
 /// [`saturating_token_count`] 饱和到 `i64::MAX`），绝不 wrap 成小值、绝不 panic。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 fn accumulate_active_turn_usage_details(
     reasoning_tokens: Option<u64>,
     cached_input_tokens: Option<u64>,

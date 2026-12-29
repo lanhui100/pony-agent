@@ -24,6 +24,7 @@ impl AgentRuntime {
     /// - **批长 1**（绝大多数场景）逐字走既有 1:1 路径：同一执行入口 + 同一 `provider_followup_with_mode`。
     #[expect(clippy::too_many_arguments, reason = "sync tool turn loop carries turn input, telemetry, provider state, and governed context")]
     #[expect(clippy::result_large_err, reason = "error variant preserves full structured outcome/command without heap boxing")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn handle_sync_tool_turn(
         &self,
         sync_turn_id: &str,
@@ -757,6 +758,7 @@ impl AgentRuntime {
     /// turn_id 由调用方传入（与 turn:started 同源，保证配对不变式）。
     /// 返回本次发射的信封（调用方复用为 TurnResult 终态信封，避免二次分配）。
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn emit_sync_turn_failed(
         &self,
         turn_id: &str,
@@ -799,6 +801,7 @@ impl AgentRuntime {
         self.with_isolation_scope(|| self.run_turn_with_facts_scoped(input, facts))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn run_turn_with_facts_scoped(&self, input: TurnInput, facts: RunTurnFacts) -> TurnResult {
         // T2-1：turn 事实在**本 turn 内部**解析并随每次工具调用下传（不再写进 executor 共享槽位）。
         let governed_context = self.resolve_governed_turn_context(&input, &facts);
@@ -826,6 +829,7 @@ impl AgentRuntime {
     }
 
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn run_turn_inner(
         &self,
         input: TurnInput,

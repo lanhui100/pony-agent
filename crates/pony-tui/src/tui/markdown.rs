@@ -390,6 +390,7 @@ pub fn push_code_band_padding(lines: &mut Vec<Line<'static>>, width: usize) {
 /// 代码块材质：语言标签行与代码行共用同一条 `CODE_FILL` 陶土暗底色带，无竖线、无边框。
 /// 色带从轨道后起排，右端内缩 `CODE_BAND_INSET` 列；超出宽度的代码按显示宽度折行，
 /// 内部增加 CODE_BAND_PAD 列内边距，提升呼吸感与专业代码编辑器质感。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn push_code_band_line(lines: &mut Vec<Line<'static>>, body: Line<'static>, width: usize) {
     let band_w = width
         .saturating_sub(RAIL + CODE_BAND_INSET)

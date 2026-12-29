@@ -126,6 +126,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
     pub(super) fn write_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -584,6 +585,7 @@ impl ToolRouter {
 }
 
 impl ToolRouter {
+    #[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
     pub(super) fn read_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {

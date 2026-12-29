@@ -273,6 +273,7 @@ fn read_start_time(pid: i32) -> Option<u64> {
 /// `None` = `/proc` 不可读（探针**不可用 ≠ 范围为空**，见契约 §6.2 降级要求）。
 /// 僵尸（`state == 'Z'`）已无 CPU/内存占用、只等收尸，计入会造成「杀干净却判失败」的假红相。
 #[cfg(not(windows))]
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 fn scan_range_members(pgid: i32) -> Option<Vec<i32>> {
     let entries = std::fs::read_dir("/proc").ok()?;
     let mut members = Vec::new();
@@ -369,6 +370,7 @@ enum FenceVerdict {
 
 /// B206 / C5：发信号与探测**之前**的身份比对（FENCE），防 PID 复用误杀。
 #[cfg(not(windows))]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn fence_verdict(pgid: i32, recorded_start: u64, leader_reaped: bool) -> FenceVerdict {
     match read_start_time(pgid) {
         Some(observed) if observed == recorded_start => FenceVerdict::Ok { reaped: false },
@@ -733,6 +735,8 @@ fn transcode_from_windows_code_page(bytes: &[u8]) -> Option<String> {
 /// Reads a child stream until EOF and feeds a bounded buffer. Runs on its own thread so a child
 /// that floods a pipe is never blocked; when the pipe closes the `done` flag is set so `poll`
 /// knows the final output has been drained.
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn drain_pipe<R: Read>(mut reader: R, buffer: Arc<Mutex<BoundedBuffer>>, done: Arc<AtomicBool>) {
     let mut chunk = [0u8; 8192];
     loop {
@@ -1055,6 +1059,7 @@ impl ProcessManager {
         self.lookup(session_id, handle).is_ok()
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn kill_inner(&self, session_id: &str, handle: &str, idempotent_missing: bool) -> Result<(), String> {
         let entry = match self.lookup(session_id, handle) {
             Ok(entry) => entry,
@@ -1314,6 +1319,7 @@ impl ProcessManager {
 
     // ── internals ─────────────────────────────────────────────────────────────────────────────
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     fn start_inner(&self, request: &ProcessStartRequest) -> Result<String, String> {
         ensure_program_present(request)?;
         // B207b：spawn 侧接线（scope 包装 + 管道 / cwd / 平台隔离 / 沙箱环境）收在
@@ -1736,6 +1742,7 @@ impl ProcessManager {
 
     /// After the child has exited, wait briefly for the drain threads to flush so the final
     /// output is captured rather than raced over.
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn wait_for_drain(&self, entry: &ManagedProcess) {
         let deadline = Instant::now() + DRAIN_SETTLE_MAX;
         while Instant::now() < deadline {

@@ -673,6 +673,7 @@ impl LocalTurnPlanner {
     /// 覆盖中文（这个文件 / 这个目录 / 该文件 / 该目录 / 它 / 上面 / 刚才 / 上述 等）与英文
     ///（this file / that file / the file / this directory / it 等）。英文按**独立词**匹配，
     /// 避免 `git`、`edit`、`item` 这类包含 `it` 的单词造成误判。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn has_referential_intent(user_message: &str) -> bool {
         let lowered = user_message.to_lowercase();
 
@@ -718,6 +719,7 @@ impl LocalTurnPlanner {
     ///
     /// 这类消息本身不含任何新的操作对象（“继续”“然后”“检查进展”“进展如何”），若本地
     /// 启发式在历史里捞到路径就会抢跳成一次读文件工具调用，把模型挡在门外。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn is_continuation_without_explicit_path(user_message: &str) -> bool {
         let lowered = user_message.trim().to_lowercase();
         if lowered.is_empty() {

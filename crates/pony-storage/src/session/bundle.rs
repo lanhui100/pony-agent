@@ -502,6 +502,7 @@ fn write_bundle_tree(
 }
 
 /// 收集会话目录内的附件实体（`<session-dir>/attachments/**`）。
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn collect_session_dir_attachments(
     session_dir: &Path,
     out: &mut BTreeMap<String, Vec<u8>>,
@@ -1560,6 +1561,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// `LogStoreError` → `io::Error`（只用于把「路径解析/扫描」失败挂到 IO 上下文）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn io_from(error: super::log_store::LogStoreError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }

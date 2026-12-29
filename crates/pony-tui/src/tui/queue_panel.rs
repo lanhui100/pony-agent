@@ -28,6 +28,7 @@ pub enum QueueImmediateAction {
 /// `turn_in_flight` 与会话在飞注册表同源（`TurnLoopInFlightGuard`）：goal 自动续轮期间
 /// `is_streaming` 可能为假，但轮次线程仍活着 —— 此时**不得**直接派发（会与在飞轮
 /// 交叠写同一会话历史），必须先停止。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn queue_immediate_action(
     queued: usize,
     is_streaming: bool,

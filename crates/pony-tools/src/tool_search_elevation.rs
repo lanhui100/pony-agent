@@ -155,6 +155,7 @@ impl ToolSearchElevator {
         Ok(record)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn matches_query(&self, descriptor: &ToolDescriptor, query: &str) -> bool {
         descriptor.identity.model_name.to_lowercase().contains(query)
             || descriptor.identity.canonical_name.to_lowercase().contains(query)
@@ -166,6 +167,7 @@ impl ToolSearchElevator {
             || descriptor.description.to_lowercase().contains(query)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn rank(&self, candidate: &CandidateTool, query: &str) -> u8 {
         if query.is_empty() {
             return 0;

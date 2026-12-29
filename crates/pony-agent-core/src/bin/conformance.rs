@@ -157,6 +157,7 @@ struct CaseOutcome {
     detail: String,
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn run() -> Result<u8, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse_args(&raw)? {
@@ -335,6 +336,7 @@ fn load_cases(options: &Options) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn parse_case(path: &Path, value: &Value, strict: bool) -> Result<Case, String> {
     let object = value
         .as_object()
@@ -423,6 +425,7 @@ struct Validator<'a> {
 
 impl Validator<'_> {
     /// fail-closed：schema 用了白名单外的关键字就直接报配置非法。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     fn check_supported_keywords(schema: &Value, path: &str) -> Result<(), String> {
         let object = match schema.as_object() {
             Some(object) => object,
@@ -466,6 +469,7 @@ impl Validator<'_> {
         self.root.pointer(pointer).cloned()
     }
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     fn validate(&self, schema: &Value, instance: &Value, path: &str, out: &mut Vec<Failure>) {
         let object = match schema.as_object() {
             Some(object) => object,

@@ -622,6 +622,7 @@ impl CapabilityRegistry {
     /// MCP 来源的资源在 v1 结构性 fail-closed：`SourceUnavailable` 提升为可读的
     /// `mcp_resources_not_wired`，不再是含糊的"来源不可用"。非 MCP 来源返回 `None`
     /// （沿用既有 `CapabilityFailureKind` 语义，不改旧行为）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn resource_failure_code(
         &self,
         request: &CapabilityInvocationRequest,
@@ -814,6 +815,7 @@ impl CapabilityRegistry {
     }
 
     #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_tool_capability(
         &mut self,
         source_id: &str,
@@ -843,6 +845,7 @@ impl CapabilityRegistry {
     }
 
     #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_resource_capability(
         &mut self,
         source_id: &str,
@@ -872,6 +875,7 @@ impl CapabilityRegistry {
     }
 
     #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_prompt_template_capability(
         &mut self,
         source_id: &str,
@@ -977,6 +981,8 @@ impl CapabilityRegistry {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn map_capability_failure_to_skill_failure(failure: CapabilityFailureKind) -> SkillFailureLayer {
     match failure {
         CapabilityFailureKind::SourceUnavailable => SkillFailureLayer::SourceUnavailable,

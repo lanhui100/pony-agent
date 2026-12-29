@@ -130,6 +130,7 @@ impl AgentRuntime {
             .record_turn_trace(session_id, trace);
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn dispatch_hook_trace_records(
         &self,
         hook_point: TurnHookPoint,
@@ -196,6 +197,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn dispatch_capability_mediation_hooks(
         &self,
         hook_point: CapabilityMediationHookPoint,
@@ -286,6 +288,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn dispatch_planner_hooks(
         &self,
         hook_point: PlannerHookPoint,

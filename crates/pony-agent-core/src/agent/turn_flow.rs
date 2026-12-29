@@ -327,6 +327,7 @@ pub fn emit_stream_failed(
 /// 使失败可归因到具体阶段；`emit_stream_failed` 用 [`FailedTurnAttribution::from_failure`]
 /// 的默认归因转调本函数。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn emit_stream_failed_attributed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -1668,6 +1669,7 @@ pub fn flush_step_boundary_events(session_id: Option<&str>) -> usize {
 /// → `decide_sync`/`BufferedResponse`，见 `turn_stream.rs` 的 buffered 分支）本应把整段回复
 /// 通过本 helper 分块渲染，但事件被整条丢弃 ⇒ 这类 provider 在 `turn:completed` 之前完全不渲染。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn stream_delta_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1743,6 +1745,7 @@ fn stream_delta_chunks(
 }
 
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn stream_reasoning_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1767,6 +1770,7 @@ pub fn stream_reasoning_chunks(
 }
 
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn stream_text_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1790,6 +1794,7 @@ pub fn stream_text_chunks(
     )
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn runtime_log(message: String) {
     pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {message}"));
 }

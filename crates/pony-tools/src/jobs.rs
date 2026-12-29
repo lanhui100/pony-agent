@@ -1367,6 +1367,8 @@ impl Drop for DrainDoneGuard {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn job_start_scoped_with_env(
     args: JobStartArgs,
     workspace_root: Option<&Path>,
@@ -1583,6 +1585,7 @@ pub fn job_start_scoped_with_env(
 // 参数个数由契约可测接缝固定（manager + 租借三元组 + 命令行 + 首读快照 + 两个截断标记 +
 // 取消令牌 + owner + 待清理脚本）；不合并成结构体是为了让接缝与调用点逐字对应契约签名，避免额外类型。
 #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn register_promoted(
     manager: ProcessManager,
     session_id: String,
@@ -1796,6 +1799,7 @@ pub fn job_output(args: JobOutputArgs) -> Result<JobOutputResult, String> {
 
 /// 带调用方归属的 `job_output`（工具路径用）：`caller` 与作业 owner 都有值且不等 ⇒
 /// `job_not_owned`，且**在校验通过前不读任何输出**。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn job_output_scoped(
     args: JobOutputArgs,
     caller: Option<&str>,
@@ -1958,8 +1962,8 @@ pub fn has_running_jobs_for_session(session_id: &str) -> bool {
 }
 
 /// 无归属过滤的 `job_list`（内部/单测直调路径，等价 `caller = None`）。
-pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
-    job_list_scoped(_args, None)
+pub fn job_list(args: JobListArgs) -> Result<JobListResult, String> {
+    job_list_scoped(args, None)
 }
 
 /// 带调用方归属的 `job_list`（工具路径与 TUI Jobs 页签共用）：

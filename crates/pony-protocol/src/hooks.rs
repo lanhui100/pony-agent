@@ -226,6 +226,7 @@ pub struct HistoryStateCursorSummary {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "保持既有配置/状态结构体的布尔字段布局与序列化契约")]
 pub struct HistoryStateHookEnvelope {
     pub session_id: String,
     pub hook_point: HistoryStateHookPoint,
@@ -505,6 +506,7 @@ pub fn planner_transform_allowed_paths(hook_point: &PlannerHookPoint) -> &'stati
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn planner_transform_readonly_paths(hook_point: &PlannerHookPoint) -> &'static [&'static str] {
     match hook_point {
         PlannerHookPoint::TurnPreflight => &[
@@ -539,6 +541,7 @@ pub fn planner_transform_operation_allowed(
             .any(|path| *path == operation.path)
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn capability_mediation_transform_allowed_paths(
     hook_point: &CapabilityMediationHookPoint,
 ) -> &'static [&'static str] {
@@ -550,6 +553,7 @@ pub fn capability_mediation_transform_allowed_paths(
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn capability_mediation_readonly_paths(
     hook_point: &CapabilityMediationHookPoint,
 ) -> &'static [&'static str] {
@@ -682,6 +686,7 @@ pub enum HookStructuredResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "保持既有配置/状态结构体的布尔字段布局与序列化契约")]
 pub struct HookTraceRequirements {
     pub include_name: bool,
     pub include_hook_point: bool,
@@ -1175,6 +1180,7 @@ pub fn normalized_result_for_class(
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn canonical_lifecycle_binding_for_hook_point(
     hook_point: &TurnHookPoint,
 ) -> HookLifecycleBinding {
@@ -1368,6 +1374,7 @@ fn normalize_graph_run_phase_token(value: &str) -> String {
     value.trim().to_ascii_lowercase().replace('-', "_")
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn merge_patch_results(
     results: &[HookExecutionResult],
     conflict_policy: HookPatchConflictPolicy,

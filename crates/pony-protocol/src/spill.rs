@@ -182,6 +182,7 @@ const GC_MIN_INTERVAL_MS: u64 = 5 * 60 * 1000;
 static LAST_GC_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 收紧落盘目录/文件权限（Unix 下目录 0700、文件 0600；其他平台 no-op）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn tighten_permissions(path: &Path, is_dir: bool) {
     #[cfg(unix)]
     {
@@ -219,6 +220,7 @@ pub fn maybe_gc(root: &Path) {
     let _ = gc_spill_root(root, GC_MAX_AGE, GC_MAX_TOTAL_BYTES);
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn io_error(context: &str, err: std::io::Error) -> SpillError {
     SpillError::Io(format!("{context}：{err}。"))
 }

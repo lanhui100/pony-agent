@@ -37,7 +37,7 @@ pub trait ToolExecutor: Send + Sync {
 pub struct ToolExecutionContext {
     /// 会话级 workspace root（`None` = 无会话上下文，回退构造时默认 root）。
     pub workspace_root: Option<PathBuf>,
-    /// 会话级 workspace id（显式透传或由 call.arguments["workspaceId"] 提供）。
+    /// 会话级 workspace id（显式透传或由 `call.arguments["workspaceId"]` 提供）。
     pub workspace_id: Option<String>,
     /// 当前会话 id（wave-1 C5）：`TodoWrite` / `TodoList` / goal 工具参数缺省 session 时回退用它。
     /// 由 runtime / governed dispatch 注入；模型显式给出的 session 参数优先，不被覆盖。

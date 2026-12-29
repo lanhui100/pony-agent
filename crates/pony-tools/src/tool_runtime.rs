@@ -461,6 +461,7 @@ pub struct FakeMcpTransport {
 }
 
 impl FakeMcpTransport {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn set_response(
         &self,
         source_id: impl Into<String>,

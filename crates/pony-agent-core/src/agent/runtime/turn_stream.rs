@@ -1654,6 +1654,7 @@ impl AgentRuntime {
     /// `PendingControlRequest` (Ask) is bound to the real run/turn; the plain entry uses `None`
     /// facts and still binds the input's session.
     #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn start_turn_stream_with_control_and_facts<S: TurnEventSink>(
         &self,
         sink: &S,

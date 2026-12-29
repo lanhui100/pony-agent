@@ -277,6 +277,7 @@ pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) ->
 /// 把索引里**尚无日志**的会话转正为日志真源。
 ///
 /// 逐会话：合成 → 写临时目录 → fold 回来逐字段比对 → 一致才发布。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn migrate_grandfathered_sessions(
     backend: &SqliteSessionBackend,
     options: MigrateOptions,
@@ -581,6 +582,7 @@ fn normalize_for_parity(state: &SessionState, session_id: &str) -> SessionState 
 /// 2. 该 id **已有日志**的分组（`SessionLogStore::find_session_meta`）——保证重跑/迁移
 ///    不会把它挪到别的分组（缺陷 2 的核心：不得按运行时进程 cwd 伪造归属）；
 /// 3. 退回进程 cwd，并把会话 id 记进 `cwd_fallback`（不静默）。
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
 fn resolve_session_cwd(
     workspace_id: &Option<String>,
     session_id: &str,
@@ -622,6 +624,7 @@ struct StagingGuard {
 }
 
 impl StagingGuard {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn new(root: PathBuf, dry_run: bool) -> Self {
         Self {
             root,

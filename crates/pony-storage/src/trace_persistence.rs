@@ -58,6 +58,7 @@ pub fn spawn_trace_persistence_worker(
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn trace_persistence_worker_loop(
     sessions: Arc<RwLock<SessionStore>>,
     receiver: Receiver<TracePersistenceCommand>,

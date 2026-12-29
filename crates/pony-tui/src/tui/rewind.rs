@@ -241,11 +241,14 @@ pub(super) fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
         }
     );
     if response.file_restore_degraded {
-        notice.push_str(&format!(
-            " · 部分文件未还原（失败 {} / 跳过 {}）",
-            response.file_failures.len(),
-            response.files_skipped.len()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut notice,
+            format_args!(
+                " · 部分文件未还原（失败 {} / 跳过 {}）",
+                response.file_failures.len(),
+                response.files_skipped.len()
+            ),
+        );
     }
     state.set_status_notice(notice);
     if let Some(message) = response.user_message {

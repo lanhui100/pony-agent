@@ -292,6 +292,7 @@ impl AgentRuntime {
     }
 
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn build_turn_trace_record(
         session_id: Option<&str>,
         turn_id: &str,
@@ -826,6 +827,7 @@ impl AgentRuntime {
             .save_input_attachments(session_id, images)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn build_failed_turn_close_out(
         tool_activities: &[TurnToolActivity],
         partial_text: Option<&str>,
@@ -977,6 +979,7 @@ impl AgentRuntime {
     }
 
     #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn persist_cancelled_turn_outcome(
         &self,
         session_id: Option<&str>,
@@ -1184,6 +1187,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn fail_sync_turn_result(
         &self,
         provider_meta: Option<&ProviderEventMeta>,
@@ -1340,6 +1344,7 @@ impl AgentRuntime {
     ///
     /// trace_steps 为空时用现有 failed 步 `telemetry_builder.failed_trace_before_tool()`。
     #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn persist_watchdog_failed_turn(
         &self,
         control: &ExecutionControlRegistry,
@@ -1482,6 +1487,7 @@ impl AgentRuntime {
         );
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn apply_terminal_envelope_to_turn_result(
         &self,
         result: &mut TurnResult,

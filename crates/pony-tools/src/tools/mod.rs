@@ -609,6 +609,7 @@ impl ToolRouter {
         result
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn execute_internal(
         &self,
         call: &ToolCall,

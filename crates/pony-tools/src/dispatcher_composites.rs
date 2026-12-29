@@ -534,6 +534,7 @@ impl GatherContextComposite {
     /// single-path `gather_context` would return: an aggregate payload on success, or a legacy
     /// structured error on path-resolution/metadata failure. The mode is derived from the
     /// `workspace_path_info` child outcome so no filesystem access happens inside the handler.
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn gather_single_path(
         &self,
         path: &str,
@@ -844,6 +845,7 @@ fn nested_from_many(result: ChildDispatchResult) -> NestedEntry {
 /// Aggregate child outcomes into the exact legacy `aggregate_nested_results` output payload.
 /// `permissionSummary` is the only additive field; it carries the conservative composite scope
 /// union plus per-child decision evidence reconstructed from the observed outcomes.
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn aggregate_nested_entries(
     tool_name: &str,
     meta: Value,
@@ -1300,6 +1302,7 @@ fn run_serial_batch(
     Ok(entries)
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn aborted_outcome(tool_name: &str, code: &str, message: String) -> ToolOutcome {
     ToolOutcome::from_legacy_result(ToolResult {
         tool_name: tool_name.to_string(),
@@ -1319,6 +1322,7 @@ fn aborted_outcome(tool_name: &str, code: &str, message: String) -> ToolOutcome 
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn error_result(tool_name: &str, code: &str, message: String) -> ToolResult {
     ToolResult {
         tool_name: tool_name.to_string(),
@@ -1423,6 +1427,7 @@ fn parse_tool_output(output: &str) -> Value {
     serde_json::from_str::<Value>(output).unwrap_or_else(|_| Value::String(output.to_string()))
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn json_string(value: Value) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
 }

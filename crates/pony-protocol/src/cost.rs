@@ -70,6 +70,7 @@ impl ProviderCostProtocol {
     /// 由 provider 协议标签映射（`"anthropic-messages"` / `"openai-completions"` / …）。
     ///
     /// 语义：大小写不敏感；无法识别 ⇒ [`ProviderCostProtocol::Unknown`]（保守按 OpenAI 口径）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn from_label(label: &str) -> Self {
         let normalized = label.trim().to_ascii_lowercase();
         match normalized.as_str() {

@@ -185,6 +185,7 @@ pub enum ConsoleOutput {
 /// `--output-format jsonl|sse` 下必须让 stdout 只承载结构化事件（wave-59 契约 C1）；
 /// TUI 在 stderr 已成功重定向到运行日志后调用，避免内部 JSON 覆盖全屏消息区；
 /// 落盘 sink 不受影响，默认值仍为 stdout。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_stderr_output(enabled: bool) {
     LOG_TO_STDERR.store(enabled, Ordering::SeqCst);
 }

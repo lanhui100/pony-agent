@@ -122,6 +122,7 @@ pub fn history_from_turn_events(events: &[(u64, TurnEvent)]) -> Vec<TurnHistoryM
 /// - `branches` = `historyBranches`（血缘链 `forked_from_branch_id` 的来源）。
 ///
 /// 非活动血缘的事件一律跳过 ⇒ 被放弃的 fork 轮次不会复活。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn history_from_branch_events(
     events: &[(u64, String, TurnEvent)],
     initial_branch: &str,

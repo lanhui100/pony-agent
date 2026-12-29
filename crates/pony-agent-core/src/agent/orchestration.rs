@@ -2082,6 +2082,7 @@ pub fn send_message_with_options_in_workspace(
 /// `loop { drain → 空则退出 → run_turn → 投递回执 }`，直到收件箱为空才结束；失败由
 /// [`drive_teammate_turn_in`] 做「放回队首 + 置 Inactive + 投递错误回执」补偿后返回 Err，
 /// 本循环随即停止（把剩下的工作留给下一次 `send_message` 触发）。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn drive_loop_in(target: &str, workspace_root: Option<&std::path::Path>) -> Result<(), String> {
     // Wave-61 C10-A2：以「收件箱为空」为**唯一**正常退出条件。
     // - 成功：处理完一批后继续 drain —— turn 在途期间新到的消息（因 `TEAM_STATE.driving` 单飞不会
@@ -2244,6 +2245,7 @@ fn apply_teammate_status_transition(member: &mut TeammateMember, next: TeammateS
 }
 
 /// 队友状态写入（独立作用域持锁，绝不与收件箱锁嵌套，避免锁序反转）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn set_teammate_status(target: &str, status: TeammateStatus) {
     let mut touch_activity = false;
     update_teammate(target, |member| {
@@ -2637,6 +2639,7 @@ pub fn wait_agent_as(args: WaitAgentArgs, caller: &TeamCaller) -> Result<WaitAge
 }
 
 /// 按宿主会话上下文等待团队、运行中子智能体或后台作业的下一次边沿变化。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn wait_agent_for_session(
     args: WaitAgentArgs,
     caller: &TeamCaller,
@@ -2833,7 +2836,7 @@ pub fn drive_teammate_turn_in(
     // 整合收件箱内的消息内容
     let mut combined_prompt = format!("You are teammate '{target}'. Incoming messages:\n");
     for msg in &result.messages {
-        combined_prompt.push_str(&format!("- {}\n", msg.content));
+        let _ = std::fmt::Write::write_fmt(&mut combined_prompt, format_args!("- {}\n", msg.content));
     }
     combined_prompt
         .push_str("\nProcess these messages and provide your response or action report.");

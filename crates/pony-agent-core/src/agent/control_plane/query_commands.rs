@@ -3,6 +3,7 @@
 use super::{HostControlPlane, ExecutionCheckpointQuery, ExecutionCheckpoint, SessionOverview, TurnTraceRecord, ModelMonitorSummaryQuery, ModelMonitorSummaryView, ModelMonitorOverview, AverageAccumulator, MonitorAggregate, ToolAggregate, HookAggregate, ActivityAggregate, aggregate_session_metrics, merge_monitor_overview, trace_has_canonical_terminal_envelope, provider_dimension_key_and_label, model_dimension_key_and_label, append_tool_aggregates, append_hook_class_aggregates, append_hook_aggregates, ModelMonitorSessionRow, now_timestamp_ms, ModelMonitorSessionDrilldownQuery, ModelMonitorSessionDrilldownView, SessionRuntimeViewQuery, GraphRunQuery, GraphRun, ModelMonitorActivityRow, Ordering, ModelMonitorHookRow};
 
 impl HostControlPlane {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn load_execution_checkpoint(
         &self,
         query: ExecutionCheckpointQuery,
@@ -97,6 +98,7 @@ impl HostControlPlane {
     }
 
     /// Wave-7 G4：用量治理汇总（只读账本聚合；空库返回零值结构，绝不报错）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn usage_governance_summary(
         &self,
         session_id: Option<String>,
@@ -112,6 +114,7 @@ impl HostControlPlane {
         crate::agent::usage_governance::summary_for_store(&store, target)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn load_model_monitor_summary(
         &self,
         query: ModelMonitorSummaryQuery,

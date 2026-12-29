@@ -225,6 +225,7 @@ impl<'a> HopRebindSlot<'a> {
 
 
 impl AgentRuntime {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(crate) fn prepare_turn(
         &self,
         input: &TurnInput,
@@ -1208,6 +1209,7 @@ impl AgentRuntime {
         (prev_window > new_window).then_some(candidate)
     }
 
+    #[expect(clippy::single_match_else, reason = "保持 match 分支结构以清晰区分主路径与回退路径")]
     pub(crate) fn plan_turn(&self, prepared: &PreparedTurn) -> Result<PlannedTurn, String> {
         let preflight_decision = self.planner.preflight_decision_for_tools(
             &prepared.user_message,
@@ -1356,6 +1358,7 @@ impl AgentRuntime {
         })
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_preflight_trace_record(
         &self,
         user_message: &str,
@@ -1386,6 +1389,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_tool_selection_trace_record(
         &self,
         user_message: &str,
@@ -1414,6 +1418,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_preflight_envelope(
         &self,
         user_message: &str,
@@ -1443,6 +1448,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_tool_selection_envelope(
         &self,
         user_message: &str,
@@ -1473,6 +1479,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_graph_decision_trace_record(
         &self,
         run: &GraphRun,
@@ -1494,6 +1501,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_graph_decision_envelope(
         &self,
         run: &GraphRun,
@@ -1531,6 +1539,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_capability_resolution_trace_record(
         &self,
         tool_call: &ToolCall,
@@ -1571,6 +1580,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_skill_resolution_trace_record(
         &self,
         request: &SkillInvocationRequest,
@@ -1668,6 +1678,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_mcp_source_ingress_envelope(
         &self,
         snapshot: &McpSourceSnapshot,
@@ -1692,6 +1703,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_skill_source_ingress_envelope(
         &self,
         snapshot: &SkillSourceSnapshot,

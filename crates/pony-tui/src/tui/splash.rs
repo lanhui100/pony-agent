@@ -145,6 +145,7 @@ fn splash_gradient_indexed(t_milli: u32) -> u8 {
         .unwrap_or(SPLASH_INDEXED_256[0])
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn splash_gradient_color(t_milli: u32, truecolor: bool) -> ratatui::style::Color {
     if truecolor {
         let rgb = splash_gradient_rgb(t_milli);
@@ -182,6 +183,7 @@ const QUADRANT_CELLS: [&str; 16] = [
 /// - 全空：` `（无样式，透出画布底色）
 /// - 全亮（`0b1111`）：上下色差微小或 256 色同索引时合并为 `█` 消缝；否则 `▀` 指定 `fg`/`bg`
 /// - 边缘格（1~3 子像素亮）：选对应象限字形，仅设纯色 `fg`、不写死 `bg`（空子像素透底）
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn splash_quadrant_pixel_span(cells: [Option<u32>; 4], truecolor: bool) -> Span<'static> {
     let mut mask = 0usize;
     let mut sum_t = 0u32;
@@ -403,6 +405,7 @@ fn pony_banner_lines_within(
 ///   富余 ≥ 26 行 → Rich（16 列 × 9 字符行，32×18 硬边象限子像素）
 ///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，28×16 硬边象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 pub fn splash_banner(
     state: &TuiState,
     width: usize,

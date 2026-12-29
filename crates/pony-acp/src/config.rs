@@ -157,6 +157,7 @@ impl AcpConfigError {
 }
 
 impl std::fmt::Display for AcpConfigError {
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::Io(message) | Self::Parse(message) | Self::Invalid(message) => message,

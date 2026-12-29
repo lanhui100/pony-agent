@@ -36,6 +36,7 @@ use super::SqliteSessionBackend;
 /// 为真、列表可见），稀疏列表若只认 blob 就会静默漏会话——真实库 227 行里恰有 7 行
 /// 属此类（blob 是内容为空的索引行）。老库没有规范化表 ⇒ 传 `false`，否则 `prepare`
 /// 整个失败会把元数据索引降级成空列表。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn legacy_meta_sql(include_persisted_content: bool) -> String {
     let persisted_content = if include_persisted_content {
         "\n              OR EXISTS (SELECT 1 FROM normalized_messages m WHERE m.session_id = s.conversation_id)\
@@ -149,6 +150,7 @@ impl SqliteSessionBackend {
     }
 
     /// B148：定向装载实作（trait 薄壳在下方）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn load_session_targeted_impl(&self, session_id: &str) -> TargetedSessionLoad {
         // 连接锁不可重入：SQL 读取全部收在本作用域内，出作用域后再做日志 fold 与
         // trace / 历史补全（它们各自要重新取连接锁，嵌套加锁即死锁）。

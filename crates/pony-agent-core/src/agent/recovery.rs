@@ -179,6 +179,7 @@ impl ExecutionRecoveryPolicy {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn decide_l2(&self, ctx: &RecoveryContext) -> RecoveryAction {
         // 非幂等工具发生不确定性错误，拒绝自动重试（DSH: TOOL_OUTCOME_UNKNOWN 防护）
         if !ctx.tool_is_idempotent && ctx.raw_error.to_lowercase().contains("timeout") {

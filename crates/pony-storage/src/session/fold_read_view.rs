@@ -236,6 +236,7 @@ fn fold_meta_into_view(
 ///
 /// 与全量折叠的降级语义一致：预算内能折的会话结果完整，超出的记进
 /// `skipped_due_to_budget`（下轮再补），绝不返回「同一会话折一半」的半态。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn fold_missing_sessions_from_logs(
     log_root: &Path,
     known: &HashSet<String>,
@@ -313,6 +314,7 @@ fn log_modified_ms(stat: &std::fs::Metadata) -> u128 {
 /// 4. 折叠失败的会话 ⇒ 保持索引视图（不丢会话，下一轮再补）；
 /// 5. fold 无法推导的索引侧字段（`INDEX_ONLY_STATE_FIELDS` + `workspace_id`）从索引行继承，
 ///    否则读切换会凭空丢掉「日志不承载」的真实状态。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn merge_log_truth_into_sessions(
     log_root: &Path,
     sessions: &mut HashMap<String, SessionState>,
@@ -321,6 +323,7 @@ pub fn merge_log_truth_into_sessions(
 }
 
 /// 与 [`merge_log_truth_into_sessions`] 同语义，但预算由调用方给出（测试/维护入口用）。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn merge_log_truth_into_sessions_with_budget(
     log_root: &Path,
     sessions: &mut HashMap<String, SessionState>,
@@ -340,6 +343,7 @@ pub fn merge_log_truth_into_sessions_with_budget(
 ///
 /// 测试/维护入口：单测要能在不造 32MiB 夹具的前提下分别驱动「预检降级」与
 /// 「定向补折的单会话/总量上限」两条分支。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn merge_log_truth_into_sessions_with_caps(
     log_root: &Path,
     sessions: &mut HashMap<String, SessionState>,

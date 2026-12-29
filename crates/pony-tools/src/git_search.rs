@@ -63,6 +63,7 @@ fn compute_fuzzy_score(query: &str, target: &str) -> Option<f64> {
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn fuzzy_file_search(args: FuzzyFileSearchArgs) -> Result<FuzzyFileSearchResult, String> {
     let ws_root = if let Some(ref dir) = args.cwd {
         PathBuf::from(dir)

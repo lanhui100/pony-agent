@@ -802,6 +802,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn sync_persist_trace(&self, session_id: String, mutation: SessionTraceMutation) {
         self.sessions
             .write()

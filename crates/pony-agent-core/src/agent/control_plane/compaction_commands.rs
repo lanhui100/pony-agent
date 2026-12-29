@@ -16,6 +16,7 @@ impl HostControlPlane {
     /// **锁纪律（审查 F2a）**：先用短读锁从 `sessions` 取最近一轮 `(provider, model)` 提示并释放，
     /// 再用短读锁在 `runtime` 解析 provider 与 Prefix-Fork 上下文（零嵌套持锁），
     /// 摘要网络调用期间既不持 `runtime` 锁也不持 `sessions` 锁。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn compact_session(
         &self,
         session_id: Option<&str>,

@@ -181,6 +181,7 @@ impl LspClient {
         Ok(())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), LspClientError> {
         self.write_message(&json!({
             "jsonrpc": "2.0",
@@ -189,6 +190,7 @@ impl LspClient {
         }))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(&self, method: &str, params: Value) -> Result<Value, LspClientError> {
         let _lock = self.request_lock.lock().map_err(|_| LspClientError::NotConnected)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -220,6 +222,7 @@ impl LspClient {
         Err(LspClientError::Timeout(format!("LSP `{method}` request timed out")))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn goto_definition(&self, uri: &str, pos: LspPosition) -> Result<Vec<LspLocation>, LspClientError> {
         let resp = self.request(
             "textDocument/definition",
@@ -246,6 +249,7 @@ impl LspClient {
         Ok(locations)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn hover(&self, uri: &str, pos: LspPosition) -> Result<String, LspClientError> {
         let resp = self.request(
             "textDocument/hover",
@@ -465,6 +469,7 @@ fn extract_word_at_pos(content: &str, line_idx: usize, char_idx: usize) -> Optio
     Some(chars[start..end].iter().collect())
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_definition(args: LspDefinitionArgs) -> Result<LspDefinitionResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -497,6 +502,7 @@ pub fn lsp_definition(args: LspDefinitionArgs) -> Result<LspDefinitionResult, St
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_references(args: LspReferencesArgs) -> Result<LspReferencesResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -522,6 +528,7 @@ pub fn lsp_references(args: LspReferencesArgs) -> Result<LspReferencesResult, St
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_hover(args: LspHoverArgs) -> Result<LspHoverResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -538,6 +545,7 @@ pub fn lsp_hover(args: LspHoverArgs) -> Result<LspHoverResult, String> {
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_diagnostics(args: LspDiagnosticsArgs) -> Result<LspDiagnosticsResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let _content = fs::read_to_string(&file).map_err(|e| e.to_string())?;

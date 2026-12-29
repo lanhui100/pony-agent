@@ -13,6 +13,7 @@ impl HostControlPlane {
             .list_sources()
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn list_capabilities(&self, query: CapabilityListQuery) -> Vec<CapabilityView> {
         self.capability_registry
             .read()
@@ -23,6 +24,7 @@ impl HostControlPlane {
             .list_capabilities(query.source_id.as_deref(), query.kind.as_deref())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect_capability(&self, query: CapabilityInspectionQuery) -> Option<CapabilityView> {
         self.capability_registry
             .read()
@@ -33,6 +35,7 @@ impl HostControlPlane {
             .inspect_capability(&query.capability_id)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect_capability_source(
         &self,
         query: CapabilitySourceInspectionQuery,
@@ -46,6 +49,7 @@ impl HostControlPlane {
             .inspect_source(&query.source_id)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect_skill_source(
         &self,
         query: SkillSourceInspectionQuery,
@@ -59,6 +63,7 @@ impl HostControlPlane {
             .inspect_skill_source(&query.source_id)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn list_skills(&self, query: SkillListQuery) -> Vec<SkillDescriptor> {
         self.capability_registry
             .read()
@@ -69,6 +74,7 @@ impl HostControlPlane {
             .list_skills(query.source_id.as_deref())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect_skill(&self, query: SkillInspectionQuery) -> Option<SkillDescriptor> {
         self.capability_registry
             .read()

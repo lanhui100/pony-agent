@@ -624,6 +624,7 @@ fn apply_stacktrace(payload: &mut IngestPayload, backtrace: Option<Backtrace>) {
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn worker_loop(config: PonySentryConfig, receiver: mpsc::Receiver<SentryEvent>) {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

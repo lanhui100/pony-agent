@@ -47,6 +47,7 @@ pub(super) enum TuiAutoDriveDecision {
 }
 
 /// 判定当前会话是否可由 `/goal create|resume` 立即自动启动续轮循环。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn evaluate_tui_auto_drive(
     goal: &GoalData,
     is_streaming: bool,

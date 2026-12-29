@@ -650,6 +650,8 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
         Self::default()
     }
 
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn apply(state: &mut Self, seq: u64, event: &TurnEvent) {
         let Some(turn_id) = event.turn_id().map(str::to_string) else {
             return;
@@ -679,7 +681,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                 // chunk 文本聚合（design.md:35）：聚合到对应 step 的 call_model 条目。
                 let index = ensure_call_model_entry(state, &turn_id, *step, seq);
                 let entry = &mut state.timeline.get_mut(&turn_id).expect("timeline")[index];
-                entry.text = Some(entry.text.clone().unwrap_or_default() + text);
+                entry.text.get_or_insert_with(String::new).push_str(text);
                 state
                     .chunk_text
                     .entry(turn_id.clone())
@@ -1052,6 +1054,7 @@ fn checkpoint_kind_for(reason: &TurnEndReason) -> HistoryMessageKind {
 /// `Degraded` 归入 **completed** 信封：`CanonicalTurnPhase` 的 phase 词表只有
 /// completed/failed/cancelled，降级事实改由 [`degraded_fallback_flag`] 承载
 /// （不让读端遇到未登记 phase）。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn terminal_envelope(reason: &TurnEndReason) -> (&'static str, &'static str) {
     match reason {
         TurnEndReason::Completed | TurnEndReason::Degraded => ("turn.completed", "completed"),
@@ -1514,6 +1517,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
 /// 每次把可见集合替换为目标节点分支的血缘链（历史切换序列正确重放）；
 /// 其余事件 branch_id ∉ 可见集合则跳过（被撤回分支的事件不复活）。
 /// checkout 事件本身无条件处理（它驱动可见集合，且投影 apply 对其无操作）。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn fold_all_with_branches<S, P: Projection<S>>(
     events: &[(u64, String, TurnEvent)],
     initial_branch: &str,

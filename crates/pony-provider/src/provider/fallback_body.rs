@@ -81,6 +81,7 @@ fn single_line_identifier(fragment: &str) -> String {
 /// （trace / provider 日志）——正文会被落库成历史消息，内部细节不得污染后续上下文。
 ///
 /// 注：B254 后流式 followup 不再走此兜底；本构造点保留给非流式 provider 与旧回放。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn local_tool_followup_fallback_response(
     request: &ProviderRequest,
     tool_call: &ToolCall,

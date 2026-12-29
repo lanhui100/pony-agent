@@ -91,6 +91,7 @@ pub fn instructions_for_touched_path(
 /// `CLAUDE.local.md`），本模块不得再自带第二份字面量，否则根层与触达层会漂移。
 ///
 /// 安全 = canonical 目标仍在 canonical root 内 + 目标是普通文件（跟随符号链接后判定）。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn first_trusted_instruction(directory: &Path, canonical_root: &Path) -> Option<PathBuf> {
     for candidate in INSTRUCTION_CANDIDATES {
         let path = directory.join(candidate);

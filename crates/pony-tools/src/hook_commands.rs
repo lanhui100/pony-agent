@@ -340,6 +340,7 @@ pub struct CommandHookExecutor {
 
 impl CommandHookExecutor {
     /// 从 legacy shell spec 表构造（存量调用方零改动）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn new(specs: BTreeMap<String, CommandHookSpec>) -> Self {
         Self::from_specs(specs.iter().map(|(name, spec)| (name.clone(), spec.into())).collect())
     }
@@ -867,6 +868,7 @@ fn workspace_hooks_enabled() -> bool {
 }
 
 /// 解析 hook point 文本（支持 snake_case 与 PascalCase）。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 fn parse_hook_point(value: &str) -> Result<TurnHookPoint, String> {
     let normalized: String = value
         .chars()

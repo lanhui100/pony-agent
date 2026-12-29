@@ -105,6 +105,7 @@ pub fn default_workspace_exists(records: &[WorkspaceRecord]) -> bool {
 ///   `windows == false`（Unix 形态）：`home_dir Some → Some(home_dir)`；`None → None`。
 ///
 /// R2-1：以参数而非 `cfg!(windows)` 表达平台分支，使 Windows 分支可在 Linux 上编译与测。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn resolve_default_workspace_base(
     document_dir: Option<&Path>,
     home_dir: Option<&Path>,

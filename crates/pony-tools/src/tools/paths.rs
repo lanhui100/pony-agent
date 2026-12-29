@@ -94,6 +94,7 @@ impl ToolRouter {
 
 impl ToolRouter {
     /// 受控 tmp 目录（PA-080）：`<root>/.tmp/`，与 PA-078 导入目录布局一致。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn controlled_tmp_dir(&self, root: &Path) -> PathBuf {
         root.join(".tmp")
     }
@@ -611,6 +612,7 @@ impl ToolRouter {
         self.display_resolved_workspace_relative(path, &ToolExecutionContext::default(), None)
     }
 
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
     pub(super) fn display_resolved_workspace_relative(
         &self,
         path: &Path,
@@ -639,6 +641,7 @@ impl ToolRouter {
             .unwrap_or_else(|| path.display().to_string().replace('\\', "/"))
     }
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub(super) fn try_repair_file_path(
         &self,
         raw_path: &str,

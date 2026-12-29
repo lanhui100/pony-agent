@@ -729,6 +729,7 @@ fn interrupted_turn_checkpoint() -> Value {
     })
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn flush_pending_tool_calls(
     result: &mut Vec<Value>,
     pending: &mut Vec<String>,

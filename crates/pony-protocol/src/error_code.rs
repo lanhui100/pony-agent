@@ -432,6 +432,7 @@ impl ErrorCode {
 
     /// 重试提示（仅提示，不改变现有 `classify/decide` 行为）。
     /// `None` = 由调用方既有逻辑决定（未知码不擅断）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn is_retryable_hint(&self) -> Option<bool> {
         match self {
             Self::UpstreamTimeout | Self::UpstreamRateLimited | Self::UpstreamServerError | Self::UpstreamNetwork => {

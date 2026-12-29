@@ -58,6 +58,7 @@ pub const ACP_TOOL_CANCELLED: &str = "tool_cancelled";
 /// - `has_fs` / `has_terminal` 表示 connect **之前**已构造好、握手后一定会装配的 handler；
 ///   没有真实 handler 承载的能力不得声明（谎报会让外部 agent 发来无法治理的反向请求）；
 /// - `initialize` 是握手第一条 ⇒ 本函数必须在 `connect_with_capabilities` **之前**调用。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn capabilities_for(
     spec: &AcpAgentSpec,
     has_fs: bool,
@@ -330,6 +331,7 @@ fn register_approval(
 ///
 /// 终态语义：`Consumed` ⇒ `selected`（optionId 只从 `request.options` 里取）；
 /// `Cancelled/Expired`、请求消失、`is_cancelled()`、超时 ⇒ `cancelled`（fail-closed）。
+#[expect(clippy::single_match_else, reason = "保持 match 分支结构以清晰区分主路径与回退路径")]
 fn await_approval(
     dispatcher: &GovernedDispatcher,
     authorization: Option<&ControlRequestAuthorization>,
@@ -912,6 +914,7 @@ impl AcpAgentSession {
     ///   `session/cancel`，仍须 < 预算返回 `aborted` + `tool_cancelled`（不改变取消语义）。
     /// - 归约口径：`ok` / `truncated` 仍为成功；`refused` → error `acp_agent_refused`；
     ///   `cancelled` → aborted `tool_cancelled`（与 B162 前逐字段一致）。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn prompt(&self, blocks: Vec<ContentBlock>, sink: &dyn TurnEventSink) -> ToolResult {
         let started = Instant::now();
         // §3.2.1 串行闸：同一 session 的并发 prompt 必须排队（不并发打同一 session）。
@@ -1531,6 +1534,7 @@ struct Labels {
 /// + `finalText`（string）+ `finalTextTruncated`（bool）+ 有 `usage_update` 时的 `usage`。
 ///   `finalTextTruncated` 语义 = **正文不完整**：本侧 32k 截断，或外部 agent 因输出/轮次上限提前收尾。
 ///   空正文时 `summary.text` 必须明示「未返回文本正文」，不得复用「已完成本轮任务」让调用方误判。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn build_ok_result_with_final_text(
     labels: &Labels,
     final_text: &DelegateFinalText,
@@ -1585,6 +1589,7 @@ fn build_ok_result_with_final_text(
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn build_failure_result(
     labels: &Labels,
     status: &str,
@@ -1648,6 +1653,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
 
 /// 批准 → `selected`：optionId 优先取宿主 answer 里的显式选择，否则取第一个 allow_* 选项。
 /// **绝不**凭空构造 options 之外的 optionId。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn selected_response(
     request: &RequestPermissionRequest,
     authorization: Option<&ControlRequestAuthorization>,
@@ -1770,6 +1776,7 @@ fn tool_activity_with_status(
     }
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn tool_status_str(status: &ToolCallStatus) -> &'static str {
     match status {
         ToolCallStatus::Pending => "pending",
@@ -1792,7 +1799,7 @@ fn describe_tool_call(
 ) -> String {
     let mut description = title.to_string();
     if let Some(kind) = kind {
-        description.push_str(&format!("（{}）", tool_kind_str(kind)));
+        let _ = std::fmt::Write::write_fmt(&mut description, format_args!("（{}）", tool_kind_str(kind)));
     }
     if let Some(locations) = locations.filter(|locations| !locations.is_empty()) {
         let paths = locations
@@ -1800,11 +1807,12 @@ fn describe_tool_call(
             .map(|location| location.path.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        description.push_str(&format!(" @ {paths}"));
+        let _ = std::fmt::Write::write_fmt(&mut description, format_args!(" @ {paths}"));
     }
     description
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn tool_kind_str(kind: &ToolKind) -> &'static str {
     match kind {
         ToolKind::Read => "read",

@@ -50,6 +50,7 @@ struct SecretBackendSlot {
 }
 
 impl SecretBackendSlot {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn new(label: &'static str, plaintext_fallback: bool, store: Box<dyn SecretStore>) -> Self {
         Self {
             label,
@@ -71,6 +72,7 @@ impl CompositeSecretStore {
     /// F8b：写操作回退到明文文件后端时的可观测告警。
     ///
     /// 只打印 `secret_ref` 名称与失败原因，**永不**打印密文值。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn warn_plaintext_fallback(&self, secret_ref: &str, slot: &SecretBackendSlot, failures: &[String]) {
         eprintln!("{}", plaintext_fallback_warning(secret_ref, slot.label, failures));
     }
@@ -85,6 +87,7 @@ fn plaintext_fallback_warning(secret_ref: &str, label: &str, failures: &[String]
 }
 
 impl SecretStore for CompositeSecretStore {
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn get(&self, secret_ref: &str) -> Result<Option<String>, String> {
         let mut failures = Vec::new();
         for slot in &self.backends {
@@ -242,6 +245,7 @@ fn restrict_secret_file_permissions(_path: &Path) {}
 
 #[cfg(not(test))]
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn build_system_secret_store() -> Option<Box<dyn SecretStore>> {
     Some(Box::new(KeyringSecretStore::new(APP_SECRET_SERVICE)))
 }

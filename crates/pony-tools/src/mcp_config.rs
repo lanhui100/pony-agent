@@ -181,6 +181,7 @@ pub fn trusts_read_only_hint(server_id: &str) -> bool {
 }
 
 /// 登记本地信任决策（由配置加载器在读取 `trustReadOnlyHint` 时调用）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_trust_read_only_hint(server_id: &str, trust: bool) {
     if let Ok(mut policy) = trust_policy().lock() {
         policy.insert(server_id.to_string(), trust);

@@ -1451,6 +1451,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn execute_graph_run_stream_step<S: TurnEventSink>(
         &self,
         sink: &S,
@@ -1793,6 +1794,7 @@ impl HostControlPlane {
     ///    观测的取消位）——被接受时同步派发**恰好一条** `turn:stop_requested`，未被接受
     ///    则**不派发**；
     /// 2. 启动宽限期监督（C5）：宽限期内循环仍未退出 ⇒ 幂等收口 checkpoint + 一条终态。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn stop_turn(&self, command: StopTurnCommand) -> StopTurnResponse {
         let stop_reason = command
             .stop_reason
@@ -2019,6 +2021,7 @@ impl HostControlPlane {
     /// 构成反序死锁；且 `graph_runs` 是 `std::sync::Mutex`（非重入），锁内再经
     /// `load_execution_checkpoint` 的 graph-run 回退路径重入即**自死锁**。
     /// 故：先出锁，再受理 turn 停止，结果回填 `turn_stop`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn stop_graph_run(
         &self,
         command: StopGraphRunCommand,
@@ -2142,6 +2145,8 @@ impl HostControlPlane {
         })
     }
 
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn begin_graph_run_stream(
         &self,
         run_id: String,
@@ -2216,6 +2221,7 @@ impl HostControlPlane {
         Ok((response, prepared))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn advance_graph_run(
         &self,
         run_id: String,
@@ -2259,6 +2265,7 @@ impl HostControlPlane {
     }
 
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn advance_graph_run_step(
         &self,
         run_id: String,

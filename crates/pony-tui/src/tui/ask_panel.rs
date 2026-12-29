@@ -154,6 +154,7 @@ pub enum AskRowFocus {
 }
 
 impl AskRowFocus {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn from_bool(focused: bool) -> Self {
         if focused {
             Self::Focused
@@ -231,6 +232,7 @@ fn ask_rows_from_content(
 ///
 /// 行结构 ` 轨标 标记 标签  说明`；续行按 [`ASK_OPTION_INDENT`] 缩进对齐标签列，焦点行整块
 /// `SURFACE_SEL` 铺底（含续行），让「当前焦点」在折行后仍是一个完整色块而不是半行。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn ask_option_rows(
     focused: bool,
     marker: &str,

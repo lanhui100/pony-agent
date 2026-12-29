@@ -16,6 +16,7 @@ pub(crate) enum StreamErrorClass {
 ///   （wire 码 `provider_stream_cancelled`）开头 ⇒ [`StreamErrorClass::Cancelled`]；
 /// - 其余情况（含"有停止请求但错误不是取消码"、"取消码但无停止请求"）⇒
 ///   [`StreamErrorClass::Failed`]，即真实失败路径的行为完全不变 —— 绝不把真实错误吞成取消。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(crate) fn classify_stream_error(cancel_requested: bool, error: &str) -> StreamErrorClass {
     if cancel_requested
         && error.starts_with(crate::agent::provider::ProviderStreamGuard::CANCELLED_ERROR_CODE)
@@ -91,6 +92,7 @@ pub(super) fn suspension_error_code(message: &str) -> &str {
 ///   放开只会制造「批准 → 续轮 → 再审批」死循环；真正的恢复需要 dispatcher 级豁免（backlog F-1）。
 /// - `Some(Interaction)`：Ask 可经宿主应答恢复，保持 suspended —— **除非**该请求没有 run 身份
 ///   （见 [`ASK_RESUME_UNAVAILABLE_CODE`]）：没有 run 就没有 ask-wait 可绑定，作答后必然死等。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn suspension_is_unrecoverable(
     suspension: &ToolTurnSuspension,
     host_approval_resume: bool,
@@ -209,6 +211,7 @@ pub(crate) fn log_stop_short_circuit(turn_id: &str, error: &str, scope: &str) {
 }
 
 impl AgentRuntime {
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn should_cancel_turn(&self, control: &ExecutionControlRegistry, turn_id: &str) -> bool {
         control.is_stop_requested(turn_id)
     }
@@ -518,6 +521,7 @@ impl AgentRuntime {
         (assistant_message, session_summary)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn build_suspended_turn_result(
         &self,
         provider_meta: Option<&ProviderEventMeta>,

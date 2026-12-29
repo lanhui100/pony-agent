@@ -272,6 +272,7 @@ impl SqliteSessionBackend {
         Self::build(db_path, trace_mode, false)
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn build(
         db_path: PathBuf,
         trace_mode: SeparateTraceTableMode,
@@ -424,6 +425,7 @@ impl SqliteSessionBackend {
     /// 新增 normalized_* 表，阶段 6b 再改名/删除旧表）。
     /// v6：复合主键 + raw_json 逃生舱 + history_state_evidence 独立列（与 spec 3.6 定稿一致）。
     /// 本阶段只建表，不改变任何旧读写路径；回填（阶段 2）前这些表为空。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn ensure_normalized_schema(&self, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS normalized_sessions (
@@ -632,6 +634,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn replace_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -671,6 +674,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn upsert_turn_trace_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -699,6 +703,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn prune_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -761,6 +766,7 @@ impl SqliteSessionBackend {
     /// fail closed：protected 集合为空但表非空时（refs 缺失/损坏）零删除。
     /// 预留：PA-089 阶段 6b（规范化权威后）由运行时按 refs 保护调用；当前未接线。
     #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn prune_session_traces_protected_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -892,6 +898,7 @@ impl SqliteSessionBackend {
     /// PA-095 #7（实施后审核 P1）：读侧水合——ref-only 行按引用还原 observation
     /// （"读路径优先 ref、缺失回退内嵌"承诺的落实）；已有内嵌 payload 的 legacy 行
     /// 原样返回；ref 缺失/未命中 contained（日志 + 保持 None）。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn hydrate_trace_observation(
         &self,
         conn: &Connection,
@@ -959,6 +966,7 @@ impl SqliteSessionBackend {
         Ok(traces)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn merge_trace_history(
         &self,
         session: &SessionState,
@@ -1019,6 +1027,7 @@ impl SqliteSessionBackend {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn read_metadata<T: serde::de::DeserializeOwned + Default>(
         &self,
         conn: &Connection,
@@ -1426,6 +1435,7 @@ impl SqliteSessionBackend {
     ///
     /// wave-acp-delegate C6.2：`created_at_ms` 逐事件取 `event_times_ms[i]`（事件真实产生
     /// 时刻）；缺失/为 0 ⇒ 回落批首时间（legacy 兼容，绝不写 0 冒充真值）。
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
     fn flush_events_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1549,6 +1559,7 @@ impl SqliteSessionBackend {
     /// （buildContextObservation 置空 + buildContextObservationRef 写入）。
     /// 命中可打补丁行返回 Patched；slim 模式下 normalized_turn_traces.raw_json 为 NULL 属预期静默跳过；
     /// 两表均无该 turn 行时记日志跳过（live 行尚未落库）。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn backfill_trace_observation_ref_tx(&self, tx: &rusqlite::Transaction<'_>, session_id: &str, turn_id: &str, reference: &str) -> BackfillOutcome {
         let mut patched_any = false;
         let mut slim_raw_json_absent = false;
@@ -1607,6 +1618,7 @@ impl SqliteSessionBackend {
     /// `build_context_observations` 表（ref = `bco:<turn_id>:<seq>`，seq 为事件日志
     /// seq），并返回只含引用的落盘形态 JSON；否则原样序列化。
     /// 与事件行同事务（外置失败 → 事件行回滚，无孤儿引用）。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn serialize_event_with_observation_externalization(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2267,6 +2279,7 @@ impl SqliteSessionBackend {
             ..self.persisted_store_tail(conn)
         })
     }
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn sync_legacy_trace_update_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2347,6 +2360,7 @@ impl SqliteSessionBackend {
 
     /// PA-095：事件 schema 版本校验（四分支：匹配 / 缺失 key 视为 v1 并回填 /
     /// 不匹配 Err / 读取异常 Err）。缺失 key 的回填保证存量库首次访问后补齐契约。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn validate_event_schema_conn(&self, conn: &rusqlite::Connection) -> Result<u64, String> {
         let recorded = conn
             .query_row(
@@ -2636,6 +2650,7 @@ impl SessionBackend for SqliteSessionBackend {
     /// 批量规范化持久化命令（单个 `BEGIN IMMEDIATE` 事务原子提交，附带 busy 退避重试）。
     /// 必须 IMMEDIATE：DEFERRED 会在「读→写升级」点对撞成 `SQLITE_BUSY`（SQLite 不做死锁回退），
     /// 冲突因此收敛到事务入口、由 busy 退避吸收。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn persist_commands_batch(&self, commands: Vec<PersistCommand>) -> PersistCommandOutcome {
         if commands.is_empty() {
             return PersistCommandOutcome::Succeeded;
@@ -3061,6 +3076,7 @@ impl SessionBackend for SqliteSessionBackend {
     }
 
     /// PA-093：当前事件水位（turn_event_seq:{session_id} 计数器；缺失 → MAX(seq)+1）。
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
     fn load_event_watermark(&self, session_id: &str) -> u64 {
         let slot = match self.connection() {
             Ok(slot) => slot,

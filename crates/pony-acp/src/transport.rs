@@ -189,6 +189,7 @@ pub enum AcpTransportError {
 }
 
 impl std::fmt::Display for AcpTransportError {
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (code, message) = match self {
             Self::Spawn(message) => (self.code(), message),
@@ -523,6 +524,7 @@ impl AcpTransport {
     }
 
     /// 发送通知（无 id、不等待响应），如 `session/cancel`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AcpTransportError> {
         if let Some(error) = self.fatal_error() {
             return Err(error);
@@ -536,6 +538,8 @@ impl AcpTransport {
     /// 发送请求并按 `deadline` 等待同 id 响应，返回 `result`。
     ///
     /// 同一 transport 上的请求串行化；迟到响应有界暂存；入站请求由专用分发线程应答（读线程不再阻塞）。
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(
         &self,
         method: &str,
@@ -726,6 +730,7 @@ impl AcpTransport {
     /// 非阻塞消费所有已入队帧：命中目标 id 的主响应即返回；其余响应进迟到缓冲。
     ///
     /// 语义：只要响应帧**已经到达本进程**，就绝不因 deadline 到期而改报超时。
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn drain_ready_responses(&self, id: u64) -> Option<Result<Value, AcpTransportError>> {
         loop {
             let frame = {
@@ -913,6 +918,7 @@ fn write_line(
 }
 
 /// stdout 读线程主循环：三路分流 + fail-closed 计数 + stderr 诊断。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn read_loop(
     stdout: ChildStdout,
     sender: Sender<AcpInbound>,
@@ -1020,6 +1026,7 @@ fn read_loop(
 }
 
 /// 分发一条入站**请求**：有 handler 用 handler 的应答，无 handler 走 fail-closed。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn respond_to_inbound_request(
     stdin: &Arc<Mutex<Option<ChildStdin>>>,
     handler: &Arc<Mutex<Option<Arc<dyn AcpInboundRequestHandler>>>>,

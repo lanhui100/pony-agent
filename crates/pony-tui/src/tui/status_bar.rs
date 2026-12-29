@@ -805,6 +805,7 @@ fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
 /// 让位顺序（宽度从紧到宽）：
 /// - 主会话：**右槽权限 → 中槽 → 左槽摘要 → 压缩模型**；
 /// - 子会话：**右槽权限 → 渐进压缩静态快捷键提醒（保留中槽瞬时提示/队列）→ 按剩余宽度仅截断名称保留状态与 `Ctrl+↑` → 丢弃中槽并重算快捷键 → 极窄屏优先保留完整胶囊让位模型**。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     if width == 0 {
         return Line::default();

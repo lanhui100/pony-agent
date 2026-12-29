@@ -196,6 +196,7 @@ pub fn is_valid_unit_name(name: &str) -> bool {
 ///
 /// 只产出 argv 列表（不执行），因此可以用单测逐字断言：args 的顺序/内容零改动，
 /// 含空格、含 `$VAR` 字面量、含 `--` 自身都不受影响（`--expand-environment=no` 保证不展开）。
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 pub fn scope_wrapped_argv(program: &str, args: &[String]) -> Vec<String> {
     let mut argv: Vec<String> = SCOPE_RUN_ARGS.iter().map(|arg| (*arg).to_string()).collect();
     argv.push("--".to_string());
@@ -214,6 +215,7 @@ pub fn parse_scope_unit_from_cgroup(contents: &str) -> Option<String> {
     for line in contents.lines() {
         let path = line.rsplit(':').next().unwrap_or("");
         for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+            #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "systemd cgroup scope unit 名固定使用小写 .scope 后缀")]
             if segment.ends_with(".scope") && is_valid_unit_name(segment) {
                 found = Some(segment.to_string());
             }

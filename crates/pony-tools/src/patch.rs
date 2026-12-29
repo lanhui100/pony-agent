@@ -201,6 +201,7 @@ fn shift_line_index(base: usize, offset: isize) -> Option<usize> {
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn apply_patch_in_workspace(
     args: ApplyPatchArgs,
     session_workspace_root: Option<&std::path::Path>,

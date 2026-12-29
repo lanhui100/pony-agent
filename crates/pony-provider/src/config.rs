@@ -202,6 +202,7 @@ where
     })
 }
 
+#[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
 fn de_u32_lenient<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -564,6 +565,7 @@ impl UpstreamPolicy {
 }
 
 /// 钳制并落 `upstream_policy_clamped`（字段级一次事件；C2-b 可见性要求，禁止静默）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn clamp_upstream_policy_logging(policy: UpstreamPolicy) -> UpstreamPolicy {
     let (clamped, fields) = policy.clone().clamped();
     if fields.is_empty() {
@@ -1851,13 +1853,14 @@ fn resolve_thinking_param_pattern(
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn preset_model_capabilities(
     preset: &ProviderCapabilityPreset,
     protocol: &ProviderProtocol,
-    _model_name: &str,
+    model_name: &str,
 ) -> ProviderModelCapabilities {
     let inferred_preset = if matches!(preset, ProviderCapabilityPreset::Auto) {
-        infer_capability_preset(protocol, _model_name)
+        infer_capability_preset(protocol, model_name)
     } else {
         preset.clone()
     };
@@ -1979,6 +1982,7 @@ fn normalize_capability_preset(
 /// - `capabilityPreset` 是能力族的真值：布尔能力（tools / streaming / 推理 / 图片…）仍由预设
 ///   决定，预设猜不准的只有「这次部署真实允许的上下文长度」这一项，故只对窗口开例外；
 /// - 只有窗口缺席（`None`）或非法（`0`）时才用预设默认值补缺，绝不覆盖已声明值。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn normalize_model_capabilities(
     protocol: &ProviderProtocol,
     model_name: &str,

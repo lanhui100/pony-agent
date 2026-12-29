@@ -1011,11 +1011,14 @@ pub struct TurnTraceRecord {
 }
 
 /// C1：`degraded` 的序列化过滤 —— 仅 `Some(true)` 才写键。
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn degraded_flag_is_absent(value: &Option<bool>) -> bool {
     !matches!(value, Some(true))
 }
 
 /// C1：`tool_failures` 的序列化过滤 —— 仅 `Some(n)` 且 `n > 0` 才写键。
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
 fn tool_failure_count_is_absent(value: &Option<usize>) -> bool {
     !matches!(value, Some(count) if *count > 0)
 }

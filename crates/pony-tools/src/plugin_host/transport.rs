@@ -286,6 +286,7 @@ impl PluginTransport {
     }
 
     /// 发送通知（无 id、不等待响应）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), PluginHostError> {
         self.write_line(&json!({
             "jsonrpc": "2.0",
@@ -295,6 +296,7 @@ impl PluginTransport {
     }
 
     /// 发送请求并按 `deadline` 等待同 id 响应，返回 `result`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(
         &self,
         method: &str,
@@ -467,6 +469,7 @@ impl PluginTransport {
             .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn extract_result(method: &str, value: Value) -> Result<Value, PluginHostError> {
         if let Some(error) = value.get("error") {
             return Err(PluginHostError::Server(format!(

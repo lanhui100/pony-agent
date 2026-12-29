@@ -4,6 +4,7 @@ use super::{TOOL_WORKSPACE_RUN_COMMAND, TOOL_TODO_WRITE, TOOL_TODO_LIST, TOOL_SP
 use crate::constants::DEFAULT_RUN_TIMEOUT_MS;
 use crate::constants::MAX_FULL_READ_BYTES;
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
     match name {
         "Run" => Some(TOOL_WORKSPACE_RUN_COMMAND),
@@ -263,6 +264,7 @@ pub fn default_permission_declaration_for_name(name: &str) -> ToolPermissionDecl
 
 /// Maps a known builtin primitive to its product-visible name. Unknown names have no builtin
 /// product identity, so callers must keep the caller-supplied name instead of inventing one.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn model_visible_tool_name_opt(name: &str) -> Option<&'static str> {
     let mapped = match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_RUN_COMMAND => "Run",
@@ -344,6 +346,7 @@ pub fn product_canonical_tool_name(name: &str) -> &'static str {
     model_visible_tool_name(name)
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn tool_kind_for_name(name: &str) -> ToolKind {
     match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_READ_FILE
@@ -412,6 +415,7 @@ pub(super) fn builtin_registry_cached() -> &'static ToolRegistrySnapshot {
     })
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn tool_exposure_for_name(name: &str) -> ToolExposure {
     match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_BATCH
@@ -536,6 +540,7 @@ pub fn tool_display_metadata_for_name(name: &str) -> ToolDisplayMetadata {
     ToolDisplayMetadata { display_name_zh }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn default_permission_facts_for_name(name: &str) -> ToolPermissionFacts {
     let scope = match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_LIST_FILES

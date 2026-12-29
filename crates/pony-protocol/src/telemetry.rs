@@ -249,12 +249,15 @@ impl ProviderCallRetryMeta {
 pub trait TurnTelemetryBuilder: Send + Sync {
     fn start_trace_steps(&self) -> Vec<TurnTraceStep>;
     fn trace_tool_active(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn trace_return_active(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn trace_return_active_without_tool(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn completed_trace_with_tool(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn completed_trace_without_tool(&self) -> Vec<TurnTraceStep>;
     fn failed_trace_empty_input(&self) -> Vec<TurnTraceStep>;
     fn failed_trace_before_tool(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn failed_trace_after_tool(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn tool_activities_running(&self, active_call: &ToolCall) -> Vec<TurnToolActivity>;
     fn tool_activities_after_result(
@@ -335,6 +338,7 @@ fn trace_tool_active() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn trace_return_active(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -357,6 +361,7 @@ fn trace_return_active_without_tool() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn completed_trace_with_tool(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -402,6 +407,7 @@ fn failed_trace_before_tool() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn failed_trace_after_tool(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -729,6 +735,7 @@ fn nested_child_activities(active_call: &ToolCall, parsed: &Value) -> Vec<TurnTo
         .unwrap_or_default()
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn nested_result_to_activity(
     active_call: &ToolCall,
     position: usize,

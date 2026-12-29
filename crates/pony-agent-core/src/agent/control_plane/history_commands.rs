@@ -16,6 +16,7 @@ impl HostControlPlane {
         Some(self.graph_runner.build_checkpoint(&run))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn load_session_snapshot(&self, query: SessionSnapshotQuery) -> SessionSnapshot {
         let mut snapshot = self
             .sessions_rwlock
@@ -469,6 +470,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn resolve_graph_run_submission_plan(
         &self,
         query: GraphRunSubmissionPlanQuery,
@@ -596,6 +598,7 @@ impl HostControlPlane {
             )
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn delete_session(&self, command: DeleteSessionCommand) -> Vec<SessionOverview> {
         let remaining = self
             .sessions_rwlock
@@ -648,6 +651,7 @@ impl HostControlPlane {
         remaining
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect(&self, query: HostInspectionQuery) -> HostInspectionSnapshot {
         let turn = self.load_execution_checkpoint(ExecutionCheckpointQuery {
             turn_id: query.turn_id.clone(),

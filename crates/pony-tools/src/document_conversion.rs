@@ -177,6 +177,7 @@ fn read_workspace_document_with_options(
 
 /// Stable `Format` name for surface output. `anydoc::Format` does not implement `Display`, so
 /// the supported variants map explicitly; unknown future variants stay `unknown`.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn format_name(format: &anydoc::Format) -> String {
     match format {
         anydoc::Format::Doc => "doc".to_string(),

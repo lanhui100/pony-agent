@@ -569,6 +569,7 @@ impl SkillCacheRegistry {
     }
 
     /// 写入（或更新）桶并做 LRU 淘汰，返回被淘汰的 workspace 列表（供调用方清理逐文件缓存）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn store(&mut self, workspace: PathBuf, skills: Vec<HotloadedSkill>) -> Vec<PathBuf> {
         let now = self.tick();
         self.entries.insert(
@@ -1063,6 +1064,7 @@ impl WorkspaceHotloader {
     /// 4. **确定性**：目录项按名字排序后遍历；`omitted` 按 (name, reason, path) 排序去重。
     /// 5. **P2-3**：同一物理技能根经不同路径到达（`<ws>/.claude/skills -> .agents/skills`）
     ///    只扫描一次（canonical 根去重），避免重复 IO。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     fn scan_skills_internal(
         &self,
         workspace_root: &Path,
@@ -1692,6 +1694,7 @@ impl WorkspaceHotloader {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn render_prompt_prefix_with_budget_for_primitives(
         &self,
         constitution_content: Option<&str>,
@@ -2084,6 +2087,7 @@ fn apply_skill_injection_budget(
 }
 
 /// 会话中途变更 notice 的唯一拼装实现（wave-42 Append-Only 语义，逐字保持既有文案）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn build_session_delta_notice(
     baseline: &SessionBaselineSnapshot,
     current_skills: &[HotloadedSkill],
@@ -2118,10 +2122,10 @@ fn build_session_delta_notice(
             .filter(|n| !new_names.contains(n))
             .collect();
         if !added.is_empty() {
-            delta_notice.push_str(&format!("- Newly installed skills: {added:?}\n"));
+            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Newly installed skills: {added:?}\n"));
         }
         if !removed.is_empty() {
-            delta_notice.push_str(&format!("- Removed skills: {removed:?}\n"));
+            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Removed skills: {removed:?}\n"));
         }
     }
     delta_notice
@@ -2498,11 +2502,10 @@ fn render_constitution(layers: &[&ConstitutionLayer]) -> String {
             AgentScope::Global => "Global user-level instructions",
             AgentScope::Project => "Project instructions",
         };
-        rendered.push_str(&format!(
-            "## {} ({})\n",
-            heading,
-            layer.source_path.display()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut rendered,
+            format_args!("## {} ({})\n", heading, layer.source_path.display()),
+        );
         rendered.push_str(layer.content.trim_end());
     }
     rendered
@@ -2615,10 +2618,10 @@ fn compose_constitution(candidates: &[BudgetCandidate]) -> String {
         if !rendered.is_empty() {
             rendered.push('\n');
         }
-        rendered.push_str(&format!(
-            "omitted {}",
-            candidate.layer.source_path.display()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut rendered,
+            format_args!("omitted {}", candidate.layer.source_path.display()),
+        );
     }
     rendered
 }
@@ -2993,6 +2996,7 @@ fn unquote_scalar(value: &str) -> String {
 /// 缺陷背景：`bool::from_str` 只认小写 `true`/`false`，因此 `disable-model-invocation: True`
 /// 会被 `unwrap_or(false)` 静默吃掉 ⇒ 策略闸门 fail-open（大写首字母即可绕过）。
 /// 口径：大小写不敏感，接受 `true/yes/on/1` 与 `false/no/off/0`；其余（含空值）回退 `default`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn parse_frontmatter_bool(raw: &str, default: bool) -> bool {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => true,

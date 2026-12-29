@@ -461,6 +461,7 @@ pub fn apply_selection_highlight(
 }
 
 /// 带水平列偏移的选区高亮（输入框行首含 2 列提示符 `› `，而 `TextCoord.col` 从正文第 0 列起算）。
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 pub fn apply_selection_highlight_with_col_offset(
     lines: &mut [Line<'static>],
     first_line: usize,

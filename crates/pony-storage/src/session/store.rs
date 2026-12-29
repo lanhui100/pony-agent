@@ -128,10 +128,10 @@ pub fn interrupted_turn_checkpoint_text(
             checkpoint.push_str(tool);
         }
         if tools.len() > CHECKPOINT_TOOL_LINE_LIMIT {
-            checkpoint.push_str(&format!(
-                "\n- （其余 {} 步已省略）",
-                tools.len() - CHECKPOINT_TOOL_LINE_LIMIT
-            ));
+            let _ = std::fmt::Write::write_fmt(
+                &mut checkpoint,
+                format_args!("\n- （其余 {} 步已省略）", tools.len() - CHECKPOINT_TOOL_LINE_LIMIT),
+            );
         }
     }
     Some(checkpoint)
@@ -2375,7 +2375,7 @@ impl SessionStore {
     /// （commit 先于 flush 的时序下，节点先以 legacy 快照提交，事件落盘后
     /// 清空快照并记录事件区间——flush 失败则节点保持 legacy，数据不丢）。
     /// 幂等：水位未增长或无新节点时无操作。
-    pub fn finalize_event_watermark(&mut self, session_id: &str, _turn_id: &str) {
+    pub fn finalize_event_watermark(&mut self, session_id: &str, turn_id: &str) {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
@@ -2398,13 +2398,13 @@ impl SessionStore {
                 // 不推进分支头后，终态 flush 时的 head 是**上一轮 `turn_committed`** 节点，
                 // 覆盖即把上一轮错标成本轮（事故 node-5 的同类错标）。
                 // 归属口径统一走 `history_node_turn_id`（本轮优先、缺失回退），且只在缺失时填充。
-                if !_turn_id.is_empty()
+                if !turn_id.is_empty()
                     && node.turn_id.is_none()
                     && !matches!(node.kind, HistoryNodeKind::TurnCancelled)
                 {
                     node.turn_id = crate::session::interrupted_turn::history_node_turn_id(
                         None,
-                        Some(_turn_id),
+                        Some(turn_id),
                     );
                 }
                 if node.event_seq_range.is_none() && new_watermark > session.last_commit_watermark {
@@ -2517,6 +2517,7 @@ impl SessionStore {
     /// PA-095 #7（实施后审核 P2）：把该 turn 已外置的 observation 引用附加到
     /// 内存 trace 缓存行——异步 trace worker 整行 REPLACE 时会带上引用，
     /// 避免覆盖掉 flush 同事务回填的 ref。幂等（已有 ref 不覆盖）。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn attach_observation_refs_to_turn_trace(&mut self, session_id: &str, turn_id: &str) {
         if !self.backend.supports_turn_events() {
             return;
@@ -2753,6 +2754,7 @@ pub(in crate::session) use self::store_history_view::enrich_history_from_traces;
 use self::store_history_view::{default_snapshot_for_session, enriched_display_history, snapshot_env_info};
 
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn snapshot_from_state(
     session: &SessionState,
     attachment_assets: Vec<AttachmentAsset>,
@@ -3604,6 +3606,7 @@ fn project_lightweight_nodes(nodes: &[HistoryNode]) -> Vec<HistoryNode> {
         .collect()
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn session_state_for_backend(
     session: &SessionState,
     trace_mode: SeparateTraceTableMode,
@@ -3771,6 +3774,7 @@ fn history_checkout_status_label(status: &HistoryCheckoutStatus) -> &'static str
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn history_state_boundary_label(hook_point: &HistoryStateHookPoint) -> Option<&'static str> {
     match hook_point {
         HistoryStateHookPoint::HistoryCheckoutStart => Some("history.checkout.start"),
@@ -3785,6 +3789,8 @@ fn history_state_boundary_label(hook_point: &HistoryStateHookPoint) -> Option<&'
 }
 
 #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn build_history_state_hook_envelope(
     session: &SessionState,
     hook_point: HistoryStateHookPoint,
@@ -3961,6 +3967,7 @@ fn new_history_branch_id(session: &SessionState, ordinal: usize) -> String {
 
 /// 会话投影元数据刷新（标题/摘要/计数等）。pub(in session) 仅为让兄弟测试模块
 /// 直接驱动两个派生分支；生产调用方均在 store 内部。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(in crate::session) fn refresh_session_metadata(session: &mut SessionState, touch_updated_at: bool) {
     normalize_trace_timeline_entries(&mut session.turn_trace_history);
     // 宿主续轮提示（Ask 恢复/审批恢复/goal 轮次）以 host 角色（旧日志为 user）落库，但
@@ -4162,6 +4169,7 @@ fn recalculate_planned_memory_write_operations(
     }
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn apply_memory_write_hook_results(
     existing_entries: &[LongTermMemoryRecord],
     planned_writes: &mut [PlannedMemoryWrite],

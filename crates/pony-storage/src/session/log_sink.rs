@@ -184,6 +184,7 @@ impl SessionLogSink {
     }
 
     /// 公共实现：`release` = 按批开/放 writer（不复用缓存句柄）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn append_commands_with(
         &self,
         commands: &[PersistCommand],
