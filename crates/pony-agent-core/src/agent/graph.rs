@@ -2117,8 +2117,10 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn ask_descriptor() -> ToolDescriptor {
-        let mut declaration = ToolPermissionDeclaration::default();
-        declaration.host_mediated = true;
+        let declaration = ToolPermissionDeclaration {
+            host_mediated: true,
+            ..Default::default()
+        };
         ToolDescriptor {
             identity: ToolIdentity {
                 descriptor_id: "builtin:ask".to_string(),

@@ -170,9 +170,11 @@ mod tests {
     }
 
     fn approval_declaration() -> ToolPermissionDeclaration {
-        let mut declaration = ToolPermissionDeclaration::default();
-        declaration.requires_approval = true;
-        declaration
+
+        ToolPermissionDeclaration {
+            requires_approval: true,
+            ..Default::default()
+        }
     }
 
     /// Persist a control request through the real dispatcher by dispatching an approval-required
@@ -412,8 +414,10 @@ mod tests {
     /// integration pass, so the test now runs and drives the real store end-to-end.
     #[test]
     fn answer_ask_consumes_an_interaction_request_via_the_real_dispatcher() {
-        let mut declaration = ToolPermissionDeclaration::default();
-        declaration.host_mediated = true;
+        let declaration = ToolPermissionDeclaration {
+            host_mediated: true,
+            ..Default::default()
+        };
         let dispatcher = dispatcher_for(registry(vec![descriptor_with_declaration(
             "builtin:ask",
             ToolKind::Interactive,

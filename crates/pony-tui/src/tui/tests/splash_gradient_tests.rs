@@ -216,10 +216,12 @@ fn splash_probe_never_reads_stdin() {
 /// 品牌画每档的字符行数必须 = 像素行/2；每行品牌格只使用全量 16 种硬边象限字形且格数 = 列数。
 #[test]
 fn splash_banner_grid_matches_tier() {
-    let mut state = TuiState::default();
-    state.model = "m".to_string();
-    state.current_provider_id = "p".to_string();
-    state.workspace = std::path::PathBuf::from("/w");
+    let state = TuiState {
+        model: "m".to_string(),
+        current_provider_id: "p".to_string(),
+        workspace: std::path::PathBuf::from("/w"),
+        ..Default::default()
+    };
 
     for tier in [SplashTier::Rich, SplashTier::Compact] {
         let cols = tier.cols();
@@ -247,12 +249,14 @@ fn splash_banner_grid_matches_tier() {
 
 #[test]
 fn splash_long_workspace_path_does_not_downgrade_rich_tier() {
-    let mut state = TuiState::default();
-    state.model = "claude-opus-4-6-thinking-super-long-model-name".to_string();
-    state.current_provider_id = "antigravity-enterprise".to_string();
-    state.workspace = std::path::PathBuf::from(
+    let state = TuiState {
+        model: "claude-opus-4-6-thinking-super-long-model-name".to_string(),
+        current_provider_id: "antigravity-enterprise".to_string(),
+        workspace: std::path::PathBuf::from(
         "/Users/developer/very/deeply/nested/workspace/directory/pony-agent-monorepo",
-    );
+    ),
+        ..Default::default()
+    };
     let lines = splash_banner(&state, 80, 32).expect("80x32 应展示品牌画");
     assert_eq!(
         lines.len(),
@@ -267,10 +271,12 @@ fn splash_long_workspace_path_does_not_downgrade_rich_tier() {
 
 #[test]
 fn splash_compact_narrow_widths_never_overflow_and_tear_logo() {
-    let mut state = TuiState::default();
-    state.model = "claude-opus-4-6-thinking".to_string();
-    state.current_provider_id = "ponyllm".to_string();
-    state.workspace = std::path::PathBuf::from("/home/dev/pony-agent");
+    let state = TuiState {
+        model: "claude-opus-4-6-thinking".to_string(),
+        current_provider_id: "ponyllm".to_string(),
+        workspace: std::path::PathBuf::from("/home/dev/pony-agent"),
+        ..Default::default()
+    };
     // 特别覆盖窄列边界：Compact 标题行省略版本号后必须严格不超宽、不折行撕裂字符画。
     for width in 20..=45 {
         if let Some(lines) = splash_banner(&state, width, 24) {
@@ -297,10 +303,10 @@ fn splash_curated_commands_all_exist_in_available_commands() {
 
 #[test]
 fn splash_workbench_renders_two_columns_and_recent_sessions() {
-    let mut state = TuiState::default();
-    state.session_id = "current-empty".to_string();
-    state.active_workspace_id = Some("ws-a".to_string());
-    state.session_list = vec![
+    let state = TuiState {
+        session_id: "current-empty".to_string(),
+        active_workspace_id: Some("ws-a".to_string()),
+        session_list: vec![
         SessionItem {
             id: "current-empty".to_string(),
             title: "当前空会话不应出现".to_string(),
@@ -337,7 +343,9 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
             workspace_label: Some("pony-agent".to_string()),
             archived: false,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
     assert_eq!(picked.len(), 2);
@@ -416,10 +424,10 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
 
 #[test]
 fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
-    let mut state = TuiState::default();
-    state.session_id = "current-empty".to_string();
-    state.active_workspace_id = Some("ws-a".to_string());
-    state.session_list = (1..=7)
+    let mut state = TuiState {
+        session_id: "current-empty".to_string(),
+        active_workspace_id: Some("ws-a".to_string()),
+        session_list: (1..=7)
         .map(|i| SessionItem {
             id: format!("sess-{i}"),
             title: format!("历史会话 {i}"),
@@ -433,7 +441,9 @@ fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
             },
             archived: false,
         })
-        .collect();
+        .collect(),
+        ..Default::default()
+    };
 
     // 1. 最多取最新的 5 个
     let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
@@ -539,9 +549,9 @@ fn splash_recent_row_caps_long_workspace_and_hides_it_on_narrow_width() {
 /// 曾经因为 `classify_session_id` 只认 `teammate-` 而漏进初始化页。
 #[test]
 fn splash_recent_sessions_hides_subagent_and_teammate_sessions() {
-    let mut state = TuiState::default();
-    state.session_id = "pa_0190d0c0-0000-7000-8000-000000000000".to_string();
-    state.session_list = vec![
+    let state = TuiState {
+        session_id: "pa_0190d0c0-0000-7000-8000-000000000000".to_string(),
+        session_list: vec![
         SessionItem {
             id: "team-reviewer-1a2b3c4d".to_string(),
             title: "队友子会话不应出现".to_string(),
@@ -578,7 +588,9 @@ fn splash_recent_sessions_hides_subagent_and_teammate_sessions() {
             workspace_label: Some("pony-agent".to_string()),
             archived: false,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
     assert_eq!(

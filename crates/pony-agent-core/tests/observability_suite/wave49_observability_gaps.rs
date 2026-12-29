@@ -106,9 +106,11 @@ fn spawn_otlp_sink(budget: Duration) -> (u16, JoinHandle<Vec<CapturedRequest>>) 
 }
 
 fn make_test_config(port: u16) -> OtelConfig {
-    let mut config = OtelConfig::default();
-    config.endpoint = format!("http://127.0.0.1:{port}");
-    config.sampling_ratio = 1.0;
+    let config = OtelConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        sampling_ratio: 1.0,
+        ..Default::default()
+    };
     config
 }
 
@@ -316,9 +318,11 @@ fn test_ponysentry_settings_credentials_and_redaction() {
     let sentinel_token = "sentry-token-SECRET-999";
     let ingest_url = "https://sentry.custom-domain.top";
 
-    let mut settings = AppSettings::default();
-    settings.ponysentry_ingest_url = Some(ingest_url.to_string());
-    settings.ponysentry_client_token = Some(sentinel_token.to_string());
+    let settings = AppSettings {
+        ponysentry_ingest_url: Some(ingest_url.to_string()),
+        ponysentry_client_token: Some(sentinel_token.to_string()),
+        ..Default::default()
+    };
 
     // 2. Act: 保存并重新读回
     store

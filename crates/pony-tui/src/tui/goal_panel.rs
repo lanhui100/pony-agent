@@ -150,12 +150,14 @@ mod tests {
 
     #[test]
     fn goal_state_shows_objective_phase_rounds_and_hint() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new(
+        let mut state = TuiState {
+            goal_state: Some(TuiGoal::new(
             "goal-1".to_string(),
             "把 TUI 的目标面板补上".to_string(),
             Some(8),
-        ));
+        )),
+            ..Default::default()
+        };
         state.goal_state.as_mut().unwrap().round_count = 2;
         let lines = render_lines(&state);
         let joined = lines.join("\n");
@@ -168,8 +170,10 @@ mod tests {
 
     #[test]
     fn goal_state_without_max_rounds_says_unbounded() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new("goal-2".to_string(), "无限轮次".to_string(), None));
+        let state = TuiState {
+            goal_state: Some(TuiGoal::new("goal-2".to_string(), "无限轮次".to_string(), None)),
+            ..Default::default()
+        };
         let lines = render_lines(&state);
         assert!(
             lines.iter().any(|l| l.contains("轮次 0（无上限）")),
@@ -179,9 +183,11 @@ mod tests {
 
     #[test]
     fn stopped_rounds_are_visible_with_core_wording() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new("goal-3".to_string(), "被取消的目标".to_string(), Some(4)));
-        state.goal_rounds_stopped = Some(GoalRoundStopReason::Cancelled);
+        let state = TuiState {
+            goal_state: Some(TuiGoal::new("goal-3".to_string(), "被取消的目标".to_string(), Some(4))),
+            goal_rounds_stopped: Some(GoalRoundStopReason::Cancelled),
+            ..Default::default()
+        };
         let joined = render_lines(&state).join("\n");
         // 措辞完全来自 core 的 `visible_line()`：面板**不得**再套「已停止：」之类前缀
         // —— B193 的「未启动」一旦被套上前缀就成了「已停止：…未启动」的自我否认。
@@ -237,12 +243,14 @@ mod tests {
     #[test]
     fn stopped_reason_never_contradicts_active_phase() {
         for phase in [GoalPhase::Active, GoalPhase::Paused, GoalPhase::Blocked] {
-            let mut state = TuiState::default();
-            state.goal_state = Some(TuiGoal::new(
+            let mut state = TuiState {
+                goal_state: Some(TuiGoal::new(
                 "goal-x".to_string(),
                 "不撞词".to_string(),
                 Some(3),
-            ));
+            )),
+                ..Default::default()
+            };
             if let Some(goal) = state.goal_state.as_mut() {
                 goal.phase = phase;
             }

@@ -292,9 +292,11 @@ fn a4_interrupted_checkpoint_turn_stays_cancelled_not_committed() {
     );
 
     // Arrange/Act：真实失败轮写入（classify_turn_node_kind 的唯一生产调用点）。
-    let mut trace = TurnTraceRecord::default();
-    trace.turn_id = "turn-l3b-a4-checkpoint".to_string();
-    trace.session_id = Some(session_id.to_string());
+    let trace = TurnTraceRecord {
+        turn_id: "turn-l3b-a4-checkpoint".to_string(),
+        session_id: Some(session_id.to_string()),
+        ..Default::default()
+    };
     let result = store.append_failed_turn_fallible(
         Some(session_id),
         "请运行测试",
@@ -316,9 +318,11 @@ fn a4_interrupted_checkpoint_turn_stays_cancelled_not_committed() {
     // Assert 2（判别力自检/绿守卫）：既有精确取消文案仍必须判 TurnCancelled，
     // 证明上面的判据确实能区分两种 kind，不是恒真/恒假。
     let control_session = "session-l3b-a4-control";
-    let mut control_trace = TurnTraceRecord::default();
-    control_trace.turn_id = "turn-l3b-a4-control".to_string();
-    control_trace.session_id = Some(control_session.to_string());
+    let control_trace = TurnTraceRecord {
+        turn_id: "turn-l3b-a4-control".to_string(),
+        session_id: Some(control_session.to_string()),
+        ..Default::default()
+    };
     assert!(
         store
             .append_failed_turn_fallible(

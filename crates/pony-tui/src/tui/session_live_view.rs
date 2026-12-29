@@ -845,17 +845,19 @@ mod tests {
 
     #[test]
     fn turn_suspended_clears_streaming_and_captures_pending_turn() {
-        let mut view = SessionLiveView::default();
-        view.is_streaming = true;
-        view.turn_in_flight = true;
-        view.streaming_turn_id = Some("t-9".into());
-        view.runtime_mode = RuntimeMode::ExecutingTool("运行".into());
-        view.provider_retry = Some((1, 3));
-        view.provider_phase = Some(pony_agent_core::agent::retry::ProviderPhase::LocalFallback);
-        view.pending_user_turn = Some(SuspendedTurnContext {
+        let mut view = SessionLiveView {
+            is_streaming: true,
+            turn_in_flight: true,
+            streaming_turn_id: Some("t-9".into()),
+            runtime_mode: RuntimeMode::ExecutingTool("运行".into()),
+            provider_retry: Some((1, 3)),
+            provider_phase: Some(pony_agent_core::agent::retry::ProviderPhase::LocalFallback),
+            pending_user_turn: Some(SuspendedTurnContext {
             turn_id: "t-9".into(),
             user_message: "请执行部署".into(),
-        });
+        }),
+            ..Default::default()
+        };
 
         assert!(view.apply_background_event(&UiEvent::TurnSuspended {
             run_id: Some("req-1".into()),
@@ -876,12 +878,14 @@ mod tests {
 
     #[test]
     fn capture_and_restore_round_trip_preserves_queue_and_resets_ephemeral_ui() {
-        let mut src = TuiState::default();
-        src.session_id = "main-1".into();
-        src.is_streaming = true;
-        src.turn_in_flight = true;
-        src.scroll_offset = 17;
-        src.auto_scroll = false;
+        let mut src = TuiState {
+            session_id: "main-1".into(),
+            is_streaming: true,
+            turn_in_flight: true,
+            scroll_offset: 17,
+            auto_scroll: false,
+            ..Default::default()
+        };
         src.queued_user_messages.push("后续指令".into());
         src.settlement_wakeup = SettlementAutoWakePolicy::SuppressedAfterUserStop;
         src.suspended_turn_context = Some(SuspendedTurnContext {
@@ -892,10 +896,12 @@ mod tests {
         src.runtime_mode = RuntimeMode::Responding;
 
         let captured = SessionLiveView::capture_from(&src);
-        let mut dst = TuiState::default();
-        dst.max_scroll_offset = 99;
-        dst.effective_scroll_offset = 42;
-        dst.scrollbar_drag = Some(3);
+        let mut dst = TuiState {
+            max_scroll_offset: 99,
+            effective_scroll_offset: 42,
+            scrollbar_drag: Some(3),
+            ..Default::default()
+        };
         captured.restore_into(&mut dst);
 
         assert!(dst.is_streaming);
@@ -941,15 +947,19 @@ mod tests {
     #[test]
     fn prune_keeps_streaming_sessions_and_evicts_oldest_inactive() {
         let mut views = HashMap::new();
-        let mut active = SessionLiveView::default();
-        active.is_streaming = true;
+        let active = SessionLiveView {
+            is_streaming: true,
+            ..Default::default()
+        };
         views.insert("active-1".into(), active);
 
         let now = Instant::now();
-        let mut old_done = SessionLiveView::default();
-        old_done.last_updated_at = now
+        let old_done = SessionLiveView {
+            last_updated_at: now
             .checked_sub(std::time::Duration::from_secs(60))
-            .unwrap_or(now);
+            .unwrap_or(now),
+            ..Default::default()
+        };
         views.insert("old-done".into(), old_done);
 
         let new_done = SessionLiveView::default();

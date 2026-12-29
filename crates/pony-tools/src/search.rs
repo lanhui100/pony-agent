@@ -572,8 +572,10 @@ mod tests {
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
 
         // max_files budget.
-        let mut opts = SearchOptions::default();
-        opts.max_files = 1;
+        let opts = SearchOptions {
+            max_files: 1,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -585,8 +587,10 @@ mod tests {
         );
 
         // max_matches budget.
-        let mut opts = SearchOptions::default();
-        opts.max_matches = 2;
+        let opts = SearchOptions {
+            max_matches: 2,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -599,8 +603,10 @@ mod tests {
 
         // max_total_bytes budget (every test file exceeds the tiny budget, so the scan
         // truncates before reading any file).
-        let mut opts = SearchOptions::default();
-        opts.max_total_bytes = 5;
+        let opts = SearchOptions {
+            max_total_bytes: 5,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -611,8 +617,10 @@ mod tests {
         );
 
         // Time budget: Some(0) truncates immediately.
-        let mut opts = SearchOptions::default();
-        opts.time_budget_ms = Some(0);
+        let opts = SearchOptions {
+            time_budget_ms: Some(0),
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -631,8 +639,10 @@ mod tests {
         write(&root, "small.txt", "needle\n");
 
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
-        let mut opts = SearchOptions::default();
-        opts.max_bytes_per_file = 3; // big.txt is 7 bytes, small.txt is 7 bytes too -> both skipped
+        let opts = SearchOptions {
+            max_bytes_per_file: 3,
+            ..Default::default()
+        }; // big.txt is 7 bytes, small.txt is 7 bytes too -> both skipped
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -677,8 +687,10 @@ mod tests {
         write(&root, "src/lib.txt", "needle\n");
 
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
-        let mut opts = SearchOptions::default();
-        opts.file_pattern = Some("*.rs".to_string());
+        let opts = SearchOptions {
+            file_pattern: Some("*.rs".to_string()),
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");

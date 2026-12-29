@@ -226,8 +226,10 @@ fn control_plane_with_store(store: SessionStore) -> HostControlPlane {
 fn hydrate_from_sqlite(db_path: &Path, session_id: &str) -> TuiState {
     let store = SessionStore::open_lazy_at(db_path);
     let control_plane = control_plane_with_store(store);
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        ..Default::default()
+    };
     hydrate_state_from_session(&mut state, &control_plane, session_id);
     state
 }
@@ -486,8 +488,10 @@ fn hydrate_legacy_settlement_only_session_never_leaks_detail() {
 fn hydrate_with_runtime_view(db_path: &Path, session_id: &str) -> (TuiState, SessionRuntimeView) {
     let store = SessionStore::open_lazy_at(db_path);
     let control_plane = control_plane_with_store(store);
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        ..Default::default()
+    };
     hydrate_state_from_session(&mut state, &control_plane, session_id);
     let view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
         session_id: Some(session_id.to_string()),
@@ -536,8 +540,10 @@ fn hydrate_preloaded_history_only_legacy_session(
         .runtime(runtime)
         .graph_run_store(GraphRunStore::new())
         .build();
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        ..Default::default()
+    };
     hydrate_state_from_session(&mut state, &control_plane, session_id);
     let view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
         session_id: Some(session_id.to_string()),

@@ -151,8 +151,10 @@ mod tests {
 
     #[test]
     fn overflow_is_folded_with_remaining_count() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = (1..=5).map(|i| format!("消息{i}")).collect();
+        let state = TuiState {
+            queued_user_messages: (1..=5).map(|i| format!("消息{i}")).collect(),
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 80);
         assert_eq!(rows.len(), QUEUE_PANEL_MAX_ROWS + 2, "{rows:?}");
         let last = rows.last().unwrap();
@@ -162,8 +164,10 @@ mod tests {
 
     #[test]
     fn multiline_message_stays_on_one_row() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = vec!["第一行\n第二行".to_string()];
+        let state = TuiState {
+            queued_user_messages: vec!["第一行\n第二行".to_string()],
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 80);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].text, "#1 第一行 第二行");
@@ -171,8 +175,10 @@ mod tests {
 
     #[test]
     fn narrow_width_truncates_instead_of_wrapping() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = vec!["这是一个很长的排队消息正文，需要被截断".to_string()];
+        let state = TuiState {
+            queued_user_messages: vec!["这是一个很长的排队消息正文，需要被截断".to_string()],
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 12);
         assert_eq!(rows.len(), 2);
         assert!(str_width(&rows[1].text) <= 12, "{:?}", rows[1]);

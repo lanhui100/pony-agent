@@ -307,9 +307,9 @@ fn sub_session_status_bar_shows_live_status_and_progressive_shortcuts() {
 /// 任务看板只展示状态符号与标题：内部 uuid 不得上屏，状态不用 `[x]` 方括号形态。
 #[test]
 fn task_board_hides_uuid_and_uses_status_marks() {
-    let mut state = TuiState::default();
-    state.mode = InteractionMode::TaskBoard;
-    state.task_board_state = Some(TaskBoardState::new(vec![
+    let mut state = TuiState {
+        mode: InteractionMode::TaskBoard,
+        task_board_state: Some(TaskBoardState::new(vec![
         TuiTask {
             id: "task-0000-1111-2222".into(),
             subject: "已完成项".into(),
@@ -334,7 +334,9 @@ fn task_board_hides_uuid_and_uses_status_marks() {
             blocked_by: vec!["task-0000-1111-2222".into(), "task-2222-3333-4444".into()],
             write_scopes: vec![],
         },
-    ]));
+    ])),
+        ..Default::default()
+    };
 
     let buf = render_ui(&mut state, 100, 30);
     assert!(
@@ -400,9 +402,11 @@ fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
     ];
 
     // 1. Ctrl+T 抽屉 Tasks 页签
-    let mut state = TuiState::default();
-    state.task_board_state = Some(TaskBoardState::new(tasks.clone()));
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Tasks));
+    let state = TuiState {
+        task_board_state: Some(TaskBoardState::new(tasks.clone())),
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Tasks)),
+        ..Default::default()
+    };
     let lines = task_center::content_lines(&state);
     let t2_line = &lines.iter().find(|(l, _)| l.contains("实现核心模块")).expect("t2").0;
     let t3_line = &lines.iter().find(|(l, _)| l.contains("已解锁待审")).expect("t3").0;
@@ -415,9 +419,11 @@ fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
     );
 
     // 2. 独立 TaskBoard 面板同口径
-    let mut board_state = TuiState::default();
-    board_state.mode = InteractionMode::TaskBoard;
-    board_state.task_board_state = Some(TaskBoardState::new(tasks));
+    let mut board_state = TuiState {
+        mode: InteractionMode::TaskBoard,
+        task_board_state: Some(TaskBoardState::new(tasks)),
+        ..Default::default()
+    };
     let buf = render_ui(&mut board_state, 100, 30);
     let y_t2 = find_row(&buf, "实现核心模块").expect("board t2");
     let y_t3 = find_row(&buf, "已解锁待审").expect("board t3");

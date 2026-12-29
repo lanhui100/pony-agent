@@ -47,8 +47,10 @@ fn new_overlays_are_modal_and_block_dispatch() {
     );
 
     // 派发闸门同一口径：覆盖层打开时不得开始新 turn。
-    let mut state = TuiState::default();
-    state.mode = InteractionMode::ShortcutsHelp;
+    let mut state = TuiState {
+        mode: InteractionMode::ShortcutsHelp,
+        ..Default::default()
+    };
     assert!(
         !queue::is_ui_idle_for_dispatch(&state),
         "ShortcutsHelp 下不得派发 turn"

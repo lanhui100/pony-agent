@@ -42,8 +42,10 @@ fn stale_notice_is_kind_specific() {
 
 #[test]
 fn close_stale_pending_request_uses_approval_notice_for_approval_handle() {
-    let mut state = TuiState::default();
-    state.pending_request = Some(handle(true));
+    let mut state = TuiState {
+        pending_request: Some(handle(true)),
+        ..Default::default()
+    };
 
     close_stale_pending_request(&mut state);
 
@@ -113,16 +115,18 @@ fn sync_pending_control_request_silently_closes_answered_ask_without_stale_notic
         .ask_store(Arc::clone(&store))
         .build();
 
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
-    state.pending_request = Some(PendingUiRequest {
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        pending_request: Some(PendingUiRequest {
         request_id: request_id.to_string(),
         version: 2,
         run_id: Some("run-1".to_string()),
         expires_at_ms: None,
         is_approval: false,
-    });
-    state.mode = InteractionMode::AskUserQuestion;
+    }),
+        mode: InteractionMode::AskUserQuestion,
+        ..Default::default()
+    };
 
     // Act
     let changed = sync_pending_control_request(&mut state, &control_plane);

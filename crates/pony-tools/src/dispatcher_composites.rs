@@ -1869,8 +1869,10 @@ mod tests {
 
     #[test]
     fn batch_approval_child_enters_pending_and_unstarted_siblings_are_aborted() {
-        let mut approval = ToolPermissionDeclaration::default();
-        approval.requires_approval = true;
+        let approval = ToolPermissionDeclaration {
+            requires_approval: true,
+            ..Default::default()
+        };
         let mut approve_me = dynamic_descriptor(
             "dynamic:approve_me",
             ToolKind::Write,

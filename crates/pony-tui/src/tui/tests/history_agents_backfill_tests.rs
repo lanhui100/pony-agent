@@ -163,15 +163,17 @@ fn history_agent_traces() -> Vec<TurnTraceRecord> {
 
 /// 历史会话 TuiState：live 三源全空、仅装入历史快照（resume 后的必然形态）。
 fn history_only_state(snapshot: SessionHistorySnapshot) -> TuiState {
-    let mut state = TuiState::default();
-    state.session_id = format!("contract-history-agents-{}", uuid::Uuid::new_v4());
-    state.history_snapshot = Some(snapshot);
-    state.todos_state = None;
-    state.task_board_state = None;
-    state.agent_roster_state = None;
-    state.subagent_runs = Vec::new();
-    state.acp_delegates = Vec::new();
-    state.jobs_state = None;
+    let state = TuiState {
+        session_id: format!("contract-history-agents-{}", uuid::Uuid::new_v4()),
+        history_snapshot: Some(snapshot),
+        todos_state: None,
+        task_board_state: None,
+        agent_roster_state: None,
+        subagent_runs: Vec::new(),
+        acp_delegates: Vec::new(),
+        jobs_state: None,
+        ..Default::default()
+    };
     state
 }
 

@@ -1059,8 +1059,10 @@ mod tests {
 
     #[test]
     fn lead_card_tracks_runtime_mode_thinking_generating_tool_and_error() {
-        let mut state = TuiState::default();
-        state.runtime_mode = RuntimeMode::Thinking;
+        let mut state = TuiState {
+            runtime_mode: RuntimeMode::Thinking,
+            ..Default::default()
+        };
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
         assert_eq!(card.phase, AgentLivePhase::Thinking);
@@ -1089,8 +1091,8 @@ mod tests {
 
     #[test]
     fn inactive_or_idle_active_teammate_is_not_misclassified_as_busy() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![
+        let state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![
             AgentRosterEntry {
                 target: "docs".into(),
                 name: "docs".into(),
@@ -1117,7 +1119,9 @@ mod tests {
                 finished_at_ms: None,
                 last_error: None,
             },
-        ]));
+        ])),
+            ..Default::default()
+        };
         let cards = project_right_cards(&state, 10_000);
         assert_eq!(cards.len(), 2);
         assert!(cards.iter().all(|c| c.state == AgentVisualState::Idle));
@@ -1127,8 +1131,8 @@ mod tests {
 
     #[test]
     fn teammate_card_fuses_live_view_status_and_puts_elapsed_on_header() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        let mut state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
             target: "frontend".into(),
             name: "frontend".into(),
             role: "ui".into(),
@@ -1140,10 +1144,14 @@ mod tests {
             started_at_ms: Some(1_000),
             finished_at_ms: None,
             last_error: None,
-        }]));
-        let mut live = SessionLiveView::default();
-        live.is_streaming = true;
-        live.runtime_mode = RuntimeMode::ExecutingTool("Bash".into());
+        }])),
+            ..Default::default()
+        };
+        let mut live = SessionLiveView {
+            is_streaming: true,
+            runtime_mode: RuntimeMode::ExecutingTool("Bash".into()),
+            ..Default::default()
+        };
         live.tool_activity.record_call("Bash · 运行前端单测");
         state.session_live_views.insert("s-fe".into(), live);
 
@@ -1157,8 +1165,8 @@ mod tests {
 
     #[test]
     fn right_cards_sort_busy_above_error_above_idle_and_hide_completed_subagents() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![
+        let state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![
             AgentRosterEntry {
                 target: "lead".into(),
                 name: "Lead".into(),
@@ -1211,8 +1219,8 @@ mod tests {
                 finished_at_ms: None,
                 last_error: None,
             },
-        ]));
-        state.subagent_runs = vec![
+        ])),
+            subagent_runs: vec![
             SubagentViewRow {
                 session_id: "sub-done".into(),
                 description: "已完成任务".into(),
@@ -1231,7 +1239,9 @@ mod tests {
                 error: None,
                 model: None,
             },
-        ];
+        ],
+            ..Default::default()
+        };
 
         let cards = project_right_cards(&state, 13_000);
         let names: Vec<&str> = cards.iter().map(|c| c.display_name.as_str()).collect();
@@ -1244,8 +1254,8 @@ mod tests {
 
     #[test]
     fn subagent_waiting_approval_maps_to_needs_you_and_sorts_first() {
-        let mut state = TuiState::default();
-        state.subagent_runs = vec![
+        let state = TuiState {
+            subagent_runs: vec![
             SubagentViewRow {
                 session_id: "sub-busy".into(),
                 description: "cargo-test".into(),
@@ -1264,7 +1274,9 @@ mod tests {
                 error: None,
                 model: None,
             },
-        ];
+        ],
+            ..Default::default()
+        };
         let cards = project_right_cards(&state, 5_000);
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].display_name, "rm-tmp");
@@ -1364,9 +1376,11 @@ mod tests {
 
     #[test]
     fn lead_card_projects_live_running_summary_instead_of_stale_status_text() {
-        let mut state = TuiState::default();
-        state.is_streaming = true;
-        state.status_text = "Thinking...".to_string();
+        let mut state = TuiState {
+            is_streaming: true,
+            status_text: "Thinking...".to_string(),
+            ..Default::default()
+        };
         state.transition_runtime_mode(RuntimeMode::Thinking);
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
@@ -1398,12 +1412,14 @@ mod tests {
 
     #[test]
     fn teammate_status_matching_is_whole_token_not_substring() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![
+        let state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![
             roster_entry("inactive_one", "inactive"),
             roster_entry("active_one", "active"),
             roster_entry("interrupted_one", "interrupted"),
-        ]));
+        ])),
+            ..Default::default()
+        };
         let cards = project_right_cards(&state, 60_000);
         let find = |name: &str| {
             cards
@@ -1471,12 +1487,14 @@ mod tests {
 
     #[test]
     fn card_summary_tracks_background_turn_lifecycle_and_drops_stale_description() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![{
+        let mut state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![{
             let mut entry = roster_entry("frontend", "running");
             entry.driving = true;
             entry
-        }]));
+        }])),
+            ..Default::default()
+        };
         let mut view = SessionLiveView::default();
         assert!(view.apply_background_event(&UiEvent::TurnStarted));
         state.session_live_views.insert("sess-frontend".into(), view);
@@ -1559,8 +1577,8 @@ mod tests {
 
     #[test]
     fn stale_live_view_cannot_override_roster_terminal_state_or_leak_old_error_into_busy() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![
+        let mut state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![
             AgentRosterEntry {
                 target: "done-tm".into(),
                 name: "done-tm".into(),
@@ -1587,14 +1605,20 @@ mod tests {
                 finished_at_ms: None,
                 last_error: None,
             },
-        ]));
-        let mut stale_busy = SessionLiveView::default();
-        stale_busy.is_streaming = true;
-        stale_busy.runtime_mode = RuntimeMode::Thinking;
+        ])),
+            ..Default::default()
+        };
+        let stale_busy = SessionLiveView {
+            is_streaming: true,
+            runtime_mode: RuntimeMode::Thinking,
+            ..Default::default()
+        };
         state.session_live_views.insert("s-done".into(), stale_busy);
 
-        let mut stale_err = SessionLiveView::default();
-        stale_err.runtime_mode = RuntimeMode::Failed("上一轮超时".into());
+        let stale_err = SessionLiveView {
+            runtime_mode: RuntimeMode::Failed("上一轮超时".into()),
+            ..Default::default()
+        };
         state.session_live_views.insert("s-rerun".into(), stale_err);
 
         let cards = project_right_cards(&state, 10_000);

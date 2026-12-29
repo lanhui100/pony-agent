@@ -165,13 +165,15 @@ fn empty_text_is_a_no_op() {
 
 #[test]
 fn state_vertical_move_uses_render_width_and_resets_desired_col_on_edit() {
-    let mut state = TuiState::default();
-    state.last_input_rect = Some(Rect {
+    let mut state = TuiState {
+        last_input_rect: Some(Rect {
         x: 0,
         y: 0,
         width: 80,
         height: 2,
-    });
+    }),
+        ..Default::default()
+    };
     state.set_input("ab\ncd");
     assert_eq!(state.input_cursor, 5);
 
@@ -197,13 +199,15 @@ fn state_vertical_move_uses_render_width_and_resets_desired_col_on_edit() {
 
 #[test]
 fn empty_composer_vertical_move_keeps_cursor_at_head() {
-    let mut state = TuiState::default();
-    state.last_input_rect = Some(Rect {
+    let mut state = TuiState {
+        last_input_rect: Some(Rect {
         x: 0,
         y: 0,
         width: 40,
         height: 2,
-    });
+    }),
+        ..Default::default()
+    };
     state.move_cursor_vertical(up());
     assert_eq!(state.input_cursor, 0);
     state.move_cursor_vertical(down());

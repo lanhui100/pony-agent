@@ -759,8 +759,10 @@ mod tests_flush_dedup;
 // ── Ask / Plan control-plane surface (PA-076 task 4.4) ─────────────────────────────────
 
 fn host_mediated_ask_descriptor() -> ToolDescriptor {
-    let mut declaration = ToolPermissionDeclaration::default();
-    declaration.host_mediated = true;
+    let declaration = ToolPermissionDeclaration {
+        host_mediated: true,
+        ..Default::default()
+    };
     ToolDescriptor {
         identity: ToolIdentity {
             descriptor_id: "builtin:ask".to_string(),

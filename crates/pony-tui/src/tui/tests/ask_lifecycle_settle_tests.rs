@@ -61,11 +61,13 @@ fn handle() -> PendingUiRequest {
 }
 
 fn state_with_panel() -> TuiState {
-    let mut state = TuiState::default();
-    state.session_id = "session-lifecycle".to_string();
-    state.pending_request = Some(handle());
-    state.mode = InteractionMode::AskUserQuestion;
-    state
+
+    TuiState {
+        session_id: "session-lifecycle".to_string(),
+        pending_request: Some(handle()),
+        mode: InteractionMode::AskUserQuestion,
+        ..Default::default()
+    }
 }
 
 fn plane_with_store(store: Arc<dyn AskPersistenceStore>) -> HostControlPlane {
@@ -298,8 +300,10 @@ fn report_control_request_error_without_handle_stays_neutral() {
     });
     let plane = plane_with_store(store);
 
-    let mut state = TuiState::default();
-    state.session_id = "session-lifecycle".to_string();
+    let mut state = TuiState {
+        session_id: "session-lifecycle".to_string(),
+        ..Default::default()
+    };
     report_control_request_error(
         &mut state,
         &plane,
@@ -320,8 +324,10 @@ fn report_control_request_error_keeps_approval_notice_distinct() {
     });
     let plane = plane_with_store(store);
 
-    let mut state = TuiState::default();
-    state.session_id = "session-lifecycle".to_string();
+    let mut state = TuiState {
+        session_id: "session-lifecycle".to_string(),
+        ..Default::default()
+    };
     let mut approval = handle();
     approval.is_approval = true;
     state.pending_request = Some(approval.clone());

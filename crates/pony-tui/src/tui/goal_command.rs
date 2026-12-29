@@ -466,9 +466,11 @@ mod tests {
         let turn_loop_in_flight: TurnLoopInFlightRegistry =
             Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
-        let mut state = TuiState::default();
-        state.session_id = "sess-tui-driver".to_string();
-        state.is_streaming = true;
+        let mut state = TuiState {
+            session_id: "sess-tui-driver".to_string(),
+            is_streaming: true,
+            ..Default::default()
+        };
 
         assert!(handle_goal_command_with_driver(
             &mut state,

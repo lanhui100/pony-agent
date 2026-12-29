@@ -50,9 +50,9 @@ fn test_wrap_ask_question_keeps_punctuation_off_line_start() {
 
 #[test]
 fn test_inline_ask_height_grows_with_wrapped_question() {
-    let mut long_state = TuiState::default();
-    long_state.mode = InteractionMode::AskUserQuestion;
-    long_state.ask_user_state = Some(AskUserState::new(
+    let long_state = TuiState {
+        mode: InteractionMode::AskUserQuestion,
+        ask_user_state: Some(AskUserState::new(
         "req-long".to_string(),
         vec![AskUserQuestion {
             id: "q1".to_string(),
@@ -71,11 +71,13 @@ fn test_inline_ask_height_grows_with_wrapped_question() {
                 },
             ],
         }],
-    ));
+    )),
+        ..Default::default()
+    };
 
-    let mut short_state = TuiState::default();
-    short_state.mode = InteractionMode::AskUserQuestion;
-    short_state.ask_user_state = Some(AskUserState::new(
+    let short_state = TuiState {
+        mode: InteractionMode::AskUserQuestion,
+        ask_user_state: Some(AskUserState::new(
         "req-short".to_string(),
         vec![AskUserQuestion {
             id: "q1".to_string(),
@@ -88,7 +90,9 @@ fn test_inline_ask_height_grows_with_wrapped_question() {
                 description: None,
             }],
         }],
-    ));
+    )),
+        ..Default::default()
+    };
 
     let long_h = inline_ask_height(&long_state, 80);
     let short_h = inline_ask_height(&short_state, 80);
@@ -416,13 +420,16 @@ fn test_ask_option_rows_wrap_without_exceeding_panel_width() {
 
 #[test]
 fn test_ask_panel_height_counts_wrapped_option_rows() {
-    let mut short_state = TuiState::default();
-    short_state.mode = InteractionMode::AskUserQuestion;
-    short_state.ask_user_state =
-        Some(AskUserState::new("req-short-opt".to_string(), vec![multi_select_question()]));
+    let short_state = TuiState {
+        mode: InteractionMode::AskUserQuestion,
+        ask_user_state: Some(AskUserState::new("req-short-opt".to_string(), vec![multi_select_question()])),
+        ..Default::default()
+    };
 
-    let mut long_state = TuiState::default();
-    long_state.mode = InteractionMode::AskUserQuestion;
+    let mut long_state = TuiState {
+        mode: InteractionMode::AskUserQuestion,
+        ..Default::default()
+    };
     let mut long_question = multi_select_question();
     long_question.options = (1..=3)
         .map(|index| QuestionOption {
@@ -443,10 +450,11 @@ fn test_ask_panel_height_counts_wrapped_option_rows() {
 
 #[test]
 fn test_ask_panel_height_is_fixed_rows_plus_question_plus_options() {
-    let mut state = TuiState::default();
-    state.mode = InteractionMode::AskUserQuestion;
-    state.ask_user_state =
-        Some(AskUserState::new("req-pad".to_string(), vec![multi_select_question()]));
+    let state = TuiState {
+        mode: InteractionMode::AskUserQuestion,
+        ask_user_state: Some(AskUserState::new("req-pad".to_string(), vec![multi_select_question()])),
+        ..Default::default()
+    };
     // 固定 6 行（发丝线 + 上内边距 + 标题 + 问答间距 + 键位提示 + 下内边距）
     // + 1 行问题 + 3 行选项 + 1 行自定义输入。
     let expected = 6 + 1 + 3 + 1;

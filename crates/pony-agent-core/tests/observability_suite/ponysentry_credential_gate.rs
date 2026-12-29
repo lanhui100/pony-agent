@@ -253,8 +253,10 @@ fn default_config_yields_zero_egress_and_never_blocks() {
         .expect("egress probe must be non-blocking");
     let port = listener.local_addr().expect("probe local_addr").port();
 
-    let mut config = PonySentryConfig::default();
-    config.endpoint = format!("http://127.0.0.1:{port}");
+    let config = PonySentryConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        ..Default::default()
+    };
     let client = PonySentryClient::new(config);
 
     // Act：fire-and-forget 语义下调用方不得被阻塞
