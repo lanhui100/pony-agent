@@ -759,7 +759,7 @@ impl SqliteSessionBackend {
     /// `protected_turn_ids` = 顶层 refs ∪ 全部节点 refs 指向的 turn_id。
     /// fail closed：protected 集合为空但表非空时（refs 缺失/损坏）零删除。
     /// 预留：PA-089 阶段 6b（规范化权威后）由运行时按 refs 保护调用；当前未接线。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     fn prune_session_traces_protected_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,

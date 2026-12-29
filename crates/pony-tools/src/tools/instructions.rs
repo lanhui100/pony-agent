@@ -1,6 +1,6 @@
 //! 附加指令（AGENTS.md 等）注入：会话级 touched 记忆、预算裁剪与
 //! `with_touched_instructions` 结果包装。
-use super::*;
+use super::{Path, ToolRouter, ToolCall, ToolExecutionContext, ToolResult, Value, canonical_tool_name};
 use super::names::execution_policy_for_primitive;
 use super::paths::normalize_if_verbatim;
 

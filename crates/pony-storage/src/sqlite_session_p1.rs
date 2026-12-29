@@ -16,7 +16,7 @@ use crate::session::{FileSessionBackend, SessionBackend};
 use super::SqliteSessionBackend;
 
 /// 旧 JSON 迁移完成标记的 `store_metadata` 键。
-pub const MIGRATION_MARKER: &str = "legacy_json.migrated";
+pub(super) const MIGRATION_MARKER: &str = "legacy_json.migrated";
 
 /// 旧 JSON → SQLite 一次性迁移（单事务幂等）。
 ///
@@ -24,7 +24,7 @@ pub const MIGRATION_MARKER: &str = "legacy_json.migrated";
 /// 2. 否则 `BEGIN IMMEDIATE`（立即拿写锁，让并发进程在 `busy_timeout` 内排队）；
 /// 3. 事务内二次确认标记 / 索引是否已有数据；
 /// 4. 需要迁移 ⇒ 同一事务内整库写入 + 写完成标记 + 提交（原子）。
-pub fn migrate_from_json(
+pub(super) fn migrate_from_json(
     backend: &SqliteSessionBackend,
     conn: &Connection,
 ) -> Result<(), String> {
@@ -99,7 +99,7 @@ fn mark_legacy_migrated(conn: &Connection, marker: &str) -> Result<(), String> {
 /// `BEGIN IMMEDIATE` + BUSY 有界退避（3 次，50/100/200ms）。
 ///
 /// 只对 `SQLITE_BUSY`/`SQLITE_LOCKED` 重试；其他错误立即返回（不掩盖真实故障）。
-pub fn begin_immediate_with_busy_retry(
+pub(super) fn begin_immediate_with_busy_retry(
     conn: &Connection,
 ) -> Result<rusqlite::Transaction<'_>, String> {
     let mut attempt = 0u32;

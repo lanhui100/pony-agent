@@ -1,6 +1,6 @@
 // title_commands: AI 会话标题生成控制面命令（桌面 / TUI 共用入口）。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{Arc, HostControlPlane};
 use crate::agent::runtime::{
     generate_session_title_with_sessions, SessionTitleOutcome, TITLE_NO_USER_MESSAGE_ERROR_CODE,
 };
@@ -219,7 +219,8 @@ impl HostControlPlane {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
+    use super::super::*;
     use crate::agent::config::{
         ProviderModelCapabilities, ProviderSelectionResolver, ResolvedProviderSelection,
         ThinkingParamPattern,

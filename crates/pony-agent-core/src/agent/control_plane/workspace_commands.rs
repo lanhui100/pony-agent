@@ -1,6 +1,6 @@
 // workspace_commands: Workspace 注册表命令（PA-079）。
 // 由 control_plane/mod.rs 的 HostControlPlane impl 拆分，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane};
 
 impl HostControlPlane {
     pub fn list_workspaces(&self) -> Vec<crate::agent::workspace::WorkspaceRecord> {

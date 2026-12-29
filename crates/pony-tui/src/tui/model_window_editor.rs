@@ -22,7 +22,7 @@
 //! - **失败不静默**：解析错误 / 未命中模型 / 落盘失败一律留在面板里显示，不关面板、不谎报成功。
 //! - 面板渲染只读 `state`（窗口与能力在列表构建时一次读盘），不在每帧访问文件系统。
 
-use super::*;
+use super::{ModelItem, ProviderRegistryStore, TuiState, model_panel_item_at, resolve_active_provider_id, InteractionMode, KeyCode, KeyModifiers, model_panel_index_of_qualified, Rect, Span, Style, theme, faint, CARET, Line, GLYPH_CHECK, GLYPH_CROSS, ink, Frame, draw_panel, muted, blank, str_width, truncate_width, Paragraph, Modifier};
 use pony_agent_core::agent::config::{
     normalize_model_alias, normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS,
     MODEL_ALIAS_MAX_CHARS, MODEL_NOTE_MAX_CHARS,
@@ -752,7 +752,7 @@ fn render_preset_row(presets: &[u32], current: Option<u32>) -> Line<'static> {
 }
 
 /// 编辑器面板渲染（独立于 `ui()`，只在 `EditingModelWindow` 时被调用）。
-pub fn render(f: &mut Frame, state: &TuiState) {
+pub(super) fn render(f: &mut Frame, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };

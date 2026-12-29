@@ -9,7 +9,7 @@
 //!   上报（`file_restore_degraded`），绝不假装成功；
 //! - 先还原文件再截断会话：checkout 失败时用户至少拿回代码，且会话未被半截断。
 
-use super::*;
+use super::{Serialize, HistoryCheckoutResponse, HostControlPlane, CheckoutHistoryNodeCommand, HistoryCheckoutMode};
 use crate::agent::session::{RewindFileStore, RewindRestoreOutcome};
 
 /// 撤回点点位查询（当前会话；`None` = 默认会话）。

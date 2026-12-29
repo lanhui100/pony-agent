@@ -3,10 +3,10 @@
 //! 自 `provider/mod.rs` 拆分（file-size 收口，行为逐字等价）；
 //! 父模块以 `pub use` 保持既有调用点不变。
 
-use super::*;
+use super::{Value};
 
-#[allow(dead_code)]
-pub fn extract_chat_delta_text(payload: &Value) -> Option<String> {
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
+pub(super) fn extract_chat_delta_text(payload: &Value) -> Option<String> {
     let delta = payload
         .get("choices")
         .and_then(Value::as_array)

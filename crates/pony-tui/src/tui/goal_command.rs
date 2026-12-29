@@ -6,7 +6,7 @@
 //! ③ 按结果驱动宿主生命周期：`create`/`resume` 自动拉起 `run_goal_rounds`，`pause`/`clear`/`complete`
 //! 在运行中置位取消令牌并中止当前在飞轮次（对齐 DSH `command-goal` + `goal-round-driver`）。
 
-use super::*;
+use super::{match_command_token, TuiState, tui_goal_from_goal, ChatMessage, MessageRole, resolve_active_provider_id, Arc, HostControlPlane, UiEvent, GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, TurnLoopInFlightRegistry, resolve_context_window_tokens, RuntimeMode, build_turn_input, TuiTurnSink, install_tui_retry_observer_for_session, install_tui_phase_observer_for_session, TurnLoopInFlightGuard, run_goal_rounds, panic_payload_message, StopTurnCommand, StopReason, session_pending_host_request_count};
 use pony_agent_core::agent::goal::{
     goal_round_gate, GoalData, GoalRoundGateInput,
 };
@@ -17,7 +17,7 @@ use pony_agent_core::agent::goal_command::{execute_goal_command, GoalCommandOutc
 /// 口径（C-6.2）：首 token 大小写不敏感等于 `/goal`（复用 [`match_command_token`]，
 /// 与命令表同源，禁止另写一份字面量表）；返回其余文本（可为空串，代表 `show`）。
 /// `/goa`、`/goalx`、`/goalx 目标` 一律 `None`——它们仍按普通消息发送。
-pub fn goal_command_args(input: &str) -> Option<String> {
+pub(super) fn goal_command_args(input: &str) -> Option<String> {
     if match_command_token(input) != Some("/goal") {
         return None;
     }
@@ -33,7 +33,7 @@ pub fn goal_command_args(input: &str) -> Option<String> {
 
 /// TUI 宿主侧 `/goal` 自动驱动的前哨判定结论（纯函数可单测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TuiAutoDriveDecision {
+pub(super) enum TuiAutoDriveDecision {
     Start,
     DeferAlreadyRunning,
     DeferPendingHostRequest,
@@ -47,7 +47,7 @@ pub enum TuiAutoDriveDecision {
 }
 
 /// 判定当前会话是否可由 `/goal create|resume` 立即自动启动续轮循环。
-pub fn evaluate_tui_auto_drive(
+pub(super) fn evaluate_tui_auto_drive(
     goal: &GoalData,
     is_streaming: bool,
     turn_in_flight: bool,
@@ -157,7 +157,7 @@ fn check_provider_api_key(state: &TuiState) -> Result<String, (String, String)> 
     Err((prov_name, env_name))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 fn spawn_goal_auto_rounds(
     state: &mut TuiState,
     prov_id: String,
@@ -243,8 +243,8 @@ fn spawn_goal_auto_rounds(
 }
 
 /// 执行 `/goal` 并联动宿主驱动（`create`/`resume` 自动起轮，`pause`/`clear`/`complete` 中止在飞轮次）。
-#[allow(clippy::too_many_arguments)]
-pub fn handle_goal_command_with_driver(
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+pub(super) fn handle_goal_command_with_driver(
     state: &mut TuiState,
     input: &str,
     control_plane: &Arc<HostControlPlane>,
@@ -358,6 +358,7 @@ fn single_line_notice(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     #[test]
     fn goal_command_args_matches_only_exact_token() {

@@ -2,7 +2,7 @@
 //! 四件事：数学精雕 2×2 象限几何掩码与 24-bit 平滑品牌渐变、全量 16 种硬边象限块与消缝渲染（零 AA 灰边、零 stdin 探测）、
 //! 尺寸自适应阶梯（Rich 16×9 / Compact 14×8）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
-use super::*;
+use super::{Span, Style, PermissionMode, theme, TuiState, Line, str_width, ellipsize_width, workspace_header_label_with_home, Modifier, CHAT_BOTTOM_GAP, SessionItem, is_main_session_id, ink_soft, muted, faint, blank, pad_display, push_wrapped};
 
 /// 空态首页精选的新会话高频命令（全部校验自 `AVAILABLE_COMMANDS`，确保零漂移）。
 const SPLASH_CURATED_COMMANDS: &[(&str, &str)] = &[

@@ -315,7 +315,7 @@ fn scan_range_members(pgid: i32) -> Option<Vec<i32>> {
 /// 两者都拿不到「空」结论时**不可证明** —— 按契约 §6.2 必须走 `Err`，不得当成空。
 #[cfg(not(windows))]
 fn probe_range(pgid: i32) -> RangeProbe {
-    // SAFETY：`kill(-pgid, 0)` 只做存在性/权限检查，不投递信号、不读写任何内存。
+    // SAFETY: `kill(-pgid, 0)` 只做存在性/权限检查，不投递信号、不读写任何内存。
     let rc = unsafe { libc::kill(-pgid, 0) };
     let errno = if rc == 0 {
         0
@@ -394,7 +394,7 @@ fn fence_verdict(pgid: i32, recorded_start: u64, leader_reaped: bool) -> FenceVe
 /// B206：向受管范围（进程组）投递一个信号。只发信号，不探测、不等待。
 #[cfg(not(windows))]
 fn signal_range(pgid: i32, signal: i32) {
-    // SAFETY：`killpg` 只投递信号，不读写任何内存；`pgid` 来自本管理器 spawn 的子进程
+    // SAFETY: `killpg` 只投递信号，不读写任何内存；`pgid` 来自本管理器 spawn 的子进程
     // （`process_group(0)` 保证 pgid == pid），组已空时返回 ESRCH 且无任何副作用。
     unsafe {
         let _ = libc::killpg(pgid, signal);

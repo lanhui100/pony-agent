@@ -1,4 +1,4 @@
-use super::*;
+use super::{ProviderManager, ToolTurnHopRecord, Value, insert_post_user_native_tail, native_transcript_for_cancelled_turn, native_transcript_for_failed_turn, ToolCall, AgentRuntime, TurnEventSink, ExecutionControlRegistry, TurnInput, GraphAskResumeInjection, AskInjectionLease, ProviderEventMeta, ToolDefinition, ProviderRequest, ProviderDecision, HookTraceRecord, Instant, ProviderCallCacheRecord, DispatchContext, build_context_observation, Rc, Cell, SameSignatureTracker, ConsecutiveFailureTracker, ConsecutiveEmptySearchGuard, ToolResult, plan_batch_segments, build_tool_hop_limit_error, emit_stream_event, running_tool_activities_with_history, TurnHookPoint, emit_stream_event_with_step, build_stream_progress_trace_timeline, model_hop_trace_contents_with_current, ToolCallOutcome, execute_segment_in_parallel, runtime_log, annotate_capability_tool_activities, model_hop_trace_contents, tool_result_control_outcome_pending, PreSuspendHops, SUSPENDED_TURN_PHASE, build_tool_execution_error, tool_failure_signal, max_consecutive_tool_failures_per_turn, build_consecutive_tool_failure_error, record_tool_execution_for_same_signature, annotate_repeat_tool_soft_reminder, max_same_signature_occurrences_per_turn, build_same_tool_consecutive_failure_error, flush_step_boundary_events, RefCell, StreamReasoningBatcher, StreamDeltaCoalescer, provider_followup_stream_guarded_with_calls, ProviderStreamChunk, build_provider_call_cache_record, ProviderRequestKind, ProviderLatencyKind, ProviderCallRetryMeta, merge_token_usage, merge_fallback_reason, emit_stream_hop_complete, provider_failure_message, normalize_tool_directive, build_tool_followup_limit_error, tool_call_signature, build_duplicate_tool_call_error, recover_tool_followup_completion_stream, StreamToolRecoveryOutcome, finalize_turn_native_transcript, native_transcript_for_tool_turn, build_persisted_trace_timeline_with_provider_calls, RunTurnFacts, emit_turn_failed, preview_text, provider_event_meta, emit_stream_turn_started, PlannerHookPoint, PreparedTurn, HOOK_FAILTURN_HANDLED_SENTINEL, provider_decision_stream_guarded_with_mode, provider_decision_with_mode, stream_reasoning_chunks, stream_text_chunks, emit_stream_failed, native_transcript_for_completed_turn};
 // PA-171 C4：失败轮归因载体与带归因的派发旁路（`runtime/mod.rs` 的 glob 未覆盖新增符号）。
 use crate::agent::skill_invocation as skill_inv;
 use crate::agent::turn_flow::emit_stream_failed_attributed;
@@ -72,7 +72,7 @@ impl AgentRuntime {
     /// - 批执行完**一次** followup 回填整批结果（`N==1` 逐字走既有 1:1 流式入口，`N>1` 走 D2 批量入口）；
     /// - 交互类工具（`ToolKind::Interactive`）是**批终止符**：执行到它即停，其后调用不执行
     ///   （Ask 的 `control_outcome_pending` 直接挂起本轮）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     fn handle_stream_tool_turn<S: TurnEventSink>(
         &self,
         sink: &S,
@@ -1621,7 +1621,6 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
     pub fn start_turn_stream<S: TurnEventSink>(
         &mut self,
         sink: &S,

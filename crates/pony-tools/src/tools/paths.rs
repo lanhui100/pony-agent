@@ -1,6 +1,6 @@
 //! workspace 路径解析与判定：workspace 相对路径、root 解析、路径分类（读/写/授权）、
 //! 受控 tmp 目录、别名额与路径修复。供文件工具面与 Run cwd 解析共用。
-use super::*;
+use super::{ToolRouter, ToolCall, ToolExecutionContext, Value, PathBuf, Path, ToolResult, error_result, Component, fs};
 
 pub(super) const MAX_PATH_REPAIR_SEARCH_FILES: usize = 2_000;
 
@@ -959,6 +959,7 @@ pub(super) fn glob_matches_path_or_basename(relative: &str, pattern: &str) -> bo
 #[cfg(test)]
 mod write_scope_tests {
     use super::*;
+    use super::super::*;
     use crate::dispatcher::DispatchContext;
     use crate::governed_executor::build_governed_executor;
     use crate::path_permission::{AuthorizeStore, PathPurpose};

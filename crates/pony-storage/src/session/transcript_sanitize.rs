@@ -7,7 +7,7 @@
 
 use super::types::SessionState;
 
-pub fn sanitize_provider_native_transcript(session: &mut SessionState) -> bool {
+pub(super) fn sanitize_provider_native_transcript(session: &mut SessionState) -> bool {
     // 若存在未闭合的工具调用或孤儿 tool 结果，在持久化层执行就地自愈与过滤（单一真源状态机），
     // 补齐 synthetic 取消占位并闭合工具往返，丢弃无主孤儿，杜绝 HTTP 400（ADR 0123）。
     let (healed, roundtrip_mutated) = pony_protocol::tool_pruner::repair_and_filter_tool_roundtrips(

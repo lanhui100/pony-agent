@@ -1,6 +1,6 @@
 //! GFM 管道表格块级渲染（列宽拟合 / 折行 / 对齐）
 
-use super::*;
+use super::{str_width, Line, parse_inline_formatting, theme, Modifier, Span, wrap_line, Style};
 
 /// 单列宽度下限：再窄的列已无可读性，宁可整体退回原样逐行渲染。
 const MIN_COL_WIDTH: usize = 4;
@@ -223,7 +223,7 @@ fn render_row(cells: &[String], widths: &[usize], aligns: &[Align], header: bool
 ///
 /// 返回「渲染好的行 + 吃掉的源代码行数」；形态不成立或终端太窄（收窄到底仍放不下）
 /// 时返回 `None`，调用方按现状逐行渲染，行为逐字节不变。
-pub fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'static>>, usize)> {
+pub(super) fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'static>>, usize)> {
     let table = parse_block(lines)?;
     let widths = fit_widths(natural_widths(&table), width)?;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -242,6 +242,7 @@ pub fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'
 #[cfg(test)]
 mod table_tests {
     use super::*;
+    use super::super::*;
 
     fn plain(lines: &[Line<'static>]) -> Vec<String> {
         lines

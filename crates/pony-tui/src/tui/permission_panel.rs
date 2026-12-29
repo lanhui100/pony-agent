@@ -7,7 +7,7 @@
 //!
 //! 本模块只做几何与渲染；键位裁决仍在事件循环（Enter 确认 / Tab 切换 / Esc 拒绝）。
 
-use super::*;
+use super::{PermissionState, TuiState, InteractionMode, Frame, Rect, fill, theme, Style, Modifier, Line, hairline, blank, Span, RAIL, truncate_chars, PermissionChoice, list_row, Paragraph};
 
 /// 「目标」行是否还要单独渲染：正文已经包含同一路径时不重复（说明优先，路径不写两遍）。
 pub(crate) fn show_target_line(perm: &PermissionState) -> bool {
@@ -21,7 +21,7 @@ pub(crate) fn show_target_line(perm: &PermissionState) -> bool {
 /// 内联权限面板高度（渲染与 `ui()` 布局共用的**唯一**口径）。
 ///
 /// 结构自上而下：发丝线 1 + 上呼吸 1 + 标题 1 + 信息行(≤3) + 呼吸 1 + 选项行 + 提示 1。
-pub fn inline_permission_height(state: &TuiState, available_height: u16) -> u16 {
+pub(super) fn inline_permission_height(state: &TuiState, available_height: u16) -> u16 {
     if state.mode != InteractionMode::PermissionApproval {
         return 0;
     }
@@ -37,7 +37,7 @@ pub fn inline_permission_height(state: &TuiState, available_height: u16) -> u16 
 }
 
 /// 渲染内联权限面板：无边框、CANVAS 底色，下缘贴基座（由调用方给几何）。
-pub fn render_permission_inline(f: &mut Frame, area: Rect, state: &TuiState) {
+pub(super) fn render_permission_inline(f: &mut Frame, area: Rect, state: &TuiState) {
     let Some(perm) = state.permission_state.as_ref() else {
         return;
     };

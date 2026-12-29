@@ -1,6 +1,6 @@
 //! 工具契约元数据：`ToolKind`/`ToolExposure`/权限声明/描述符/注册表快照/`ToolSurface`，
 //! 以及描述符自校验。纯数据与校验，无 IO。
-use super::*;
+use super::{Serialize, Deserialize, Value, builtin_tools, tool_exposure_for_name, TOOL_WORKSPACE_PATH_INFO, tool_kind_for_name, tool_display_metadata_for_name, TOOL_TOOL_SEARCH};
 use std::collections::BTreeSet;
 use super::names::builtin_aliases_for_primitive;
 use super::names::default_permission_declaration_for_name;

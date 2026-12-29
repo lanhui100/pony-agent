@@ -31,7 +31,7 @@ use pony_protocol::turn_event::TurnEvent;
 ///
 /// 与重建路径的 user 去重**共用同一身份口径**：只认 `turn_id`，不按内容判；
 /// 缺失 `turn_id`（旧直连用法、摘要行）一律视为「未写过」，老行为不变。
-pub fn history_contains_turn(
+pub(super) fn history_contains_turn(
     history: Option<&[TurnHistoryMessage]>,
     turn_id: Option<&str>,
 ) -> bool {
@@ -49,7 +49,7 @@ pub fn history_contains_turn(
 /// 单行兜底正文；若让事件物化文本覆盖它，DB 历史就没有检查点，而「按事件重投影」
 /// （`projection` 的收口合成）却会补出来 ⇒ live 历史与重投影分叉。因此只有正常完成轮
 /// （`kind = None`）才采用事件物化文本（事件为源），其余一律用调用方文本。
-pub fn close_out_assistant_contents(
+pub(super) fn close_out_assistant_contents(
     kind: Option<HistoryMessageKind>,
     event_assistant: Option<(String, Option<String>)>,
     caller_text: &str,

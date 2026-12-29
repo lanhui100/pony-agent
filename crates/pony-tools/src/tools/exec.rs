@@ -1,6 +1,6 @@
 //! 执行面公共类型与结果构造器：`ToolCall`/`ToolResult`/`ToolOutcome`/`ToolExecutionContext`、
 //! `ToolExecutor` 契约与 `error_result` 系列。
-use super::*;
+use super::PathBuf;
 
 pub use pony_protocol::tool_types::{
     aborted_result, error_result, error_result_with_evidence, json_string, parse_tool_output,

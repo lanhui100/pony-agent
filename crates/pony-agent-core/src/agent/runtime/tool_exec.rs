@@ -1,6 +1,6 @@
 // tool_exec: provider 解析与 tool / capability / resource / skill 执行。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, AgentRuntime, TurnInput, ProviderManager, ProviderReasoningEffort, runtime_log, Arc, TurnHistoryMessage, ToolCall, CapabilityToolExecutionResult, ToolExecutionContext, tool_result_failure_kind, is_out_of_scope_tool_result, CapabilityFailureKind, HookTraceRecord, Value, CapabilityMediationHookPoint, blocked_tool_result, build_blocked_skill_invocation_record, SkillInvocationRequest, default_permission_facts_for_name, build_skill_tool_result, build_blocked_capability_invocation_record, is_registry_resource_tool_name, build_observe_hook_trace_record, TurnHookPoint, is_registry_tool_search_name, SkillToolExecutionResult, SkillFailureLayer};
 
 impl AgentRuntime {
     pub(crate) fn resolve_provider(&self, input: &TurnInput) -> ProviderManager {
@@ -196,7 +196,7 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_capability_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -253,7 +253,7 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_registered_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -851,7 +851,7 @@ impl AgentRuntime {
         (tool_result, invocation_record)
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_skill_tool_call(
         &self,
         request: &SkillInvocationRequest,

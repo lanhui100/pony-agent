@@ -153,7 +153,7 @@ impl std::fmt::Debug for PluginTransport {
         formatter
             .debug_struct("PluginTransport")
             .field("pid", &self.child.id())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

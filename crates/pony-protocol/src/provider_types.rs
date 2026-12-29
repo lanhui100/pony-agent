@@ -305,7 +305,6 @@ pub struct ProviderDecision {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct AnthropicStreamMessage {
     pub output_text: String,
     pub tool_call: Option<ToolCall>,

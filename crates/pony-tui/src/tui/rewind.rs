@@ -15,7 +15,7 @@
 //! - 执行走控制面 `rewind_session`（会话截断复用既有 checkout 真值路径）；
 //! - 渲染只用 `ui()` 的面板原语，不碰消息区布局。
 
-use super::*;
+use super::{TuiState, HostControlPlane, InteractionMode, hydrate_state_from_session, sync_pending_control_request, Frame, Rect, panel_window, draw_panel, Line, str_width, truncate_width, list_row, Paragraph, Style, theme, Span, faint, blank};
 use pony_agent_core::agent::control_plane::rewind_commands::{
     RewindMode, RewindPointView, RewindPointsQuery, RewindSessionCommand,
 };
@@ -24,18 +24,18 @@ use pony_agent_core::agent::control_plane::rewind_commands::{
 ///
 /// 与流式「双击 Esc 停止」的 500ms 窗口相互独立：撤回只在**非流式**生效，
 /// 两个判定不会在同一状态下同时命中。
-pub const REWIND_ESC_WINDOW_MS: u64 = 700;
+pub(super) const REWIND_ESC_WINDOW_MS: u64 = 700;
 
 /// 双击 Esc 上膛状态（会话作用域 + 时间窗）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RewindEscArm {
+pub(super) struct RewindEscArm {
     session_id: Option<String>,
     armed_at_ms: Option<u64>,
 }
 
 impl RewindEscArm {
     /// 记一次 Esc：同会话且窗口内的第二次 ⇒ 返回 `true`（开撤回面板），并清膛。
-    pub fn press(&mut self, session_id: &str, now_ms: u64, window_ms: u64) -> bool {
+    pub(super) fn press(&mut self, session_id: &str, now_ms: u64, window_ms: u64) -> bool {
         let hit = self
             .armed_at_ms
             .map(|armed| {
@@ -49,7 +49,7 @@ impl RewindEscArm {
     }
 
     /// 丢弃上膛（切会话 / 打开面板后调用）。
-    pub fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.session_id = None;
         self.armed_at_ms = None;
     }
@@ -66,7 +66,7 @@ pub enum RewindStage {
 
 /// 范围选项（顺序即面板行序，`selected_scope` 是行下标）。
 /// 安全第一：首项为「仅恢复会话」，避免未注意范围项直接回车误回退工作区文件（ISSUE-20261111-005）。
-pub const REWIND_SCOPE_ROWS: [(&str, RewindMode); 2] = [
+pub(super) const REWIND_SCOPE_ROWS: [(&str, RewindMode); 2] = [
     ("仅恢复会话", RewindMode::ConversationOnly),
     ("恢复代码与会话", RewindMode::ConversationAndFiles),
 ];
@@ -128,7 +128,7 @@ impl RewindState {
 
 /// 按键裁决结果（事件循环据此决定是否执行撤回）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RewindAction {
+pub(super) enum RewindAction {
     /// 面板内已消费该键。
     Consumed,
     /// 关闭面板（esc）。
@@ -138,7 +138,7 @@ pub enum RewindAction {
 }
 
 /// 打开撤回面板：拉取当前会话可撤回轮次；没有轮次时只给提示、不开面板。
-pub fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
+pub(super) fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
     let points = control_plane.list_rewind_points(RewindPointsQuery {
         session_id: Some(state.session_id.clone()),
     });
@@ -151,7 +151,7 @@ pub fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 面板内按键裁决（不改会话、不落盘；执行由 [`execute`] 负责）。
-pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> RewindAction {
+pub(super) fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> RewindAction {
     use crossterm::event::KeyCode;
     let Some(overlay) = state.rewind_state.as_mut() else {
         return RewindAction::Cancel;
@@ -199,7 +199,7 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
 }
 
 /// 执行撤回：会话截断 + 可选文件还原，成功后回填该轮用户消息。
-pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
+pub(super) fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         state.mode = InteractionMode::Normal;
         return;
@@ -258,7 +258,7 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 渲染撤回面板（居中覆盖层，与其它选择器同一视觉语言）。
-pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
+pub(super) fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         return;
     };

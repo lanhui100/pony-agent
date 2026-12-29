@@ -871,7 +871,6 @@ impl ProviderRegistryStore {
         Self { path, secret_store }
     }
 
-    #[allow(dead_code)]
     pub fn with_path_and_secret_store(
         path: impl Into<PathBuf>,
         secret_store: Arc<dyn SecretStore>,

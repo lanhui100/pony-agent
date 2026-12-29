@@ -90,7 +90,7 @@ fn reject_stale_cursor_version(
 ///
 /// **唯一真源**：事件投影（`agent::projection`）与 TUI 一律经本函数格式化，不得自留副本
 /// 与自有阈值（同一事实一个家）。
-pub const CHECKPOINT_TOOL_LINE_LIMIT: usize = 20;
+pub(super) const CHECKPOINT_TOOL_LINE_LIMIT: usize = 20;
 
 /// wave-tui-session-resilience C5：中断轮次检查点的唯一持久化投影纯函数。
 /// 旧会话无检查点内容（空正文/空工具活动）⇒ `None`，读取方逐字回放既有历史。
@@ -501,7 +501,6 @@ impl SessionStore {
         store
     }
 
-    #[allow(dead_code)]
     pub fn snapshot(
         &mut self,
         session_id: Option<&str>,
@@ -1038,7 +1037,6 @@ impl SessionStore {
         self.history_state_hook_executor = executor.into();
     }
 
-    #[allow(dead_code)]
     pub fn replace_long_term_memory(
         &mut self,
         session_id: Option<&str>,
@@ -1061,7 +1059,6 @@ impl SessionStore {
         snapshot
     }
 
-    #[allow(dead_code)]
     pub fn checkout_history_node(
         &mut self,
         session_id: Option<&str>,
@@ -1883,7 +1880,6 @@ impl SessionStore {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     pub fn list_attachment_assets(&self, session_id: Option<&str>) -> Vec<AttachmentAsset> {
         self.query_attachment_assets(&AttachmentAssetQuery {
             session_id: session_id.map(str::to_string),
@@ -1891,7 +1887,6 @@ impl SessionStore {
         })
     }
 
-    #[allow(dead_code)]
     pub fn query_attachment_assets(&self, query: &AttachmentAssetQuery) -> Vec<AttachmentAsset> {
         let mut assets = attachment_assets_for_query(
             &self.sessions,
@@ -1907,7 +1902,6 @@ impl SessionStore {
         assets
     }
 
-    #[allow(dead_code)]
     pub fn cleanup_attachment_assets(
         &mut self,
         request: &AttachmentCleanupRequest,
@@ -4769,7 +4763,7 @@ fn contains_any_phrase(text: &str, phrases: &[&str]) -> bool {
 
 // transcript 装载期自愈在 `transcript_sanitize`（本模块保留同名 re-export，
 // 既有消费者 `store::sanitize_provider_native_transcript` 无需改路径）。
-pub use super::transcript_sanitize::sanitize_provider_native_transcript;
+pub(super) use super::transcript_sanitize::sanitize_provider_native_transcript;
 
 /// 会话「有内容」判据（列表可见性）。B148 起口径只在 `backend::state_has_content`
 /// 定义一次——懒装载的元数据索引（SQL 侧）与内存投影必须给出同一结论。
@@ -5292,7 +5286,7 @@ fn delete_session_attachment_dir(attachment_root: &Path, session_id: &str) {
     let _ = fs::remove_dir_all(attachment_root.join(session_id));
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
 fn delete_attachment_file(attachment_root: &Path, attachment: &SessionAttachment) {
     let path = attachment_file_path(attachment_root, attachment);
     let _ = fs::remove_file(&path);

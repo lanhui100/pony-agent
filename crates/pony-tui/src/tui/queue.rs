@@ -1,7 +1,7 @@
 //! 用户消息队列与派发判据（原 `tui.rs` 内联实现，机械外移）。
 //! 队列/派发/重灌的所有判定真值源；输入侧与事件循环共用同一组纯函数。
 
-use super::*;
+use super::{parse_command_input, input_is_alias, MAX_QUEUED_MESSAGES, TuiState, QueuedUserMessage, StreamingEnterPre, QueueFeedbackKind, QueueFeedbackChannel, goal_command, InteractionMode};
 
 /// C6：入队原语。返回 `false` 表示**拒绝入队**（调用方必须给出提示，不得静默丢弃）。
 ///

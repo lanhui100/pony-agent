@@ -70,7 +70,7 @@ pub struct LedgerEntry {
 
 impl LedgerEntry {
     /// 构造一次计价记录（`priced = 1`）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn priced(
         session_id: impl Into<String>,
         turn_id: impl Into<String>,
@@ -99,7 +99,7 @@ impl LedgerEntry {
     }
 
     /// 构造一次**未计价**记录（未知模型）：`cost_usd = None`（SQL NULL），`priced = 0`。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn unpriced(
         session_id: impl Into<String>,
         turn_id: impl Into<String>,

@@ -1,6 +1,6 @@
 // capability_commands: capability / skill 列表、inspect 与源接入命令。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, CapabilitySourceView, CapabilityListQuery, CapabilityView, CapabilityInspectionQuery, CapabilitySourceInspectionQuery, SkillSourceInspectionQuery, SkillSourceView, SkillListQuery, SkillDescriptor, SkillInspectionQuery, ApplyMcpSourceSnapshotCommand, validate_mcp_source_snapshot, ApplySkillSourceSnapshotCommand, validate_skill_source_snapshot, normalize_skill_source_snapshot_against_capabilities};
 
 impl HostControlPlane {
     pub fn list_capability_sources(&self) -> Vec<CapabilitySourceView> {

@@ -1,7 +1,7 @@
 //! 上游错误分类与协议文本清洗（原 `tui.rs` 内联实现，机械外移）。
 //! 契约：DSML 协议原文清洗（C1/C2）、瞬态错误判定（C3）、用户可见错误摘要与折叠判据。
 
-use super::*;
+use super::{ASK_STALE_NOTICE, ASK_SETTLED_ANSWERED_NOTICE, ASK_SETTLED_CANCELLED_NOTICE, ASK_SETTLED_SUPERSEDED_NOTICE, ASK_SETTLED_ORPHANED_NOTICE, ASK_STILL_PENDING_NOTICE, ASK_LIFECYCLE_READ_FAILED_NOTICE, Style, theme};
 
 pub const DSML_CALLS_OPEN: &str = "<｜｜DSML｜｜ calls>";
 
@@ -53,7 +53,6 @@ pub fn dsml_partial_tail_len(text: &str) -> Option<usize> {
 /// 折叠外，还丢弃行首就是协议语法的碎片行（`parameter name=…` 之类），并把连排占位符收敛为
 /// 一个。**持久化正文不得经本入口**（占位符会写回落库），落库侧走
 /// [`pony_agent_core::agent::session::interrupted_turn::persisted_assistant_text`]。
-#[allow(unused_variables)]
 pub fn sanitize_model_protocol_text(text: &str) -> (String, bool) {
     // 半截标记先截掉（流式 chunk 边界），再交给 provider 层同一纯函数做块级折叠；
     // 普通正文与 markdown 代码块逐字保真。
@@ -66,7 +65,6 @@ pub fn sanitize_model_protocol_text(text: &str) -> (String, bool) {
 }
 
 /// C3：判定上游错误是否为可重试瞬态错误（与 provider 层既有预算对齐，不新增重试）。
-#[allow(unused_variables)]
 pub fn is_transient_provider_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     let permanent = [
@@ -417,7 +415,6 @@ pub fn format_user_facing_error_line_at(error: &str, now_unix_ms: u64) -> String
 }
 
 /// C4：判定错误详情是否应默认折叠（终态错误 true；面向用户摘要 false）。
-#[allow(unused_variables)]
 pub fn should_fold_error_detail(error: &str) -> bool {
     let trimmed = error.trim();
     if matches!(
@@ -531,7 +528,6 @@ pub fn interrupted_record_status_line(
 }
 
 /// C6：resume 时从检查点接续，返回应追加到已完成历史之后的可见文本；不重复已完成 turn。
-#[allow(unused_variables)]
 pub fn resume_from_checkpoint(completed_history: &str, checkpoint: Option<&str>) -> String {
     let Some(checkpoint) = checkpoint else {
         return completed_history.to_string();

@@ -1105,7 +1105,7 @@ fn build_governed_executor_inner(
         None => ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
     });
     let clock: Arc<dyn RuntimeClock> = Arc::new(SystemClock);
-    let dispatcher = GovernedDispatcher::new(registry.clone(), clock);
+    let dispatcher = GovernedDispatcher::new(Arc::clone(&registry), clock);
     
 
     // 默认工作区分叉收敛：None 兜底取 compute_default_workspace_root()

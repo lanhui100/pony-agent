@@ -319,7 +319,6 @@ impl CapabilityRegistry {
             .cloned()
     }
 
-    #[allow(dead_code)]
     pub fn inspect_skill_source(&self, source_id: &str) -> Option<SkillSourceView> {
         self.skill_sources.get(source_id).cloned()
     }
@@ -424,7 +423,6 @@ impl CapabilityRegistry {
         }
     }
 
-    #[allow(dead_code)]
     pub fn capability_not_found_result(
         &self,
         tool_call: &ToolCall,

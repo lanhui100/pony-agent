@@ -5,7 +5,7 @@
 //! `Some/None` 分布、求值顺序与副作用一致（唯一变化是 usage 拆分在收口函数内计算，
 //! `token_usage_parts` 为纯函数）。
 
-use super::*;
+use super::{TurnEventSink, ProviderEventMeta, BuildContextObservation, TurnTraceStep, Value, build_stream_started_trace_timeline, TokenUsage, ProviderCallCacheRecord, token_usage_parts, emit_stream_event};
 
 /// 结算唤醒轮的展示摘要判定（C6：只认「模型面文本是结算通知、展示文案与之不同
 /// 且非空白」——`/skill:` 手势、桌面附件轮、goal 续轮等一律不写 `display_text`）。
@@ -24,7 +24,7 @@ fn settlement_display_text(user_message: &str, display_message: &str) -> Option<
 }
 
 /// 流式入口的 `turn:started`（`start_turn_stream_with_control_and_facts` 的发射点）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
     sink: &S,
     turn_id: String,
@@ -119,7 +119,6 @@ pub(super) fn emit_added_runtime_reminders(
 }
 
 /// 同步入口的 `turn:started`（`run_turn_inner` 的发射点；无 trace timeline / trace steps）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_sync_turn_started(
     turn_id: String,
     user_message: String,
@@ -171,7 +170,7 @@ pub(super) fn emit_sync_turn_started(
 /// Wave-15 R1（契约 §7.10）：hop_complete 携带本次已完成调用的 per-call 记录
 /// （有序前缀）。push / merge / emit 属同一迭代——刚 push 的记录就是本次已完成调用，
 /// 末条即最新；既有累加字段语义不变。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn emit_stream_hop_complete<S: TurnEventSink>(
     sink: &S,
     turn_id: &str,

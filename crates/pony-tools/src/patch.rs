@@ -17,17 +17,17 @@ pub struct ApplyPatchResult {
 }
 
 mod boolean_or_bool {
-    pub type Bool = bool;
+    pub(super) type Bool = bool;
 }
 
 #[derive(Debug)]
 struct PatchHunk {
     old_start: usize,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     old_lines: usize,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     new_start: usize,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     new_lines: usize,
     lines: Vec<String>,
 }
@@ -121,7 +121,7 @@ enum FileAction {
     Modify {
         old_path: Option<String>,
         path: String,
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
         original_crlf: bool,
         new_content: String,
     },

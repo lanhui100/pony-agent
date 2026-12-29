@@ -1,4 +1,4 @@
-use super::*;
+use super::{TurnInput, Instant, ProviderEventMeta, HookTraceRecord, AgentRuntime, GraphAskResumeInjection, ProviderManager, ToolDefinition, ProviderRequest, ProviderDecision, ToolCall, ProviderCallCacheRecord, DispatchContext, Value, SyncToolTurnOutcome, TurnResult, build_context_observation, SameSignatureTracker, ConsecutiveFailureTracker, ConsecutiveEmptySearchGuard, ToolResult, plan_batch_segments, build_tool_hop_limit_error, runtime_log, TurnHookPoint, ToolCallOutcome, execute_segment_in_parallel, preview_text, annotate_capability_tool_activities, ToolTurnHopRecord, tool_result_control_outcome_pending, PreSuspendHops, build_tool_execution_error, tool_failure_signal, max_consecutive_tool_failures_per_turn, build_consecutive_tool_failure_error, record_tool_execution_for_same_signature, annotate_repeat_tool_soft_reminder, max_same_signature_occurrences_per_turn, build_same_tool_consecutive_failure_error, flush_step_boundary_events, build_failed_turn_result, push_buffered_followup_call_record, merge_response_usage_into_accumulators, provider_failure_message, normalize_tool_directive, recover_tool_followup_completion, build_tool_followup_limit_error, tool_call_signature, build_duplicate_tool_call_error, merge_fallback_reason, finalize_turn_native_transcript, native_transcript_for_tool_turn, model_hop_trace_contents, RunTurnFacts, TurnTraceStep, TurnToolActivity, BuildContextObservation, TokenUsage, SUSPENDED_TURN_PHASE, provider_event_meta, emit_sync_turn_started, PlannedTurn, PreparedTurn, build_provider_call_cache_record, ProviderRequestKind, ProviderLatencyKind, native_transcript_for_completed_turn, build_failed_turn_result_with_hooks, build_persisted_trace_timeline_with_provider_calls};
 
 struct EarlySyncBoundaryFail<'a> {
     sync_turn_id: &'a str,
@@ -757,7 +757,7 @@ impl AgentRuntime {
     /// 无 token 字段故不触发 provider/usage，早期失败无 usage 数据可结算）。
     /// turn_id 由调用方传入（与 turn:started 同源，保证配对不变式）。
     /// 返回本次发射的信封（调用方复用为 TurnResult 终态信封，避免二次分配）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     fn emit_sync_turn_failed(
         &self,
         turn_id: &str,

@@ -1,7 +1,7 @@
 //! 终端生命周期：信号处理、raw mode 捕获/恢复、重入流程、恢复提示（原 `tui.rs` 内联实现，机械外移）。
 //! 不变量：任何退出路径都必须能走 [`restore_terminal_modes`]，禁止在别处直接 `disable_raw_mode`。
 
-use super::*;
+use super::{execute, AtomicBool, Ordering, ORIGINAL_TERMIOS_PTR, Write, RESTORE_TTY_FD, handle_sigtstp_signal, handle_shutdown_sigaction, handle_sigcont_signal, io, disable_raw_mode, enable_raw_mode, Terminal, keyboard_enhancement_push_flags, PushKeyboardEnhancementFlags, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste};
 
 // T2c：SIGINT/SIGTERM 信号到达时不直接杀死进程，而是置位该标志；
 // 主循环每个 tick（≤16ms）检测后正常 break，走统一的终端恢复保证器。
@@ -53,11 +53,11 @@ pub const TERMINAL_SCREEN_RESET: &[u8] = b"\x1b[?2026l\x1b[?1049l\x1b[?25h";
 /// 还原通道必须在"终端可能已经坏掉"之前就绪，否则信号/panic 路径无通道可用。
 #[cfg(unix)]
 pub fn capture_terminal_state() {
-    unsafe {
-        let mut original: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(libc::STDIN_FILENO, &raw mut original) == 0 {
-            ORIGINAL_TERMIOS_PTR.store(Box::into_raw(Box::new(original)), Ordering::SeqCst);
-        }
+    // SAFETY: `libc::termios` is a plain C struct where an all-zero bit pattern is valid prior to `tcgetattr`.
+    let mut original: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: `original` is a valid aligned pointer to `libc::termios` for the duration of `tcgetattr`.
+    if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &raw mut original) } == 0 {
+        ORIGINAL_TERMIOS_PTR.store(Box::into_raw(Box::new(original)), Ordering::SeqCst);
     }
     if let Ok(tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
         use std::os::unix::io::AsRawFd;
@@ -78,20 +78,27 @@ pub fn capture_terminal_state() {}
 /// 正常退出/panic 路径走 [`restore_terminal_modes`]（可分配、可报错），不复用本函数。
 #[cfg(unix)]
 pub fn restore_terminal_for_signal() {
-    unsafe {
-        let tty_fd = RESTORE_TTY_FD.load(Ordering::SeqCst);
-        if tty_fd >= 0 {
+    let tty_fd = RESTORE_TTY_FD.load(Ordering::SeqCst);
+    if tty_fd >= 0 {
+        // SAFETY: `tty_fd` is a valid process-lifetime fd and `TERMINAL_INPUT_MODES_RESET` is a static byte slice; `write` is async-signal-safe.
+        unsafe {
             libc::write(
                 tty_fd,
                 TERMINAL_INPUT_MODES_RESET.as_ptr().cast::<libc::c_void>(),
                 TERMINAL_INPUT_MODES_RESET.len(),
             );
         }
-        let original = ORIGINAL_TERMIOS_PTR.load(Ordering::SeqCst);
-        if !original.is_null() {
+    }
+    let original = ORIGINAL_TERMIOS_PTR.load(Ordering::SeqCst);
+    if !original.is_null() {
+        // SAFETY: `original` was leaked via `Box::into_raw` and remains valid for the process lifetime; `tcsetattr` is async-signal-safe.
+        unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, original);
         }
-        if tty_fd >= 0 {
+    }
+    if tty_fd >= 0 {
+        // SAFETY: `tty_fd` is a valid process-lifetime fd and `TERMINAL_SCREEN_RESET` is a static byte slice; `write` is async-signal-safe.
+        unsafe {
             libc::write(
                 tty_fd,
                 TERMINAL_SCREEN_RESET.as_ptr().cast::<libc::c_void>(),
@@ -127,6 +134,7 @@ pub fn write_signal_notice(sig: libc::c_int) {
     }
     buf[len..len + SUFFIX.len()].copy_from_slice(SUFFIX);
     len += SUFFIX.len();
+    // SAFETY: `buf[..len]` is initialized on the stack and `write(STDERR_FILENO, ...)` is async-signal-safe.
     unsafe {
         libc::write(
             libc::STDERR_FILENO,
@@ -187,6 +195,7 @@ pub fn write_ignored_signal_notice(sig: libc::c_int, pid: libc::pid_t) {
 
     // SAFETY: buf 与 len 都来自本函数栈上独占缓冲（已写入的长度），write(2) 只读取该区间；
     // STDERR_FILENO 恒为有效文件描述符，且本函数不分配内存，适合在信号处理器语义下调用。
+    // SAFETY: `buf[..len]` is initialized on the stack and `write(STDERR_FILENO, ...)` is async-signal-safe.
     unsafe {
         libc::write(
             libc::STDERR_FILENO,
@@ -299,8 +308,9 @@ pub fn is_child_or_descendant(sender_pid: libc::pid_t) -> bool {
 /// `signal(2)` 属 async-signal-safe，故 SIGCONT 处理器内也可安全调用（用于重新武装）。
 #[cfg(unix)]
 pub fn install_suspend_signal_handler() {
+    let suspend_handler = handle_sigtstp_signal as *const () as libc::sighandler_t;
+    // SAFETY: `handle_sigtstp_signal` is an `extern "C"` async-signal-safe handler matching `libc::sighandler_t`.
     unsafe {
-        let suspend_handler = handle_sigtstp_signal as *const () as libc::sighandler_t;
         libc::signal(libc::SIGTSTP, suspend_handler);
     }
 }
@@ -309,30 +319,44 @@ pub fn install_suspend_signal_handler() {
 /// 因此整套信号接管必须 cfg(unix) 门控（否则 Windows 编译报 E0433）。
 #[cfg(unix)]
 pub fn install_shutdown_signal_handlers() {
+    // SAFETY: `libc::sigaction` is a plain C struct where an all-zero bit pattern is valid before populating fields.
+    let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+    // sa_sigaction 字段类型是 usize，函数指针转整数只能经 as 完成（libc ABI 契约）。
+    #[expect(
+        clippy::as_conversions,
+        reason = "sa_sigaction 字段以 usize 承载函数指针，这是 sigaction(2) 的既定 ABI"
+    )]
+    let handler_addr = handle_shutdown_sigaction as usize;
+    sa.sa_sigaction = handler_addr;
+    sa.sa_flags = libc::SA_SIGINFO;
+    // SAFETY: `sa.sa_mask` is a valid aligned `sigset_t`.
     unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        // sa_sigaction 字段类型是 usize，函数指针转整数只能经 as 完成（libc ABI 契约）。
-        #[expect(
-            clippy::as_conversions,
-            reason = "sa_sigaction 字段以 usize 承载函数指针，这是 sigaction(2) 的既定 ABI"
-        )]
-        let handler_addr = handle_shutdown_sigaction as usize;
-        sa.sa_sigaction = handler_addr;
-        sa.sa_flags = libc::SA_SIGINFO;
         libc::sigemptyset(std::ptr::from_mut(&mut sa.sa_mask));
-
-        libc::sigaction(libc::SIGINT, std::ptr::from_ref(&sa), std::ptr::null_mut());
-        libc::sigaction(libc::SIGTERM, std::ptr::from_ref(&sa), std::ptr::null_mut());
-        // pty 会话被关闭（如 `script` 收到 SIGINT 后退出）时，TUI 进程会收到 SIGHUP；
-        // 同样走优雅退出路径以执行终端恢复，而不是默认终止并留下 alternate screen。
-        libc::sigaction(libc::SIGHUP, std::ptr::from_ref(&sa), std::ptr::null_mut());
-
-        let cont_handler = handle_sigcont_signal as *const () as libc::sighandler_t;
-        libc::signal(libc::SIGCONT, cont_handler);
-
-        // Ctrl+Z：接管 SIGTSTP 以便挂起前还原终端（默认处置会把终端留在 raw + 备用屏）。
-        install_suspend_signal_handler();
     }
+
+    // SAFETY: `sa` points to a valid `sigaction` with an async-signal-safe `SA_SIGINFO` handler.
+    unsafe {
+        libc::sigaction(libc::SIGINT, std::ptr::from_ref(&sa), std::ptr::null_mut());
+    }
+    // SAFETY: `sa` points to a valid `sigaction` with an async-signal-safe `SA_SIGINFO` handler.
+    unsafe {
+        libc::sigaction(libc::SIGTERM, std::ptr::from_ref(&sa), std::ptr::null_mut());
+    }
+    // pty 会话被关闭（如 `script` 收到 SIGINT 后退出）时，TUI 进程会收到 SIGHUP；
+    // 同样走优雅退出路径以执行终端恢复，而不是默认终止并留下 alternate screen。
+    // SAFETY: `sa` points to a valid `sigaction` with an async-signal-safe `SA_SIGINFO` handler.
+    unsafe {
+        libc::sigaction(libc::SIGHUP, std::ptr::from_ref(&sa), std::ptr::null_mut());
+    }
+
+    let cont_handler = handle_sigcont_signal as *const () as libc::sighandler_t;
+    // SAFETY: `handle_sigcont_signal` is an `extern "C"` async-signal-safe handler matching `libc::sighandler_t`.
+    unsafe {
+        libc::signal(libc::SIGCONT, cont_handler);
+    }
+
+    // Ctrl+Z：接管 SIGTSTP 以便挂起前还原终端（默认处置会把终端留在 raw + 备用屏）。
+    install_suspend_signal_handler();
 }
 
 /// 非 unix（Windows）无 POSIX 信号语义：不接管信号，保持控制台默认行为。
@@ -345,6 +369,7 @@ pub fn install_shutdown_signal_handlers() {}
 pub fn write_restore_bytes(bytes: &[u8]) -> io::Result<()> {
     let tty_fd = RESTORE_TTY_FD.load(Ordering::SeqCst);
     if tty_fd >= 0 {
+        // SAFETY: `tty_fd` is a valid process-lifetime fd and `bytes` is a valid readable slice for this call.
         let written = unsafe {
             libc::write(
                 tty_fd,
@@ -532,7 +557,6 @@ fn write_hint_block(block: &str, line_ending: HintLineEnding) {
 
 /// C7/C8：退出清理计划（取消在飞 turn → 有界等待 → 终端还原 → 打印 resume 提示 → 退出）。
 /// `inflight_turn=true` 时计划必须包含 cancel；等待上限由 NFR 基准 external_call_timeout_ms 约束。
-#[allow(unused_variables)]
 pub fn exit_cleanup_plan(inflight_turn: bool, timeout_ms: u64) -> Vec<&'static str> {
     let _bounded_timeout_ms = timeout_ms.min(3000);
     if inflight_turn {
@@ -599,6 +623,7 @@ pub fn restore_terminal_modes() {
 #[cfg(unix)]
 pub fn suspend_tui() {
     restore_terminal_modes();
+    // SAFETY: `raise(SIGSTOP)` is async-signal-safe and suspends the current process.
     unsafe {
         libc::raise(libc::SIGSTOP);
     }

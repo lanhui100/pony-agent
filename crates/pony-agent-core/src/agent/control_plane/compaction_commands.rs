@@ -1,6 +1,6 @@
 // compaction_commands: 手动上下文压缩控制面命令（桌面 /compact、TUI /compact 共用入口）。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, Arc};
 use crate::agent::runtime::{
     compact_session_with_sessions_and_context, last_session_provider_identity,
     ManualCompactionOutcome,

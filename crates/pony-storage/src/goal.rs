@@ -635,6 +635,7 @@ fn load_goal_store_from(
 #[cfg(unix)]
 fn lock_file(file: &fs::File) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     let res = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if res != 0 {
         return Err(format!("flock failed: {}", std::io::Error::last_os_error()));
@@ -650,6 +651,7 @@ fn lock_file(_file: &fs::File) -> Result<(), String> {
 #[cfg(unix)]
 fn unlock_file(file: &fs::File) {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     unsafe {
         libc::flock(file.as_raw_fd(), libc::LOCK_UN);
     }

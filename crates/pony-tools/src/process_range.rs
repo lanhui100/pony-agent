@@ -176,7 +176,6 @@ const B207_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// 因此真实 unit 名由 systemd 生成、由 [`parse_scope_unit_from_cgroup`] 事后解析；
 /// 本函数只在「显式 `--unit=` 部署模式」（未来可选）+ 单测里使用。
 // B207c 待落地：若改用 `--unit=<minted>`（不依赖 cgroup 解析），这两处即为生产消费者。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn unit_name_for(leader_pid: i32, seq: u64) -> String {
     format!("{UNIT_PREFIX}{leader_pid}-{seq}{UNIT_SUFFIX}")
 }
@@ -359,7 +358,6 @@ impl SystemdScopeOwner {
     /// 同 [`unit_name_for`]：B207b 的真实路径用 [`Self::new`]（systemd 生成的 unit 名），
     /// 本构造器服务于「显式 `--unit=` 部署模式」与单测。
     // B207c 待落地：若改用 `--unit=<minted>`（不依赖 cgroup 解析），这两处即为生产消费者。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn for_leader(leader_pid: i32, seq: u64) -> Result<Self, String> {
         Self::new(unit_name_for(leader_pid, seq))
     }

@@ -1644,7 +1644,7 @@ fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, Upda
                     #[cfg(unix)]
                     {
                         let pgid = child.id() as i32;
-                        // SAFETY：killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
+                        // SAFETY: killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
                         let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
                     }
                     let _ = child.kill();
@@ -1661,7 +1661,7 @@ fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, Upda
                 #[cfg(unix)]
                 {
                     let pgid = child.id() as i32;
-                    // SAFETY：killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
+                    // SAFETY: killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
                     let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
                 }
                 let _ = child.kill();

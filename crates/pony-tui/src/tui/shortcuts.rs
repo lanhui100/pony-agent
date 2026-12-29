@@ -5,16 +5,16 @@
 //! 环境单测；只有 [`render`] 触碰 `Frame`。新增/修改键位时只改本文件，别在 `tui.rs`
 //! 里另写字面量表（避免「帮助面板与真实键位说谎」）。
 
-use super::*;
+use super::{KeyCode, KeyModifiers, InteractionMode, Line, blank, Span, Style, theme, Modifier, pad_display, faint, wrap_line, Frame, Rect, draw_panel, Paragraph};
 
 /// 一条快捷键：左列键位（人读字面量）+ 右侧一句话说明。
-pub struct ShortcutItem {
+pub(super) struct ShortcutItem {
     pub keys: &'static str,
     pub description: &'static str,
 }
 
 /// 一组快捷键（标题 + 条目）；组间渲染时留一空行。
-pub struct ShortcutSection {
+pub(super) struct ShortcutSection {
     pub title: &'static str,
     pub items: &'static [ShortcutItem],
 }
@@ -27,19 +27,19 @@ const KEY_COL: usize = 17;
 /// 只认「恰好 CONTROL + `Char('h')`」：`Ctrl+Shift+H` 会变成 `Char('H')`、`Alt+H`
 /// 的 modifiers 不等，故都不会命中。raw mode 下 0x08（Ctrl+H）由 crossterm 解析为
 /// `Char('h') + CONTROL`，Backspace 走 0x7F ⇒ 与退格**不冲突**（勿改回 `0x08` 判定）。
-pub fn is_shortcuts_help_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+pub(super) fn is_shortcuts_help_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
     modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('h')
 }
 
 /// Ctrl+G 是否为「目标面板」快捷键（口径同 [`is_shortcuts_help_shortcut`]，只用 `==`）。
-pub fn is_goal_panel_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+pub(super) fn is_goal_panel_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
     modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('g')
 }
 
 /// 本次按键对应的覆盖层目标：Ctrl+H → 快捷键帮助，Ctrl+G → 目标面板，其余 `None`。
 ///
 /// 事件循环只消费返回值，不自己拼 `InteractionMode`（键位到目标模式的映射唯一真源在此）。
-pub fn overlay_target(code: KeyCode, modifiers: KeyModifiers) -> Option<InteractionMode> {
+pub(super) fn overlay_target(code: KeyCode, modifiers: KeyModifiers) -> Option<InteractionMode> {
     if is_shortcuts_help_shortcut(code, modifiers) {
         Some(InteractionMode::ShortcutsHelp)
     } else if is_goal_panel_shortcut(code, modifiers) {
@@ -53,7 +53,7 @@ pub fn overlay_target(code: KeyCode, modifiers: KeyModifiers) -> Option<Interact
 ///
 /// 返回 `None` 表示「当前模态下不响应」（例如设置面板里按 Ctrl+H）——调用方据此吞键，
 /// 既不会嵌套覆盖层，也不会把字符漏进 Composer。
-pub fn toggled_mode(current: &InteractionMode, target: InteractionMode) -> Option<InteractionMode> {
+pub(super) fn toggled_mode(current: &InteractionMode, target: InteractionMode) -> Option<InteractionMode> {
     if *current == target {
         Some(InteractionMode::Normal)
     } else if *current == InteractionMode::Normal {
@@ -68,7 +68,7 @@ pub fn toggled_mode(current: &InteractionMode, target: InteractionMode) -> Optio
 /// 键位列**不重复**（下一项防漂移测试会断言）：同一物理键在不同上下文语义不同时
 /// （`Enter` 提交 vs 流式期排队、`Esc Esc` 流式停止 vs 非流式撤回），仍只保留一条，
 /// 由说明把两种语义说全。
-pub const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
+pub(super) const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
     ShortcutSection {
         title: "全局",
         items: &[
@@ -148,7 +148,7 @@ fn section_lines(width: usize) -> Vec<Line<'static>> {
 }
 
 /// Ctrl+H 覆盖层：居中面板，风格与 `render_settings_panel` 同口径（宽 72 + `draw_panel`）。
-pub fn render(f: &mut Frame, area: Rect) {
+pub(super) fn render(f: &mut Frame, area: Rect) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut rows = section_lines(inner_w);

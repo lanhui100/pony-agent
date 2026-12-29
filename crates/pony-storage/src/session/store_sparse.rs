@@ -18,7 +18,7 @@
 //! 5. 后端不具备定向能力（`supports_targeted_session_load() == false`）⇒ 直接回退
 //!    `with_backend` 全量语义（内存/文件后端写路径是整包覆盖，稀疏快照会丢会话）。
 
-use super::*;
+use super::{SessionMap, HashMap, DEFAULT_SESSION_ID, SessionState, DEFAULT_SESSION_TITLE, DEFAULT_SESSION_SUMMARY, TraceMigrationState, now_timestamp_ms, HistoryCursor, SessionStore, Path, Arc, default_attachment_root, NoopMemoryWriteHookExecutor, NoopHistoryStateHookExecutor, ensure_history_graph, sanitize_attachment_references, backfill_attachment_reference_assets, SessionOverview, session_is_persistable, session_is_continuation_fragment, SessionSnapshot, default_snapshot_for_session, session_attachment_entry};
 use crate::session::{
     SessionBackend, SessionMetaEntry, SessionVersion, TargetedSessionLoad,
 };

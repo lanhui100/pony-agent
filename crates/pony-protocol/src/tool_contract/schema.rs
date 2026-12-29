@@ -1,6 +1,6 @@
 //! 内置工具 JSON schema 装配：`builtin_tools()`、`with_description`、
 //! `ToolDefinition` contract view 与展示优先级。
-use super::*;
+use super::{json, ToolDefinition, ToolDefinitionContractView, product_visible_tool_name, canonical_tool_name, tool_kind_for_name, tool_exposure_for_name, tool_display_metadata_for_name, default_permission_facts_for_name, Value, TOOL_TIME_NOW, TOOL_ECHO_INPUT, TOOL_ASK_USER, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_DOCUMENT, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_PATH_INFO, TOOL_WORKSPACE_SEARCH_TEXT, TOOL_WORKSPACE_GLOB_FILES, TOOL_WEB_FETCH_URL, TOOL_WEB_SEARCH_QUERY, TOOL_MCP_RESOURCE_READ, TOOL_TOOL_SEARCH, TOOL_WORKSPACE_WRITE_FILE, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_RUN_COMMAND, TOOL_WORKSPACE_BATCH, TOOL_WORKSPACE_GATHER_CONTEXT, TOOL_PLAN_CONTROL, TOOL_VIEW_IMAGE, TOOL_TODO_WRITE, TOOL_TODO_LIST, TOOL_SPILL_READ, TOOL_CREATE_GOAL, TOOL_GET_GOAL, TOOL_UPDATE_GOAL, TOOL_PRESENT, TOOL_FUZZY_FILE_SEARCH, TOOL_GIT_DIFF_REMOTE, TOOL_JOB_START, TOOL_JOB_OUTPUT, TOOL_JOB_KILL, TOOL_JOB_LIST, TOOL_SKILL_LOAD, TOOL_SUBAGENT, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_DRAIN_INBOX, TOOL_WORKFLOW, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, TOOL_ACP_DELEGATE};
 
 impl ToolDefinition {
     pub fn contract_view(&self) -> ToolDefinitionContractView {
@@ -25,15 +25,15 @@ pub fn with_description(schema: Value) -> Value {
         "type": "string",
         "description": "用中文极简描述本次工具调用的目的，用于用户界面展示。每次调用工具时必须提供此字段。例如「读取 config.json」「搜索 TokenManager」「运行单元测试」。"
     });
-    if let Some(properties) = schema
-        .as_object()
-        .and_then(|o| o.get("properties"))
-        .and_then(|p| p.as_object())
-    {
+    if let Some((root_obj, properties)) = schema.as_object().and_then(|root_obj| {
+        root_obj
+            .get("properties")
+            .and_then(|p| p.as_object())
+            .map(|properties| (root_obj, properties))
+    }) {
         let mut props = properties.clone();
         props.insert("description".to_string(), desc);
-        let mut schema = Value::Object(schema.as_object().unwrap().clone());
-        let object = schema.as_object_mut().unwrap();
+        let mut object = root_obj.clone();
         object.insert("properties".to_string(), Value::Object(props));
         let mut required = object
             .get("required")
@@ -47,10 +47,9 @@ pub fn with_description(schema: Value) -> Value {
             required.push(Value::String("description".to_string()));
         }
         object.insert("required".to_string(), Value::Array(required));
-        schema
-    } else {
-        schema
+        return Value::Object(object);
     }
+    schema
 }
 
 pub fn builtin_tools() -> Vec<ToolDefinition> {

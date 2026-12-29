@@ -195,7 +195,7 @@ impl std::fmt::Debug for PluginSupervisor {
             .field("command", &self.command)
             .field("initialized", &self.initialized)
             .field("failure", &self.failure)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

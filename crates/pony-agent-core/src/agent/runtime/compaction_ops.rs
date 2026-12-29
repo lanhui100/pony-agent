@@ -7,7 +7,7 @@
 //   （半开连接也会按时返回 Err，TUI 不会永久卡在「正在压缩上下文…」）；真流式 provider
 //   同时把同一 deadline 接进 `ProviderStreamGuard`，可协作取消。
 // - **空摘要**（审查 F3）：摘要为空/仅空白一律 `Err`，绝不用空摘要替换历史报成功。
-use super::*;
+use super::{Serialize, ToolDefinition, Arc, RwLock, SessionStore, AgentRuntime, ProviderManager, runtime_log, TurnHistoryMessage, SessionSnapshot, Value, ProviderRequest, ProviderMessage};
 use crate::agent::capability_bridge::SkillDescriptor;
 use crate::agent::compression::{
     apply_compression_with_transcript, build_compression_system_prompt, build_summary_prefix,
@@ -27,16 +27,16 @@ use std::time::Duration;
 /// 缺省流式上界（`ProviderStreamGuard::DEFAULT_MAX_ELAPSED` = 30min）；provider 侧建连预算
 /// 15s、读空闲 180s，60s 既覆盖正常摘要生成（`max_output_tokens = 2048`），又不让半开连接
 /// 把 TUI 挂在「正在压缩上下文…」。
-pub const COMPACTION_TIMEOUT_SECS: u64 = 60;
+pub(super) const COMPACTION_TIMEOUT_SECS: u64 = 60;
 
 /// 超时错误码（调用方可按前缀辨识；不是静默截断，也不谎报成功）。
-pub const COMPACTION_TIMEOUT_ERROR_CODE: &str = "compaction_deadline_exceeded";
+pub(super) const COMPACTION_TIMEOUT_ERROR_CODE: &str = "compaction_deadline_exceeded";
 
 /// 空摘要错误码（审查 F3：摘要为空 ⇒ 中止，不得改写历史）。
-pub const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
+pub(super) const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
 
 /// 历史在压缩期间被并发改写（非同源追加）时的错误码：放弃写入而不是覆盖丢数据。
-pub const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
+pub(super) const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
 
 /// 压缩摘要调用意外返回工具调用（含「前言 + tool_call」）时的错误码：拒绝写入以免静默丢历史。
 pub(crate) const COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE: &str = "compaction_unexpected_tool_call";

@@ -112,10 +112,10 @@ pub struct HostControlPlane {
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
     /// PA-095 #3：本控制面的事件持久化通道句柄（会话绑定路由用）。
     /// 生产路径经 turn_flow 全局注册表消费；字段本身仅由下方测试面 getter 读取。
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "仅在测试目标中使用的内部辅助项"))]
     event_persist_channel: Arc<crate::agent::turn_flow::EventPersistFn>,
     /// PA-095 #3：本控制面的缓冲 flush 请求通道句柄（会话绑定路由用）。
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "仅在测试目标中使用的内部辅助项"))]
     event_flush_channel: Arc<crate::agent::turn_flow::EventFlushFn>,
     /// wave-60 C2：按 `turn_id` 注册的**立即应答**事件出口（`stop_turn` 被接受时同步派发
     /// `turn:stop_requested`）。`Send + Sync` 上界是硬要求：本控制面是宿主 managed state。

@@ -104,7 +104,6 @@ pub trait TerminalEmitter: Send + Sync {
 /// 语义（实现时遵守）：stop 被接受后启动监督；宽限期内 checkpoint 仍 `running` ⇒ 幂等地
 /// ① 置 checkpoint `cancelled`（含 `stop_reason`）② 经已注册发射器派发**一条** `turn:cancelled`；
 /// 宽限期内循环已终止 ⇒ **不派发**；未注册发射器 ⇒ 只落盘 checkpoint，**不得 panic**。
-#[allow(dead_code)] // wave60-T0：字段面冻结，读取方在 wave60-T1/T3 实现时接入。
 pub struct StopEscalation {
     config: StopEscalationConfig,
     /// C5 判定所需的 checkpoint 读写面（宽限期内判定 `running` ⇒ 置 `cancelled` 并落 `stop_reason`）。

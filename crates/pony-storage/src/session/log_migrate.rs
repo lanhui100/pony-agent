@@ -417,7 +417,7 @@ enum MigrationError {
 }
 
 /// 迁移一个会话：合成 → 暂存写 → fold 比对 → （非 dry-run）原子发布。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 fn migrate_one(
     state: &SessionState,
     session_id: &str,

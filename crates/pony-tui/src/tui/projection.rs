@@ -1,7 +1,7 @@
 //! 运行时数据 → TUI 视图投影（原 `tui.rs` 内联实现，机械外移）。
 //! 任务板 / 团队花名册 / Goal / Plan / 待处理控制请求的唯一投影真值源。
 
-use super::*;
+use super::{TodoItem, TuiTask, StoreTodoStatus, TuiTaskStatus, TeamTaskItem, TuiState, team_task_list, HostControlPlane, jobs_panel, hydrate_goal_state, TeammateStatus, AgentRosterState, list_agents, list_agents_for_session, TeammateMember, AgentRosterEntry, inbox_pending_len, is_driving, teammate_session_id, SubagentViewRow, list_subagent_runs_for_session, team_task_list_for_session, AcpDelegateRow, SubSessionCandidate, SubSessionStep, SubSessionContext, GoalData, TuiGoal, GoalPhase, AgentGoalActivation, GoalActivation, PendingUiRequest, AskUserQuestion, QuestionOption, PlanReviewIntent, PermissionRequest, AVAILABLE_COMMANDS};
 use pony_agent_core::agent::todo::{todo_list, TodoListArgs};
 
 /// 真实 todo 存储 → 任务看板投影。`id` 按存储顺序稳定生成，避免每帧抖动。
@@ -9,7 +9,6 @@ use pony_agent_core::agent::todo::{todo_list, TodoListArgs};
 ///
 /// 本函数保留为 todo 投影能力（todo 模块与 `todo_write`/`todo_list` 工具均未删除，
 /// 供需要按会话查看 todo 的调用方复用），因此在此显式标注 dead_code 而非删除。
-#[allow(dead_code)]
 pub fn tui_tasks_from_todos(todos: Vec<TodoItem>) -> Vec<TuiTask> {
     todos
         .into_iter()

@@ -1,5 +1,7 @@
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 // AtomicUsize/Ordering 经 use super::* 从门面供养链解析（见 mod.rs 供养注记）
-use super::*;
+use super::{preview_text, Arc, OnceLock, DispatchContext, ToolCall};
 
 pub(super) const DEFAULT_MAX_TOOL_HOPS_PER_TURN: usize = 1024;
 
@@ -7,9 +9,9 @@ pub(super) const MAX_ALLOWED_TOOL_HOPS_PER_TURN: usize = 4096;
 
 pub(super) const MAX_TOOL_HOPS_ENV: &str = "PONY_AGENT_MAX_TOOL_HOPS_PER_TURN";
 
-pub const DEFAULT_MAX_TOOL_FOLLOWUPS_PER_TURN: usize = 500;
+pub(super) const DEFAULT_MAX_TOOL_FOLLOWUPS_PER_TURN: usize = 500;
 
-pub const MAX_ALLOWED_TOOL_FOLLOWUPS_PER_TURN: usize = 2048;
+pub(super) const MAX_ALLOWED_TOOL_FOLLOWUPS_PER_TURN: usize = 2048;
 
 pub(super) const MAX_TOOL_FOLLOWUPS_ENV: &str = "PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN";
 

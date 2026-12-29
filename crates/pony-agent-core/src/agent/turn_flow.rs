@@ -321,7 +321,7 @@ pub fn emit_stream_failed(
 /// 两个生产调用点用它在 `fallback_reason` 里记录**触发方**（首跳 decision / 工具 followup），
 /// 使失败可归因到具体阶段；`emit_stream_failed` 用 [`FailedTurnAttribution::from_failure`]
 /// 的默认归因转调本函数。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn emit_stream_failed_attributed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -402,7 +402,7 @@ pub fn emit_stream_failed_attributed(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn emit_stream_cancelled(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -599,7 +599,7 @@ pub fn emit_supervisor_cancelled(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn emit_stream_event(
     sink: &impl TurnEventSink,
     name: &str,
@@ -1662,7 +1662,7 @@ pub fn flush_step_boundary_events(session_id: Option<&str>) -> usize {
 /// sessionId 过滤后，**非真流式 provider**（`supports_true_streaming_decision()==false`
 /// → `decide_sync`/`BufferedResponse`，见 `turn_stream.rs` 的 buffered 分支）本应把整段回复
 /// 通过本 helper 分块渲染，但事件被整条丢弃 ⇒ 这类 provider 在 `turn:completed` 之前完全不渲染。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 fn stream_delta_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1737,7 +1737,7 @@ fn stream_delta_chunks(
     first_token_latency_ms
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn stream_reasoning_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1761,7 +1761,7 @@ pub fn stream_reasoning_chunks(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn stream_text_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -3054,7 +3054,7 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
 ///
 /// 只接具体类型 `ProviderManager`：D2 的批量入口是固有方法而非 `ProviderClient` 的 trait 方法，
 /// 扩 trait 会把批量语义渗透到所有测试替身；批执行只发生在生产实现上（测试用 mock HTTP）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn provider_followup_with_calls(
     provider: &ProviderManager,
     request: &ProviderRequest,
@@ -3180,7 +3180,7 @@ where
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn provider_followup_stream_with_calls<F>(
     provider: &ProviderManager,
     request: &ProviderRequest,

@@ -10,8 +10,6 @@ use pony_protocol::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::io::BufRead;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -981,7 +979,7 @@ impl ProviderManager {
     }
 
     /// T9：带守卫的流式工具跟进（runtime 生产路径）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn continue_with_tool_result_stream_bounded<F>(
         &self,
         guard: &ProviderStreamGuard<'_>,
@@ -1051,7 +1049,6 @@ impl ProviderManager {
     ///
     /// 参数语义与 1:1 入口一致，只是 `calls`/`results` 为**按执行顺序**的整批；
     /// `accumulated_messages` 与 1:1 路径一样被更新为「含本次回填的完整转录」。
-    #[allow(clippy::too_many_arguments)]
     pub fn continue_with_tool_results(
         &self,
         request: &ProviderRequest,
@@ -1295,7 +1292,6 @@ impl ProviderManager {
     }
 
     /// D2：OpenAI chat completions 的批量回填（1 assistant + N tool），复用 `post_openai_json`。
-    #[allow(clippy::too_many_arguments)]
     fn send_openai_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,
@@ -1366,7 +1362,6 @@ impl ProviderManager {
     }
 
     /// D2：OpenAI Responses 的批量回填（chat 形态转录 → 请求边界转换），复用 `post_openai_json`。
-    #[allow(clippy::too_many_arguments)]
     fn send_responses_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,
@@ -1429,7 +1424,6 @@ impl ProviderManager {
 
     /// D2：Anthropic 的批量回填（1 assistant 含全部 tool_use + 1 user 含 N 个 tool_result），
     /// 复用 `post_anthropic_json` 与既有解析尾巴。
-    #[allow(clippy::too_many_arguments)]
     fn send_anthropic_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,

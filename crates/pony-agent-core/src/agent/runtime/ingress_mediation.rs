@@ -1,6 +1,10 @@
+#[cfg(test)]
+use super::AgentHookExecutor;
+#[cfg(test)]
+use pony_protocol::session_types::TurnTraceRecord;
 // ingress_mediation: capability/skill 源接入、hook 分发、capability mediation、inspection 与注册面。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HookFailurePolicy, AgentRuntime, McpSourceSnapshot, enrich_mcp_source_snapshot, HookTraceRecord, CapabilityMediationHookPoint, SkillSourceSnapshot, enrich_skill_source_snapshot, CapabilityRegistry, Arc, RwLock, AgentHookDescriptor, TurnHookPoint, HookDispatchOutcome, HookStructuredResult, CapabilityMediationEnvelope, CapabilityMediationDispatchOutcome, turn_hook_point_for_capability_mediation_hook_point, apply_capability_argument_patches, normalized_arguments_from_summary, PlannerHookPoint, PlannerFactsEnvelope, ProviderDecision, ToolCall, PlannerDispatchOutcome, turn_hook_point_for_planner_hook_point, apply_planner_patches, GraphDecision, GraphDecisionDispatchOutcome, apply_graph_decision_patches};
 
 /// 失败策略在 trace summary 上的稳定区分口径：
 /// `Degrade` 必须带 `degraded` 标记（与 `Ignore` 可区分），其余策略保留原 Debug 形态。

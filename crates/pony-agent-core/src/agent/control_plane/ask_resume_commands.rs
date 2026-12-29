@@ -17,7 +17,7 @@
 //!   `flush_session_buffered_events`（内联在 `execute_graph_run_stream_step` 内，此处再幂等补一次 flush）。
 //! - 失败语义：run 解析/准备失败 ⇒ 结构化日志 + 回落旧路径（无 run 事实，交给 C3 的
 //!   `ask_resume_unavailable` fail-closed 兜底）；执行失败 ⇒ **只记日志，绝不重跑**（turn 已执行过）。
-use super::*;
+use super::{GraphRunTurnResponse, HostControlPlane, TurnEventSink, StartTurnStreamCommand, TurnStreamOutcome, RecordingTurnEventSink, ContinueGraphRunStreamCommand, PreparedGraphRunStream, next_graph_run_id, StartGraphRunStreamCommand, GraphRunPhase, TurnInput};
 
 /// 新建 run 时的兜底 goal：`prepare_start_graph_run_stream` 对空 goal 直接 `Err`，绝不留空串。
 const ASK_AWARE_FALLBACK_GOAL: &str = "宿主流式轮次（Ask 可恢复）";
@@ -786,6 +786,7 @@ fn ask_aware_goal(input: &TurnInput) -> String {
 #[cfg(test)]
 mod ask_resume_fallback_tests {
     use super::*;
+    use super::super::*;
 
     use crate::agent::config::{
         ProviderModelCapabilities, ProviderSelectionResolver, ResolvedProviderSelection,

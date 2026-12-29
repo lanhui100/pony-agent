@@ -11,7 +11,7 @@ pub struct FileSessionBackend {
 }
 
 #[doc(hidden)]
-pub struct MemorySessionBackend {
+pub(super) struct MemorySessionBackend {
     pub(super) attachment_root: PathBuf,
 }
 

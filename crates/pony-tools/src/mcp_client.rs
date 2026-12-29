@@ -373,7 +373,7 @@ impl std::fmt::Debug for McpClient {
             .field("server_id", &self.spec_id)
             .field("server_name", &self.server_name)
             .field("timeout", &self.timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

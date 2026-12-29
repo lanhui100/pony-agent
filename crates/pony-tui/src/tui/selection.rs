@@ -1,7 +1,7 @@
 //! 鼠标文本选择与复制（原 `tui.rs` 内联实现，机械外移）。
 //! 坐标换算、跨行提取、OSC52 复制——全部纯函数，无渲染副作用。
 
-use super::*;
+use super::{TuiState, INPUT_LINE_BASE, char_width, Line, Style, Modifier, Span, snap_col_to_glyph_start, chat_line_plain_text};
 
 /// 视觉行与上一行的逻辑衔接方式：硬换行（独立逻辑行）或软折行（同一逻辑行的续行）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

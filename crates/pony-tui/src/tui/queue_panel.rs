@@ -7,10 +7,10 @@
 //! 本模块只承载**纯函数**（行生成 / 决策）与一个渲染函数；派发仍走 `queue.rs` 的
 //! 既有单飞闸门（C15/C21/C24/C26），不复制任何派发真值。
 
-use super::*;
+use super::{TuiState, truncate_width, Frame, Rect, Line, Style, theme, wrap_line, Span, Paragraph};
 
 /// 内联排队面板最多展示的条目数（超出折叠成「还有 N 条」；计数仍在指标行）。
-pub const QUEUE_PANEL_MAX_ROWS: usize = 3;
+pub(super) const QUEUE_PANEL_MAX_ROWS: usize = 3;
 
 /// Alt+S「立即发送队首」的动作裁决（纯函数，唯一判定点）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub fn queue_immediate_action(
 
 /// 面板的一行（样式语义由渲染层解释，纯数据便于机械断言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuePanelRow {
+pub(super) struct QueuePanelRow {
     pub text: String,
     /// 标题行（计数 + 操作提示）/ 折叠行（「还有 N 条」）走弱化样式，正文行走常规样式。
     pub faint: bool,
@@ -58,7 +58,7 @@ fn single_line(text: &str) -> String {
 /// 生成内联排队面板的行（`width` 为可用列数，用于截断）。
 ///
 /// 空队列 ⇒ 空 `Vec`（高度 0，不占布局）。
-pub fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanelRow> {
+pub(super) fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanelRow> {
     let queued = &state.queued_user_messages;
     if queued.is_empty() || width == 0 {
         return Vec::new();
@@ -121,6 +121,7 @@ pub fn render_inline_queue(f: &mut Frame, area: Rect, state: &TuiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     #[test]
     fn empty_queue_has_no_rows_and_zero_height() {

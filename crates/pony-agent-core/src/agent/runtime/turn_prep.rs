@@ -1,6 +1,6 @@
 // turn_prep: 轮次准备（prepare_turn / plan_turn）与 planner / capability / skill 各类 envelope 与 trace 记录构建。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, ProviderManager, ProviderEventMeta, TurnInput, ProviderRequest, Value, TurnEventSink, AgentRuntime, ToolDefinition, ToolCall, ToolResult, BuildContextObservation, provider_event_meta, build_context_observation, GraphAskResumeInjection, PreparedTurn, normalize_user_message, Arc, ProviderMessage, runtime_log, emit_stream_event_with_step, compaction_ops, RetrievedContextState, PlannedTurn, PlannerHookPoint, provider_decision_with_mode, ProviderCallRetryMeta, normalize_tool_directive, provider_failure_message, ProviderDecision, HookTraceRecord, build_observe_hook_trace_record, TurnHookPoint, preview_text, TurnHistoryMessage, PlannerFactsEnvelope, summarize_provider_decision, GraphRun, GraphDecision, graph_decision_kind_label, CapabilityToolExecutionResult, SkillInvocationRequest, SkillToolExecutionResult, CapabilityMediationEnvelope, candidate_capability_ids_for_tool_name, CapabilityMediationHookPoint, McpSourceSnapshot, SkillSourceSnapshot, TurnInputImage, should_recall_recent_images, recalled_image_limit, validate_turn_images, provider_native_assistant_tool_call_message_for_protocol, provider_native_tool_result_message_for_protocol};
 use crate::agent::capability_bridge::SkillDescriptor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

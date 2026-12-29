@@ -1,6 +1,6 @@
 // message_projection: MessageState 投影与 diff 构建（供 runtime view 使用）。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{MessageStateEntry, HostControlPlane, SessionSnapshot, MessageStateSnapshot, DefaultHasher, Hash, Hasher, MessageStateDelta, MessageDeltaOp};
 
 /// 结算展示行（`role = "system"` 或旧日志结算 user 行）→ 桌面 `MessageStateEntry(role="system")`。
 fn project_settlement_system_entry(

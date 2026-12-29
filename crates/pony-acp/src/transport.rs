@@ -251,7 +251,7 @@ pub struct AcpTransport {
     ///
     /// 计数读写都在 reader 线程（持同一 `Arc`）；结构体侧保留该字段是 P0 冻结契约的一部分，
     /// 供 P1 会话层/诊断读取，故此处允许「结构体侧未读」。
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     malformed_streak: Arc<AtomicU32>,
     /// 已发出终止信号（幂等标记）。
     terminated: Mutex<bool>,
@@ -907,7 +907,6 @@ fn write_line(
 }
 
 /// stdout 读线程主循环：三路分流 + fail-closed 计数 + stderr 诊断。
-#[allow(clippy::too_many_arguments)]
 fn read_loop(
     stdout: ChildStdout,
     sender: Sender<AcpInbound>,

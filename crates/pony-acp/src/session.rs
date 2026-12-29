@@ -209,7 +209,6 @@ impl PermissionHandler for FailClosedPermissionHandler {
 ///      `{outcome:{outcome:"selected",optionId}}`；`optionId` **必须 ∈ options**，不得越界编造；
 ///    - 取消 / 拒绝 / 超时 / dispatcher 不可用 ⇒ `{outcome:{outcome:"cancelled"}}`；
 /// 3. **绝不默认 allow**：没有宿主响应（无面板/无回答）⇒ `cancelled`（§6 风险表第一条）。
-#[allow(dead_code)]
 pub struct DispatcherPermissionHandler {
     /// 既有治理往返面（与 ask/approval 共用同一 dispatcher）。
     dispatcher: Arc<GovernedDispatcher>,
@@ -645,7 +644,6 @@ impl AcpAgentSession {
     ///    `session_id()` 为空串（未建会话占位），仅可安全用于不依赖会话 id 的方法
     ///    （`list_sessions` / 将来的 `close_session` 显式传 id）；
     /// 4. 供 CLI `pony acp --list-sessions` 使用：只 connect → `session/list` → 输出 JSONL。
-    #[allow(unused_variables)]
     pub fn connect_for_cli(
         spec: &AcpAgentSpec,
         cwd: &Path,

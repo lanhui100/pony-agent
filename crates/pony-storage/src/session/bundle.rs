@@ -439,7 +439,7 @@ pub fn export_session(
 }
 
 /// 把包内容写进 `root`（临时目录）：`manifest.json` + `events.jsonl` + `attachments/`。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 fn write_bundle_tree(
     root: &Path,
     events_bytes: &[u8],

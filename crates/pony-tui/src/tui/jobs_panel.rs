@@ -7,7 +7,7 @@
 //! 分层：本模块只做「注册表 → 视图态」投影（[`JobsViewState`]，可无 TTY 单测）与行渲染；
 //! 刷新是**拉取式**（与 `team-panel-live-polling` 同构），不新增事件通道、不改作业生命周期。
 
-use super::*;
+use super::{GLYPH_CHECK, GLYPH_CROSS, TuiState, Span, Style, theme, Modifier};
 use super::task_center::RowSelection;
 use pony_agent_core::agent::jobs::{JobListArgs, JobListItem, job_list_scoped};
 
@@ -207,7 +207,7 @@ impl JobsViewState {
 ///
 /// 与 `sync_tasks_from_store` 同一形态：失败只写状态文案，不清空既有快照
 /// （清空会让「正在跑」在界面上瞬间消失，比显示旧数据更误导）。
-pub fn sync_jobs_from_registry(state: &mut TuiState) {
+pub(super) fn sync_jobs_from_registry(state: &mut TuiState) {
     match job_list_scoped(JobListArgs {}, Some(state.session_id.as_str())) {
         Ok(result) => {
             state.jobs_state = Some(JobsViewState::from_items(result.jobs));

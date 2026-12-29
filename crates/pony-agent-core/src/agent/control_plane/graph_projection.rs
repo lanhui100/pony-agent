@@ -1,6 +1,6 @@
 // graph_projection: checkpoint / submission plan / control boundary / run control 投影。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, GraphRunCheckpoint, ExecutionCheckpoint, GraphRunPhase, GraphRunStopReason, execution_checkpoint_contract_version, refresh_execution_checkpoint_projection, ExecutionCheckpointQuery, TurnTraceRecord, SessionSnapshot, GraphRunSubmissionPlan, RunControlCheckpointContext, build_submission_plan_run_control_hook_envelope, CanonicalGraphRunEventType, GraphRun, GraphRunControlBoundaryEvidence, GraphRunQuery, HistoryStateHookEvidence, HistoryStateAuditSummary, RunControlAuditSummary, build_missing_run_control_audit_summary, RunControlAuditCurrentContext, RunControlAuditActionSummary, HistoryCursor, HistoryCursorMode, HistoryCheckoutMode, SessionHistoryCheckoutMode, HistoryNode, HistoryNodeView, HistoryBranch, HistoryBranchView, HistoryCursorState};
 
 impl HostControlPlane {
     pub(crate) fn execution_checkpoint_from_graph_run_checkpoint(

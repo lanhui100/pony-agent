@@ -919,7 +919,7 @@ impl std::fmt::Debug for McpToolProvider {
             .field("source_id", &self.source_id)
             .field("server_id", &self.server_id)
             .field("tools", &self.tools.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -1124,7 +1124,7 @@ impl McpToolChannel {
     ) -> Vec<McpServerHealth> {
         let mut remaining = Vec::new();
         for provider in self.providers.drain(..) {
-            match dispatcher.register_tool_provider(provider.clone()) {
+            match dispatcher.register_tool_provider(Arc::<McpToolProvider>::clone(&provider)) {
                 Ok(()) => remaining.push(provider),
                 Err(error) => {
                     let health = McpServerHealth {

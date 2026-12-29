@@ -16,7 +16,7 @@
 //! 且一次性吞掉全部执行 —— 交互类工具（Ask）必须能在批内任意位置**立即**停批，逐调用的
 //! 熔断/取消检查也必须能随时终止本轮。故只有「连续可并发段」进引擎，其余仍逐调用。
 
-use super::*;
+use super::{ToolResult, HookTraceRecord, ToolCall, parallel_tools_enabled, runtime_log, default_permission_facts_for_name, AgentRuntime, DispatchContext, ToolExecutionContext};
 
 /// 一次工具调用的执行产物（与批内位置一一对应，供后阶段逐调用回填）。
 pub(super) struct ToolCallOutcome {
@@ -242,6 +242,8 @@ impl AgentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
+    use super::super::limits::*;
     use serde_json::json;
 
     fn call(name: &str) -> ToolCall {

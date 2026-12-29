@@ -839,6 +839,7 @@ pub fn acquire_maintenance_lock(db_path: &Path) -> Result<MaintenanceGuard, Main
 #[cfg(unix)]
 fn try_lock_exclusive(file: &std::fs::File) -> bool {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if result == 0 {
         return true;
@@ -1699,7 +1700,7 @@ fn prepare_session_for_row(session_id: &str, session: &SessionState) -> SessionS
 }
 
 /// `sessions` 是否已有该会话行（墓碑判定的唯一依据）。
-#[allow(dead_code)]
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
 fn session_row_exists(conn: &Connection, session_id: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE conversation_id = ?1)",

@@ -1,4 +1,4 @@
-use super::*;
+use super::{json, ProviderRequest, Value, ToolTurnHopRecord, ToolCall, BuildContextObservation, RecoveredToolFollowup, provider_followup_with_mode, ProviderLatencyKind, provider_native_assistant_message_with_reasoning_value, provider_native_assistant_message_with_reasoning, build_provider_call_cache_record, ProviderRequestKind, ProviderCallRetryMeta, ExecutionControlRegistry, TurnEventSink, Rc, Cell, Instant, RefCell, StreamReasoningBatcher, provider_followup_stream_with_mode, ProviderStreamChunk, emit_lightweight_delta, preview_text, ProviderResponse, TokenUsage, provider_native_user_message, ProviderEventMeta, TurnToolActivity, AgentRuntime, ProviderManager, runtime_log, provider_native_tool_results_messages_for_protocol, provider_native_assistant_tool_calls_message_for_protocol};
 // F3：读线程侧的 delta 时间窗聚合器（定义在 `runtime::turn_stream`，两条流式路径共用
 // 同一实现，避免节流口径二次演化）。
 use super::stream_support::StreamDeltaCoalescer;
@@ -108,7 +108,7 @@ fn is_recovery_stream_cancelled(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider::ProviderClient>(
     sink: &impl TurnEventSink, control: &ExecutionControlRegistry, provider: &P,
     planning_request: &ProviderRequest, accumulated_messages: &mut Vec<Value>,

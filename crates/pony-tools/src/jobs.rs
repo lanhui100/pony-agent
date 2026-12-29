@@ -865,7 +865,7 @@ impl JobRegistry {
             .cloned()
     }
 
-    pub fn list(&self) -> Vec<Arc<JobSession>> {
+    pub(crate) fn list(&self) -> Vec<Arc<JobSession>> {
         self.order
             .iter()
             .filter_map(|job_id| self.active_jobs.get(job_id).cloned())
@@ -1410,12 +1410,18 @@ pub fn job_start_scoped_with_env(
     }
 
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            // Put child in its own process group to reap descendants cleanly
-            libc::setpgid(0, 0);
+    {
+        let pre_exec_cb = || {
+            // SAFETY: `setpgid(0, 0)` is async-signal-safe and places the child in its own process group.
+            unsafe {
+                libc::setpgid(0, 0);
+            }
             Ok(())
-        });
+        };
+        // SAFETY: `pre_exec_cb` runs between `fork` and `exec` and only invokes async-signal-safe `setpgid(0, 0)`.
+        unsafe {
+            command.pre_exec(pre_exec_cb);
+        }
     }
 
     #[cfg(windows)]
@@ -1576,7 +1582,7 @@ pub fn job_start_scoped_with_env(
 /// 作业进入终态（或 `JobSession` 被回收）⇒ 线程立即退出，禁止常驻泄漏。
 // 参数个数由契约可测接缝固定（manager + 租借三元组 + 命令行 + 首读快照 + 两个截断标记 +
 // 取消令牌 + owner + 待清理脚本）；不合并成结构体是为了让接缝与调用点逐字对应契约签名，避免额外类型。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn register_promoted(
     manager: ProcessManager,
     session_id: String,
@@ -1706,7 +1712,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(job_id.clone(), session.clone());
+        .insert(job_id.clone(), Arc::clone(&session));
     spawn_cancel_watcher(Arc::downgrade(&session));
     job_id
 }

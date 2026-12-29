@@ -7,7 +7,7 @@
 //! Ask wait bind/resume surface wires a run's `wait_user` suspension to a
 //! `PendingControlRequest` (design.md Decision 5). Everything returns serializable
 //! `serde_json::Value` projections so no Tauri type leaks into core.
-use super::*;
+use super::{HostControlPlane};
 use crate::agent::ask_control;
 use crate::agent::ask_persistence::{AskLifecycleState, PersistedAsk};
 use crate::agent::dispatcher::ControlRequestAuthorization;
@@ -547,7 +547,7 @@ impl HostControlPlane {
     /// `graph_resume_ask` resumes the run; **without** one the answer is queued as a one-shot
     /// session injection that the next turn consumes via `take_pending_ask_injection`, so an
     /// answer is never silently dropped.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     fn land_answered_ask(
         &self,
         session_id: &str,

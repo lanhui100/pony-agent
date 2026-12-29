@@ -157,7 +157,7 @@ impl RingBuffer {
 
 /// Active terminal session handle.
 struct TerminalSession {
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     terminal_id: String,
     pid: u32,
     stdin: Mutex<Option<ChildStdin>>,
@@ -166,7 +166,7 @@ struct TerminalSession {
     is_alive: Arc<AtomicBool>,
     exit_code: Mutex<Option<i32>>,
     #[cfg(windows)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 
@@ -213,9 +213,11 @@ impl TerminalSession {
             if pgid <= 1 {
                 return Err(format!("Refusing to signal invalid terminal pid {pgid}"));
             }
+            // SAFETY: `pgid > 1` is validated above; `killpg` only delivers a signal without accessing memory.
             let ret = unsafe { libc::killpg(pgid, sig_num) };
             if ret != 0 {
                 // Fallback to single process kill
+                // SAFETY: `pgid > 1` is validated above; `kill` only delivers a signal without accessing memory.
                 let ret2 = unsafe { libc::kill(pgid, sig_num) };
                 if ret2 != 0 {
                     return Err(format!("Failed to send signal: {}", std::io::Error::last_os_error()));
@@ -258,10 +260,14 @@ impl TerminalSession {
             let pgid = self.pid as i32;
             if pgid > 1 {
                 if force {
+                    // SAFETY: `pgid > 1` is validated above; `killpg` only delivers SIGKILL without accessing memory.
                     let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                    // SAFETY: `pgid > 1` is validated above; `kill` only delivers SIGKILL without accessing memory.
                     let _ = unsafe { libc::kill(pgid, libc::SIGKILL) };
                 } else {
+                    // SAFETY: `pgid > 1` is validated above; `killpg` only delivers SIGTERM without accessing memory.
                     let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
+                    // SAFETY: `pgid > 1` is validated above; `kill` only delivers SIGTERM without accessing memory.
                     let _ = unsafe { libc::kill(pgid, libc::SIGTERM) };
                 }
             }
@@ -488,12 +494,18 @@ pub fn terminal_open_with_workspace_root(
     crate::plugin_host::capability::apply_child_env(&mut command, &extra_env);
 
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            // Put child in its own process group to reap descendants cleanly
-            libc::setpgid(0, 0);
+    {
+        let pre_exec_cb = || {
+            // SAFETY: `setpgid(0, 0)` is async-signal-safe and places the child in its own process group.
+            unsafe {
+                libc::setpgid(0, 0);
+            }
             Ok(())
-        });
+        };
+        // SAFETY: `pre_exec_cb` runs between `fork` and `exec` and only invokes async-signal-safe `setpgid(0, 0)`.
+        unsafe {
+            command.pre_exec(pre_exec_cb);
+        }
     }
 
     #[cfg(windows)]

@@ -5,10 +5,10 @@
 //! `render_pending_empty_state` 对齐（宽 72 + `draw_panel` + `theme::SURFACE` 底）。
 //! 覆盖层**不产生任何状态写入**：暂停/恢复/编辑仍走 `/goal` 命令（单一路径，不另造旁路）。
 
-use super::*;
+use super::{TuiState, GoalPhase, SystemMessageSeverity, Style, faint, severity_style, muted, theme, Frame, Rect, Line, severity_for_goal_stop, blank, wrap_line, Span, draw_panel, Paragraph};
 
 /// 底部操作提示：面板是只读的，所有变更都回到 `/goal` 命令（逐字冻结，勿改字面量）。
-pub const GOAL_PANEL_HINT: &str = "/goal pause · resume · edit <目标> · complete · clear";
+pub(super) const GOAL_PANEL_HINT: &str = "/goal pause · resume · edit <目标> · complete · clear";
 
 /// `GoalPhase` → 中文短语（与 goal 横幅同一套译词，避免同一状态两处说法）。
 fn visible_stop_reason(
@@ -32,7 +32,7 @@ fn phase_label(phase: &GoalPhase) -> &'static str {
 }
 
 /// 面板纯文本行（无 `Frame` 依赖）：唯一的「状态 → 行」投影，渲染与测试共用。
-pub fn render_lines(state: &TuiState) -> Vec<String> {
+pub(super) fn render_lines(state: &TuiState) -> Vec<String> {
     let Some(goal) = state.goal_state.as_ref() else {
         // 空态必须可引导：不允许整屏空白（与 `render_pending_empty_state` 同一纪律）。
         return vec![
@@ -89,7 +89,7 @@ fn row_style(text: &str, stopped: Option<SystemMessageSeverity>) -> Style {
 }
 
 /// Ctrl+G 覆盖层渲染：居中覆盖层，宽/高按终端尺寸饱和裁剪。
-pub fn render(f: &mut Frame, area: Rect, state: &TuiState) {
+pub(super) fn render(f: &mut Frame, area: Rect, state: &TuiState) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -135,6 +135,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
     use pony_agent_core::agent::goal::GoalRoundStopReason;
 
     #[test]

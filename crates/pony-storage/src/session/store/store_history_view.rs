@@ -4,7 +4,7 @@
 //! 函数体、分支顺序与语义一字未改；`enrich_history_from_traces` 的 `pub(super)`
 //! 改写为等价的 `pub(in crate::session)`，保持 `session/mod.rs` 的 re-export 契约。
 
-use super::*;
+use super::{TurnTraceRecord, MessageStatus, TurnHistoryMessage, SessionSnapshot, SessionState, default_session_title, DEFAULT_SESSION_SUMMARY, TraceMigrationState, HistoryCursor, snapshot_from_state, EnvironmentInfo, collect_env_info_for_workspace, Path, collect_env_info};
 
 /// 从 trace_timeline 提取最终 assistant 消息的 reasoning_content。
 /// 取最后一条 `call_model` 类型 timeline entry 的 reasoning_content，

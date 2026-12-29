@@ -1,6 +1,6 @@
 //! Markdown 行渲染与代码带高亮（原 `tui.rs` 内联实现，机械外移）。
 
-use super::*;
+use super::{Span, Style, theme, Modifier, faint, ink_soft, Line, RAIL, blank_rail, pad_line_with_bg, wrap_line, RenderedLines, LineCopyMeta, line_display_width, LineBreakKind, push_prefixed_with_meta, str_width, truncate_width};
 
 pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
     let trimmed = line.trim_start();

@@ -145,8 +145,12 @@ extern "C" fn handle_sigcont_signal(_sig: libc::c_int) {
 #[cfg(unix)]
 extern "C" fn handle_sigtstp_signal(_sig: libc::c_int) {
     restore_terminal_for_signal();
+    // SAFETY: `signal(SIGTSTP, SIG_DFL)` is async-signal-safe and restores default stop disposition.
     unsafe {
         libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+    }
+    // SAFETY: `raise(SIGSTOP)` is async-signal-safe and suspends the current process.
+    unsafe {
         libc::raise(libc::SIGSTOP);
     }
 }
@@ -245,11 +249,8 @@ mod permission_panel;
 // 这些再导出服务于「测试以 `#[path] mod tui;` 内联本文件」的多个测试二进制：
 // 每个测试只用到其中一部分，故在各测试 crate 里必然出现 unused_imports ——
 // 用 allow 收口，避免 CI 的 deny-warnings 被测试选择集差异打穿。
-#[allow(unused_imports)]
 pub use self::jobs_panel::{JobDetailState, JobStatus, JobWrapMode, JobsViewState};
-#[allow(unused_imports)]
 pub use self::status_bar::{status_line as status_bar_line, task_summary, TaskGlance};
-#[allow(unused_imports)]
 pub use self::task_center::{
     agent_picks, content_lines as task_center_lines, height as task_center_height,
     move_selection, scroll_by as task_center_scroll, selectable_count, selection_line_offset,

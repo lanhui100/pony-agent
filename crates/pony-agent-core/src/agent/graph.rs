@@ -144,7 +144,6 @@ pub enum GraphRunStopReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum GraphStepKind {
     Turn,
 }
@@ -174,7 +173,6 @@ pub enum GraphDecisionReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphStep {
     pub id: String,
     pub kind: GraphStepKind,
@@ -196,7 +194,6 @@ pub struct GraphDecision {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphRun {
     pub id: String,
     pub goal: String,
@@ -371,7 +368,6 @@ pub struct GraphRunCheckpoint {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphTurnHandoff {
     pub contract_version: String,
     pub turn_id: Option<String>,
@@ -433,7 +429,6 @@ impl GraphEngine {
         GRAPH_CONTRACT_VERSION
     }
 
-    #[allow(dead_code)]
     pub fn start_run(
         &self,
         run_id: impl Into<String>,
@@ -459,7 +454,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn build_turn_handoff(
         &self,
         turn_id: Option<&str>,
@@ -497,7 +491,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn decide_after_turn(&self, handoff: &GraphTurnHandoff) -> GraphDecision {
         if handoff
             .checkpoint_status
@@ -538,7 +531,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn decide_after_turn_with_planner(
         &self,
         run: &GraphRun,
@@ -560,7 +552,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn pause_decision(&self, summary: impl Into<String>) -> GraphDecision {
         GraphDecision {
             kind: GraphDecisionKind::Pause,
@@ -570,7 +561,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn complete_decision(&self, summary: impl Into<String>) -> GraphDecision {
         GraphDecision {
             kind: GraphDecisionKind::Complete,
@@ -1166,7 +1156,6 @@ pub(crate) fn has_unresolved_ask_waits(store: &GraphRunStore, run_id: &str) -> b
         .is_some_and(|waits| !waits.is_empty())
 }
 
-#[allow(dead_code)]
 fn normalize_handoff_phase(handoff: &GraphTurnHandoff) -> &str {
     let result_phase = normalize_phase_label(&handoff.turn_phase);
     match result_phase {
@@ -1259,7 +1248,6 @@ fn looks_like_task_id(token: &str) -> bool {
         && number.chars().all(|ch| ch.is_ascii_digit())
 }
 
-#[allow(dead_code)]
 fn normalize_phase_label(value: &str) -> &str {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "completed" => "completed",
@@ -1276,7 +1264,6 @@ fn normalize_phase_label(value: &str) -> &str {
     }
 }
 
-#[allow(dead_code)]
 fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

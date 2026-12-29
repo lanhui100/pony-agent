@@ -1,4 +1,4 @@
-use super::*;
+use super::{TurnInputImage, RetrievedContextState, ProviderDecision, Value, provider_native_assistant_message_with_reasoning_value, provider_native_assistant_message_with_reasoning, provider_native_user_message, TurnToolActivity, BuildContextObservation, ProviderEventMeta, TraceTimelineEntry, ModelHopTraceContent, ProviderCallCacheRecord};
 
 pub(super) const MAX_TURN_IMAGES: usize = 600;
 
@@ -308,8 +308,7 @@ pub(super) fn build_stream_started_trace_timeline(
 // PA-100 审核更正（A-P3-2 / B-P2-3）：本构建器并非测试专用——turn_stream.rs 仍在
 // 生产事件中调用它生成进度态 timeline；持久化终态走 build_persisted_trace_timeline。
 // 两个 builder 的字段语义（含 error 提取）必须保持一致。
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_stream_progress_trace_timeline(
     _user_message: &str,
     provider_meta: &ProviderEventMeta,
@@ -535,7 +534,7 @@ pub(super) fn build_stream_progress_trace_timeline(
 
 /// Wave-15 R2：legacy 兼容入口（无 per-call provider 记录）——签名保持不变，
 /// 薄委托给 `build_persisted_trace_timeline_with_provider_calls(..., &[])`。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_persisted_trace_timeline(
     _user_message: &str,
     phase: &str,
@@ -587,7 +586,7 @@ pub(super) fn build_persisted_trace_timeline(
 /// total/TTFT/duration；整轮聚合只允许由 `checkpoint_persist`（及轮级记录）承载，
 /// **严禁**覆盖 per-call 条目。`provider_call_records` 为空时保留 legacy 行为
 /// （末条 call_model 承接整轮聚合）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     _user_message: &str,
     phase: &str,

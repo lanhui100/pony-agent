@@ -1,9 +1,13 @@
+#[cfg(test)]
+use std::io::BufRead;
+#[cfg(test)]
+use super::ProviderRequestObservation;
 // openai_sse: OpenAI SSE 流式响应累积器（OpenAiSseAccumulator）与相关类型的独立模块。
 // 由 provider/mod.rs 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, ToolCall, Value, TokenUsage, BTreeMap, ProviderStreamChunk, extract_openai_usage, provider_log, Instant, ProviderStreamGuard, preview_text, openai_original_tool_name, is_hollow_tool_arguments, ProviderRequest, ProviderResponse, extract_openai_message_text, extract_openai_tool_calls, estimate_token_usage, provider_log_token_usage, extract_openai_message_reasoning_value, normalize_openai_assistant_message, build_openai_stream_assistant_message, extract_openai_message_reasoning_content, ProviderDecision, extract_reasoning_text_from_value};
 
 #[derive(Debug, Clone)]
-pub struct OpenAiStreamMessage {
+pub(super) struct OpenAiStreamMessage {
     pub output_text: String,
     /// D3b（P1-1 / B018）：本次流式响应携带的**整批**调用（按 SSE `index` 保序）。
     /// 单值字段 `tool_call` 仍是首元素的兼容视图（D1a 不变量），批执行读本字段。
@@ -40,7 +44,7 @@ struct PartialOpenAiToolCall {
 /// 语义见 `.dev-team/contract-matrix-b060.md`：同一 index 每流至多输出 1 条诊断，
 /// 重复次数只累计不打印，流结束时至多输出 1 条汇总。
 #[derive(Debug, Default)]
-pub struct MissingNameDiagnostics {
+pub(super) struct MissingNameDiagnostics {
     seen_indexes: std::collections::BTreeSet<usize>,
     /// 至少被抑制过一次的 index 集合（汇总行口径：受抑制的不同 index 数）。
     suppressed_indexes: std::collections::BTreeSet<usize>,
@@ -51,7 +55,7 @@ pub struct MissingNameDiagnostics {
 impl MissingNameDiagnostics {
     /// B060 R2：构造本次观测的诊断行文本——首见返回 `Some(line)`（前缀与字段逐字保持），
     /// 重复返回 `None` 并累计抑制计数。
-    pub fn diagnostic_line(&mut self, index: usize, item_preview: &str) -> Option<String> {
+    pub(super) fn diagnostic_line(&mut self, index: usize, item_preview: &str) -> Option<String> {
         if !self.seen_indexes.insert(index) {
             self.suppressed_total = self.suppressed_total.saturating_add(1);
             self.suppressed_indexes.insert(index);
@@ -64,7 +68,7 @@ impl MissingNameDiagnostics {
 
     /// B060 R2：构造流结束汇总行文本——存在被抑制的重复时返回 `Some(line)` 且只返回一次；
     /// 文本前缀必须**不含** `sse-tool-call-missing-name` 子串（巡检针口径隔离，契约 C7）。
-    pub fn summary_line(&mut self) -> Option<String> {
+    pub(super) fn summary_line(&mut self) -> Option<String> {
         if self.summary_taken || self.suppressed_total() == 0 {
             return None;
         }
@@ -77,7 +81,7 @@ impl MissingNameDiagnostics {
     }
 
     /// 已抑制的累计条数（只读，供测试与汇总使用）。
-    pub fn suppressed_total(&self) -> u32 {
+    pub(super) fn suppressed_total(&self) -> u32 {
         self.suppressed_total
     }
 }
@@ -289,7 +293,7 @@ where
     accumulator.finish(response_preview, on_delta)
 }
 
-pub fn collect_openai_sse_message_from_response<F>(
+pub(super) fn collect_openai_sse_message_from_response<F>(
     response: reqwest::Response,
     started_at: Instant,
     endpoint: &str,
@@ -742,6 +746,7 @@ fn extract_openai_delta_reasoning_value(delta: &Value) -> Option<Value> {
 #[cfg(test)]
 mod adr0055_tests {
     use super::*;
+    use super::super::*;
 
     /// ADR 0055 P0-2：纯工具调用响应（只有 tool_calls 增量、无 text/reasoning）也必须发出
     /// 一次 `StreamStart`，否则 ttft 永久缺失、速度分母退化成整段耗时。

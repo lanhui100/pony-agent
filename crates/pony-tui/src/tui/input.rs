@@ -1,7 +1,7 @@
 //! 键盘/输入判定层（原 `tui.rs` 内联实现，机械外移）。
 //! 只做「事件 → 动作」的纯判定，不触碰终端、不持有状态机。
 
-use super::*;
+use super::{KeyCode, KeyModifiers, InteractionMode, ComposerControlAction, StreamingKeyDisposition, TERMINAL_MULTIPLEXER_ENV_KEYS, KeyboardEnhancementFlags, SubSessionShortcut, SubSessionStep};
 
 /// Ctrl+Z 是否为「挂起 TUI」快捷键（纯函数，便于在无 TTY 环境断言）。
 ///
@@ -159,7 +159,6 @@ pub fn composer_vertical_navigation(
 /// 契约变更（`tui-streaming-input` C1，2026-11-06）：主循环已改由
 /// [`streaming_key_disposition`] 裁决，本函数**保留为公共符号**（契约 §2 要求不删），
 /// 既是既有测试的回归护栏，也是「编辑类快捷键不受流式影响」这一不变量的可测入口。
-#[allow(dead_code)]
 pub fn should_skip_while_streaming(key: &crossterm::event::KeyEvent) -> bool {
     composer_control_action(key).is_none()
 }

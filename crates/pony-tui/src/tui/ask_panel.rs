@@ -4,7 +4,7 @@
 //! [`ask_question_lines`] / [`ask_option_rows`] / [`ask_custom_input_rows`] / [`ask_key_hint`]，
 //! 行数不会分叉。
 
-use super::*;
+use super::{char_width, is_no_line_start, decode_escaped_newlines, AskUserQuestion, AskUserState, Span, Line, theme, Style, wrap_line, line_display_width, Modifier, CARET, TuiState, InteractionMode, RAIL, Frame, Rect, fill, hairline, blank, muted, faint, Paragraph, PlanReviewIntent, paste_to_single_line};
 
 /// Ask 面板的呼吸节奏：2 帧交替（每帧约 450ms），只在问答等待期生效。
 pub fn ask_pulse_glyph(tick: usize) -> &'static str {

@@ -1,6 +1,6 @@
 //! `web_fetch_url` / `web_search_query` 面：web 访问策略、pin 到已验证地址的 HTTP 连接、
 //! 正文解码与超时重试。
-use super::*;
+use super::{json, ToolRouter, ToolCall, ToolResult, Value, TOOL_WEB_FETCH_URL, WebAccessPolicy, PinnedConnector, TOOL_WEB_SEARCH_QUERY, block_on, Client, Duration, IpAddr, WebAccessDecision, SocketAddr, Instant, WebAccessDenyReason, Url, Error, thread, Encoding, GBK, WebResolver};
 use super::exec::error_result;
 use super::exec::json_string;
 use super::paths::preview_text;
@@ -389,7 +389,7 @@ pub(super) struct PinnedHttpExchange {
     pub(super) body: Vec<u8>,
     pub(super) body_truncated: bool,
     /// The actual peer IP of the successful connection; validated against resolved_addrs.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(super) peer_ip: Option<IpAddr>,
 }
 
