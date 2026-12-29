@@ -7,7 +7,7 @@
 //! 2. live 三源全空时 Agents 页签出现「队友（历史）」且队友 description 正文可见，
 //!    历史行不可选中（`selectable_count == 0`）；
 //! 3. Agents 页签徽标为 `0/总数`，总数包含历史队友；
-//! 4. 工坊右栏 `project_right_cards` 在历史态补出卡片（`session_id = None`、`Idle`、
+//! 4. Bots 右栏 `project_right_cards` 在历史态补出卡片（`session_id = None`、`Idle`、
 //!    `mention_target = None`），不因 live 空而整栏空白。
 
 use serde_json::json;
@@ -284,20 +284,20 @@ fn agents_tab_badge_counts_history_teammates_with_zero_running() {
 }
 
 #[test]
-fn studio_project_right_cards_backfills_history_agents_as_idle_cards() {
-    // Arrange：live 三源全空，仅历史快照有智能体行；工坊模式 2 列。
+fn bots_project_right_cards_backfills_history_agents_as_idle_cards() {
+    // Arrange：live 三源全空，仅历史快照有智能体行；Bots 模式 2 列。
     let snapshot = crate::tui::session_history::from_traces(&history_agent_traces());
     let mut state = history_only_state(snapshot);
-    state.studio.mode = crate::tui::studio::ViewMode::Studio;
-    state.studio.last_grid_cols = 2;
+    state.bots.mode = crate::tui::bots::ViewMode::Bots;
+    state.bots.last_grid_cols = 2;
 
     // Act
-    let cards = crate::tui::studio::model::project_right_cards(&state, 10_000);
+    let cards = crate::tui::bots::model::project_right_cards(&state, 10_000);
 
     // Assert：至少补出一张历史卡片，且所有卡片均为只读空闲态（无进入会话 / 无 @ 投递 / 无动效）。
     assert!(
         !cards.is_empty(),
-        "live 三源全空但历史快照有 agent 行时，工坊右栏必须补历史卡片"
+        "live 三源全空但历史快照有 agent 行时，Bots 右栏必须补历史卡片"
     );
     for card in &cards {
         assert_eq!(
@@ -307,7 +307,7 @@ fn studio_project_right_cards_backfills_history_agents_as_idle_cards() {
         );
         assert_eq!(
             card.state,
-            crate::tui::studio::AgentVisualState::Idle,
+            crate::tui::bots::AgentVisualState::Idle,
             "历史卡片必须渲染为空闲态（历史进程已结束，不得谎报忙碌）：{card:?}"
         );
         assert_eq!(

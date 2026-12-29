@@ -1,4 +1,4 @@
-//! 工坊模式（Studio Mode）双栏渲染器（复用顶部 Header，6×6 像素头像，Markdown 轮次渲染，Footer 统一快捷键与模型别名）。
+//! Bots 模式（Bots Mode）双栏渲染器（复用顶部 Header，6×6 像素头像，Markdown 轮次渲染，Footer 统一快捷键与模型别名）。
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -11,18 +11,18 @@ use crate::tui::render::CHAT_BOTTOM_GAP;
 use crate::tui::render::composer::project_composer_display;
 use crate::tui::render::messages::{MessageRenderCtx, message_lines_and_meta_with_ctx};
 use crate::tui::selection::{LineBreakKind, LineCopyMeta, apply_selection_highlight};
-use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
+use crate::tui::bots::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
 use crate::tui::scroll_motion::{
     agent_running_frame, executing_tool_frame, mode_status_icon, spinner_frame,
 };
 use crate::tui::status_dwell::StatusTone;
-use crate::tui::studio::model::{
-    AgentLivePhase, StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
+use crate::tui::bots::model::{
+    AgentLivePhase, BotsAgentCard, BotsTaskProgress, TurnMessageItem, TurnMessageKind,
     extract_lead_turn_messages, extract_turn_only_messages, matching_mention_targets,
     project_goal_tasks, project_lead_card,
     project_right_cards, project_task_progress,
 };
-use crate::tui::studio::state::StudioFocus;
+use crate::tui::bots::state::BotsFocus;
 use crate::tui::{
     ChatMessage, GLYPH_BLOCKED, GLYPH_CHECK, GLYPH_DONE, GLYPH_FAIL, GLYPH_PAUSED, MessageRole,
     RenderedLines, RuntimeMode, TuiState, faint, hairline, ink, layout_input, muted, now_epoch_ms,
@@ -39,12 +39,12 @@ const CARD_DETAIL_MAX_LINES: usize = 2;
 const RIGHT_TWO_COL_MIN_WIDTH: u16 = 56;
 /// 右栏最大网格列数。
 const GRID_COLS: usize = 2;
-/// 工坊左栏输入框最大可见正文行数。
-const STUDIO_COMPOSER_MAX_LINES: u16 = 4;
+/// Bots 左栏输入框最大可见正文行数。
+const BOTS_COMPOSER_MAX_LINES: u16 = 4;
 /// 主管卡片与下方消息流之间的顶部内边距行数（去除细线，保留呼吸留白）。
-const STUDIO_CHAT_TOP_PAD: u16 = 1;
-/// 工坊左栏消息流右侧内边距列数，避免正文与用户消息底色紧贴中缝。
-const STUDIO_CHAT_RIGHT_PAD: u16 = 2;
+const BOTS_CHAT_TOP_PAD: u16 = 1;
+/// Bots 左栏消息流右侧内边距列数，避免正文与用户消息底色紧贴中缝。
+const BOTS_CHAT_RIGHT_PAD: u16 = 2;
 
 fn to_u16(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX)
@@ -57,8 +57,8 @@ fn fill_rect(f: &mut Frame<'_>, rect: Rect, color: Color) {
     f.render_widget(Paragraph::new("").style(Style::default().bg(color)), rect);
 }
 
-/// 计算工坊双栏 6:4 横向布局（左主理 60% / 中间 3 列发丝线留白 / 右子智能体 40%）。
-pub(crate) fn studio_column_geometry(origin_x: u16, total_width: u16) -> (u16, u16, u16, u16) {
+/// 计算 Bots 双栏 6:4 横向布局（左主理 60% / 中间 3 列发丝线留白 / 右子智能体 40%）。
+pub(crate) fn bots_column_geometry(origin_x: u16, total_width: u16) -> (u16, u16, u16, u16) {
     let usable_w = total_width.saturating_sub(3);
     let max_left = usable_w.saturating_sub(22);
     let left_w = u16::try_from((u32::from(usable_w) * 60) / 100)
@@ -72,9 +72,9 @@ pub(crate) fn studio_column_geometry(origin_x: u16, total_width: u16) -> (u16, u
     (left_w, divider_x, right_x, right_w)
 }
 
-/// 渲染工坊模式主体（位于统一 Header + Hairline 之下，包含左栏、垂直分隔线、右栏与统一 Footer）。
-pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState) {
-    state.studio.last_frame_rendered_studio = true;
+/// 渲染 Bots 模式主体（位于统一 Header + Hairline 之下，包含左栏、垂直分隔线、右栏与统一 Footer）。
+pub fn render_bots_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState) {
+    state.bots.last_frame_rendered_bots = true;
     state.last_input_rect = None;
     state.last_scrollbar_rect = None;
     if content.height < 12 || content.width < 40 {
@@ -88,22 +88,22 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     let dwell_now = now_ms();
     let lead_card = project_lead_card(state);
     let right_cards = project_right_cards(state, epoch_ms);
-    state.studio.clamp_selection(right_cards.len());
+    state.bots.clamp_selection(right_cards.len());
     let lead_detail = state
-        .studio
+        .bots
         .observe_card_detail(&lead_card.key, dwell_now, lead_card.detail.clone());
     let right_details: Vec<(String, StatusTone)> = right_cards
         .iter()
         .map(|card| {
             state
-                .studio
+                .bots
                 .observe_card_detail(&card.key, dwell_now, card.detail.clone())
         })
         .collect();
     let mut active_keys: Vec<&str> = Vec::with_capacity(right_cards.len() + 1);
     active_keys.push(lead_card.key.as_str());
     active_keys.extend(right_cards.iter().map(|c| c.key.as_str()));
-    state.studio.prune_card_detail_dwells(&active_keys);
+    state.bots.prune_card_detail_dwells(&active_keys);
 
     // 底部 1 行统一 Footer，上方为双栏主区域（y = content.y + 3 起，与消息流模式一致留 1 行呼吸）。
     let body_y = content.y.saturating_add(3);
@@ -117,7 +117,7 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     let body_h = footer_y.saturating_sub(body_y);
 
     // 左栏 60% / 右栏 40%（6/4 比例，扣减中间 3 列发丝线留白，保证右栏至少 22 列可用）。
-    let (left_w, divider_x, right_x, right_w) = studio_column_geometry(content.x, content.width);
+    let (left_w, divider_x, right_x, right_w) = bots_column_geometry(content.x, content.width);
 
     let left_rect = Rect {
         x: content.x,
@@ -142,7 +142,7 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
         width: content.width,
         height: 1,
     };
-    render_studio_footer(f, footer_rect, state);
+    render_bots_footer(f, footer_rect, state);
 }
 
 fn render_vertical_divider(f: &mut Frame<'_>, x: u16, y: u16, height: u16) {
@@ -165,7 +165,7 @@ fn render_left_column(
     f: &mut Frame<'_>,
     area: Rect,
     state: &mut TuiState,
-    lead_card: &StudioAgentCard,
+    lead_card: &BotsAgentCard,
     lead_detail: (&str, StatusTone),
 ) {
     let mut cursor_y = area.y;
@@ -198,11 +198,11 @@ fn render_left_column(
             lead_rect,
             lead_card,
             CardSelection::Unselected,
-            state.studio.avatar_frame,
+            state.bots.avatar_frame,
             state.spinner_tick,
             lead_detail,
         );
-        cursor_y = cursor_y.saturating_add(CARD_HEIGHT).saturating_add(STUDIO_CHAT_TOP_PAD);
+        cursor_y = cursor_y.saturating_add(CARD_HEIGHT).saturating_add(BOTS_CHAT_TOP_PAD);
     }
 
     // 3. 动态多行输入框高度（1..=4 行正文 + 上下各 1 行内边距）
@@ -216,13 +216,13 @@ fn render_left_column(
     let wrapped_lines = layout_input(&display, inner_w);
     let max_composer_h = bottom_y.saturating_sub(cursor_y).max(3);
     let visible_text_lines = to_u16(wrapped_lines.len().max(1))
-        .min(STUDIO_COMPOSER_MAX_LINES)
+        .min(BOTS_COMPOSER_MAX_LINES)
         .min(max_composer_h.saturating_sub(2).max(1));
     let composer_h = visible_text_lines.saturating_add(2).min(max_composer_h);
     let composer_y = bottom_y.saturating_sub(composer_h);
 
     let mention_candidates = state
-        .studio
+        .bots
         .mention_picker
         .as_ref()
         .map_or_else(Vec::new, |p| matching_mention_targets(state, &p.query));
@@ -240,7 +240,7 @@ fn render_left_column(
     let chat_h = avail_chat_h.saturating_sub(bottom_gap);
     let chat_w = area
         .width
-        .saturating_sub(STUDIO_CHAT_RIGHT_PAD)
+        .saturating_sub(BOTS_CHAT_RIGHT_PAD)
         .max(area.width.min(12));
     if chat_h > 0 && chat_w > 0 {
         let chat_rect = Rect {
@@ -249,12 +249,12 @@ fn render_left_column(
             width: chat_w,
             height: chat_h,
         };
-        if state.studio.show_goal_tasks {
+        if state.bots.show_goal_tasks {
             state.last_chat_rect = None;
             state.rendered_lines_text.clear();
             state.rendered_lines_meta.clear();
             let effective = render_goal_tasks_panel(f, chat_rect, state);
-            state.studio.goal_tasks_scroll = effective;
+            state.bots.goal_tasks_scroll = effective;
         } else {
             state.last_chat_rect = Some(chat_rect);
             let turns = extract_lead_turn_messages(&state.messages);
@@ -274,7 +274,7 @@ fn render_left_column(
             height: picker_h,
         };
         let sel = state
-            .studio
+            .bots
             .mention_picker
             .as_ref()
             .map_or(0, |p| p.selected);
@@ -287,10 +287,10 @@ fn render_left_column(
         width: area.width,
         height: composer_h,
     };
-    render_studio_composer(f, composer_rect, &display, &wrapped_lines, composer_proj.display_cursor);
+    render_bots_composer(f, composer_rect, &display, &wrapped_lines, composer_proj.display_cursor);
 }
 
-fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProgress) {
+fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &BotsTaskProgress) {
     let w = usize::from(area.width);
     let counter = progress.counter_label();
     let counter_w = str_width(&counter);
@@ -308,11 +308,11 @@ fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProg
     let bar_line = Line::from(vec![
         Span::styled(
             "━".repeat(filled),
-            Style::default().fg(theme::STUDIO_PROG_FILL),
+            Style::default().fg(theme::BOTS_PROG_FILL),
         ),
         Span::styled(
             "─".repeat(empty),
-            Style::default().fg(theme::STUDIO_PROG_TRACK),
+            Style::default().fg(theme::BOTS_PROG_TRACK),
         ),
     ]);
 
@@ -470,7 +470,7 @@ fn render_goal_tasks_panel(f: &mut Frame<'_>, area: Rect, state: &TuiState) -> u
 
     let visible = usize::from(area.height);
     let max_scroll = lines.len().saturating_sub(visible);
-    let scroll = usize::from(state.studio.goal_tasks_scroll).min(max_scroll);
+    let scroll = usize::from(state.bots.goal_tasks_scroll).min(max_scroll);
     let clamped = u16::try_from(scroll).unwrap_or(u16::MAX);
     f.render_widget(
         Paragraph::new(lines)
@@ -509,7 +509,7 @@ pub enum CardSelection {
 }
 
 fn build_card_header_line(
-    card: &StudioAgentCard,
+    card: &BotsAgentCard,
     selection: CardSelection,
     spinner_tick: usize,
     text_w: usize,
@@ -664,7 +664,7 @@ fn build_card_detail_lines(
 pub fn render_agent_card(
     f: &mut Frame<'_>,
     area: Rect,
-    card: &StudioAgentCard,
+    card: &BotsAgentCard,
     selection: CardSelection,
     avatar_frame: u8,
     spinner_tick: usize,
@@ -726,7 +726,7 @@ fn render_right_column(
     f: &mut Frame<'_>,
     area: Rect,
     state: &mut TuiState,
-    cards: &[StudioAgentCard],
+    cards: &[BotsAgentCard],
     details: &[(String, StatusTone)],
 ) {
     if area.width < 18 || area.height < CARD_HEIGHT {
@@ -738,13 +738,13 @@ fn render_right_column(
     } else {
         1
     };
-    state.studio.last_grid_cols = cols;
+    state.bots.last_grid_cols = cols;
 
-    if let StudioFocus::Detail {
+    if let BotsFocus::Detail {
         ref agent_key,
         scroll_offset,
         stick_to_bottom,
-    } = state.studio.focus
+    } = state.bots.focus
     {
         if let Some((idx, card)) = cards.iter().enumerate().find(|(_, c)| c.key == *agent_key) {
             let detail = details
@@ -759,11 +759,11 @@ fn render_right_column(
                 u32::from(scroll_offset),
                 stick_to_bottom,
             );
-            if let StudioFocus::Detail {
+            if let BotsFocus::Detail {
                 scroll_offset: ref mut off,
                 stick_to_bottom: ref mut stick,
                 ..
-            } = state.studio.focus
+            } = state.bots.focus
             {
                 *off = u16::try_from(effective).unwrap_or(u16::MAX);
                 if effective >= max_scroll {
@@ -773,7 +773,7 @@ fn render_right_column(
             return;
         }
         // 目标外援已退场时自动回到网格
-        state.studio.focus = StudioFocus::Grid;
+        state.bots.focus = BotsFocus::Grid;
     }
 
     if cards.is_empty() {
@@ -795,19 +795,19 @@ fn render_right_column(
     let row_stride = CARD_HEIGHT + 1;
     let visible_rows = usize::from((area.height + 1) / row_stride).max(1);
     let total_rows = cards.len().div_ceil(cols);
-    let selected_row = state.studio.selected_index / cols;
+    let selected_row = state.bots.selected_index / cols;
 
-    if selected_row < state.studio.grid_scroll_row {
-        state.studio.grid_scroll_row = selected_row;
-    } else if selected_row >= state.studio.grid_scroll_row + visible_rows {
-        state.studio.grid_scroll_row = selected_row + 1 - visible_rows;
+    if selected_row < state.bots.grid_scroll_row {
+        state.bots.grid_scroll_row = selected_row;
+    } else if selected_row >= state.bots.grid_scroll_row + visible_rows {
+        state.bots.grid_scroll_row = selected_row + 1 - visible_rows;
     }
     let max_scroll = total_rows.saturating_sub(visible_rows);
-    if state.studio.grid_scroll_row > max_scroll {
-        state.studio.grid_scroll_row = max_scroll;
+    if state.bots.grid_scroll_row > max_scroll {
+        state.bots.grid_scroll_row = max_scroll;
     }
 
-    let start_row = state.studio.grid_scroll_row;
+    let start_row = state.bots.grid_scroll_row;
     for vis_r in 0..visible_rows {
         let r = start_row + vis_r;
         let y = area
@@ -837,8 +837,8 @@ fn render_right_column(
                 f,
                 rect,
                 card,
-                if idx == state.studio.selected_index { CardSelection::Selected } else { CardSelection::Unselected },
-                state.studio.avatar_frame,
+                if idx == state.bots.selected_index { CardSelection::Selected } else { CardSelection::Unselected },
+                state.bots.avatar_frame,
                 state.spinner_tick,
                 detail,
             );
@@ -852,7 +852,7 @@ fn render_agent_detail(
     f: &mut Frame<'_>,
     area: Rect,
     state: &mut TuiState,
-    card: &StudioAgentCard,
+    card: &BotsAgentCard,
     resolved_detail: (&str, StatusTone),
     scroll_offset: u32,
     stick_to_bottom: bool,
@@ -868,7 +868,7 @@ fn render_agent_detail(
         header_rect,
         card,
         CardSelection::Selected,
-        state.studio.avatar_frame,
+        state.bots.avatar_frame,
         state.spinner_tick,
         resolved_detail,
     );
@@ -1110,7 +1110,7 @@ fn render_mention_picker(
             .agent_roster_state
             .as_ref()
             .and_then(|r| r.entries.iter().find(|e| e.target == *target))
-            .map(crate::tui::studio::model::localized_teammate_display_name)
+            .map(crate::tui::bots::model::localized_teammate_display_name)
             .filter(|loc| !loc.eq_ignore_ascii_case(target))
             .map_or_else(
                 || format!(" @{target}"),
@@ -1126,7 +1126,7 @@ fn style_composer_line_with_mentions(text: &str) -> Vec<Span<'static>> {
     let base = Style::default().fg(theme::INK).bg(theme::SURFACE);
     let mention_style = Style::default()
         .fg(theme::INK)
-        .bg(theme::STUDIO_BADGE_BG)
+        .bg(theme::BOTS_BADGE_BG)
         .add_modifier(Modifier::BOLD);
     let mut spans = Vec::new();
     let mut rest = text;
@@ -1155,7 +1155,7 @@ fn style_composer_line_with_mentions(text: &str) -> Vec<Span<'static>> {
     spans
 }
 
-fn render_studio_composer(
+fn render_bots_composer(
     f: &mut Frame<'_>,
     area: Rect,
     display: &str,
@@ -1242,7 +1242,7 @@ fn render_studio_composer(
     f.set_cursor_position((cx, cy));
 }
 
-fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
+fn render_bots_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let active_notice = state
         .status_notice
         .as_ref()
@@ -1252,7 +1252,7 @@ fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let (left_text, left_style) = if let Some(notice) = active_notice {
         (notice, Style::default().fg(theme::INK_SOFT))
     } else {
-        let hints = match (state.studio.is_in_detail(), state.studio.show_goal_tasks) {
+        let hints = match (state.bots.is_in_detail(), state.bots.show_goal_tasks) {
             (true, true) => "Ctrl+↑↓ 滚动   Esc 返回网格   Ctrl+O 返回对话   @ 搭档插队",
             (true, false) => "Ctrl+↑↓ 滚动   Esc 返回网格   Ctrl+O 目标任务   @ 搭档插队",
             (false, true) => "Ctrl+↑↓←→ 选卡   Ctrl+O 返回对话   PgUp/Dn 滚动   @ 搭档插队",
@@ -1263,7 +1263,7 @@ fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
 
     // 右下角：当前模型（优先显示别名） + Ctrl+L 切换提示
     let model_label = state.resolve_model_display_label(&state.model);
-    let toggle_label = format!("Ctrl+L {}", state.studio.mode.toggle_target_label());
+    let toggle_label = format!("Ctrl+L {}", state.bots.mode.toggle_target_label());
     let w = usize::from(area.width);
 
     let mut right_spans: Vec<Span<'static>> = Vec::new();
@@ -1310,7 +1310,7 @@ mod tests {
         AgentRosterEntry, AgentRosterState, GoalActivation, GoalPhase, TuiGoal, SubagentViewRow, TaskBoardState,
         TuiTask, TuiTaskStatus,
     };
-    use crate::tui::studio::state::{StudioFocus, ViewMode};
+    use crate::tui::bots::state::{BotsFocus, ViewMode};
     use crate::tui::{ChatMessage, MessageRole, RuntimeMode, SessionLiveView, TuiState, render};
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
 
@@ -1319,7 +1319,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|f| render::ui(f, state))
-            .expect("draw studio ui");
+            .expect("draw bots ui");
         let buf = terminal.backend().buffer();
         let mut out = String::new();
         for y in 0..height {
@@ -1336,9 +1336,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_renders_dual_columns_markdown_alias_and_ctrl_arrow_hints() {
+    fn bots_renders_dual_columns_markdown_alias_and_ctrl_arrow_hints() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.model = "anthropic/claude-opus-4".into();
         state
             .model_aliases
@@ -1347,7 +1347,7 @@ mod tests {
         state.todos_state = Some(vec![
             TuiTask {
                 id: "1".into(),
-                subject: "完成工坊布局".into(),
+                subject: "完成 Bots 布局".into(),
                 status: TuiTaskStatus::Completed,
                 owner: None,
                 blocked_by: vec![],
@@ -1364,7 +1364,7 @@ mod tests {
         ]);
         state.messages.push(ChatMessage {
             role: MessageRole::User,
-            content: "开始实施工坊模式".into(),
+            content: "开始实施 Bots 模式".into(),
             timestamp_ms: 1,
         });
         state.messages.push(ChatMessage {
@@ -1416,7 +1416,7 @@ mod tests {
         assert!(screen.contains("Opus 4"), "右下角应优先显示模型别名");
         assert!(screen.contains("Ctrl+L 消息流"), "Footer 应展示切换回消息流");
         assert!(screen.contains("Ctrl+↑↓←→ 选卡"), "Footer 应提示 Ctrl+方向键选卡");
-        assert!(screen.contains("开始实施工坊模式"), "左栏应保留用户轮次消息");
+        assert!(screen.contains("开始实施 Bots 模式"), "左栏应保留用户轮次消息");
         assert!(
             !screen.lines().any(|line| line.contains("┃ 你")),
             "用户消息上方不应再显示“你”标签:\n{screen}"
@@ -1429,13 +1429,13 @@ mod tests {
     }
 
     #[test]
-    fn studio_ctrl_o_renders_goal_and_team_tasks_in_lead_column() {
+    fn bots_ctrl_o_renders_goal_and_team_tasks_in_lead_column() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
-        state.studio.show_goal_tasks = true;
+        state.bots.mode = ViewMode::Bots;
+        state.bots.show_goal_tasks = true;
         state.goal_state = Some(TuiGoal {
             id: "goal-1".into(),
-            objective: "完成工坊模式体验打磨".into(),
+            objective: "完成 Bots 模式体验打磨".into(),
             phase: GoalPhase::Active,
             activation: GoalActivation::Armed,
             round_count: 2,
@@ -1461,7 +1461,7 @@ mod tests {
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(screen.contains("目标与任务"));
-        assert!(screen.contains("完成工坊模式体验打磨"));
+        assert!(screen.contains("完成 Bots 模式体验打磨"));
         assert!(screen.contains("会话任务"));
         assert!(screen.contains("团队任务"));
         let session_pos = screen.find("会话任务").expect("session tasks section");
@@ -1477,9 +1477,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_detail_replaces_only_right_column_with_turn_only_messages() {
+    fn bots_detail_replaces_only_right_column_with_turn_only_messages() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
             target: "frontend".into(),
             name: "frontend".into(),
@@ -1510,7 +1510,7 @@ mod tests {
             timestamp_ms: 3,
         });
         state.session_live_views.insert("sess-fe".into(), live);
-        state.studio.focus = StudioFocus::Detail {
+        state.bots.focus = BotsFocus::Detail {
             agent_key: "teammate:frontend".into(),
             scroll_offset: 0,
             stick_to_bottom: true,
@@ -1525,18 +1525,18 @@ mod tests {
     }
 
     #[test]
-    fn studio_falls_back_cleanly_on_short_terminal_without_blank_screen() {
+    fn bots_falls_back_cleanly_on_short_terminal_without_blank_screen() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         let screen = render_to_string(&mut state, 120, 11);
         assert!(screen.contains("PONY"));
         assert!(!screen.contains("Ctrl+L 消息流"), "过矮终端应回退消息流模式");
     }
 
     #[test]
-    fn studio_cards_show_running_tool_description_instead_of_raw_thinking_text() {
+    fn bots_cards_show_running_tool_description_instead_of_raw_thinking_text() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.is_streaming = true;
         state.status_text = "Thinking...".to_string();
         state.runtime_mode = crate::tui::RuntimeMode::ExecutingTool("运行".into());
@@ -1590,9 +1590,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_narrow_card_ellipsizes_long_running_description() {
+    fn bots_narrow_card_ellipsizes_long_running_description() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
             target: "frontend".into(),
             name: "frontend".into(),
@@ -1622,7 +1622,7 @@ mod tests {
         );
         // 超出 2 行的超长描述在第 2 行末尾省略号截断
         let mut state_long = TuiState::default();
-        state_long.studio.mode = ViewMode::Studio;
+        state_long.bots.mode = ViewMode::Bots;
         state_long.agent_roster_state = state.agent_roster_state.clone();
         let mut live_long = SessionLiveView::default();
         assert!(live_long.apply_background_event(&crate::tui::UiEvent::TurnStarted));
@@ -1644,9 +1644,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_renders_braille_led_avatar_directly_without_native_protocol() {
+    fn bots_renders_braille_led_avatar_directly_without_native_protocol() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.is_streaming = true;
         let screen = render_to_string(&mut state, 120, 32);
         let braille_count = screen
@@ -1655,14 +1655,14 @@ mod tests {
             .count();
         assert!(
             braille_count >= 6,
-            "工坊模式应直接渲染 12×12 Braille LED 点阵头像，实际盲文字符数: {braille_count}"
+            "Bots 模式应直接渲染 12×12 Braille LED 点阵头像，实际盲文字符数: {braille_count}"
         );
     }
 
     #[test]
     fn agent_card_separates_header_live_phase_from_second_line_tool_and_error() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.is_streaming = true;
         state.transition_runtime_mode(RuntimeMode::ExecutingTool("读取".into()));
         state.tool_activity.record_call("读取 · 检查状态驻留逻辑");
@@ -1699,14 +1699,14 @@ mod tests {
     }
 
     #[test]
-    fn studio_uses_six_to_four_split_and_renders_subagent_report_notices_in_lead_stream() {
-        let (left_w, _, _, right_w) = super::studio_column_geometry(0, 140);
+    fn bots_uses_six_to_four_split_and_renders_subagent_report_notices_in_lead_stream() {
+        let (left_w, _, _, right_w) = super::bots_column_geometry(0, 140);
         assert_eq!(left_w, 82, "140 列下左栏应占约 60% (usable 137 * 60% = 82)");
         assert_eq!(right_w, 55, "140 列下右栏应占约 40% (137 - 82 = 55)");
         assert!(left_w > right_w, "主管左栏宽度必须大于子智能体右栏");
 
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.messages = vec![
             ChatMessage {
                 role: MessageRole::User,
@@ -1727,8 +1727,8 @@ mod tests {
 
         let rendered = render_to_string(&mut state, 160, 28);
         assert_eq!(
-            state.studio.last_grid_cols, 2,
-            "160 列宽终端下工坊放宽至 168 列上限后右栏应恢复双列网格"
+            state.bots.last_grid_cols, 2,
+            "160 列宽终端下 Bots 放宽至 168 列上限后右栏应恢复双列网格"
         );
         assert!(
             rendered.contains("「前端」已完成页面重构"),
@@ -1742,19 +1742,19 @@ mod tests {
 
     #[test]
     fn card_header_right_aligns_elapsed_maps_tool_zh_and_omits_role_badge() {
-        let card = super::StudioAgentCard {
+        let card = super::BotsAgentCard {
             key: "teammate:frontend".into(),
             display_name: "前端".into(),
             elapsed: Some("12s".into()),
             mention_target: Some("frontend".into()),
             session_id: Some("sess-fe".into()),
-            role: crate::tui::studio::state::AgentRoleKind::Teammate,
-            state: crate::tui::studio::state::AgentVisualState::Busy,
+            role: crate::tui::bots::state::AgentRoleKind::Teammate,
+            state: crate::tui::bots::state::AgentVisualState::Busy,
             phase: super::AgentLivePhase::ExecutingTool,
-            active_tool_label: crate::tui::studio::model::localize_tool_phase_label("Read"),
+            active_tool_label: crate::tui::bots::model::localize_tool_phase_label("Read"),
             detail: crate::tui::status_dwell::StatusCandidate::normal("查看布局", super::StatusTone::Muted),
-            sprite: crate::tui::studio::AvatarSpriteKind::Antenna,
-            tone: crate::tui::studio::AvatarTone::Moss,
+            sprite: crate::tui::bots::AvatarSpriteKind::Antenna,
+            tone: crate::tui::bots::AvatarTone::Moss,
         };
         let line = super::build_card_header_line(&card, super::CardSelection::Unselected, 0, 30, super::theme::SURFACE);
         let text = line.to_string();
@@ -1765,9 +1765,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_lead_stream_padding_no_top_hairline_user_surface_bg_and_selection_copy() {
+    fn bots_lead_stream_padding_no_top_hairline_user_surface_bg_and_selection_copy() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.messages = vec![
             ChatMessage {
                 role: MessageRole::User,
@@ -1785,17 +1785,17 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|f| render::ui(f, &mut state))
-            .expect("draw studio ui");
+            .expect("draw bots ui");
 
         assert!(
-            state.studio.last_frame_rendered_studio,
-            "工坊双栏渲染后应标记 last_frame_rendered_studio"
+            state.bots.last_frame_rendered_bots,
+            "Bots 双栏渲染后应标记 last_frame_rendered_bots"
         );
         let chat_rect = state.last_chat_rect.expect("必须记录左栏消息流 chat_rect");
-        let (left_w, _, _, _) = super::studio_column_geometry(0, 140 - 6); // GUTTER * 2 = 6
+        let (left_w, _, _, _) = super::bots_column_geometry(0, 140 - 6); // GUTTER * 2 = 6
         assert_eq!(
             chat_rect.width,
-            left_w - super::STUDIO_CHAT_RIGHT_PAD,
+            left_w - super::BOTS_CHAT_RIGHT_PAD,
             "左栏消息流应保留右侧内边距"
         );
 
@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(
             buf[(chat_rect.x + 2, user_y)].bg,
             super::theme::SURFACE,
-            "工坊模式用户消息应带有与消息流一致的 SURFACE 背景色"
+            "Bots 模式用户消息应带有与消息流一致的 SURFACE 背景色"
         );
 
         // 4. 鼠标选区命中 + 高亮 + 无损提取
@@ -1869,9 +1869,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_scrolled_selection_syncs_scroll_offset_and_ctrl_o_clears_chat_hit_rect() {
+    fn bots_scrolled_selection_syncs_scroll_offset_and_ctrl_o_clears_chat_hit_rect() {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.auto_scroll = true;
         for i in 0..14 {
             state.messages.push(ChatMessage {
@@ -1890,7 +1890,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|f| render::ui(f, &mut state))
-            .expect("draw scrolled studio");
+            .expect("draw scrolled bots");
 
         assert!(state.max_scroll_offset > 3, "长对话应产生溢出滚动");
         assert_eq!(
@@ -1932,7 +1932,7 @@ mod tests {
         }
 
         // Ctrl+O 切换至目标任务面板后，必须清空 last_chat_rect，防止误命中旧消息流
-        state.studio.toggle_goal_tasks();
+        state.bots.toggle_goal_tasks();
         terminal
             .draw(|f| render::ui(f, &mut state))
             .expect("draw goal tasks panel");

@@ -1,4 +1,4 @@
-//! 工坊模式（Studio Mode）独立快捷键与交互逻辑：
+//! Bots 模式（Bots Mode）独立快捷键与交互逻辑：
 //! - 屏蔽消息流专属快捷键（F3 / Ctrl+P / Ctrl+X / Ctrl+G / Ctrl+H / Ctrl+T / Ctrl+R / Ctrl+M / Alt+S）；
 //! - `Ctrl+O` 切换左栏「目标与任务（含团队任务）」视图；
 //! - `Ctrl+↑↓←→` 专用于右栏选卡与详情滚动，裸方向键完全留给输入框编辑；
@@ -12,27 +12,27 @@ use pony_agent_core::agent::orchestration::{
 };
 
 use crate::tui::projection;
-use crate::tui::studio::model::{
+use crate::tui::bots::model::{
     has_any_animating_agent, matching_mention_targets, project_lead_card, project_right_cards,
 };
-use crate::tui::studio::state::{MentionPickerState, StudioFocus, ViewMode};
+use crate::tui::bots::state::{MentionPickerState, BotsFocus, ViewMode};
 use crate::tui::{
     ChatMessage, InteractionMode, MAX_CACHED_SESSION_LIVE_VIEWS, MessageRole, TuiState,
     effective_host_session_id, now_epoch_ms, prune_inactive_live_views,
     sanitize_model_protocol_text, truncate_width,
 };
 
-/// 当前是否处于实际生效的工坊双栏视图（Normal 模式、无抽屉、终端宽高达标）。
+/// 当前是否处于实际生效的 Bots 双栏视图（Normal 模式、无抽屉、终端宽高达标）。
 #[must_use]
-pub fn is_studio_active(state: &TuiState, term_w: u16, term_h: u16) -> bool {
-    state.studio.is_active_for_size(term_w, term_h)
+pub fn is_bots_active(state: &TuiState, term_w: u16, term_h: u16) -> bool {
+    state.bots.is_active_for_size(term_w, term_h)
         && state.mode == InteractionMode::Normal
         && state.task_center.is_none()
 }
 
-/// 判定是否为消息流模式专属快捷键（工坊模式激活时必须屏蔽，避免串态或弹出消息流面板）。
+/// 判定是否为消息流模式专属快捷键（Bots 模式激活时必须屏蔽，避免串态或弹出消息流面板）。
 #[must_use]
-pub fn is_blocked_stream_shortcut_in_studio(key: &KeyEvent) -> bool {
+pub fn is_blocked_stream_shortcut_in_bots(key: &KeyEvent) -> bool {
     if key.code == KeyCode::F(3) {
         return true;
     }
@@ -50,24 +50,24 @@ pub fn is_blocked_stream_shortcut_in_studio(key: &KeyEvent) -> bool {
     false
 }
 
-/// 处理工坊模式顶层快捷键（在消息流全局快捷键之前拦截）：
+/// 处理 Bots 模式顶层快捷键（在消息流全局快捷键之前拦截）：
 /// 1. `Ctrl+O`：切换左栏目标与任务视图（含团队任务与会话待办），不再触发消息流的隐藏过程开关；
 /// 2. `Ctrl+↑↓←→`：右栏选卡 / 详情滚动（与输入框裸方向键彻底分离，有草稿也可直接选卡）；
 /// 3. 屏蔽消息流专属快捷键（`F3`/`Ctrl+P`/`Ctrl+X`/`Ctrl+G`/`Ctrl+H`/`Ctrl+T`/`Ctrl+R`/`Ctrl+M`/`Alt+S`）。
-pub fn handle_studio_top_level_shortcut(
+pub fn handle_bots_top_level_shortcut(
     state: &mut TuiState,
     control_plane: &HostControlPlane,
     key: &KeyEvent,
     term_w: u16,
     term_h: u16,
 ) -> bool {
-    if !is_studio_active(state, term_w, term_h) {
+    if !is_bots_active(state, term_w, term_h) {
         return false;
     }
 
-    // Ctrl+O：工坊专属 —— 切换左栏「目标与任务（含团队任务）」视图
+    // Ctrl+O：Bots 专属 —— 切换左栏「目标与任务（含团队任务）」视图
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
-        let opened = state.studio.toggle_goal_tasks();
+        let opened = state.bots.toggle_goal_tasks();
         state.mouse_selection.clear();
         if opened {
             projection::sync_drawer_sources(state, control_plane);
@@ -91,8 +91,8 @@ pub fn handle_studio_top_level_shortcut(
         {
             return false;
         }
-        match &mut state.studio.focus {
-            StudioFocus::Detail {
+        match &mut state.bots.focus {
+            BotsFocus::Detail {
                 scroll_offset,
                 stick_to_bottom,
                 ..
@@ -107,15 +107,15 @@ pub fn handle_studio_top_level_shortcut(
                 }
                 _ => {}
             },
-            StudioFocus::Grid => {
+            BotsFocus::Grid => {
                 let cards = project_right_cards(state, now_epoch_ms());
                 if !cards.is_empty() {
-                    let cols = state.studio.effective_grid_cols();
+                    let cols = state.bots.effective_grid_cols();
                     match key.code {
-                        KeyCode::Left => state.studio.move_selection(-1, 0, cards.len(), cols),
-                        KeyCode::Right => state.studio.move_selection(1, 0, cards.len(), cols),
-                        KeyCode::Up => state.studio.move_selection(0, -1, cards.len(), cols),
-                        KeyCode::Down => state.studio.move_selection(0, 1, cards.len(), cols),
+                        KeyCode::Left => state.bots.move_selection(-1, 0, cards.len(), cols),
+                        KeyCode::Right => state.bots.move_selection(1, 0, cards.len(), cols),
+                        KeyCode::Up => state.bots.move_selection(0, -1, cards.len(), cols),
+                        KeyCode::Down => state.bots.move_selection(0, 1, cards.len(), cols),
                         _ => {}
                     }
                 }
@@ -125,7 +125,7 @@ pub fn handle_studio_top_level_shortcut(
     }
 
     // 屏蔽其余消息流专属快捷键
-    is_blocked_stream_shortcut_in_studio(key)
+    is_blocked_stream_shortcut_in_bots(key)
 }
 
 /// 将 `TuiState::input_cursor`（按 char 计数的字符下标）换算为合法 UTF-8 字节偏移。
@@ -158,29 +158,29 @@ pub fn extract_active_mention_query(
     Some((at_pos, cursor_byte, query.to_string()))
 }
 
-/// 按当前输入缓冲与光标同步 `@搭档` 补全浮层状态（非工坊模式或无匹配时自动收起）。
+/// 按当前输入缓冲与光标同步 `@搭档` 补全浮层状态（非 Bots 模式或无匹配时自动收起）。
 pub fn sync_mention_picker(state: &mut TuiState) {
-    if state.studio.mode != ViewMode::Studio || state.mode != InteractionMode::Normal {
-        state.studio.mention_picker = None;
+    if state.bots.mode != ViewMode::Bots || state.mode != InteractionMode::Normal {
+        state.bots.mention_picker = None;
         return;
     }
     let Some((_, _, query)) =
         extract_active_mention_query(&state.input_buffer, state.input_cursor)
     else {
-        state.studio.mention_picker = None;
+        state.bots.mention_picker = None;
         return;
     };
     let candidates = matching_mention_targets(state, &query);
     if candidates.is_empty() {
-        state.studio.mention_picker = None;
+        state.bots.mention_picker = None;
         return;
     }
     let prev_selected = state
-        .studio
+        .bots
         .mention_picker
         .as_ref()
         .map_or(0, |picker| picker.selected);
-    state.studio.mention_picker = Some(MentionPickerState {
+    state.bots.mention_picker = Some(MentionPickerState {
         query,
         selected: prev_selected.min(candidates.len().saturating_sub(1)),
     });
@@ -191,7 +191,7 @@ fn apply_mention_completion(state: &mut TuiState, target: &str) -> bool {
     let Some((at_byte, cursor_byte, _)) =
         extract_active_mention_query(&state.input_buffer, state.input_cursor)
     else {
-        state.studio.mention_picker = None;
+        state.bots.mention_picker = None;
         return false;
     };
     let replacement = format!("@{target} ");
@@ -200,7 +200,7 @@ fn apply_mention_completion(state: &mut TuiState, target: &str) -> bool {
         .replace_range(at_byte..cursor_byte, &replacement);
     let new_cursor_byte = at_byte + replacement.len();
     state.input_cursor = state.input_buffer[..new_cursor_byte].chars().count();
-    state.studio.mention_picker = None;
+    state.bots.mention_picker = None;
     true
 }
 
@@ -217,7 +217,7 @@ fn resolve_teammate_target(raw_target: &str, state: &TuiState) -> Option<String>
             !e.target.eq_ignore_ascii_case("lead")
                 && (e.target.eq_ignore_ascii_case(raw_target)
                     || e.name.eq_ignore_ascii_case(raw_target)
-                    || crate::tui::studio::model::localized_teammate_display_name(e)
+                    || crate::tui::bots::model::localized_teammate_display_name(e)
                         .eq_ignore_ascii_case(raw_target))
         })
         .map(|e| e.target.clone())
@@ -254,7 +254,7 @@ fn parse_bare_teammate_mention(input: &str, state: &TuiState) -> Option<String> 
 pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> bool {
     if let Some(target) = parse_bare_teammate_mention(raw_input, state) {
         state.set_input(&format!("@{target} "));
-        state.studio.mention_picker = None;
+        state.bots.mention_picker = None;
         state.set_status_notice(format!("请在 @{target} 后输入要发送的内容"));
         return true;
     }
@@ -275,7 +275,7 @@ pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> b
         Ok(_) => {
             state.clear_input();
             state.selected_command_index = 0;
-            state.studio.mention_picker = None;
+            state.bots.mention_picker = None;
             state.refresh_agent_roster();
             state.set_status_notice(format!(
                 "已插队通知 @{target}：{}",
@@ -284,7 +284,7 @@ pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> b
         }
         Err(err) => {
             state.set_input(raw_input);
-            state.studio.mention_picker = None;
+            state.bots.mention_picker = None;
             state.set_status_notice(format!("插队通知 @{target} 失败：{err}"));
         }
     }
@@ -292,7 +292,7 @@ pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> b
 }
 
 /// 若右栏详情目标会话尚未有 live 缓存，则从 `HostControlPlane` 补载纯轮次历史消息并遵守缓存上限。
-pub fn hydrate_studio_detail_if_needed(
+pub fn hydrate_bots_detail_if_needed(
     state: &mut TuiState,
     control_plane: &HostControlPlane,
     session_id: &str,
@@ -391,12 +391,12 @@ pub fn hydrate_studio_detail_if_needed(
 }
 
 fn handle_mention_picker_key(state: &mut TuiState, key: &KeyEvent) -> bool {
-    let Some(picker) = state.studio.mention_picker.clone() else {
+    let Some(picker) = state.bots.mention_picker.clone() else {
         return false;
     };
     let candidates = matching_mention_targets(state, &picker.query);
     if candidates.is_empty() {
-        state.studio.mention_picker = None;
+        state.bots.mention_picker = None;
         return false;
     }
     let no_mod = !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -404,17 +404,17 @@ fn handle_mention_picker_key(state: &mut TuiState, key: &KeyEvent) -> bool {
         && !key.modifiers.contains(KeyModifiers::SHIFT);
     match key.code {
         KeyCode::Esc => {
-            state.studio.mention_picker = None;
+            state.bots.mention_picker = None;
             true
         }
         KeyCode::Up if no_mod => {
-            if let Some(p) = state.studio.mention_picker.as_mut() {
+            if let Some(p) = state.bots.mention_picker.as_mut() {
                 p.selected = p.selected.saturating_sub(1);
             }
             true
         }
         KeyCode::Down if no_mod => {
-            if let Some(p) = state.studio.mention_picker.as_mut() {
+            if let Some(p) = state.bots.mention_picker.as_mut() {
                 p.selected = (p.selected + 1).min(candidates.len().saturating_sub(1));
             }
             true
@@ -427,19 +427,19 @@ fn handle_mention_picker_key(state: &mut TuiState, key: &KeyEvent) -> bool {
     }
 }
 
-/// 处理工坊模式 Normal 态专属按键（裸方向键完全留给输入框，不再与选卡冲突）：
+/// 处理 Bots 模式 Normal 态专属按键（裸方向键完全留给输入框，不再与选卡冲突）：
 /// 1. `@搭档` 补全浮层导航/确认/关闭；
 /// 2. `Esc` 优先退出右栏详情，其次关闭左栏目标任务视图（均不中断主理流式输出）；
 /// 3. 左栏目标任务视图开启时，`PageUp`/`PageDown` 滚动目标任务面板；
 /// 4. 输入框为空且在网格态时，`Enter` 原地展开选中智能体轮次详情。
-pub fn handle_studio_normal_key(
+pub fn handle_bots_normal_key(
     state: &mut TuiState,
     control_plane: &HostControlPlane,
     key: &KeyEvent,
     term_w: u16,
     term_h: u16,
 ) -> bool {
-    if !is_studio_active(state, term_w, term_h) {
+    if !is_bots_active(state, term_w, term_h) {
         return false;
     }
 
@@ -448,22 +448,22 @@ pub fn handle_studio_normal_key(
     }
 
     if key.code == KeyCode::Esc {
-        if state.studio.exit_detail() {
+        if state.bots.exit_detail() {
             return true;
         }
-        if state.studio.close_goal_tasks() {
+        if state.bots.close_goal_tasks() {
             return true;
         }
     }
 
-    if state.studio.show_goal_tasks {
+    if state.bots.show_goal_tasks {
         match key.code {
             KeyCode::PageUp => {
-                state.studio.goal_tasks_scroll = state.studio.goal_tasks_scroll.saturating_sub(6);
+                state.bots.goal_tasks_scroll = state.bots.goal_tasks_scroll.saturating_sub(6);
                 return true;
             }
             KeyCode::PageDown => {
-                state.studio.goal_tasks_scroll = state.studio.goal_tasks_scroll.saturating_add(6);
+                state.bots.goal_tasks_scroll = state.bots.goal_tasks_scroll.saturating_add(6);
                 return true;
             }
             _ => {}
@@ -478,17 +478,17 @@ pub fn handle_studio_normal_key(
         return false;
     }
 
-    if key.code == KeyCode::Enter && matches!(state.studio.focus, StudioFocus::Grid) {
+    if key.code == KeyCode::Enter && matches!(state.bots.focus, BotsFocus::Grid) {
         let cards = project_right_cards(state, now_epoch_ms());
         if cards.is_empty() {
             return false;
         }
-        state.studio.clamp_selection(cards.len());
-        if let Some(card) = cards.get(state.studio.selected_index) {
+        state.bots.clamp_selection(cards.len());
+        if let Some(card) = cards.get(state.bots.selected_index) {
             if let Some(sid) = card.session_id.as_deref() {
-                hydrate_studio_detail_if_needed(state, control_plane, sid);
+                hydrate_bots_detail_if_needed(state, control_plane, sid);
             }
-            state.studio.enter_detail(card.key.clone());
+            state.bots.enter_detail(card.key.clone());
             return true;
         }
     }
@@ -496,10 +496,10 @@ pub fn handle_studio_normal_key(
     false
 }
 
-/// 工坊模式下是否存在活跃动画/运行中智能体（供主循环时钟驱动门控使用，全员空闲时 0 唤醒）。
+/// Bots 模式下是否存在活跃动画/运行中智能体（供主循环时钟驱动门控使用，全员空闲时 0 唤醒）。
 #[must_use]
-pub fn has_active_studio_animation(state: &TuiState) -> bool {
-    if state.studio.mode != ViewMode::Studio
+pub fn has_active_bots_animation(state: &TuiState) -> bool {
+    if state.bots.mode != ViewMode::Bots
         || state.mode != InteractionMode::Normal
         || state.task_center.is_some()
     {
@@ -510,21 +510,21 @@ pub fn has_active_studio_animation(state: &TuiState) -> bool {
     has_any_animating_agent(&lead, &right)
 }
 
-/// 按 500ms 节拍推进工坊像素头像动效；全员空闲/异常或非工坊模式时严格返回 `false`（零重绘）。
-pub fn tick_studio_avatar_animation(
+/// 按 500ms 节拍推进 Bots 像素头像动效；全员空闲/异常或非 Bots 模式时严格返回 `false`（零重绘）。
+pub fn tick_bots_avatar_animation(
     state: &mut TuiState,
     elapsed_ms: u64,
     term_w: u16,
     term_h: u16,
 ) -> bool {
-    if !is_studio_active(state, term_w, term_h) {
+    if !is_bots_active(state, term_w, term_h) {
         return false;
     }
     let lead = project_lead_card(state);
     let right = project_right_cards(state, now_epoch_ms());
     let animating = has_any_animating_agent(&lead, &right);
     state
-        .studio
+        .bots
         .advance_avatar_frame_if_due(elapsed_ms, animating)
 }
 
@@ -535,8 +535,8 @@ mod tests {
 
     fn state_with_teammates() -> TuiState {
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
-        state.studio.last_grid_cols = 2;
+        state.bots.mode = ViewMode::Bots;
+        state.bots.last_grid_cols = 2;
         state.agent_roster_state = Some(AgentRosterState::new(vec![
             AgentRosterEntry {
                 target: "lead".into(),
@@ -618,7 +618,7 @@ mod tests {
         state.set_input("先看 @ba");
         sync_mention_picker(&mut state);
         assert_eq!(
-            state.studio.mention_picker,
+            state.bots.mention_picker,
             Some(MentionPickerState {
                 query: "ba".into(),
                 selected: 0,
@@ -628,7 +628,7 @@ mod tests {
         assert!(handle_mention_picker_key(&mut state, &tab));
         assert_eq!(state.input_buffer, "先看 @backend ");
         assert_eq!(state.input_cursor, "先看 @backend ".chars().count());
-        assert!(state.studio.mention_picker.is_none());
+        assert!(state.bots.mention_picker.is_none());
     }
 
     #[test]
@@ -637,7 +637,7 @@ mod tests {
         state.set_input("@");
         sync_mention_picker(&mut state);
         assert_eq!(
-            state.studio.mention_picker,
+            state.bots.mention_picker,
             Some(MentionPickerState {
                 query: String::new(),
                 selected: 0,
@@ -646,20 +646,20 @@ mod tests {
 
         let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
         assert!(handle_mention_picker_key(&mut state, &down));
-        assert_eq!(state.studio.mention_picker.as_ref().unwrap().selected, 1);
+        assert_eq!(state.bots.mention_picker.as_ref().unwrap().selected, 1);
 
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
         assert!(handle_mention_picker_key(&mut state, &tab));
         assert_eq!(state.input_buffer, "@backend ");
         assert_eq!(state.input_cursor, "@backend ".chars().count());
-        assert!(state.studio.mention_picker.is_none());
+        assert!(state.bots.mention_picker.is_none());
 
         state.set_input("@q");
         sync_mention_picker(&mut state);
-        assert!(state.studio.mention_picker.is_some());
+        assert!(state.bots.mention_picker.is_some());
         let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         assert!(handle_mention_picker_key(&mut state, &esc));
-        assert!(state.studio.mention_picker.is_none());
+        assert!(state.bots.mention_picker.is_none());
         assert_eq!(state.input_buffer, "@q");
     }
 
@@ -723,54 +723,54 @@ mod tests {
         state.set_input("正在编辑草稿");
         let cp = HostControlPlane::default();
 
-        // 裸方向键绝不被工坊选卡拦截（留给输入框光标移动）
-        assert!(!handle_studio_top_level_shortcut(
+        // 裸方向键绝不被 Bots 选卡拦截（留给输入框光标移动）
+        assert!(!handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
             120,
             32
         ));
-        assert!(!handle_studio_normal_key(
+        assert!(!handle_bots_normal_key(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
             120,
             32
         ));
-        assert_eq!(state.studio.selected_index, 0);
+        assert_eq!(state.bots.selected_index, 0);
 
         // Ctrl+方向键即使输入框有草稿也能选卡
-        assert!(handle_studio_top_level_shortcut(
+        assert!(handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL),
             120,
             32
         ));
-        assert_eq!(state.studio.selected_index, 1);
+        assert_eq!(state.bots.selected_index, 1);
 
-        assert!(handle_studio_top_level_shortcut(
+        assert!(handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL),
             120,
             32
         ));
-        assert_eq!(state.studio.selected_index, 2);
+        assert_eq!(state.bots.selected_index, 2);
 
         // 清空草稿后 Enter 进入详情，Ctrl+↑/↓ 滚动详情，Esc 返回网格
         state.clear_input();
-        assert!(handle_studio_normal_key(
+        assert!(handle_bots_normal_key(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             120,
             32
         ));
-        assert!(state.studio.is_in_detail());
+        assert!(state.bots.is_in_detail());
 
-        assert!(handle_studio_top_level_shortcut(
+        assert!(handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL),
@@ -778,52 +778,52 @@ mod tests {
             32
         ));
         assert!(matches!(
-            state.studio.focus,
-            StudioFocus::Detail {
+            state.bots.focus,
+            BotsFocus::Detail {
                 scroll_offset: 2,
                 stick_to_bottom: false,
                 ..
             }
         ));
 
-        assert!(handle_studio_normal_key(
+        assert!(handle_bots_normal_key(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
             120,
             32
         ));
-        assert_eq!(state.studio.focus, StudioFocus::Grid);
+        assert_eq!(state.bots.focus, BotsFocus::Grid);
     }
 
     #[test]
-    fn studio_blocks_stream_shortcuts_and_routes_ctrl_o_to_goal_tasks() {
+    fn bots_blocks_stream_shortcuts_and_routes_ctrl_o_to_goal_tasks() {
         let mut state = state_with_teammates();
         let cp = HostControlPlane::default();
 
         // Ctrl+O 切换左栏目标任务，不改 hide_process
         assert!(!state.hide_process);
-        assert!(handle_studio_top_level_shortcut(
+        assert!(handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
             120,
             32
         ));
-        assert!(state.studio.show_goal_tasks);
+        assert!(state.bots.show_goal_tasks);
         assert!(!state.hide_process);
 
         // Esc 可关闭目标任务面板
-        assert!(handle_studio_normal_key(
+        assert!(handle_bots_normal_key(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
             120,
             32
         ));
-        assert!(!state.studio.show_goal_tasks);
+        assert!(!state.bots.show_goal_tasks);
 
-        // 消息流专属快捷键在工坊模式下被屏蔽
+        // 消息流专属快捷键在 Bots 模式下被屏蔽
         for blocked in [
             KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE),
             KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
@@ -836,8 +836,8 @@ mod tests {
             KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT),
         ] {
             assert!(
-                handle_studio_top_level_shortcut(&mut state, &cp, &blocked, 120, 32),
-                "工坊模式应屏蔽消息流快捷键: {blocked:?}"
+                handle_bots_top_level_shortcut(&mut state, &cp, &blocked, 120, 32),
+                "Bots 模式应屏蔽消息流快捷键: {blocked:?}"
             );
         }
 
@@ -850,8 +850,8 @@ mod tests {
             KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL),
         ] {
             assert!(
-                !handle_studio_top_level_shortcut(&mut state, &cp, &allowed, 120, 32),
-                "工坊模式不应屏蔽通用/编辑快捷键: {allowed:?}"
+                !handle_bots_top_level_shortcut(&mut state, &cp, &allowed, 120, 32),
+                "Bots 模式不应屏蔽通用/编辑快捷键: {allowed:?}"
             );
         }
     }
@@ -859,37 +859,37 @@ mod tests {
     #[test]
     fn avatar_tick_zero_redraw_when_all_idle_and_ticks_when_busy() {
         let mut state = state_with_teammates();
-        assert!(!tick_studio_avatar_animation(&mut state, 600, 120, 32));
-        assert_eq!(state.studio.avatar_frame, 0);
+        assert!(!tick_bots_avatar_animation(&mut state, 600, 120, 32));
+        assert_eq!(state.bots.avatar_frame, 0);
 
         state.is_streaming = true;
-        assert!(tick_studio_avatar_animation(&mut state, 600, 120, 32));
-        assert_eq!(state.studio.avatar_frame, 1);
-        assert!(!tick_studio_avatar_animation(&mut state, 800, 120, 32));
-        assert!(tick_studio_avatar_animation(&mut state, 900, 120, 32));
-        assert_eq!(state.studio.avatar_frame, 2);
+        assert!(tick_bots_avatar_animation(&mut state, 600, 120, 32));
+        assert_eq!(state.bots.avatar_frame, 1);
+        assert!(!tick_bots_avatar_animation(&mut state, 800, 120, 32));
+        assert!(tick_bots_avatar_animation(&mut state, 900, 120, 32));
+        assert_eq!(state.bots.avatar_frame, 2);
 
-        assert!(!tick_studio_avatar_animation(&mut state, 2000, 80, 32));
-        assert_eq!(state.studio.avatar_frame, 2);
+        assert!(!tick_bots_avatar_animation(&mut state, 2000, 80, 32));
+        assert_eq!(state.bots.avatar_frame, 2);
     }
 
     #[test]
-    fn studio_blocks_extra_modifier_stream_shortcuts_and_yields_ctrl_arrows_in_sub_session() {
-        assert!(is_blocked_stream_shortcut_in_studio(&KeyEvent::new(
+    fn bots_blocks_extra_modifier_stream_shortcuts_and_yields_ctrl_arrows_in_sub_session() {
+        assert!(is_blocked_stream_shortcut_in_bots(&KeyEvent::new(
             KeyCode::Char('s'),
             KeyModifiers::ALT | KeyModifiers::CONTROL
         )));
-        assert!(is_blocked_stream_shortcut_in_studio(&KeyEvent::new(
+        assert!(is_blocked_stream_shortcut_in_bots(&KeyEvent::new(
             KeyCode::Char('t'),
             KeyModifiers::ALT | KeyModifiers::CONTROL
         )));
-        assert!(is_blocked_stream_shortcut_in_studio(&KeyEvent::new(
+        assert!(is_blocked_stream_shortcut_in_bots(&KeyEvent::new(
             KeyCode::Char('r'),
             KeyModifiers::ALT | KeyModifiers::CONTROL
         )));
 
         let mut state = TuiState::default();
-        state.studio.mode = ViewMode::Studio;
+        state.bots.mode = ViewMode::Bots;
         state.sub_session = Some(crate::tui::SubSessionContext {
             target: "sub-1".into(),
             name: "frontend".into(),
@@ -898,14 +898,14 @@ mod tests {
             showing_placeholder: false,
         });
         let cp = HostControlPlane::new();
-        assert!(!handle_studio_top_level_shortcut(
+        assert!(!handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL),
             140,
             40,
         ));
-        assert!(!handle_studio_top_level_shortcut(
+        assert!(!handle_bots_top_level_shortcut(
             &mut state,
             &cp,
             &KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL),

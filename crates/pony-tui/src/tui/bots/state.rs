@@ -1,16 +1,16 @@
-//! 工坊模式（Studio Mode）视图状态机与交互焦点（纯数据 + 纯状态转移，零 TTY 依赖）。
+//! Bots 模式（Bots Mode）视图状态机与交互焦点（纯数据 + 纯状态转移，零 TTY 依赖）。
 
 use std::collections::HashMap;
 
 use crate::tui::status_dwell::{StatusCandidate, StatusDwell, StatusTone};
 
-/// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
-pub const STUDIO_MIN_WIDTH: u16 = 100;
-/// 双栏工坊模式的最小终端高度；低于此高度自动回退为消息流模式。
-pub const STUDIO_MIN_HEIGHT: u16 = 12;
+/// 双栏 Bots 模式的最小终端宽度；低于此宽度自动回退为消息流模式。
+pub const BOTS_MIN_WIDTH: u16 = 100;
+/// 双栏 Bots 模式的最小终端高度；低于此高度自动回退为消息流模式。
+pub const BOTS_MIN_HEIGHT: u16 = 12;
 
 /// 忙碌/待拍板头像微动效节拍（毫秒）：复用主循环帧节拍，全员空闲时 0 重绘。
-pub const STUDIO_AVATAR_TICK_MS: u64 = 300;
+pub const BOTS_AVATAR_TICK_MS: u64 = 300;
 
 /// 主界面布局模式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -18,16 +18,16 @@ pub enum ViewMode {
     /// 现有单栏消息流模式（默认）。
     #[default]
     Stream,
-    /// 多智能体双栏工坊模式（左主理对话 + 右智能体网格）。
-    Studio,
+    /// 多智能体双栏 Bots 模式（左主理对话 + 右智能体网格）。
+    Bots,
 }
 
 impl ViewMode {
     #[must_use]
     pub const fn toggled(self) -> Self {
         match self {
-            Self::Stream => Self::Studio,
-            Self::Studio => Self::Stream,
+            Self::Stream => Self::Bots,
+            Self::Bots => Self::Stream,
         }
     }
 
@@ -35,8 +35,8 @@ impl ViewMode {
     #[must_use]
     pub const fn toggle_target_label(self) -> &'static str {
         match self {
-            Self::Stream => "工坊",
-            Self::Studio => "消息流",
+            Self::Stream => "Bots",
+            Self::Bots => "消息流",
         }
     }
 }
@@ -105,7 +105,7 @@ impl AgentVisualState {
 
 /// 右栏焦点态：网格总览 vs 原地轮次消息详情。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum StudioFocus {
+pub enum BotsFocus {
     /// 右栏展示智能体卡片网格。
     #[default]
     Grid,
@@ -124,13 +124,13 @@ pub struct MentionPickerState {
     pub selected: usize,
 }
 
-/// 工坊模式运行时状态（挂载于 `TuiState.studio`）。
+/// Bots 模式运行时状态（挂载于 `TuiState.bots`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StudioState {
+pub struct BotsState {
     pub mode: ViewMode,
     pub selected_index: usize,
     pub grid_scroll_row: usize,
-    pub focus: StudioFocus,
+    pub focus: BotsFocus,
     pub mention_picker: Option<MentionPickerState>,
     /// 左栏 `Ctrl+O` 目标与任务面板开关（展示目标 + 团队任务 + 会话待办）。
     pub show_goal_tasks: bool,
@@ -141,16 +141,16 @@ pub struct StudioState {
     pub last_grid_cols: usize,
     /// 各智能体卡片第二行（工具描述/错误）独立防闪烁状态机：每卡单槽覆盖、零排队积压。
     pub card_detail_dwells: HashMap<String, StatusDwell>,
-    /// 最近一帧是否实际按工坊双栏渲染（用于选区命中与自动复制区分工坊/消息流数据源）。
-    pub last_frame_rendered_studio: bool,
+    /// 最近一帧是否实际按 Bots 双栏渲染（用于选区命中与自动复制区分 Bots/消息流数据源）。
+    pub last_frame_rendered_bots: bool,
 }
 
-impl StudioState {
-    /// 切换 `Stream ↔ Studio`，切回消息流时顺带收起右栏详情、左栏目标任务与 `@` 补全浮层。
+impl BotsState {
+    /// 切换 `Stream ↔ Bots`，切回消息流时顺带收起右栏详情、左栏目标任务与 `@` 补全浮层。
     pub fn toggle_mode(&mut self) -> ViewMode {
         self.mode = self.mode.toggled();
         if self.mode == ViewMode::Stream {
-            self.focus = StudioFocus::Grid;
+            self.focus = BotsFocus::Grid;
             self.mention_picker = None;
             self.show_goal_tasks = false;
             self.goal_tasks_scroll = 0;
@@ -177,16 +177,16 @@ impl StudioState {
         }
     }
 
-    /// 当前终端尺寸下是否实际按工坊双栏渲染（窄终端 `< 100` 列自动回退消息流）。
+    /// 当前终端尺寸下是否实际按 Bots 双栏渲染（窄终端 `< 100` 列自动回退消息流）。
     #[must_use]
     pub const fn is_active_for_width(&self, terminal_width: u16) -> bool {
-        matches!(self.mode, ViewMode::Studio) && terminal_width >= STUDIO_MIN_WIDTH
+        matches!(self.mode, ViewMode::Bots) && terminal_width >= BOTS_MIN_WIDTH
     }
 
-    /// 当前终端宽高下是否实际按工坊双栏渲染（过窄或过矮自动回退消息流）。
+    /// 当前终端宽高下是否实际按 Bots 双栏渲染（过窄或过矮自动回退消息流）。
     #[must_use]
     pub const fn is_active_for_size(&self, terminal_width: u16, terminal_height: u16) -> bool {
-        self.is_active_for_width(terminal_width) && terminal_height >= STUDIO_MIN_HEIGHT
+        self.is_active_for_width(terminal_width) && terminal_height >= BOTS_MIN_HEIGHT
     }
 
     /// 最近一次渲染采用的右栏网格列数（未渲染过时回退为 1）。
@@ -202,7 +202,7 @@ impl StudioState {
     /// 右栏当前是否处于原地轮次详情视图。
     #[must_use]
     pub const fn is_in_detail(&self) -> bool {
-        matches!(self.focus, StudioFocus::Detail { .. })
+        matches!(self.focus, BotsFocus::Detail { .. })
     }
 
     /// 钳制选中卡片下标，防止外援退场后越界。
@@ -233,7 +233,7 @@ impl StudioState {
 
     /// 进入右栏原地轮次详情（默认吸附底部展示最新轮次）。
     pub fn enter_detail(&mut self, agent_key: impl Into<String>) {
-        self.focus = StudioFocus::Detail {
+        self.focus = BotsFocus::Detail {
             agent_key: agent_key.into(),
             scroll_offset: 0,
             stick_to_bottom: true,
@@ -243,7 +243,7 @@ impl StudioState {
     /// 退出右栏详情，回到智能体网格。
     pub fn exit_detail(&mut self) -> bool {
         if self.is_in_detail() {
-            self.focus = StudioFocus::Grid;
+            self.focus = BotsFocus::Grid;
             true
         } else {
             false
@@ -260,7 +260,7 @@ impl StudioState {
             self.last_avatar_tick_ms = now_ms;
             return false;
         }
-        if now_ms.saturating_sub(self.last_avatar_tick_ms) >= STUDIO_AVATAR_TICK_MS {
+        if now_ms.saturating_sub(self.last_avatar_tick_ms) >= BOTS_AVATAR_TICK_MS {
             self.last_avatar_tick_ms = now_ms;
             self.avatar_frame = self.avatar_frame.wrapping_add(1);
             true
@@ -295,7 +295,7 @@ impl StudioState {
             .retain(|key, _| active_keys.iter().any(|active| active == key));
     }
 
-    /// 所有工坊卡片中最早需要唤醒重绘的 dwell 到点时刻（全员无 pending 时返回 `None`，0 唤醒）。
+    /// 所有 Bots 卡片中最早需要唤醒重绘的 dwell 到点时刻（全员无 pending 时返回 `None`，0 唤醒）。
     #[must_use]
     pub fn next_detail_dwell_wake_ms(&self) -> Option<u64> {
         self.card_detail_dwells
@@ -330,24 +330,33 @@ mod tests {
     }
 
     #[test]
-    fn role_badges_match_studio_naming_contract() {
+    fn role_badges_match_bots_naming_contract() {
         assert_eq!(AgentRoleKind::Lead.badge_label(), "主管");
         assert_eq!(AgentRoleKind::Teammate.badge_label(), "搭档");
         assert_eq!(AgentRoleKind::Subagent.badge_label(), "外援");
     }
 
     #[test]
-    fn narrow_terminal_falls_back_to_stream_mode() {
-        let mut s = StudioState::default();
-        assert!(!s.is_active_for_width(140));
-        assert_eq!(s.toggle_mode(), ViewMode::Studio);
-        assert!(!s.is_active_for_width(STUDIO_MIN_WIDTH - 1));
-        assert!(s.is_active_for_width(STUDIO_MIN_WIDTH));
+    fn view_mode_toggle_labels_flip_between_stream_and_bots() {
+        assert_eq!(ViewMode::default(), ViewMode::Stream);
+        assert_eq!(ViewMode::Stream.toggled(), ViewMode::Bots);
+        assert_eq!(ViewMode::Bots.toggled(), ViewMode::Stream);
+        assert_eq!(ViewMode::Stream.toggle_target_label(), "Bots");
+        assert_eq!(ViewMode::Bots.toggle_target_label(), "消息流");
     }
 
     #[test]
-    fn goal_tasks_toggle_resets_when_leaving_studio() {
-        let mut s = StudioState::default();
+    fn narrow_terminal_falls_back_to_stream_mode() {
+        let mut s = BotsState::default();
+        assert!(!s.is_active_for_width(140));
+        assert_eq!(s.toggle_mode(), ViewMode::Bots);
+        assert!(!s.is_active_for_width(BOTS_MIN_WIDTH - 1));
+        assert!(s.is_active_for_width(BOTS_MIN_WIDTH));
+    }
+
+    #[test]
+    fn goal_tasks_toggle_resets_when_leaving_bots() {
+        let mut s = BotsState::default();
         s.toggle_mode();
         assert!(s.toggle_goal_tasks());
         s.goal_tasks_scroll = 5;
@@ -358,7 +367,7 @@ mod tests {
 
     #[test]
     fn avatar_tick_is_idle_zero_redraw_and_paces_at_300ms() {
-        let mut s = StudioState::default();
+        let mut s = BotsState::default();
         assert!(!s.advance_avatar_frame_if_due(1000, false));
         assert_eq!(s.avatar_frame, 0);
 
@@ -372,7 +381,7 @@ mod tests {
 
     #[test]
     fn grid_selection_navigation_clamps_cleanly() {
-        let mut s = StudioState::default();
+        let mut s = BotsState::default();
         s.move_selection(1, 0, 5, 2);
         assert_eq!(s.selected_index, 1);
         s.move_selection(0, 2, 5, 2);
@@ -385,7 +394,7 @@ mod tests {
     fn card_detail_dwell_prevents_flash_drops_backlog_and_preempts_errors() {
         use crate::tui::status_dwell::STATUS_DWELL_MS;
 
-        let mut s = StudioState::default();
+        let mut s = BotsState::default();
         let (t0, tone0) = s.observe_card_detail(
             "lead",
             100,

@@ -1,6 +1,6 @@
-//! L2-T 红相契约（对照 `.dev-team/contract-matrix-studio-composer-input.md` C1–C5）。
+//! L2-T 红相契约（对照 `.dev-team/contract-matrix-bots-composer-input.md` C1–C5）。
 //!
-//! 缺陷根因：`render_studio_composer` 把 `layout_input` 返回的**字符索引区间**
+//! 缺陷根因：`render_bots_composer` 把 `layout_input` 返回的**字符索引区间**
 //! 当作**字节索引**去切 `&str`，并把字节偏移 `cursor_byte` 与字符区间混算；
 //! 非 ASCII 时切点落到 UTF-8 字符中间 ⇒ `display.get(..)` 返回 `None` ⇒
 //! 输入行退化为空行/丢字，光标列归零或错位。
@@ -14,30 +14,30 @@
 //!   光标列按显示宽度（CJK=2、ASCII=1），软折行时行号与续行偏移正确。
 //! - **C4** `c4_empty_input_placeholder_regression`：空输入 placeholder 与光标回归守卫。
 //! - **C5** 命令级门禁（不在本文件内建用例）：红相目标 `cargo-lane test -p pony-tui
-//!   --test studio_composer_input_contract`，绿相另需 `cargo-lane test -p pony-tui` 全绿。
+//!   --test bots_composer_input_contract`，绿相另需 `cargo-lane test -p pony-tui` 全绿。
 //!
 //! ## 环境尺寸说明（与契约示例的偏差及原因）
-//! 契约 §3 示例写的 80×24 / 宽 20 无法命中 Studio 双栏分支：
+//! 契约 §3 示例写的 80×24 / 宽 20 无法命中 Bots 双栏分支：
 //! `render::ui` 在 `area.width < 24` 时统一降级为「终端窗口过小」（`render/mod.rs:65`），
-//! `StudioState::is_active_for_size` 又要求宽度 ≥ `STUDIO_MIN_WIDTH`(100) 且高度 ≥ 12
-//! （`studio/state.rs:148`），否则回退为消息流渲染。本文件真实命中 `render_studio_composer`
-//! 的入口条件是 **120×32**（Studio 激活）；C2(b) 的窄宽软折行改为「120×32 + 长 CJK 文本
+//! `BotsState::is_active_for_size` 又要求宽度 ≥ `BOTS_MIN_WIDTH`(100) 且高度 ≥ 12
+//! （`bots/state.rs:148`），否则回退为消息流渲染。本文件真实命中 `render_bots_composer`
+//! 的入口条件是 **120×32**（Bots 激活）；C2(b) 的窄宽软折行改为「120×32 + 长 CJK 文本
 //! 超出左栏输入区 `inner_w = 62`」触发，不依赖窄终端降级路径。
 //!
-//! 几何口径（120×32，`TuiState::default()` + Studio + Normal）：
+//! 几何口径（120×32，`TuiState::default()` + Bots + Normal）：
 //! - content.x = 3；content.width = 114，usable_w = 111；左栏 6:4 占比宽 = (111 * 60) / 100 = 66；输入框 `area.x = 3`、`inner_w = 62`。
 //! - 前缀「 › 」占 3 列，输入正文起点 `body_x = 6`（由 buffer 中 `›` 单元格列 + 2 实测）。
 //! - 单行输入：`composer_y = 28`，正文首行（含前缀）y = 29；
 //!   4 行输入：`composer_y = 25`，可见正文行 y = 26..=29。
 
-use pony_tui::tui::{studio::ViewMode, str_width, ui, InteractionMode, TuiState};
+use pony_tui::tui::{bots::ViewMode, str_width, ui, InteractionMode, TuiState};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 32;
 
-struct StudioRender {
+struct BotsRender {
     rows: Vec<String>,
     screen: String,
     cursor: (u16, u16),
@@ -47,19 +47,19 @@ struct StudioRender {
     body_x: u16,
 }
 
-fn studio_state(input: &str) -> TuiState {
+fn bots_state(input: &str) -> TuiState {
     let mut state = TuiState::default();
-    state.studio.mode = ViewMode::Studio;
+    state.bots.mode = ViewMode::Bots;
     state.mode = InteractionMode::Normal;
     state.set_input(input);
     state
 }
 
-fn render_studio(state: &mut TuiState) -> StudioRender {
+fn render_bots(state: &mut TuiState) -> BotsRender {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("test terminal");
     terminal
         .draw(|f| ui(f, state))
-        .expect("draw studio ui");
+        .expect("draw bots ui");
     let cursor_pos = terminal.get_cursor_position().expect("read cursor position");
     let buf = terminal.backend().buffer();
 
@@ -79,10 +79,10 @@ fn render_studio(state: &mut TuiState) -> StudioRender {
     let (prompt_row, prompt_x) = (0..HEIGHT)
         .flat_map(|y| (0..WIDTH).map(move |x| (y, x)))
         .find(|&(y, x)| buf[(x, y)].symbol() == "›")
-        .expect("未找到 Studio 输入框前缀 ›（渲染分支可能未进入 Studio）");
+        .expect("未找到 Bots 输入框前缀 ›（渲染分支可能未进入 Bots）");
     let screen = rows.join("\n");
 
-    StudioRender {
+    BotsRender {
         rows,
         screen,
         cursor: (cursor_pos.x, cursor_pos.y),
@@ -96,7 +96,7 @@ fn render_studio(state: &mut TuiState) -> StudioRender {
 ///
 /// 正文起点之前全为单宽字符（空格 / `›`），因此按字符跳过 `body_x` 个即等价跳过列数。
 /// 左栏右缘紧邻双栏分隔线 `│`，重建正文时须在分隔线处截断（分隔线不属于中栏正文）。
-fn body_line(output: &StudioRender, offset: usize) -> String {
+fn body_line(output: &BotsRender, offset: usize) -> String {
     let y = usize::from(output.prompt_row).saturating_add(offset);
     let row = output
         .rows
@@ -109,17 +109,17 @@ fn body_line(output: &StudioRender, offset: usize) -> String {
     before_divider.trim_end().to_string()
 }
 
-fn assert_studio_branch_active(output: &StudioRender) {
+fn assert_bots_branch_active(output: &BotsRender) {
     assert!(
         output.screen.contains("主管") && output.screen.contains("Ctrl+L 消息流"),
-        "夹具必须落在 Studio 双栏分支（否则本文件断言无意义）：\n{}",
+        "夹具必须落在 Bots 双栏分支（否则本文件断言无意义）：\n{}",
         output.screen
     );
 }
 
 /// 断言光标落在指定可视行，且相对正文起点的显示列偏移正确。
 fn assert_cursor_at(
-    output: &StudioRender,
+    output: &BotsRender,
     expected_line_offset: usize,
     expected_col_offset: u16,
     context: &str,
@@ -143,14 +143,14 @@ fn assert_cursor_at(
 #[test]
 fn c1_pure_cjk_input_is_visible() {
     // Arrange
-    let mut state = studio_state("你好世界");
+    let mut state = bots_state("你好世界");
     assert_eq!(state.input_cursor, 4, "夹具：光标须在 4 字符输入末尾");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     let line0 = body_line(&output, 0);
     assert!(
         line0.contains("你好世界") && line0 == "你好世界",
@@ -165,14 +165,14 @@ fn c1_pure_cjk_input_is_visible() {
 #[test]
 fn c2a_mixed_ascii_cjk_input_is_visible() {
     // Arrange
-    let mut state = studio_state("hi 你好 abc");
+    let mut state = bots_state("hi 你好 abc");
     assert_eq!(state.input_cursor, 9, "夹具：光标须在 9 字符输入末尾");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     let line0 = body_line(&output, 0);
     assert_eq!(
         line0, "hi 你好 abc",
@@ -187,13 +187,13 @@ fn c2a_mixed_ascii_cjk_input_is_visible() {
 fn c2b_soft_wrap_keeps_all_characters() {
     // Arrange: 100 个 CJK 字符 = 200 列；inner_w = 62 ⇒ 每行 31 字，共 4 个可视行（31+31+31+7，上限 4）。
     let text = "你好世界".repeat(25);
-    let mut state = studio_state(&text);
+    let mut state = bots_state(&text);
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     let lines: Vec<String> = (0..4).map(|offset| body_line(&output, offset)).collect();
     assert!(
         lines.iter().all(|line| !line.is_empty()),
@@ -220,15 +220,15 @@ fn c2b_soft_wrap_keeps_all_characters() {
 #[test]
 fn c3a_cursor_column_counts_cjk_width() {
     // Arrange: "a你b"，光标停在 'a' + '你' 之后（char 下标 2）。
-    let mut state = studio_state("a你b");
+    let mut state = bots_state("a你b");
     state.move_cursor_left();
     assert_eq!(state.input_cursor, 2, "夹具：光标须停在 a你|b");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     assert_eq!(
         body_line(&output, 0),
         "a你b",
@@ -242,14 +242,14 @@ fn c3a_cursor_column_counts_cjk_width() {
 #[test]
 fn c3b_cursor_at_end_counts_cjk_width() {
     // Arrange
-    let mut state = studio_state("你好");
+    let mut state = bots_state("你好");
     assert_eq!(state.input_cursor, 2, "夹具：光标在 2 字符末尾");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     assert_eq!(
         body_line(&output, 0),
         "你好",
@@ -265,16 +265,16 @@ fn c3c_cursor_on_wrapped_second_line() {
     // Arrange: 31 个 CJK 占满首行 62 列，续行为 "ab你好"（6 列）；
     // 光标停在续行 "ab" 之后（char 下标 33）。
     let text = format!("{}ab你好", "你".repeat(31));
-    let mut state = studio_state(&text);
+    let mut state = bots_state(&text);
     state.move_cursor_left();
     state.move_cursor_left();
     assert_eq!(state.input_cursor, 33, "夹具：光标须停在续行 ab|你好");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     let line0 = body_line(&output, 0);
     let line1 = body_line(&output, 1);
     assert_eq!(
@@ -297,14 +297,14 @@ fn c3c_cursor_on_wrapped_second_line() {
 #[test]
 fn c4_empty_input_placeholder_regression() {
     // Arrange
-    let mut state = studio_state("");
+    let mut state = bots_state("");
     assert_eq!(state.input_cursor, 0, "夹具：空输入光标为 0");
 
     // Act
-    let output = render_studio(&mut state);
+    let output = render_bots(&mut state);
 
     // Assert
-    assert_studio_branch_active(&output);
+    assert_bots_branch_active(&output);
     let line0 = body_line(&output, 0);
     assert!(
         line0.contains("发给主管，或 @搭档 插队"),
