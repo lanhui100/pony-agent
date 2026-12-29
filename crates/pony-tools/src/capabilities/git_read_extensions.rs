@@ -115,10 +115,15 @@ impl GitReadSubcommand {
     }
 
     fn input_schema(self) -> Value {
+        let description_prop = json!({
+            "type": "string",
+            "description": "Optional brief description of this read-only git inspection for display."
+        });
         match self {
             Self::Log => json!({
                 "type": "object",
                 "properties": {
+                    "description": description_prop,
                     "rev": { "type": "string", "description": "Optional revision or range (e.g. HEAD or main..HEAD). Must not start with '-'." },
                     "max_count": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of commits to return (default 20, max 200)." },
                     "path": { "type": "string", "description": "Optional repository-relative path filter." }
@@ -128,6 +133,7 @@ impl GitReadSubcommand {
             Self::Show => json!({
                 "type": "object",
                 "properties": {
+                    "description": description_prop,
                     "rev": { "type": "string", "description": "Revision or object spec (e.g. HEAD or HEAD:path/to/file). Must not start with '-'." },
                     "stat_only": { "type": "boolean", "description": "If true, show commit summary and diffstat only." },
                     "path": { "type": "string", "description": "Optional repository-relative path filter." }
@@ -138,6 +144,7 @@ impl GitReadSubcommand {
             Self::Status => json!({
                 "type": "object",
                 "properties": {
+                    "description": description_prop,
                     "path": { "type": "string", "description": "Optional repository-relative path filter." }
                 },
                 "additionalProperties": false
@@ -145,6 +152,7 @@ impl GitReadSubcommand {
             Self::RevParse => json!({
                 "type": "object",
                 "properties": {
+                    "description": description_prop,
                     "rev": { "type": "string", "description": "Git revision/ref to resolve (e.g. HEAD, main). Must not start with '-'." }
                 },
                 "required": ["rev"],
@@ -153,6 +161,7 @@ impl GitReadSubcommand {
             Self::MergeBase => json!({
                 "type": "object",
                 "properties": {
+                    "description": description_prop,
                     "base": { "type": "string", "description": "First git ref (must not start with '-')." },
                     "head": { "type": "string", "description": "Second git ref (must not start with '-')." }
                 },
@@ -271,9 +280,12 @@ pub fn validate_git_path(raw: &str) -> Result<String, String> {
 
 /// 为指定只读子命令构造经严格校验的参数列表（纯函数，便于安全单测）。
 fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Vec<String>, String> {
-    // 禁止任何顶层字符串参数夹带危险标志
+    // 禁止任何非展示用的顶层字符串参数夹带危险标志；`description` 仅用于 UI/日志展示，绝不进入 git argv。
     if let Some(obj) = args.as_object() {
-        for value in obj.values() {
+        for (key, value) in obj {
+            if key == "description" {
+                continue;
+            }
             if let Some(s) = value.as_str() {
                 validate_no_forbidden_git_flag(s)?;
             }
@@ -591,5 +603,56 @@ mod tests {
         .unwrap();
         let dd_idx = args.iter().position(|a| a == "--").expect("must contain --");
         assert_eq!(args[dd_idx + 1], "crates/pony-tools/src/lib.rs");
+    }
+
+    #[test]
+    fn git_read_extensions_accepts_optional_description_without_passing_to_git() {
+        let cases = [
+            (
+                GitReadSubcommand::Log,
+                json!({"description": "查看提交历史（含 --config / -c 文案不得误拦）", "rev": "HEAD"}),
+            ),
+            (
+                GitReadSubcommand::Show,
+                json!({"description": "查看变更文件内容", "rev": "HEAD", "stat_only": true}),
+            ),
+            (
+                GitReadSubcommand::Status,
+                json!({"description": "查看工作区状态"}),
+            ),
+            (
+                GitReadSubcommand::RevParse,
+                json!({"description": "解析 HEAD", "rev": "HEAD"}),
+            ),
+            (
+                GitReadSubcommand::MergeBase,
+                json!({"description": "计算共同祖先", "base": "HEAD", "head": "HEAD"}),
+            ),
+        ];
+
+        for (subcommand, payload) in cases {
+            let schema = subcommand.input_schema();
+            assert_eq!(schema["additionalProperties"], json!(false));
+            assert!(
+                schema["properties"]["description"].is_object(),
+                "{:?} schema must declare optional `description`",
+                subcommand
+            );
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                assert!(
+                    !required.iter().any(|v| v == "description"),
+                    "{:?} must keep `description` optional",
+                    subcommand
+                );
+            }
+
+            let argv = build_safe_git_args(subcommand, &payload)
+                .unwrap_or_else(|e| panic!("{:?} failed with description: {e}", subcommand));
+            let desc = payload["description"].as_str().unwrap();
+            assert!(
+                !argv.iter().any(|arg| arg.contains(desc)),
+                "description must never be forwarded into git argv: {argv:?}"
+            );
+        }
     }
 }

@@ -10,20 +10,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildPonyArgs,
+  buildReviewPrompt,
   computeRetryDelaySecs,
   embedReviewJsonComment,
   extractEmbeddedReviewJson,
   extractJsonPayload,
+  formatReplyDiagExcerpt,
   normalizeBlockerPattern,
   extractReviewTextFromEnvelope,
   formatStderrExcerpt,
   isRetryablePonyExit,
   loadRedlinePatterns,
   matchRedlinePaths,
+  parseMaxToolHops,
   parseNonNegativeInt,
   parseSingleResultEnvelopeFromStdout,
   parseTimeoutSecs,
   readStderrTail,
+  renderFailClosedMarkdown,
   renderMarkdownReport,
   resolveMergeDecision,
   validateReviewReport,
@@ -299,6 +303,37 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.ok(gatewayArgs.includes("--quiet"));
   assert.ok(gatewayArgs.includes("--no-persist"));
   assert.ok(!gatewayArgs.includes("--result-json"));
+
+  // 默认透传 --max-tool-hops 24，且支持自定义覆写与边界校验
+  const defaultHopsIdx = providerArgs.indexOf("--max-tool-hops");
+  assert.ok(defaultHopsIdx >= 0 && providerArgs[defaultHopsIdx + 1] === "24");
+  const customHopsArgs = buildPonyArgs({
+    provider: "ponyllm",
+    model: "deepseek-free",
+    gateway: "",
+    workspace: "/tmp/ws",
+    timeoutSecs: 300,
+    maxToolHops: 12,
+    prompt: "review",
+  });
+  const customHopsIdx = customHopsArgs.indexOf("--max-tool-hops");
+  assert.ok(customHopsIdx >= 0 && customHopsArgs[customHopsIdx + 1] === "12");
+  assert.equal(parseMaxToolHops("1"), 1);
+  assert.equal(parseMaxToolHops(1000), 1000);
+  assert.throws(() => parseMaxToolHops("0"), /超出允许范围/);
+  assert.throws(() => parseMaxToolHops("1001"), /超出允许范围/);
+  assert.throws(() => parseMaxToolHops("abc"), /整数/);
+
+  // 小规模 PR 提示词须引导直接用 GitDiff/GitShow 且默认单路速审
+  const smallPrompt = buildReviewPrompt({
+    baseRef: "aaaa",
+    headRef: "bbbb",
+    changedFiles: ["a.rs", "b.rs"],
+    redlineMatched: [],
+  });
+  assert.match(smallPrompt, /GitDiff\(targetRef: "aaaa\.\.\.bbbb"\)/);
+  assert.match(smallPrompt, /GitShow\(rev: "bbbb:<path>"\)/);
+  assert.match(smallPrompt, /优先单路速审/);
 }
 
 // 8. 端到端 CLI 执行自检（临时 git 仓库 + mock pony：stdout 单行 ResultEnvelope + 重试 + ENOBUFS + Fail-Closed）
@@ -960,6 +995,94 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+// 12. 缓存读写分离契约（ci.yml push:main 预热写入 ↔ pr-review.yml 纯只读恢复，缓存 key 逐字一致）
+{
+  const prWf = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "pr-review.yml"), "utf8");
+  const ciWf = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
+
+  // 12a. pr-review.yml 的 pony-review 必须纯只读恢复且不保留无效 actions: write
+  assert.match(prWf, /uses:\s*actions\/cache\/restore@v4/);
+  assert.doesNotMatch(prWf, /uses:\s*actions\/cache@v4/);
+  assert.doesNotMatch(prWf, /uses:\s*actions\/cache\/save@v4/);
+  assert.doesNotMatch(prWf, /^\s*actions:\s*write\s*$/m);
+
+  // 12b. ci.yml 必须具备 push:main 专属预热 job，且不进 verify.needs
+  assert.match(ciWf, /^\s*warm-pony-review-cache:\s*$/m);
+  assert.match(ciWf, /if:\s*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(ciWf, /uses:\s*actions\/cache\/restore@v4/);
+  assert.match(ciWf, /uses:\s*actions\/cache\/save@v4/);
+  const verifyNeedsMatch = ciWf.match(/^\s*verify:\s*\r?\n\s*needs:\s*\[([^\]]+)\]/m);
+  assert.ok(verifyNeedsMatch, "ci.yml 必须存在 verify.needs");
+  assert.ok(
+    !verifyNeedsMatch[1].includes("warm-pony-review-cache"),
+    "warm-pony-review-cache 不得加入 verify.needs 拖慢 PR CI",
+  );
+
+  // 12c. 两端缓存 key 表达式必须逐字完全一致（防漂移导致缓存永远 miss）
+  const extractCacheKeys = (text) =>
+    [...text.matchAll(/pony-linux-x86_64-v1-\$\{\{\s*hashFiles\(([\s\S]*?)\)\s*\}\}/g)]
+      .map((m) => m[0].replace(/\s+/g, " ").trim());
+  const prKeys = extractCacheKeys(prWf);
+  const ciKeys = extractCacheKeys(ciWf);
+  assert.equal(prKeys.length, 1, `pr-review.yml 应恰好有 1 处 pony 缓存 key，实际 ${prKeys.length}`);
+  assert.equal(ciKeys.length, 2, `ci.yml 应恰好有 2 处（restore + save）pony 缓存 key，实际 ${ciKeys.length}`);
+  assert.equal(ciKeys[0], prKeys[0], "ci.yml restore key 必须与 pr-review.yml 逐字一致");
+  assert.equal(ciKeys[1], prKeys[0], "ci.yml save key 必须与 pr-review.yml 逐字一致");
+}
+
+// 13. JSON 解析报错脱敏摘要与 Fail-Closed 诊断元数据
+{
+  const sensitiveReply =
+    "审核结论如下：Bearer eyJhbGciOi1234567890 sk-secret1234567890 pllm_abcd12345678 " +
+    "user@example.com ```json\n{\"pass\":true";
+  const excerpt = formatReplyDiagExcerpt(sensitiveReply, 80);
+  assert.doesNotMatch(excerpt, /eyJhbGciOi1234567890/, "Bearer token 必须脱敏");
+  assert.doesNotMatch(excerpt, /sk-secret1234567890/, "sk- 密钥必须脱敏");
+  assert.doesNotMatch(excerpt, /pllm_abcd12345678/, "pllm_ 令牌必须脱敏");
+  assert.doesNotMatch(excerpt, /user@example\.com/, "邮箱必须脱敏");
+  assert.doesNotMatch(excerpt, /```/, "连续反引号必须转义防破坏 Markdown");
+  assert.match(excerpt, /\[REDACTED_TOKEN\]/);
+  assert.match(excerpt, /\[REDACTED_EMAIL\]/);
+
+  // 截断形态与首字符非 { 形态均有精准提示 + 摘要
+  assert.throws(
+    () => extractJsonPayload("{\"pass\":true,\"summary\":\"truncated"),
+    /尾字符非 `\}`.*len=/,
+  );
+  assert.throws(
+    () => extractJsonPayload("好的，我完成了审核：{\"pass\":true}"),
+    /首字符非 `\{`.*len=/,
+  );
+
+  // 超长文本只保留头尾摘要，且数 MB 连续字符不得触发正则回溯卡死
+  const longText = "HEAD_MARKER_" + "x".repeat(1200) + "_TAIL_MARKER";
+  const longExcerpt = formatReplyDiagExcerpt(longText, 60);
+  assert.match(longExcerpt, /head=HEAD_MARKER_/);
+  assert.match(longExcerpt, /tail=.*_TAIL_MARKER$/);
+  assert.ok(longExcerpt.length < 220, `超长文本摘要应受控截断，实际长度 ${longExcerpt.length}`);
+  const hugeStart = Date.now();
+  const hugeExcerpt = formatReplyDiagExcerpt("H_" + "n".repeat(6 * 1024 * 1024) + "_T", 60);
+  assert.ok(Date.now() - hugeStart < 1000, "6MB 连续字符脱敏摘要必须在 1s 内完成");
+  assert.match(hugeExcerpt, /head=H_/);
+  assert.match(hugeExcerpt, /_T$/);
+
+  // renderFailClosedMarkdown 附带 turn_id、耗时与脱敏摘要
+  const md = renderFailClosedMarkdown({
+    errorMessage: "无法从审核输出中解析合法单一 JSON 对象",
+    providerLabel: "gateway",
+    model: "deepseek-free",
+    diagMeta: {
+      turnId: "turn-abc-123",
+      durationMs: 42_300,
+      replyExcerpt: excerpt,
+    },
+  });
+  assert.match(md, /turn_id=`turn-abc-123`/);
+  assert.match(md, /耗时=42s/);
+  assert.match(md, /原始回复脱敏摘要/);
+  assert.doesNotMatch(md, /sk-secret1234567890/);
 }
 
 console.log("pr-review.spec.mjs: ALL PASS");
