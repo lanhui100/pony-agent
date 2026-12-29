@@ -63,9 +63,7 @@ fn patch_trace_json_observation_ref(json: &str, reference: &str) -> Option<Strin
 /// - assistant 消息携带 `chunk_missing: true`（过程 chunk 不可恢复）；
 /// - tool_activities → ToolCall/ToolResult（缺 started_at/duration 的字段为 None）；
 /// - provider_call_records → ProviderUsage（usage 缺失时以 turn 级 token 字段反推）。
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
-#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn derive_events_from_session(
     session: &crate::session::SessionState,
 ) -> Vec<pony_protocol::turn_event::TurnEvent> {
@@ -637,9 +635,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn replace_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -679,9 +675,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::fn_params_excessive_bools, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn upsert_turn_trace_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -710,9 +704,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn prune_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -775,11 +767,7 @@ impl SqliteSessionBackend {
     /// fail closed：protected 集合为空但表非空时（refs 缺失/损坏）零删除。
     /// 预留：PA-089 阶段 6b（规范化权威后）由运行时按 refs 保护调用；当前未接线。
     #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn prune_session_traces_protected_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -866,9 +854,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn update_turn_trace_row_tx<F>(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1124,8 +1110,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn apply_update_branch_tx(
         tx: &rusqlite::Transaction<'_>,
         session_id: &str,
@@ -1151,9 +1136,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn apply_persist_command_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1456,10 +1439,7 @@ impl SqliteSessionBackend {
     ///
     /// wave-acp-delegate C6.2：`created_at_ms` 逐事件取 `event_times_ms[i]`（事件真实产生
     /// 时刻）；缺失/为 0 ⇒ 回落批首时间（legacy 兼容，绝不写 0 冒充真值）。
-    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::map_unwrap_or, clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn flush_events_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1642,9 +1622,7 @@ impl SqliteSessionBackend {
     /// `build_context_observations` 表（ref = `bco:<turn_id>:<seq>`，seq 为事件日志
     /// seq），并返回只含引用的落盘形态 JSON；否则原样序列化。
     /// 与事件行同事务（外置失败 → 事件行回滚，无孤儿引用）。
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn serialize_event_with_observation_externalization(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1769,8 +1747,7 @@ impl SqliteSessionBackend {
         }
         Ok(backfilled)
     }
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn sync_blob_trace_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1832,9 +1809,7 @@ impl SqliteSessionBackend {
         .map_err(|e| format!("update blob ts: {e}"))?;
         Ok(())
     }
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     pub fn load_store_normalized(&self, conn: &Connection, filter: Option<&str>) -> Option<PersistedStore> {
         let filter_suffix = if filter.is_some() { " WHERE session_id = ?1" } else { "" }; let session_rows = conn
             .prepare(&format!("SELECT session_id, title, summary, turn_count, last_referenced_file, created_at_ms, updated_at_ms, state_version, trace_migration_state, turn_trace_refs_json, provider_native_transcript_json, history_state_evidence_json, memory_json, workspace_id, title_override, archived FROM normalized_sessions{filter_suffix}"))
@@ -2310,9 +2285,7 @@ impl SqliteSessionBackend {
             ..self.persisted_store_tail(conn)
         })
     }
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn sync_legacy_trace_update_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2428,8 +2401,7 @@ impl SqliteSessionBackend {
 
     /// PA-095：带契约校验的事件加载——版本不匹配或 payload 解析失败即 fail loud
     /// （Err 上抛，调用方标记会话 degraded），不再静默跳过坏行。
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_turn_events_checked_impl(
         &self,
         session_id: &str,
@@ -3036,8 +3008,7 @@ impl SessionBackend for SqliteSessionBackend {
     }
 
     /// PA-093：读取会话事件流 `(seq, branch_id, event)`（seq 升序，可截断）。
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_turn_events(
         &self,
         session_id: &str,
@@ -3113,9 +3084,7 @@ impl SessionBackend for SqliteSessionBackend {
     }
 
     /// PA-093：当前事件水位（turn_event_seq:{session_id} 计数器；缺失 → MAX(seq)+1）。
-    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
+    #[expect(clippy::map_unwrap_or, clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_event_watermark(&self, session_id: &str) -> u64 {
         let slot = match self.connection() {
             Ok(slot) => slot,

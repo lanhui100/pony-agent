@@ -100,9 +100,7 @@ pub fn version_column_state(conn: &Connection) -> Result<bool, String> {
 
 /// E1：读取版本侧表（`sessions.version`）——`load_store` / `load_store_normalized` 用它
 /// 填充 `PersistedStore.versions`，`commit_boundary` 用它作**期望版本**。
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
-pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     let mut versions = SessionVersionMap::new();
     let mut stmt = match conn.prepare("SELECT conversation_id, version FROM sessions") {
         Ok(stmt) => stmt,
@@ -130,9 +128,7 @@ pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     versions
 }
 
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
-pub fn read_session_version(
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn read_session_version(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<u64>, String> {
@@ -268,8 +264,7 @@ impl SqliteSessionBackend {
     /// （grandfather，行为与停写前逐字节一致）。
     ///
     /// `sessions` 无 `version` 列（PA-089 6a 视图形态）时退化为既有 4 列 `INSERT OR REPLACE`。
-    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-    pub fn upsert_session_row_bump_with_log_check(
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn upsert_session_row_bump_with_log_check(
         &self,
         conn: &Connection,
         session_id: &str,
@@ -316,9 +311,7 @@ impl SqliteSessionBackend {
     }
 
     /// 行写入本体（`version` CAS 前进点 + 4 列退化路径）。payload 由调用方决定。
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn write_session_row(
         &self,
         conn: &Connection,
@@ -816,8 +809,7 @@ impl std::fmt::Display for MaintenanceBusy {
 impl std::error::Error for MaintenanceBusy {}
 
 /// 维护锁 guard：Drop 即释放（持有期间独占 `<db>.lock`）。
-#[derive(Debug)]
-pub struct MaintenanceGuard {
+#[derive(Debug)] pub struct MaintenanceGuard {
     _file: Arc<std::fs::File>,
 }
 
@@ -1007,9 +999,7 @@ impl StoreFootprint {
 }
 
 /// 只读读取库体占用（`--dry-run` 用）。库不存在 ⇒ `Err`（与「空库」区分开）。
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
-pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
     }
@@ -1089,9 +1079,7 @@ impl VacuumReport {
 /// ## 失败面
 ///
 /// 任何一步失败都**不改数据**（SQLite 保证 VACUUM 原子）：返回 `Err` 并由调用方给非零退出码。
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
-pub fn reclaim_session_store_space(db_path: &Path) -> Result<VacuumReport, String> {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn reclaim_session_store_space(db_path: &Path) -> Result<VacuumReport, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
     }
@@ -1181,8 +1169,7 @@ pub fn append_session_log_to_file(
 /// ADR 0107 P0.3：事务拒 stale-epoch 时**回滚本批已写日志**（预检与事务之间的竞态窗口兜底）。
 ///
 /// 只回滚 `StaleEpoch`：`Failed` 时日志本来就没写成；`LogPersisted`（索引滞后）必须保留日志。
-#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-pub fn rollback_stale_batch_log(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn rollback_stale_batch_log(
     backend: &super::SqliteSessionBackend,
     written: bool,
     restored: &[(String, u64)],
@@ -1200,8 +1187,7 @@ pub fn rollback_stale_batch_log(
 }
 
 /// 写日志前 epoch 预检的**拒绝原因**（ADR 0107 P0.3：fail-closed）。
-#[derive(Debug)]
-pub enum EpochRejection {
+#[derive(Debug)] pub enum EpochRejection {
     /// 明确过期：`(本批 epoch, 库内 barrier)`。
     Stale { epoch: u64, current: u64 },
     /// 预检自身不可用（连接 / 查询 / parse 失败）⇒ **不写日志**、整批 `Failed`（fail-loud）。
@@ -1286,8 +1272,7 @@ pub fn refuse_epoch_precheck(
 }
 
 /// 日志（真源）写入失败：统一打印并整批判 `Failed`（SQLite 一行都不改）。
-#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
-pub fn log_write_failure(error: String) -> crate::session::PersistCommandOutcome {
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] pub fn log_write_failure(error: String) -> crate::session::PersistCommandOutcome {
     use crate::session::PersistCommandOutcome;
     // ADR 0107 §5 P1 / D4：会话日志 flock 冲突 ≠ 数据损坏 ≠ 索引故障。
     // 这是「同一会话正被另一个进程写」的正常拒绝，必须可被上层识别并提示用户。
@@ -1314,8 +1299,7 @@ pub fn is_session_writer_busy(error: &str) -> bool {
 ///
 /// `Succeeded` / `Unsupported` / `StaleEpoch` 原样透传（语义不变，R1：命令被拒 ≠ 索引故障）；
 /// 只有 `Failed` **且日志确实写入了字节**（`log_written`，R5）时才等价于「索引滞后」。
-#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-pub fn index_failure_after_log(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn index_failure_after_log(
     outcome: crate::session::PersistCommandOutcome,
     log_written: bool,
 ) -> crate::session::PersistCommandOutcome {
@@ -1362,8 +1346,7 @@ pub fn delete_session_log_dir(backend: &super::SqliteSessionBackend, session_id:
 // ---------------------------------------------------------------------------
 
 /// 单次 `persist_commands_batch` 尝试的结果：区分「锁冲突（busy，可退避）」与终态。
-#[derive(Debug)]
-pub enum BatchAttempt {
+#[derive(Debug)] pub enum BatchAttempt {
     Done(crate::session::PersistCommandOutcome),
     Busy(String),
 }
@@ -1374,8 +1357,7 @@ pub enum BatchAttempt {
 /// 不可当「索引滞后」）与 `Other`（约束/注入/IO 等真实应用错误，日志已落盘时即
 /// `LogPersisted`）。把两者混成 `String` 会让 stale-epoch 被吞成 `LogPersisted`
 /// ⇒ 调用方误认为「日志已落盘、可前进内存」。
-#[derive(Debug)]
-pub enum ApplyFailure {
+#[derive(Debug)] pub enum ApplyFailure {
     /// 旧 epoch 命令被拒绝（materialize barrier 之后）。
     StaleEpoch(String),
     /// 其它应用错误（约束失败 / 注入失败 / IO）。
@@ -1663,8 +1645,7 @@ impl SqliteSessionBackend {
         self.write_store_metadata_tx(tx, store)
     }
 
-    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
-    fn write_store_metadata_tx(
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")] fn write_store_metadata_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         store: &PersistedStore,
@@ -1720,8 +1701,7 @@ fn prepare_session_for_row(session_id: &str, session: &SessionState) -> SessionS
 }
 
 /// `sessions` 是否已有该会话行（墓碑判定的唯一依据）。
-#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
-fn session_row_exists(conn: &Connection, session_id: &str) -> Result<bool, String> {
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")] fn session_row_exists(conn: &Connection, session_id: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE conversation_id = ?1)",
         params![session_id],
@@ -1747,8 +1727,7 @@ fn load_existing_session_ids(conn: &Connection) -> Result<HashSet<String>, Strin
 }
 
 /// 已耗时（毫秒），用于把 busy 重试收敛到 NFR 总预算。
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn elapsed_ms(started: &std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
@@ -1867,9 +1846,7 @@ impl SqliteSessionBackend {
         self.backfill_orphans(true)
     }
 
-    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::fn_params_excessive_bools, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn backfill_orphans(&self, dry_run: bool) -> Result<BackfillReport, String> {
         // ADR 0107 §5 P1：全库回填属于破坏性维护，非 dry-run 必须独占 `<db>.lock`。
         let _maintenance_guard = if dry_run {
@@ -2081,8 +2058,7 @@ impl SqliteSessionBackend {
     /// 行缺失时与 `Self::sync_legacy_trace_update_tx` 同口径：从
     /// `normalized_turn_traces.raw_json` 修起；两边都没有 ⇒ no-op（不凭空造 trace 行，
     /// 与 fold「找不到 trace 行则跳过」一致）。
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     pub fn append_legacy_hook_records_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,

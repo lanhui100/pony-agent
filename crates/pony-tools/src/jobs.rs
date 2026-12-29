@@ -713,8 +713,7 @@ impl JobSession {
         true
     }
 
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn terminate_owned_child_unlocked(&self, child: Option<Child>, grace: Duration) -> Option<i32> {
         #[cfg(unix)]
         {
@@ -1369,8 +1368,7 @@ impl Drop for DrainDoneGuard {
     }
 }
 
-#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
-#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+#[expect(clippy::match_same_arms, clippy::needless_pass_by_value, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性；保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn job_start_scoped_with_env(
     args: JobStartArgs,
     workspace_root: Option<&Path>,
@@ -1417,15 +1415,11 @@ pub fn job_start_scoped_with_env(
     {
         let pre_exec_cb = || {
             // SAFETY: `setpgid(0, 0)` is async-signal-safe and places the child in its own process group.
-            unsafe {
-                libc::setpgid(0, 0);
-            }
+            unsafe { libc::setpgid(0, 0); }
             Ok(())
         };
         // SAFETY: `pre_exec_cb` runs between `fork` and `exec` and only invokes async-signal-safe `setpgid(0, 0)`.
-        unsafe {
-            command.pre_exec(pre_exec_cb);
-        }
+        unsafe { command.pre_exec(pre_exec_cb); }
     }
 
     #[cfg(windows)]
@@ -1586,8 +1580,7 @@ pub fn job_start_scoped_with_env(
 /// 作业进入终态（或 `JobSession` 被回收）⇒ 线程立即退出，禁止常驻泄漏。
 // 参数个数由契约可测接缝固定（manager + 租借三元组 + 命令行 + 首读快照 + 两个截断标记 +
 // 取消令牌 + owner + 待清理脚本）；不合并成结构体是为了让接缝与调用点逐字对应契约签名，避免额外类型。
-#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
-#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+#[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, reason = "保持既有内部调用签名以维持跨模块契约；保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn register_promoted(
     manager: ProcessManager,
     session_id: String,
