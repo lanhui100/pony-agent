@@ -183,8 +183,8 @@ jobs:
       - name: Core 跨平台全量单元、集成与文档测试（Linux nextest + --doc）
         if: needs.changes.outputs.needs_core != 'false'
         run: |
-          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --no-fail-fast
-          npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --doc --no-fail-fast
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core -p pony-workflow -p pony-http --no-fail-fast
+          npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core -p pony-workflow -p pony-http --doc --no-fail-fast
 
       - name: Core 同进程套件防污染回归（B1796399094254：runtime_suite + tools_stop_suite::wave37）
         if: needs.changes.outputs.needs_core != 'false'
@@ -300,7 +300,7 @@ jobs:
         if: needs.changes.outputs.needs_core != 'false'
         shell: pwsh
         run: |
-          node scripts/invoke-rust-target.mjs test nextest run --profile ci --lib -p pony-protocol -p pony-tools -p pony-acp -p pony-provider -p pony-storage -p pony-agent-core --no-fail-fast
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci --lib -p pony-protocol -p pony-tools -p pony-acp -p pony-provider -p pony-storage -p pony-agent-core -p pony-workflow -p pony-http --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test tools_stop_suite --test p0_infra_foundation --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

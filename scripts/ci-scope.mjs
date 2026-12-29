@@ -76,6 +76,8 @@ const CORE_CRATE_PREFIXES = [
   "crates/pony-tools/",
   "crates/pony-acp/",
   "crates/pony-agent-core/",
+  "crates/pony-workflow/",
+  "crates/pony-http/",
 ];
 
 const TUI_PREFIXES = ["crates/pony-tui/", "tools/tui-audit/"];

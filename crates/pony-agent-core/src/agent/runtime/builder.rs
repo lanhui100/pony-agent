@@ -397,6 +397,13 @@ impl AgentRuntimeBuilder {
         runtime.sanitize_env = self.sanitize_env;
         runtime.execution_policy = self.execution_policy;
         runtime.preset_persona_prompt = self.preset_persona_prompt;
+        if let Some(assembled) = self.assembled_capabilities.as_ref() {
+            runtime
+                .capability_registry
+                .write()
+                .expect("capability registry lock poisoned")
+                .register_assembled_extensions(assembled);
+        }
         runtime.assembled_capabilities = self.assembled_capabilities;
         if let Some(team_registry) = self.team_registry {
             runtime.team_registry = team_registry;
