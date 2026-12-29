@@ -618,7 +618,7 @@ pub fn bind_session_team_registry(
     }
     let map = SESSION_TEAM_REGISTRIES
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 256 {
         guard.retain(|_, weak| weak.strong_count() > 0);
     }
@@ -633,13 +633,12 @@ fn resolve_session_team_registry(
         return None;
     }
     let map = SESSION_TEAM_REGISTRIES.get()?;
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    match guard.get(trimmed).and_then(std::sync::Weak::upgrade) {
-        Some(reg) => Some(reg),
-        None => {
-            guard.remove(trimmed);
-            None
-        }
+    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reg) = guard.get(trimmed).and_then(std::sync::Weak::upgrade) {
+        Some(reg)
+    } else {
+        guard.remove(trimmed);
+        None
     }
 }
 

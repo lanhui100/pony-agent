@@ -152,26 +152,10 @@ pub struct HostControlPlane {
     /// 生命周期与控制面一致；放进程级全局单例会让多个控制面互相污染。
     model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
     /// 实例级团队/子智能体编排注册表（与 `runtime.team_registry()` 共享同一 `Arc`）。
-    ///
-    /// 宿主表面（TUI / 桌面端 Tauri / Web RPC / HTTP / ACP）通过 `team_registry()` /
-    /// `with_team_registry()` 访问同一份编排状态，避免读写与事件监听落到全局默认槽位。
     team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
 }
 
 impl HostControlPlane {
-    /// 本控制面绑定的实例级 `TeamRegistry`（与内部 `AgentRuntime` 共享同一句柄）。
-    #[must_use]
-    pub fn team_registry(&self) -> &Arc<crate::agent::orchestration_registry::TeamRegistry> {
-        &self.team_registry
-    }
-
-    /// 在本控制面的 `TeamRegistry` 作用域内执行团队编排查询、写操作或监听器注册。
-    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
-        crate::agent::orchestration_registry::with_team_registry(
-            Arc::clone(&self.team_registry),
-            f,
-        )
-    }
 
     /// PA-095 #3：取本控制面事件持久化通道句柄（测试面：会话绑定路由）。
     #[cfg(test)]
@@ -2983,19 +2967,6 @@ fn append_tool_aggregates(
 ) {
     for activity in &trace.tool_activities {
         tools.entry(activity.name.clone()).or_insert_with(|| ToolAggregate::new(activity.name.clone(), activity.name.clone())).add_activity(activity);
-    }
-}
-
-fn append_hook_class_aggregates(
-    trace: &crate::agent::session::TurnTraceRecord,
-    hook_classes: &mut std::collections::BTreeMap<String, HookAggregate>,
-) {
-    for hook_trace in &trace.hook_trace_records {
-        let key = query_commands::hook_class_key(&hook_trace.hook_class).to_string();
-        hook_classes
-            .entry(key.clone())
-            .or_insert_with(|| HookAggregate::new(key.clone(), key))
-            .add_trace(hook_trace);
     }
 }
 

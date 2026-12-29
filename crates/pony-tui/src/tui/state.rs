@@ -19,11 +19,10 @@ use crate::tui::{
     StatusDwell, SubSessionContext, SubagentViewRow, SuspendedTurnContext, TaskBoardState,
     TaskCenterState, TaskGlance, TextCoord, ToolActivity, TuiGoal, TuiPreferences,
     TuiPreferencesStore, TuiTask, TurnMetricsSnapshot, UpstreamIdle,
-    acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
-    composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
+    compose_approval_resume_message, composer_input_height, message_lines_and_meta_with_ctx,
     new_session_id, normalize_paste,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
-    subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
+    task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
 };
 
@@ -2201,40 +2200,6 @@ impl TuiState {
         } else {
             self.begin_overlay(InteractionMode::TaskBoard);
         }
-    }
-
-    /// 绑定当前控制面的实例级 `TeamRegistry`（消除 UI 线程与 `AgentRuntime` 的注册表割裂）。
-    pub fn attach_team_registry(
-        &mut self,
-        registry: std::sync::Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
-    ) {
-        self.team_registry = registry;
-        self.last_glance_sync = None;
-    }
-
-    /// 在当前 TUI 绑定的 `TeamRegistry` 作用域内执行团队编排读/写闭包。
-    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
-        pony_agent_core::agent::orchestration_registry::with_team_registry(
-            std::sync::Arc::clone(&self.team_registry),
-            f,
-        )
-    }
-
-    /// W3：刷新 `/agents` 花名册快照（每次打开/按 R 重读真实运行时）。
-    ///
-    /// 会话隔离：名册、ACP 委派与子代理运行都按**宿主会话**过滤（进入子会话后仍看主会话的团队视图）。
-    pub fn refresh_agent_roster(&mut self) {
-        let host = effective_host_session_id(self).to_string();
-        let (roster, subagents) = self.with_team_registry(|| {
-            (
-                agent_roster_state_for_session(&host),
-                subagent_runs_from_runtime(&host),
-            )
-        });
-        self.agent_roster_state = Some(roster);
-        // ACP 委派与队友名册同一刷新时机：抽屉 Agents 页签各段内容同帧一致。
-        self.acp_delegates = acp_delegates_from_runtime(&host);
-        self.subagent_runs = subagents;
     }
 
     /// W3：`/agents` 切换（面板内再按 `/agents` 等价于关闭）。

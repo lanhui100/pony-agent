@@ -272,7 +272,7 @@ pub(crate) fn register_tui_subagent_event_observer_in(
 }
 
 /// 将运行中的子智能体/队友流式事件镜像到 TUI 事件通道（使用当前活跃 `TeamRegistry`，供单测与兼容入口复用）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn register_tui_subagent_event_observer(
     tx: Sender<UiEvent>,
 ) -> SubagentEventObserverGuard {

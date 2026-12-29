@@ -529,3 +529,34 @@ fn append_skill_aggregates(
             .add_activity(activity);
     }
 }
+
+impl HostControlPlane {
+    /// 本控制面绑定的实例级 `TeamRegistry`（与内部 `AgentRuntime` 共享同一句柄）。
+    #[must_use]
+    pub fn team_registry(
+        &self,
+    ) -> &std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry> {
+        &self.team_registry
+    }
+
+    /// 在本控制面的 `TeamRegistry` 作用域内执行团队编排查询、写操作或监听器注册。
+    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::agent::orchestration_registry::with_team_registry(
+            std::sync::Arc::clone(&self.team_registry),
+            f,
+        )
+    }
+}
+
+pub(super) fn append_hook_class_aggregates(
+    trace: &crate::agent::session::TurnTraceRecord,
+    hook_classes: &mut std::collections::BTreeMap<String, HookAggregate>,
+) {
+    for hook_trace in &trace.hook_trace_records {
+        let key = hook_class_key(&hook_trace.hook_class).to_string();
+        hook_classes
+            .entry(key.clone())
+            .or_insert_with(|| HookAggregate::new(key.clone(), key))
+            .add_trace(hook_trace);
+    }
+}

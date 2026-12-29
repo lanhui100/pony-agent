@@ -681,3 +681,39 @@ pub fn unknown_slash_command(input: &str) -> Option<&str> {
 pub fn unknown_command_notice(token: &str) -> String {
     format!("未知斜杠命令「{token}」· 已拦截未发送 · 输入 /help 查看全部可用命令")
 }
+
+impl TuiState {
+    /// 绑定当前控制面的实例级 `TeamRegistry`（消除 UI 线程与 `AgentRuntime` 的注册表割裂）。
+    pub fn attach_team_registry(
+        &mut self,
+        registry: std::sync::Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
+    ) {
+        self.team_registry = registry;
+        self.last_glance_sync = None;
+    }
+
+    /// 在当前 TUI 绑定的 `TeamRegistry` 作用域内执行团队编排读/写闭包。
+    pub fn with_team_registry<R>(&self, f: impl FnOnce() -> R) -> R {
+        pony_agent_core::agent::orchestration_registry::with_team_registry(
+            std::sync::Arc::clone(&self.team_registry),
+            f,
+        )
+    }
+
+    /// W3：刷新 `/agents` 花名册快照（每次打开/按 R 重读真实运行时）。
+    ///
+    /// 会话隔离：名册、ACP 委派与子代理运行都按**宿主会话**过滤（进入子会话后仍看主会话的团队视图）。
+    pub fn refresh_agent_roster(&mut self) {
+        let host = effective_host_session_id(self).to_string();
+        let (roster, subagents) = self.with_team_registry(|| {
+            (
+                agent_roster_state_for_session(&host),
+                subagent_runs_from_runtime(&host),
+            )
+        });
+        self.agent_roster_state = Some(roster);
+        // ACP 委派与队友名册同一刷新时机：抽屉 Agents 页签各段内容同帧一致。
+        self.acp_delegates = acp_delegates_from_runtime(&host);
+        self.subagent_runs = subagents;
+    }
+}

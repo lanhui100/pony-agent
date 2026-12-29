@@ -258,14 +258,8 @@ pub(crate) fn tui_event_loop(
     // 契约 F-F：`NO_COLOR` 的进程级环境变量**只在单线程启动期改一次**（run_tui / demo 入口开头）。
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
-    state.attach_team_registry(Arc::clone(control_plane.team_registry()));
-    let _settlement_signal_guard =
-        register_tui_settlement_signal(tx.clone(), Arc::clone(control_plane.team_registry()));
-    let _subagent_observer_guard =
-        crate::tui::runtime_bridge::register_tui_subagent_event_observer_in(
-            tx.clone(),
-            Arc::clone(control_plane.team_registry()),
-        );
+    let (_settlement_signal_guard, _subagent_observer_guard) =
+        attach_tui_team_listeners(&mut state, &control_plane, &tx);
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -1661,6 +1655,22 @@ fn can_consume_idle_subagent_settlements(
         && !state.is_streaming
         && is_ui_idle_for_dispatch(state)
         && state.queued_user_messages.is_empty()
+}
+
+fn attach_tui_team_listeners(
+    state: &mut TuiState,
+    control_plane: &Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+    tx: &Sender<UiEvent>,
+) -> (
+    SettlementSignalGuard,
+    crate::tui::runtime_bridge::SubagentEventObserverGuard,
+) {
+    let reg = Arc::clone(control_plane.team_registry());
+    state.attach_team_registry(Arc::clone(&reg));
+    (
+        register_tui_settlement_signal(tx.clone(), Arc::clone(&reg)),
+        crate::tui::runtime_bridge::register_tui_subagent_event_observer_in(tx.clone(), reg),
+    )
 }
 
 struct SettlementSignalGuard {
