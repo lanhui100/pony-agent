@@ -54,24 +54,25 @@ fn str_attr(attrs: &[(String, AttrValue)], key: &str) -> String {
 ///    「预算 = 单次导出超时」的冻结前提下不可能成立，属错误建模。
 #[test]
 fn export_retry_is_bounded_and_exit_blocking_stays_within_budget() {
-    assert!(
-        EXPORT_MAX_ATTEMPTS >= 2,
-        "导出失败必须至少重试一次，否则等于沿用 SDK 的「失败即丢」"
-    );
-    assert!(
-        EXPORT_MAX_ATTEMPTS <= 3,
-        "重试次数必须显式有界且小（当前 {EXPORT_MAX_ATTEMPTS}），否则导出线程会被永久占住"
-    );
-    assert!(
-        EXPORT_RETRY_DELAY_MS < EXPORT_TIMEOUT_MS,
-        "重试退避 {EXPORT_RETRY_DELAY_MS}ms 必须远小于单次导出超时 {EXPORT_TIMEOUT_MS}ms"
-    );
-    // 退出阻塞的硬上限：flush_state 用 min(入参, MAX_FLUSH_WAIT_MS) 等待。
-    assert!(
-        MAX_FLUSH_WAIT_MS <= EXIT_FLUSH_BUDGET_MS,
-        "flush 夹值 {MAX_FLUSH_WAIT_MS}ms 不得超过退出预算 {EXIT_FLUSH_BUDGET_MS}ms，\
-         否则重试会把退出阻塞推出 NFR 预算"
-    );
+    const {
+        assert!(
+            EXPORT_MAX_ATTEMPTS >= 2,
+            "导出失败必须至少重试一次，否则等于沿用 SDK 的「失败即丢」"
+        );
+        assert!(
+            EXPORT_MAX_ATTEMPTS <= 3,
+            "重试次数必须显式有界且小，否则导出线程会被永久占住"
+        );
+        assert!(
+            EXPORT_RETRY_DELAY_MS < EXPORT_TIMEOUT_MS,
+            "重试退避必须远小于单次导出超时"
+        );
+        // 退出阻塞的硬上限：flush_state 用 min(入参, MAX_FLUSH_WAIT_MS) 等待。
+        assert!(
+            MAX_FLUSH_WAIT_MS <= EXIT_FLUSH_BUDGET_MS,
+            "flush 夹值不得超过退出预算，否则重试会把退出阻塞推出 NFR 预算"
+        );
+    }
 }
 
 /// 反证来源（attempt 1 实测）：预算 1000ms < `EXPORT_TIMEOUT_MS` 3000ms 时，
@@ -80,20 +81,22 @@ fn export_retry_is_bounded_and_exit_blocking_stays_within_budget() {
 /// 本用例把「预算 ≥ 导出超时」钉成编译期事实，任何人把它改回 1000 都会红。
 #[test]
 fn exit_flush_budget_covers_worst_case_export() {
-    assert!(
-        EXIT_FLUSH_BUDGET_MS >= EXPORT_TIMEOUT_MS,
-        "退出 flush 预算 {EXIT_FLUSH_BUDGET_MS}ms 必须 ≥ 单次导出最坏耗时 {EXPORT_TIMEOUT_MS}ms"
-    );
-    // 关闭档位只承担握手：不得吃掉导出预算，但也不能为 0（recv_timeout(0) 会必然超时，
-    // 使每次正常退出都走 mem::forget 并刷假 warn）。
-    assert!(
-        SHUTDOWN_TIMEOUT_MS > 0,
-        "关闭等待档位必须为正，否则关闭握手必然超时"
-    );
-    assert!(
-        SHUTDOWN_TIMEOUT_MS < EXPORT_TIMEOUT_MS,
-        "关闭档位 {SHUTDOWN_TIMEOUT_MS}ms 不得挤占导出预算 {EXPORT_TIMEOUT_MS}ms"
-    );
+    const {
+        assert!(
+            EXIT_FLUSH_BUDGET_MS >= EXPORT_TIMEOUT_MS,
+            "退出 flush 预算必须 ≥ 单次导出最坏耗时"
+        );
+        // 关闭档位只承担握手：不得吃掉导出预算，但也不能为 0（recv_timeout(0) 会必然超时，
+        // 使每次正常退出都走 mem::forget 并刷假 warn）。
+        assert!(
+            SHUTDOWN_TIMEOUT_MS > 0,
+            "关闭等待档位必须为正，否则关闭握手必然超时"
+        );
+        assert!(
+            SHUTDOWN_TIMEOUT_MS < EXPORT_TIMEOUT_MS,
+            "关闭档位不得挤占导出预算"
+        );
+    }
 }
 
 /// F5 回归：两个并发 turn 的活动上下文必须各自独立（按 tokio task id 索引，而非栈顶）。

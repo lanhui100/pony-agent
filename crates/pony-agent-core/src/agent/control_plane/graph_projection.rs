@@ -291,12 +291,7 @@ impl HostControlPlane {
         requested_command: &str,
     ) -> (String, Option<String>, &'static str) {
         let Some(run) = run else {
-            let command = if requested_command == "start_graph_run_stream" {
-                "start_graph_run_stream"
-            } else {
-                "start_graph_run_stream"
-            };
-            return (command.to_string(), None, "default");
+            return ("start_graph_run_stream".to_string(), None, "default");
         };
 
         let run_id = Some(run.id.clone());

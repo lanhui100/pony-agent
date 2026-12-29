@@ -135,8 +135,6 @@ impl Drop for EnvGuard {
 
 /// 环境变量串行锁：`$PONY_AGENT_HOME` 是进程级状态，读写它的用例统一在锁内串行。
 #[cfg(unix)]
-
-#[cfg(unix)]
 fn env_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

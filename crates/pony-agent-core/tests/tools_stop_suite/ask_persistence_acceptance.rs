@@ -126,10 +126,7 @@ fn open_memory_store() -> AskPersistenceResult<Box<dyn AskPersistenceStore>> {
 fn expect_ok<T>(context: &str, result: AskPersistenceResult<T>) -> T {
     match result {
         Ok(value) => value,
-        Err(error) => {
-            assert!(false, "{context} —— 实际错误: {error}");
-            unreachable!("assert! above always fails on Err")
-        }
+        Err(error) => panic!("{context} —— 实际错误: {error}"),
     }
 }
 
@@ -137,13 +134,7 @@ fn expect_ok<T>(context: &str, result: AskPersistenceResult<T>) -> T {
 fn expect_err<T: std::fmt::Debug>(context: &str, result: AskPersistenceResult<T>) -> String {
     match result {
         Err(error) => error,
-        Ok(value) => {
-            assert!(
-                false,
-                "{context} —— 该迁移/写入必须被拒绝，实际被接受: {value:?}"
-            );
-            unreachable!("assert! above always fails on Ok")
-        }
+        Ok(value) => panic!("{context} —— 该迁移/写入必须被拒绝，实际被接受: {value:?}"),
     }
 }
 
@@ -1310,12 +1301,10 @@ fn security_answer_without_session_scope_must_fail_closed() {
     let outcome = plane.answer_ask("control-000000000000", 1, serde_json::json!("是"));
     let error = match outcome {
         Ok(value) => {
-            assert!(
-                false,
+            panic!(
                 "SEC-SCOPE：无会话作用域的作答必须 fail-closed（ask_scope_required），\
                  当前实现直接按 request_id 全库 CAS 成功并返回 {value} ⇒ 任意会话可跨会话作答"
             );
-            unreachable!("assert above always fails on Ok")
         }
         Err(error) => error,
     };
@@ -1354,12 +1343,10 @@ fn security_missing_durable_record_must_not_fall_back_to_memory_mirror() {
     let outcome = plane.answer_ask(&request_id, pending.version, serde_json::json!("是"));
     let error = match outcome {
         Ok(value) => {
-            assert!(
-                false,
+            panic!(
                 "SEC-FAILCLOSED：持久化层查不到该 Ask 时必须 fail-closed（ask_not_found），\
                  当前实现回落内存 CAS 并返回 Ok({value}) ⇒ 答案永不落盘、重启即丢"
             );
-            unreachable!("assert above always fails on Ok")
         }
         Err(error) => error,
     };
@@ -1411,13 +1398,11 @@ fn security_unscoped_transition_must_fail_closed() {
     );
     let error = match outcome {
         Ok(record) => {
-            assert!(
-                false,
+            panic!(
                 "SEC-TRANSITION：无作用域 `transition` 必须 fail-closed（ask_scope_required），\
                  实际结算了 session={:?}（跨会话结算面）；契约要求该入口不得在生产 API 可用",
                 record.session_id
             );
-            unreachable!("assert above always fails on Ok")
         }
         Err(error) => error,
     };
@@ -2040,10 +2025,7 @@ fn security_graph_bound_answer_must_not_be_marked_landed_before_resume() {
 fn expect_ok_value(context: &str, result: Result<serde_json::Value, String>) -> serde_json::Value {
     match result {
         Ok(value) => value,
-        Err(error) => {
-            assert!(false, "{context} —— 实际错误: {error}");
-            unreachable!("assert! above always fails on Err")
-        }
+        Err(error) => panic!("{context} —— 实际错误: {error}"),
     }
 }
 

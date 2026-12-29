@@ -768,7 +768,6 @@ fn test_should_bypass_proxy_loopback_direct() {
     assert!(should_bypass_proxy("http://127.0.0.1:8080/v1"));
     assert!(should_bypass_proxy("http://localhost:11434"));
     assert!(should_bypass_proxy("http://[::1]:9000"));
-    assert!(should_bypass_proxy("http://[::1]:9000".replace("[::1]", "[::1]").as_str()));
     // 大小写不敏感
     assert!(should_bypass_proxy("http://LOCALHOST:1234"));
 }

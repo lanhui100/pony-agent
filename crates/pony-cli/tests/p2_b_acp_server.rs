@@ -356,14 +356,15 @@ async fn p2_b_acp_server_resolve_session_store_is_lazy_with_durable_ask_store() 
 
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let guard = sessions_handle.read().expect("sessions read");
-            if guard
-                .get_session("acp-hist-2")
-                .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up 2")))
-            {
+            let persisted = {
+                let guard = sessions_handle.read().expect("sessions read");
+                guard
+                    .get_session("acp-hist-2")
+                    .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up 2")))
+            };
+            if persisted {
                 break;
             }
-            drop(guard);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

@@ -1796,8 +1796,6 @@ fn resolve_thinking_param_pattern(
             if !lower.contains("deepseek") {
                 if protocol.is_anthropic() {
                     ThinkingParamPattern::AnthropicThinking
-                } else if preset == &ProviderCapabilityPreset::Auto {
-                    ThinkingParamPattern::None
                 } else {
                     ThinkingParamPattern::None
                 }

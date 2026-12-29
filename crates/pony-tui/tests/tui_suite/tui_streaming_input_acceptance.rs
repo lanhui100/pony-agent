@@ -1065,10 +1065,12 @@ fn a22_requeue_front_restores_fifo_and_never_stalls() {
         !tui::queue_dispatch_latch_active(None),
         "C24：无闩 ⇒ 必须放行"
     );
-    assert!(
-        tui::QUEUE_DISPATCH_LATCH_MS > 0,
-        "C24：闩 TTL 必须为正数（0 会导致每次派发都被立刻判过期/或永不过期）"
-    );
+    const {
+        assert!(
+            tui::QUEUE_DISPATCH_LATCH_MS > 0,
+            "C24：闩 TTL 必须为正数（0 会导致每次派发都被立刻判过期/或永不过期）"
+        );
+    }
 }
 
 // ── A23 · L2-T ─ C25：派发/拒绝日志字段承载（纯函数 + 结构契约）───────────────

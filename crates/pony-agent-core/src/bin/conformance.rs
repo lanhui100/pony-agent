@@ -296,9 +296,7 @@ fn load_schemas(dir: &Path) -> Result<BTreeMap<String, SchemaDoc>, String> {
         if root.get("$id").and_then(Value::as_str).is_none() {
             return Err(format!("schema 缺少 $id 字段: {}", path.display()));
         }
-        let validator = Validator { root: &root };
-        validator
-            .check_supported_keywords(&root, "/")
+        Validator::check_supported_keywords(&root, "/")
             .map_err(|err| format!("{}: {err}", path.display()))?;
         map.insert(contract.to_string(), SchemaDoc { version, root });
     }
@@ -425,7 +423,7 @@ struct Validator<'a> {
 
 impl<'a> Validator<'a> {
     /// fail-closed：schema 用了白名单外的关键字就直接报配置非法。
-    fn check_supported_keywords(&self, schema: &Value, path: &str) -> Result<(), String> {
+    fn check_supported_keywords(schema: &Value, path: &str) -> Result<(), String> {
         let object = match schema.as_object() {
             Some(object) => object,
             None => return Ok(()),
@@ -441,19 +439,19 @@ impl<'a> Validator<'a> {
                 "properties" | "definitions" | "$defs" => {
                     if let Some(map) = value.as_object() {
                         for (name, child) in map {
-                            self.check_supported_keywords(child, &format!("{child_path}/{name}"))?;
+                            Self::check_supported_keywords(child, &format!("{child_path}/{name}"))?;
                         }
                     }
                 }
                 "items" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" => {
                     if value.is_object() {
-                        self.check_supported_keywords(value, &child_path)?;
+                        Self::check_supported_keywords(value, &child_path)?;
                     }
                 }
                 "allOf" | "anyOf" | "oneOf" => {
                     if let Some(items) = value.as_array() {
                         for (index, child) in items.iter().enumerate() {
-                            self.check_supported_keywords(child, &format!("{child_path}/{index}"))?;
+                            Self::check_supported_keywords(child, &format!("{child_path}/{index}"))?;
                         }
                     }
                 }

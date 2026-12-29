@@ -771,7 +771,12 @@ mod tests {
             // （反斜杠不是分隔符）⇒ 必须以 root 为基座解析、不得被归一化成 `C:\WS\file`，
             // 更不得逃逸 root。
             assert_eq!(permission.zone, PermissionZone::WorkspaceRoot);
-            assert_eq!(permission.canonical, root.join(r"\\?\C:\WS\file"));
+            #[expect(
+                clippy::join_absolute_paths,
+                reason = "POSIX branch verifies Windows verbatim literal is treated as a relative path segment"
+            )]
+            let expected = root.join(r"\\?\C:\WS\file");
+            assert_eq!(permission.canonical, expected);
             assert_ne!(permission.canonical, PathBuf::from(r"C:\WS\file"));
             assert!(
                 permission.canonical.starts_with(&root),

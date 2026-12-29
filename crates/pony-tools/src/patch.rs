@@ -246,39 +246,40 @@ pub fn apply_patch_in_workspace(
         let old_clean = clean_path(&fp.old_file);
         let new_clean = clean_path(&fp.new_file);
 
-        if old_clean.is_none() && new_clean.is_some() {
-            // 新增文件（C24：父目录不存在时逐级解析最近已存在祖先做 canonical 校验）
-            let rel = new_clean.unwrap();
-            resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
+        match (old_clean, new_clean) {
+            (None, Some(rel)) => {
+                // 新增文件（C24：父目录不存在时逐级解析最近已存在祖先做 canonical 校验）
+                resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
 
-            let mut new_lines = Vec::new();
-            for hunk in fp.hunks {
-                for line in hunk.lines {
-                    if let Some(content) = line.strip_prefix('+') {
-                        new_lines.push(content.to_string());
+                let mut new_lines = Vec::new();
+                for hunk in fp.hunks {
+                    for line in hunk.lines {
+                        if let Some(content) = line.strip_prefix('+') {
+                            new_lines.push(content.to_string());
+                        }
                     }
                 }
+                let mut content = new_lines.join("\n");
+                if !content.is_empty() {
+                    content.push('\n');
+                }
+                actions.push(FileAction::Create {
+                    path: rel.clone(),
+                    new_content: content,
+                });
+                files_created.push(rel);
             }
-            let mut content = new_lines.join("\n");
-            if !content.is_empty() {
-                content.push('\n');
+            (Some(rel), None) => {
+                // 删除文件（与改/建分支同口径：绝对路径、符号链接组件与工作区外路径一律拒绝）
+                let full_target =
+                    resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
+                if !full_target.exists() {
+                    return Err(format!("Target file does not exist: {rel}"));
+                }
+                actions.push(FileAction::Delete { path: rel.clone() });
+                files_deleted.push(rel);
             }
-            actions.push(FileAction::Create {
-                path: rel.clone(),
-                new_content: content,
-            });
-            files_created.push(rel);
-        } else if old_clean.is_some() && new_clean.is_none() {
-            // 删除文件（与改/建分支同口径：绝对路径、符号链接组件与工作区外路径一律拒绝）
-            let rel = old_clean.unwrap();
-            let full_target =
-                resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
-            if !full_target.exists() {
-                return Err(format!("Target file does not exist: {rel}"));
-            }
-            actions.push(FileAction::Delete { path: rel.clone() });
-            files_deleted.push(rel);
-        } else if let (Some(old_rel), Some(new_rel)) = (old_clean, new_clean) {
+            (Some(old_rel), Some(new_rel)) => {
             // 修改文件（C23：old_rel / new_rel 同口径校验，绝对路径与符号链接逃逸均拒绝）
             let full_target =
                 resolve_contained_target(&workspace_root, &canonical_workspace, &old_rel)?;
@@ -376,13 +377,15 @@ pub fn apply_patch_in_workspace(
             } else {
                 Some(old_rel.clone())
             };
-            actions.push(FileAction::Modify {
-                old_path: renamed_from,
-                path: new_rel.clone(),
-                original_crlf,
-                new_content: final_content,
-            });
-            files_modified.push(new_rel);
+                actions.push(FileAction::Modify {
+                    old_path: renamed_from,
+                    path: new_rel.clone(),
+                    original_crlf,
+                    new_content: final_content,
+                });
+                files_modified.push(new_rel);
+            }
+            (None, None) => {}
         }
     }
 
