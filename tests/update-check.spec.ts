@@ -3,7 +3,6 @@ import {
   buildReleasePageUrl,
   describeUpdateCheckError,
   fetchLatestRelease,
-  FALLBACK_RELEASE_LATEST_URL,
   MIRROR_RELEASE_LATEST_URL,
   RELEASES_LATEST_URL,
   isNewerVersion,
@@ -222,7 +221,6 @@ describe("fetchLatestRelease", () => {
         publishedAtMs: Date.parse("2026-08-25T00:00:00Z")
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(FALLBACK_RELEASE_LATEST_URL).toBe(MIRROR_RELEASE_LATEST_URL);
     });
 
     it("MinIO fetch 失败（DNS/TLS/network）时自动回退到 GitHub endpoint 成功解析", async () => {

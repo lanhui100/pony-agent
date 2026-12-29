@@ -20,12 +20,8 @@ export const MIRROR_RELEASE_LATEST_URL = "https://s3.ponyjob.top/pony-agent/late
 /** GitHub REST v3 latest release 兜底（语义上排除 draft/prerelease），无鉴权。 */
 export const RELEASES_LATEST_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 
-/** @deprecated 兼容别名，指向 MinIO 首选镜像地址。 */
-export const FALLBACK_RELEASE_LATEST_URL = MIRROR_RELEASE_LATEST_URL;
 /** MinIO 首选探测超时（3s 快速切兜底，避免镜像异常拖慢检查）。 */
 export const MIRROR_PROBE_TIMEOUT_MS = 3_000;
-/** @deprecated 兼容别名，与 MIRROR_PROBE_TIMEOUT_MS 相同。 */
-export const FALLBACK_PROBE_TIMEOUT_MS = MIRROR_PROBE_TIMEOUT_MS;
 
 /** 更新清单载荷（同时兼容 MinIO Tauri `latest.json` 与 GitHub Releases API 形状）。 */
 export interface ReleasePayload {
@@ -35,9 +31,6 @@ export interface ReleasePayload {
   name?: unknown;
   published_at?: unknown;
 }
-
-/** @deprecated 兼容类型别名。 */
-export type FallbackReleasePayload = ReleasePayload;
 
 function normalizeTagName(raw: string): string {
   const trimmed = raw.trim();
@@ -146,9 +139,6 @@ export async function fetchMirrorRelease(): Promise<AppReleaseInfo> {
     clearTimeout(timer);
   }
 }
-
-/** @deprecated 兼容别名，指向 fetchMirrorRelease。 */
-export const fetchFallbackRelease = fetchMirrorRelease;
 
 /** 自动检查最小间隔；手动检查恒绕过该节流。 */
 export const UPDATE_CHECK_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000;

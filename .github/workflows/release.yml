@@ -65,8 +65,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           PONYSENTRY_CLIENT_TOKEN: ${{ secrets.PONYSENTRY_CLIENT_TOKEN }}
-          MINIO_S3_ACCESS_KEY: ${{ secrets.MINIO_S3_ACCESS_KEY }}
-          MINIO_S3_SECRET_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+          MINIO_S3_ACCESS_KEY_SET: ${{ secrets.MINIO_S3_ACCESS_KEY != '' }}
+          MINIO_S3_SECRET_KEY_SET: ${{ secrets.MINIO_S3_SECRET_KEY != '' }}
           PONY_OTEL_TOKEN: ${{ secrets.PONY_OTEL_TOKEN }}
           VITE_PONYSENTRY_INGEST_URL: ${{ secrets.VITE_PONYSENTRY_INGEST_URL }}
         run: |
@@ -74,8 +74,8 @@ jobs:
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is required"; exit 1; }
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is required"; exit 1; }
           [ -n "$PONYSENTRY_CLIENT_TOKEN" ] || { echo "::error::PONYSENTRY_CLIENT_TOKEN is required (burned into desktop build)"; exit 1; }
-          [ -n "$MINIO_S3_ACCESS_KEY" ] || { echo "::error::MINIO_S3_ACCESS_KEY is required to mirror updates to MinIO"; exit 1; }
-          [ -n "$MINIO_S3_SECRET_KEY" ] || { echo "::error::MINIO_S3_SECRET_KEY is required to mirror updates to MinIO"; exit 1; }
+          [ "$MINIO_S3_ACCESS_KEY_SET" = "true" ] || { echo "::error::MINIO_S3_ACCESS_KEY is required to mirror updates to MinIO"; exit 1; }
+          [ "$MINIO_S3_SECRET_KEY_SET" = "true" ] || { echo "::error::MINIO_S3_SECRET_KEY is required to mirror updates to MinIO"; exit 1; }
           # ADR 0049 允许 PONY_OTEL_TOKEN 缺失时运行时 fail-closed 降级，这里给告警而不硬阻断发版
           if [ -z "$PONY_OTEL_TOKEN" ]; then
             echo "::warning::PONY_OTEL_TOKEN is not set in secrets; OTel build-time token will be empty"
@@ -628,6 +628,11 @@ jobs:
           fi
           while IFS=$'\t' read -r name id; do
             [ -n "$name" ] || continue
+            # 严格白名单：防止异常资产名注入路径或 S3 key
+            if ! printf '%s' "$name" | grep -qE '^[A-Za-z0-9._-]+$' || printf '%s' "$name" | grep -qF '..'; then
+              echo "::error::unexpected asset name '${name}' on draft release ${tag}"
+              exit 1
+            fi
             gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/${id}" > "${workdir}/${name}"
           done <<< "$rows"
 
@@ -658,16 +663,16 @@ jobs:
           fi
 
           # 对齐 pony-speak（#34）：规避 AWS CLI v2 CRT 客户端跨区上传触发
-          # AWS_ERROR_HTTP_CHANNEL_THROUGHPUT_FAILURE，统一用 classic s3transfer + 有界重试。
-          cat > "${workdir}/aws-config" <<'EOF'
-          [default]
-          retry_mode = standard
-          max_attempts = 5
-          s3 =
-            preferred_transfer_client = classic
-            max_concurrent_requests = 2
-            multipart_chunksize = 5MB
-          EOF
+          # AWS_ERROR_HTTP_CHANNEL_THROUGHPUT_FAILURE，统一用无缩进标准 INI 配置 classic s3transfer + 有界重试。
+          printf '%s\n' \
+            '[default]' \
+            'retry_mode = standard' \
+            'max_attempts = 5' \
+            's3 =' \
+            '  preferred_transfer_client = classic' \
+            '  max_concurrent_requests = 2' \
+            '  multipart_chunksize = 5MB' \
+            > "${workdir}/aws-config"
           export AWS_CONFIG_FILE="${workdir}/aws-config"
 
           upload() {
@@ -687,45 +692,110 @@ jobs:
             return 1
           }
 
-          # 1) 先上传全部不可变制品（桌面安装器 + .sig + CLI 二进制 + .sha256）
+          verify_public_object() {
+            local key="$1" expected_bytes="$2"
+            local url="${MIRROR_URL_PREFIX}${key}"
+            local attempt headers content_len
+            for attempt in $(seq 1 10); do
+              if headers="$(curl -fsSI -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 30 "$url" 2>/dev/null | tr -d '\r')"; then
+                content_len="$(printf '%s\n' "$headers" | awk 'tolower($1) == "content-length:" { print $2; exit }')"
+                if [ -n "$content_len" ] && [ "$content_len" = "$expected_bytes" ]; then
+                  return 0
+                fi
+                echo "::warning::public HEAD ${key} attempt ${attempt}/10 content-length=${content_len:-missing} expected=${expected_bytes}"
+              else
+                echo "::warning::public HEAD ${key} attempt ${attempt}/10 failed"
+              fi
+              sleep 3
+            done
+            echo "::error::public verification failed for ${url} (expected ${expected_bytes} bytes)"
+            return 1
+          }
+
+          # 1) 先上传全部版本键制品（桌面安装器 + .sig + CLI 二进制 + .sha256）与按版本归档 CLI 清单。
+          #    版本键可能被 workflow_dispatch 重放覆盖（构建非比特可复现），严禁使用一年期 immutable，
+          #    统一采用短缓存 + must-revalidate（5 分钟）。
+          VERSIONED_CACHE_CONTROL="public, max-age=300, must-revalidate"
+          uploaded_keys=()
           while IFS=$'\t' read -r name _id; do
             [ -n "$name" ] || continue
             if [ "$name" = "latest.json" ] || [ "$name" = "pony-cli-latest.json" ]; then
               continue
             fi
-            upload "${workdir}/${name}" "$name" application/octet-stream "public, max-age=31536000, immutable"
+            upload "${workdir}/${name}" "$name" application/octet-stream "$VERSIONED_CACHE_CONTROL"
+            uploaded_keys+=("${name}|${workdir}/${name}")
           done <<< "$rows"
 
-          # 2) 上传不可变的按版本归档 CLI 清单（供 `pony update --pin <ver>` 优先直连 MinIO）
-          upload "${workdir}/pony-cli-latest.json" "manifests/pony-cli-${cli_ver}.json" application/json "public, max-age=31536000, immutable"
+          archived_cli_key="manifests/pony-cli-${cli_ver}.json"
+          upload "${workdir}/pony-cli-latest.json" "$archived_cli_key" application/json "$VERSIONED_CACHE_CONTROL"
+          uploaded_keys+=("${archived_cli_key}|${workdir}/pony-cli-latest.json")
 
-          # 3) 最后原子翻新两个可变 latest 清单
+          # 2) 在翻新可变 latest 指针之前，逐一公网 HEAD 回验每个上传对象的 HTTP 200 与字节数（fail-closed）；
+          #    并额外核验 pony-cli-latest.json 声明的每个平台资产字节数与本地/公网一致。
+          for item in "${uploaded_keys[@]}"; do
+            key="${item%%|*}"
+            local_file="${item#*|}"
+            expected_bytes="$(wc -c < "$local_file" | tr -d '[:space:]')"
+            verify_public_object "$key" "$expected_bytes"
+          done
+          while IFS=$'\t' read -r plat asset declared_size; do
+            [ -n "$plat" ] || continue
+            actual_size="$(wc -c < "${workdir}/${asset}" | tr -d '[:space:]')"
+            if [ "$actual_size" != "$declared_size" ]; then
+              echo "::error::CLI asset ${asset} size mismatch vs manifest (actual=${actual_size}, manifest=${declared_size})"
+              exit 1
+            fi
+            verify_public_object "$asset" "$declared_size"
+          done <<< "$(jq -r '.platforms | to_entries[] | [.key, .value.asset, (.value.size | tostring)] | @tsv' "${workdir}/pony-cli-latest.json")"
+
+          # 3) 翻新可变 latest 指针前先备份既有公网清单，回验失败时自动写回以防半发布态。
+          had_prev_latest=0
+          had_prev_cli=0
+          if curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/prev-latest.json" 2>/dev/null; then
+            had_prev_latest=1
+          fi
+          if curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}pony-cli-latest.json" -o "${workdir}/prev-cli-latest.json" 2>/dev/null; then
+            had_prev_cli=1
+          fi
+          rollback_manifests() {
+            echo "::warning::mirror verification failed; attempting to restore previous latest manifests..."
+            if [ "$had_prev_latest" -eq 1 ]; then
+              upload "${workdir}/prev-latest.json" latest.json application/json "public, max-age=0, must-revalidate" || true
+            fi
+            if [ "$had_prev_cli" -eq 1 ]; then
+              upload "${workdir}/prev-cli-latest.json" pony-cli-latest.json application/json "public, max-age=0, must-revalidate" || true
+            fi
+          }
+
           upload "${workdir}/latest.mirror.json" latest.json application/json "public, max-age=0, must-revalidate"
           upload "${workdir}/pony-cli-latest.json" pony-cli-latest.json application/json "public, max-age=0, must-revalidate"
 
-          # 4) 公网回验两个清单均已生效且版本/前缀一致
-          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json"
-          mirror_ver="$(jq -r '.version // empty' "${workdir}/mirror-latest.json")"
-          mirror_win_url="$(jq -r '.platforms["windows-x86_64"].url // empty' "${workdir}/mirror-latest.json")"
-          if [ "$mirror_ver" != "$pkg_ver" ]; then
-            echo "::error::mirror latest.json version mismatch (got=${mirror_ver}, expected=${pkg_ver})"
+          # 4) 轮询公网回验（10×3s + no-cache）：两份可变清单版本与下载前缀必须一致，否则回滚旧清单并失败。
+          manifests_ok=0
+          for attempt in $(seq 1 10); do
+            if curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json" 2>/dev/null \
+              && curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}pony-cli-latest.json" -o "${workdir}/mirror-cli-latest.json" 2>/dev/null; then
+              mirror_ver="$(jq -r '.version // empty' "${workdir}/mirror-latest.json")"
+              mirror_win_url="$(jq -r '.platforms["windows-x86_64"].url // empty' "${workdir}/mirror-latest.json")"
+              mirror_cli_ver="$(jq -r '.version // empty' "${workdir}/mirror-cli-latest.json")"
+              if [ "$mirror_ver" = "$pkg_ver" ] && [ "$mirror_cli_ver" = "$cli_ver" ]; then
+                case "$mirror_win_url" in
+                  "${MIRROR_URL_PREFIX}"*)
+                    manifests_ok=1
+                    break
+                    ;;
+                esac
+              fi
+              echo "mirror verify attempt ${attempt}/10: latest=${mirror_ver:-empty} (want ${pkg_ver}), cli=${mirror_cli_ver:-empty} (want ${cli_ver})"
+            fi
+            sleep 3
+          done
+          if [ "$manifests_ok" -ne 1 ]; then
+            rollback_manifests
+            echo "::error::mirror manifest verification failed for ${tag}"
             exit 1
           fi
-          case "$mirror_win_url" in
-            "${MIRROR_URL_PREFIX}"*) ;;
-            *)
-              echo "::error::mirror latest.json windows-x86_64 url '${mirror_win_url}' does not point to ${MIRROR_URL_PREFIX}"
-              exit 1
-              ;;
-          esac
-
-          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}pony-cli-latest.json" -o "${workdir}/mirror-cli-latest.json"
-          mirror_cli_ver="$(jq -r '.version // empty' "${workdir}/mirror-cli-latest.json")"
-          if [ "$mirror_cli_ver" != "$cli_ver" ]; then
-            echo "::error::mirror pony-cli-latest.json version mismatch (got=${mirror_cli_ver}, expected=${cli_ver})"
-            exit 1
-          fi
-          echo "mirror synced: ${MIRROR_URL_PREFIX}latest.json (${pkg_ver}) & pony-cli-latest.json (${cli_ver})"
+          echo "mirror synced and verified (all assets + manifests): ${MIRROR_URL_PREFIX}latest.json (${pkg_ver}) & pony-cli-latest.json (${cli_ver})"
 
       - name: Promote draft release to published & latest (atomic)
         run: |

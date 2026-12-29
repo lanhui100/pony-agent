@@ -16,10 +16,11 @@ Status: implemented
 
 1. **统一公网 MinIO 镜像入口与发布同步门禁（`.github/workflows/release.yml`）**：
    - 使用独立公开只读对象桶 `https://s3.ponyjob.top/pony-agent/`（仅开放 `s3:GetObject`，禁止列桶），CI 写入使用最小权限账号与仓库 Secrets（`MINIO_S3_ACCESS_KEY` / `MINIO_S3_SECRET_KEY`，`preflight` 缺失即 hard fail）。
-   - 在 `publish-release` 公开 GitHub Draft Release 之前，新增 `Mirror release assets and manifests to MinIO` 步骤（沿用 `pony-speak` 验证过的 AWS CLI classic `s3transfer` 低并发 + 5 次重试配置）：
-     - 先上传全部不可变制品（桌面安装器、`.sig`、各平台 CLI 二进制及 `.sha256`）与按版本归档的 CLI 清单 `manifests/pony-cli-<ver>.json`（`Cache-Control: public, max-age=31536000, immutable`）；
-     - 改写桌面端 `latest.json` 的平台下载 URL 指向 `https://s3.ponyjob.top/pony-agent/`，最后原子更新可变清单 `latest.json` 与 `pony-cli-latest.json`（`Cache-Control: public, max-age=0, must-revalidate`）；
-     - `curl` 回验两个公网清单版本与下载前缀一致后，再原子公开 GitHub Release（GitHub 侧保留指向 GitHub 下载地址的原始 `latest.json` 作兜底）。
+   - 在 `publish-release` 公开 GitHub Draft Release 之前，新增 `Mirror release assets and manifests to MinIO` 步骤（沿用 `pony-speak` 验证过的 AWS CLI classic `s3transfer` 低并发 + 5 次重试配置，并用无缩进标准 INI 写入配置、对资产名做 `[A-Za-z0-9._-]` 白名单校验）：
+     - 先上传全部版本键制品（桌面安装器、`.sig`、各平台 CLI 二进制及 `.sha256`）与按版本归档的 CLI 清单 `manifests/pony-cli-<ver>.json`；因 `workflow_dispatch` 允许对既有 tag 重放构建（非比特可复现），版本键对象统一使用短缓存 `Cache-Control: public, max-age=300, must-revalidate` 而非一年期 `immutable`；
+     - 在翻新可变最新指针之前，对每个已上传对象逐一执行公网 HEAD 回验（断言 HTTP 200 且 `Content-Length` 严格等于本地字节数与清单声明大小），任一失败即 fail-closed 退出而不污染线上指针；
+     - 改写桌面端 `latest.json` 的平台下载 URL 指向 `https://s3.ponyjob.top/pony-agent/`，备份既有线上清单后原子更新可变清单 `latest.json` 与 `pony-cli-latest.json`（`Cache-Control: public, max-age=0, must-revalidate`）；
+     - 10×3s 带 `Cache-Control: no-cache` 轮询回验两个公网清单版本与下载前缀一致（失败则自动写回备份清单）后，再原子公开 GitHub Release（GitHub 侧保留指向 GitHub 下载地址的原始 `latest.json` 作兜底）。
 2. **桌面端双源更新与后端单源拉取（`src-tauri/tauri.conf.json`、`src-tauri/src/commands/update.rs`、`crates/pony-agent-core/src/agent/updater.rs`、`src/lib/update-check.ts`）**：
    - `plugins.updater.endpoints` 按优先级配置为 `["https://s3.ponyjob.top/pony-agent/latest.json", "https://github.com/lanhui100/pony-agent/releases/latest/download/latest.json"]`，由 Tauri updater 原生按序尝试与回退。
    - 新增 Tauri 命令 `fetch_latest_release_manifest`（薄壳读取 `plugins.updater.endpoints`，网络 I/O 落于 `crates/pony-agent-core/src/agent/updater.rs::fetch_release_manifest_from_endpoints`，保持 `src-tauri` 零 `reqwest` 依赖的分层约束），按序带重试拉取 `latest.json` 原文，消除 WebView CORS 差异；非 Tauri（Web/测试）环境同样按「MinIO 首选 → GitHub 兜底」执行 `fetch`。
@@ -40,4 +41,4 @@ Status: implemented
 
 - 国内无代理网络下，`pony update`、TUI `/update`、桌面端检查与签名安装、以及一键安装脚本均可直接命中 `https://s3.ponyjob.top/pony-agent/`，不再因直连 GitHub 超时失败。
 - 每次正式发版均要求 `MINIO_S3_ACCESS_KEY` / `MINIO_S3_SECRET_KEY` 就绪且 MinIO 公网回验通过，若 MinIO 故障将阻断发版（fail-closed，防止只发半边）；同步增加约 10–30s 的上传耗时。
-- 桌面端公钥（minisign）与 CLI 制品 SHA256/size 强校验机制零放宽，MinIO 仅作为不可信分发载体，任何篡改仍会被客户端拒绝。
+- 桌面端公钥（minisign）保持端到端签名验真（MinIO 仅作为不可信分发载体）；CLI 侧（`pony update` / `install.sh` / `install.ps1`）使用清单内 `sha256` + `size` 强校验（当前未独立引入 minisign），因此 MinIO `pony-agent` 桶的写权限通过独立最小权限策略 `pony-agent-ci-rw` 严格限定仅 CI 账号可写、公网仅开放 `s3:GetObject`。
