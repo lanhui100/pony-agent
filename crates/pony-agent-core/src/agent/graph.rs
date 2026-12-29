@@ -61,9 +61,7 @@ where
             let mut queues: AskInjectionQueues = BTreeMap::new();
             while let Some((key, value)) = access.next_entry::<String, Value>()? {
                 let outer = key
-                    .split_once(ASK_INJECTION_KEY_SEP)
-                    .map(|(outer, _)| outer.to_string())
-                    .unwrap_or_else(|| key.clone());
+                    .split_once(ASK_INJECTION_KEY_SEP).map_or_else(|| key.clone(), |(outer, _)| outer.to_string());
                 let injections: Vec<GraphAskResumeInjection> = match value {
                     Value::Array(items) => items
                         .into_iter()
@@ -667,8 +665,7 @@ impl GraphRunStore {
         };
         let matches = queue
             .front()
-            .map(|queued| queued.request_id == request_id)
-            .unwrap_or(false);
+            .is_some_and(|queued| queued.request_id == request_id);
         if !matches {
             return false;
         }
@@ -723,8 +720,7 @@ impl GraphRunStore {
         };
         let matches = queue
             .front()
-            .map(|queued| queued.request_id == request_id)
-            .unwrap_or(false);
+            .is_some_and(|queued| queued.request_id == request_id);
         if !matches {
             return false;
         }
@@ -1023,8 +1019,7 @@ impl GraphRunner {
                 "Ask `{}` awaits a host answer before the run resumes.",
                 waits
                     .last()
-                    .map(|item| item.request_id.as_str())
-                    .unwrap_or("request")
+                    .map_or("request", |item| item.request_id.as_str())
             ),
             target_phase: GraphRunPhase::WaitingUser,
         });
@@ -1134,7 +1129,7 @@ impl GraphRunner {
                 "requestId": binding.request_id,
                 "version": binding.expected_version,
                 "kind": "waiting_user",
-                "answer": answer.clone(),
+                "answer": answer,
             },
         });
         // Persist the one-shot injection the next turn consumes so the model sees the terminal
@@ -1168,8 +1163,7 @@ pub(crate) fn has_unresolved_ask_waits(store: &GraphRunStore, run_id: &str) -> b
     store
         .ask_waits
         .get(run_id)
-        .map(|waits| !waits.is_empty())
-        .unwrap_or(false)
+        .is_some_and(|waits| !waits.is_empty())
 }
 
 #[allow(dead_code)]

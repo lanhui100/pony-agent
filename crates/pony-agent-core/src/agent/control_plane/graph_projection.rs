@@ -463,9 +463,7 @@ impl HostControlPlane {
                 .map(|item| Self::graph_run_phase_token(&item.phase).to_string())
                 .or_else(|| checkpoint.map(|item| item.projected_runtime_phase.clone()))
                 .unwrap_or_else(|| "idle".to_string()),
-            checkpoint_status: checkpoint
-                .map(|item| item.status.clone())
-                .unwrap_or_else(|| "missing".to_string()),
+            checkpoint_status: checkpoint.map_or_else(|| "missing".to_string(), |item| item.status.clone()),
             active_run_id: run
                 .map(|item| item.id.clone())
                 .or_else(|| checkpoint.and_then(|item| item.run_id.clone())),
@@ -496,8 +494,7 @@ impl HostControlPlane {
         }
 
         let degraded = checkpoint
-            .map(|item| item.recovery_mode == "replay_required")
-            .unwrap_or(false);
+            .is_some_and(|item| item.recovery_mode == "replay_required");
         let result_kind = match command_kind.as_str() {
             "stop_graph_run" => "accepted",
             "resume_graph_run_stream" => "resumed",
@@ -506,13 +503,11 @@ impl HostControlPlane {
             "start_graph_run_stream" => "started",
             _ => "available",
         };
-        let run_phase = run
-            .map(|item| Self::graph_run_phase_token(&item.phase).to_string())
-            .unwrap_or_else(|| "unknown".to_string());
+        let run_phase = run.map_or_else(|| "unknown".to_string(), |item| Self::graph_run_phase_token(&item.phase).to_string());
         summary.action_evidence_summary = RunControlAuditActionSummary {
             status: "available".to_string(),
             source_family: "run_control".to_string(),
-            command_kind: Some(command_kind.clone()),
+            command_kind: Some(command_kind),
             boundary: Some(evidence.hook_point.clone()),
             result_kind: Some(result_kind.to_string()),
             summary: evidence.summary.clone(),

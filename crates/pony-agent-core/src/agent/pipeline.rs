@@ -130,13 +130,13 @@ pub enum PipelineError {
 impl std::fmt::Display for PipelineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Timeout(d) => write!(f, "Pipeline middleware execution timed out after {:?}", d),
-            Self::RecursionLimitExceeded(s) => write!(f, "Pipeline cycle or recursion limit exceeded: {}", s),
+            Self::Timeout(d) => write!(f, "Pipeline middleware execution timed out after {d:?}"),
+            Self::RecursionLimitExceeded(s) => write!(f, "Pipeline cycle or recursion limit exceeded: {s}"),
             Self::MiddlewareExecutionFailed { name, message } => {
-                write!(f, "Middleware `{}` failed: {}", name, message)
+                write!(f, "Middleware `{name}` failed: {message}")
             }
-            Self::InvalidMutation(s) => write!(f, "Mutation payload invalid: {}", s),
-            Self::Internal(s) => write!(f, "Internal pipeline error: {}", s),
+            Self::InvalidMutation(s) => write!(f, "Mutation payload invalid: {s}"),
+            Self::Internal(s) => write!(f, "Internal pipeline error: {s}"),
         }
     }
 }
@@ -270,8 +270,7 @@ impl Pipeline for PipelineStub {
         ) -> Result<InterceptDecision, PipelineError> {
             if depth > max_depth {
                 return Err(PipelineError::RecursionLimitExceeded(format!(
-                    "Pipeline stack depth {} exceeded maximum allowed {}",
-                    depth, max_depth
+                    "Pipeline stack depth {depth} exceeded maximum allowed {max_depth}"
                 )));
             }
 

@@ -56,7 +56,7 @@ impl WorkspaceSnapshotManager {
         fs::create_dir_all(&node_snap_dir)
             .map_err(|e| format!("Failed to create snapshot dir: {e}"))?;
 
-        let backup_path = node_snap_dir.join(format!("{}.bak", hash));
+        let backup_path = node_snap_dir.join(format!("{hash}.bak"));
         fs::write(&backup_path, &content)
             .map_err(|e| format!("Failed to write backup file: {e}"))?;
 

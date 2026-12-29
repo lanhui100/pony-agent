@@ -337,9 +337,7 @@ pub fn model_visible_tool_name(name: &str) -> &'static str {
 /// Product-visible name for contract views. Unknown (external/dynamic) tool names pass through
 /// unchanged so no external tool is ever mislabeled as a builtin product tool.
 pub fn product_visible_tool_name(name: &str) -> String {
-    model_visible_tool_name_opt(name)
-        .map(str::to_string)
-        .unwrap_or_else(|| name.to_string())
+    model_visible_tool_name_opt(name).map_or_else(|| name.to_string(), str::to_string)
 }
 
 pub fn product_canonical_tool_name(name: &str) -> &'static str {

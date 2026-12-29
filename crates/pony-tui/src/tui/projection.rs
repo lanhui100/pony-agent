@@ -423,7 +423,7 @@ pub fn pending_ui_request_from_value(value: &serde_json::Value) -> Option<Pendin
         // `expiresAtMs` 缺失/null 表示无 TTL；`0` 同样按无 TTL 处理（不是「立刻过期」）。
         expires_at_ms: value
             .get("expiresAtMs")
-            .and_then(|ms| ms.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .filter(|ms| *ms > 0),
         is_approval,
     })
@@ -470,7 +470,7 @@ pub fn ask_question_from_pending(value: &serde_json::Value) -> AskUserQuestion {
         .unwrap_or_default();
     let multi_select = value
         .get("multiSelect")
-        .and_then(|flag| flag.as_bool())
+        .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     // P1：严格收窄 `intent: plan_review`（二元单选 options.len() == 2 + 非空 plan +
     // approveLabel 与 keepPlanningLabel 均命中不同选项且不冲突），否则回退通用 Ask 面板。
@@ -603,7 +603,7 @@ pub fn permission_request_from_pending(
             .map(str::to_string),
         timestamp_ms: value
             .get("expiresAtMs")
-            .and_then(|ms| ms.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
     }
 }

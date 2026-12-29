@@ -1013,14 +1013,12 @@ fn build_next_action_summary(goal: &str, handoff: &GraphTurnHandoff) -> String {
 
     if summary_excerpt.is_empty() {
         return format!(
-            "继续围绕目标“{}”推进下一轮，并把新的发现回写到 run 状态。{}{}{}",
-            goal_excerpt, active_task_note, focus_note, memory_note
+            "继续围绕目标“{goal_excerpt}”推进下一轮，并把新的发现回写到 run 状态。{active_task_note}{focus_note}{memory_note}"
         );
     }
 
     format!(
-        "继续围绕目标“{}”推进下一轮，优先扩展当前上下文：{}。{}{}{}",
-        goal_excerpt, summary_excerpt, active_task_note, focus_note, memory_note
+        "继续围绕目标“{goal_excerpt}”推进下一轮，优先扩展当前上下文：{summary_excerpt}。{active_task_note}{focus_note}{memory_note}"
     )
 }
 
@@ -1075,12 +1073,11 @@ fn looks_like_path(segment: &str) -> bool {
         || segment
             .rsplit('.')
             .next()
-            .map(|ext| {
+            .is_some_and(|ext| {
                 !ext.is_empty()
                     && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
                     && segment.contains('.')
             })
-            .unwrap_or(false)
 }
 
 /// 契约 C5（W1）：根目录 / 双斜杠 / 当前目录 / 上级目录都是**退化段**，不携带任何定位信息，
@@ -1112,8 +1109,7 @@ fn contains_word_token(text: &str, word: &str) -> bool {
 }
 
 fn is_token_boundary(ch: Option<char>) -> bool {
-    ch.map(|value| !value.is_ascii_alphanumeric() && value != '_')
-        .unwrap_or(true)
+    ch.is_none_or(|value| !value.is_ascii_alphanumeric() && value != '_')
 }
 
 fn looks_like_version_number(segment: &str) -> bool {

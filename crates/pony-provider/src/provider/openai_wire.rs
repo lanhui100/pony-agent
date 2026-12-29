@@ -26,7 +26,7 @@ pub fn extract_chat_delta_text(payload: &Value) -> Option<String> {
                     item.get("text")
                         .and_then(|value| value.get("value"))
                         .and_then(Value::as_str)
-                        .map(|text| text.to_string())
+                        .map(std::string::ToString::to_string)
                 })
                 .collect::<Vec<_>>();
 

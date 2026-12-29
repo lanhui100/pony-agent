@@ -256,7 +256,7 @@ where
                 .map(|value| !value.trim().is_empty())
                 .unwrap_or(false)
         })
-        .map(|key| key.to_string())
+        .map(std::string::ToString::to_string)
 }
 
 /// ADR 0075：push 键盘增强标志的**唯一决策点**（按终端拓扑分级）。

@@ -268,7 +268,7 @@ impl ProviderManager {
 
     /// PA-171 C3：显式解除冷却（恢复开关/测试复位）。
     pub fn clear_cooldown(&self) {
-        self.cooldown_registry().clear(&self.cooldown_key())
+        self.cooldown_registry().clear(&self.cooldown_key());
     }
 
     /// PA-171 C3-P1：冷却期内**发送前**短路（0 次 HTTP），文案含类别 + 恢复时间。
@@ -558,7 +558,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("decision:error {}", error));
+            provider_log(format!("decision:error {error}"));
             return (Err(error), None);
         }
 
@@ -594,14 +594,13 @@ impl ProviderManager {
                     decision
                         .tool_call
                         .as_ref()
-                        .map(|call| call.name.as_str())
-                        .unwrap_or("none"),
+                        .map_or("none", |call| call.name.as_str()),
                     preview_text(&decision.output_text, 120)
                 ));
                 Ok(decision)
             }
             Err(error) => {
-                provider_log(format!("decision:error {}", error));
+                provider_log(format!("decision:error {error}"));
                 Err(error)
             }
         };
@@ -707,7 +706,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("decision:error {}", error));
+            provider_log(format!("decision:error {error}"));
             return (Err(error), None);
         }
 
@@ -762,8 +761,7 @@ impl ProviderManager {
                     decision
                         .tool_call
                         .as_ref()
-                        .map(|call| call.name.as_str())
-                        .unwrap_or("none"),
+                        .map_or("none", |call| call.name.as_str()),
                     preview_text(&decision.output_text, 120)
                 ));
                 (Ok(decision), None)
@@ -778,7 +776,7 @@ impl ProviderManager {
                         verdict_source,
                     );
                 }
-                provider_log(format!("decision:error {}", error));
+                provider_log(format!("decision:error {error}"));
                 (Err(error), raw_error)
             }
         }
@@ -845,7 +843,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("followup:error {}", error));
+            provider_log(format!("followup:error {error}"));
             return Err(error);
         }
 
@@ -1131,7 +1129,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("followup:error {}", error));
+            provider_log(format!("followup:error {error}"));
             return Err(error);
         }
 
@@ -1479,8 +1477,7 @@ impl ProviderManager {
             "request:anthropic followup-sync-batch messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
         // 与 `send_anthropic_tool_followup_request` **同一** post 通道与解析尾巴。
@@ -1699,8 +1696,7 @@ impl ProviderManager {
             "request:anthropic followup-sync messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
         let payload = self.post_anthropic_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
@@ -1809,8 +1805,7 @@ impl ProviderManager {
             "request:anthropic followup-stream messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
 
@@ -1914,11 +1909,11 @@ impl ProviderManager {
                     ),
                 };
                 ProviderDecision {
-                    output_text: output_text.clone(),
+                    output_text,
                     tool_calls: tool_calls_from_single(&tool_call),
                     tool_call,
-                    reasoning_content: reasoning_content.clone(),
-                    reasoning_content_value: reasoning_content_value.clone(),
+                    reasoning_content,
+                    reasoning_content_value,
                     assistant_message: Some(assistant_message),
                     provider_source: "provider_decision_stream".to_string(),
                     provider_mode: "live".to_string(),
@@ -2111,12 +2106,12 @@ impl ProviderManager {
         ));
 
         Ok(ProviderResponse {
-            output_text: output_text.clone(),
+            output_text,
             // D3b：流式响应里的**整批**调用全量上报（单值仍是首元素视图）。
             tool_calls: message.tool_calls.clone(),
             tool_call: message.tool_call,
             reasoning_content: message.reasoning_content.clone(),
-            reasoning_content_value: message.reasoning_content_value.clone(),
+            reasoning_content_value: message.reasoning_content_value,
             assistant_message,
             provider_source: "provider_followup_stream".to_string(),
             provider_mode: "live".to_string(),
@@ -2542,7 +2537,7 @@ impl ProviderManager {
             tool_calls: extract_anthropic_tool_calls(content),
             tool_call: extract_anthropic_tool_call(content),
             reasoning_content,
-            reasoning_content_value: reasoning_content_value.clone(),
+            reasoning_content_value,
             assistant_message: Some(anthropic_native_assistant_message(content)),
             provider_source: "provider_decision".to_string(),
             provider_mode: "live".to_string(),
@@ -2771,14 +2766,12 @@ fn finalize_responses_stream_message(
     }
     if dropped_function_calls > 0 {
         provider_log(format!(
-            "{}:responses-stream dropped_function_calls={}",
-            label, dropped_function_calls
+            "{label}:responses-stream dropped_function_calls={dropped_function_calls}"
         ));
     }
     if output_text.trim().is_empty() && tool_call.is_none() {
         return Err(format!(
-            "responses streamed {} missing text or tool call",
-            label
+            "responses streamed {label} missing text or tool call"
         ));
     }
     let token_usage = token_usage.unwrap_or_else(|| estimate_token_usage(request, &output_text));

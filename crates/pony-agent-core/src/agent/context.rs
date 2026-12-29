@@ -93,18 +93,18 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
+const CODING_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding.
 
 - Trace root causes from error output and call sites before proposing fixes.
 - Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
-- Preserve public signatures, serialization formats, and error contracts unless asked to change them."#;
-const WORK_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: work.
+- Preserve public signatures, serialization formats, and error contracts unless asked to change them.";
+const WORK_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: work.
 
 - Focus on writing, analysis, planning, research, and operations.
 - Gather evidence first; separate facts, inferences, and recommendations.
 - Prefer structured, action-oriented outputs over technical over-detail.
 - Cite or name sources when claims depend on external material.
-- Keep plans phased, concrete, and easy to scan."#;
+- Keep plans phased, concrete, and easy to scan.";
 const MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS: u32 = 8_192;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -426,9 +426,7 @@ fn format_text_only_image_placeholder(image: &TurnInputImage, index: usize) -> S
     let name = image
         .name
         .as_deref()
-        .filter(|n| !n.trim().is_empty())
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| format!("image_{}", index + 1));
+        .filter(|n| !n.trim().is_empty()).map_or_else(|| format!("image_{}", index + 1), std::string::ToString::to_string);
     format!(
         "[图片附件 `{}` ({}): 当前模型未启用直接视觉通道。若需检查文件请使用 view_image 等工作区工具]",
         name, image.mime_type
@@ -451,7 +449,7 @@ fn format_user_message_with_image_placeholders(
     if user_message.trim().is_empty() {
         placeholders
     } else {
-        format!("{}\n\n{}", user_message, placeholders)
+        format!("{user_message}\n\n{placeholders}")
     }
 }
 
@@ -539,7 +537,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     );
     let exceed_eighty_percent = |reserved_tokens: usize, history_tokens: usize| {
         provider.context_window_tokens().is_none_or(|cw| {
-            reserved_tokens + history_tokens > (cw as f64 * 0.8) as usize
+            reserved_tokens + history_tokens > (f64::from(cw) * 0.8) as usize
         })
     };
     let should_truncate = exceed_eighty_percent(
@@ -587,7 +585,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let conversation_carry_mode = if native_tool_flow(provider, retrieved) {
         let reserved_native_messages = content.native_prefix(
             None,
-            json!({ "role": "user", "content": effective_user_message_text.clone() }),
+            json!({ "role": "user", "content": effective_user_message_text }),
         );
         let should_truncate = exceed_eighty_percent(
             reserved_native_messages
@@ -906,7 +904,7 @@ fn provider_semistable_context_note(
     capability_snapshot: Option<&TurnCapabilitySnapshot>,
 ) -> SemistableContextSection {
     // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
-    let mut note = format!("Session label: graph={}", graph_name);
+    let mut note = format!("Session label: graph={graph_name}");
 
     // PA-148 / Wave-58 F1-1：以会话工作区根为指令与技能发现根。
     let workspace_root = resolve_session_instruction_root(retrieved);
@@ -1046,7 +1044,7 @@ fn volatile_context_notes(
     }
 
     if let Some(path) = retrieved.session_context.last_referenced_file.as_deref() {
-        body.push(format!("Focus file: {}.", path));
+        body.push(format!("Focus file: {path}."));
     }
 
     if let Some(active_goal) =
@@ -1083,8 +1081,7 @@ fn volatile_context_notes(
                 in_progress.join(", ")
             };
             body.push(format!(
-                "Todos: {}/{} completed; in_progress: {}.",
-                completed, total, in_progress_str
+                "Todos: {completed}/{total} completed; in_progress: {in_progress_str}."
             ));
         }
     }
@@ -1100,7 +1097,7 @@ fn volatile_context_notes(
         body.push(note.to_string());
     }
     if let Some(goal) = retrieved.run_state.goal.as_deref() {
-        body.push(format!("Run goal: {}.", goal));
+        body.push(format!("Run goal: {goal}."));
     }
     if !planner_skills.is_empty() {
         body.push(render_planner_skills_note(planner_skills));
@@ -1240,7 +1237,7 @@ fn render_planner_skills_note(planner_skills: &[SkillDescriptor]) -> String {
                 skill
                     .composed_capability_kinds
                     .iter()
-                    .map(|kind| kind.as_str())
+                    .map(pony_protocol::capability_types::CapabilityKind::as_str)
                     .collect::<Vec<_>>()
                     .join("+")
             )
@@ -1254,7 +1251,7 @@ fn render_planner_skills_note(planner_skills: &[SkillDescriptor]) -> String {
             preview
         )
     } else {
-        format!("Available executable skills: {}.", preview)
+        format!("Available executable skills: {preview}.")
     }
 }
 
@@ -1347,7 +1344,7 @@ pub(crate) fn render_native_messages_for_observation(messages: &[Value]) -> Stri
                 }
                 None => message.to_string(),
             };
-            format!("[{}] {}\n{}", index, role, content)
+            format!("[{index}] {role}\n{content}")
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -1406,8 +1403,7 @@ fn references_image_in_context(
             .take(4)
             .any(|message| !message.attachments.is_empty())
         || last_referenced_file
-            .map(path_looks_like_image)
-            .unwrap_or(false)
+            .is_some_and(path_looks_like_image)
         || history
             .iter()
             .rev()
@@ -1572,8 +1568,7 @@ fn truncation_note(truncated_count: usize, label: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "Older context was truncated to fit the provider window; {} earlier {} were omitted. Ask for a recap instead of assuming missing details.",
-            truncated_count, label
+            "Older context was truncated to fit the provider window; {truncated_count} earlier {label} were omitted. Ask for a recap instead of assuming missing details."
         ))
     }
 }
@@ -1595,7 +1590,7 @@ fn to_provider_history_message(message: &TurnHistoryMessage) -> Option<ProviderM
         "user" => Some(ProviderMessage::user(content.to_string())),
         "assistant" => Some(ProviderMessage {
             role: ProviderRole::Developer,
-            content: format!("Previous assistant reply: {}", content),
+            content: format!("Previous assistant reply: {content}"),
         }),
         // B235：宿主续轮（Ask/审批/goal）不再占 user 槽；模型面仍须看到指令 ⇒ 投影成
         // developer 消息（协议无关，与上面 assistant 回放同层），不伪造用户发言。

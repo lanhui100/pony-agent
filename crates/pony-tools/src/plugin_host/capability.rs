@@ -139,15 +139,12 @@ pub fn child_env(extra: &[(String, String)]) -> Vec<(OsString, OsString)> {
     for name in ENV_ALLOWLIST {
         if let Some(value) = std::env::var_os(name) {
             let value = if is_proxy_env_name(name) {
-                match redact_proxy_userinfo(&value) {
-                    Some(redacted) => redacted,
-                    None => {
-                        // 只打变量名，绝不打值（值里可能带代理账号口令）。
-                        eprintln!(
-                            "[pony-agent][plugin] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
-                        );
-                        continue;
-                    }
+                if let Some(redacted) = redact_proxy_userinfo(&value) { redacted } else {
+                    // 只打变量名，绝不打值（值里可能带代理账号口令）。
+                    eprintln!(
+                        "[pony-agent][plugin] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
+                    );
+                    continue;
                 }
             } else {
                 value
@@ -168,14 +165,11 @@ pub fn child_env(extra: &[(String, String)]) -> Vec<(OsString, OsString)> {
             continue;
         }
         let value = if is_proxy_env_name(key) {
-            match redact_proxy_userinfo(OsStr::new(value)) {
-                Some(redacted) => redacted,
-                None => {
-                    eprintln!(
-                        "[pony-agent][plugin] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
-                    );
-                    continue;
-                }
+            if let Some(redacted) = redact_proxy_userinfo(OsStr::new(value)) { redacted } else {
+                eprintln!(
+                    "[pony-agent][plugin] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
+                );
+                continue;
             }
         } else {
             OsString::from(value)
@@ -237,23 +231,20 @@ pub fn confine_dir(root: &Path, candidate: &Path) -> Result<PathBuf, String> {
     };
 
     // 1) 真实落点：优先整体 canonicalize；不存在则 canonicalize 父目录再拼末段。
-    let resolved = match std::fs::canonicalize(&joined) {
-        Ok(path) => path,
-        Err(_) => {
-            let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
-                return Err(format!(
-                    "plugin_cwd_denied: 目录 {} 无法解析（不存在或不是可解析的路径）。",
-                    candidate.display()
-                ));
-            };
-            let parent = std::fs::canonicalize(parent).map_err(|_| {
-                format!(
-                    "plugin_cwd_denied: 目录 {} 的父目录不在可解析的文件系统中（不存在或不可访问）。",
-                    candidate.display()
-                )
-            })?;
-            parent.join(name)
-        }
+    let resolved = if let Ok(path) = std::fs::canonicalize(&joined) { path } else {
+        let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else {
+            return Err(format!(
+                "plugin_cwd_denied: 目录 {} 无法解析（不存在或不是可解析的路径）。",
+                candidate.display()
+            ));
+        };
+        let parent = std::fs::canonicalize(parent).map_err(|_| {
+            format!(
+                "plugin_cwd_denied: 目录 {} 的父目录不在可解析的文件系统中（不存在或不可访问）。",
+                candidate.display()
+            )
+        })?;
+        parent.join(name)
     };
 
     // 2) 边界判定用 canonical 后路径的**路径段**比较（`Path::starts_with` 按段匹配，

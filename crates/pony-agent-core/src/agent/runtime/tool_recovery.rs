@@ -294,7 +294,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
                 .map(str::to_string)
         };
         if let Some(text) = missing_text {
-            emit_lightweight_delta(sink, turn_id, Some(text), None, None, session_id.clone());
+            emit_lightweight_delta(sink, turn_id, Some(text), None, None, session_id);
         }
     }
 
@@ -877,7 +877,7 @@ pub(super) fn text_if_present(text: &str) -> Option<&str> {
 pub(super) fn merge_fallback_reason(existing: Option<String>, next: Option<String>) -> Option<String> {
     match (existing, next) {
         (Some(existing), Some(next)) if !next.trim().is_empty() && existing != next => {
-            Some(format!("{} | {}", existing, next))
+            Some(format!("{existing} | {next}"))
         }
         (Some(existing), _) => Some(existing),
         (None, Some(next)) if !next.trim().is_empty() => Some(next),

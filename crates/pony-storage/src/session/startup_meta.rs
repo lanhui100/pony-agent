@@ -38,7 +38,7 @@ pub struct SessionMetaRow {
 ///
 /// `json_valid` 先挡住坏行（一行坏 JSON 不应让整条快速路径失效）；`json_extract`
 /// 取不到键时返回 NULL，由 `COALESCE` 兜底。
-const META_SQL: &str = r#"
+const META_SQL: &str = r"
 SELECT conversation_id,
        COALESCE(json_extract(session_data, '$.titleOverride'), title, '') AS effective_title,
        updated_at_ms
@@ -55,7 +55,7 @@ SELECT conversation_id,
      OR COALESCE(json_array_length(session_data, '$.historyNodes'), 0) > 0
    )
  ORDER BY updated_at_ms DESC, conversation_id ASC
-"#;
+";
 
 /// 读会话 meta（只读连接，单查询）。库文件不存在 ⇒ 空列表（等价于「没有可恢复会话」）。
 pub fn load_session_meta_rows(db_path: &Path) -> Result<Vec<SessionMetaRow>, String> {

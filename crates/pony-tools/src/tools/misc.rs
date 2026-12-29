@@ -29,7 +29,7 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_TODO_WRITE,
                 "invalid_arguments",
-                format!("Failed to parse todo_write arguments: {}", err),
+                format!("Failed to parse todo_write arguments: {err}"),
                 None,
             ),
         }
@@ -57,7 +57,7 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_TODO_LIST,
                 "invalid_arguments",
-                format!("Failed to parse todo_list arguments: {}", err),
+                format!("Failed to parse todo_list arguments: {err}"),
                 None,
             ),
         }
@@ -108,7 +108,7 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_SPILL_READ,
                 "invalid_arguments",
-                format!("Failed to parse spill_read arguments: {}", err),
+                format!("Failed to parse spill_read arguments: {err}"),
                 None,
             ),
         }
@@ -156,7 +156,7 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_CREATE_GOAL,
                 "invalid_arguments",
-                format!("Failed to parse create_goal arguments: {}", err),
+                format!("Failed to parse create_goal arguments: {err}"),
                 None,
             ),
         }
@@ -184,7 +184,7 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_GET_GOAL,
                 "invalid_arguments",
-                format!("Failed to parse get_goal arguments: {}", err),
+                format!("Failed to parse get_goal arguments: {err}"),
                 None,
             ),
         }
@@ -201,7 +201,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_UPDATE_GOAL,
                     "invalid_arguments",
-                    format!("Failed to parse update_goal arguments: {}", err),
+                    format!("Failed to parse update_goal arguments: {err}"),
                     None,
                 );
             }
@@ -306,7 +306,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_PRESENT,
                     "invalid_arguments",
-                    format!("Failed to parse present arguments: {}", err),
+                    format!("Failed to parse present arguments: {err}"),
                     None,
                 )
             }
@@ -369,7 +369,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_FUZZY_FILE_SEARCH,
                     "invalid_arguments",
-                    format!("Failed to parse find arguments: {}", err),
+                    format!("Failed to parse find arguments: {err}"),
                     None,
                 )
             }
@@ -401,7 +401,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_GIT_DIFF_REMOTE,
                     "invalid_arguments",
-                    format!("Failed to parse git_diff arguments: {}", err),
+                    format!("Failed to parse git_diff arguments: {err}"),
                     None,
                 )
             }
@@ -439,7 +439,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_START,
                     "invalid_arguments",
-                    format!("Failed to parse job_start arguments: {}", err),
+                    format!("Failed to parse job_start arguments: {err}"),
                     None,
                 )
             }
@@ -532,7 +532,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_OUTPUT,
                     "invalid_arguments",
-                    format!("Failed to parse job_output arguments: {}", err),
+                    format!("Failed to parse job_output arguments: {err}"),
                     None,
                 )
             }
@@ -559,7 +559,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_KILL,
                     "invalid_arguments",
-                    format!("Failed to parse job_kill arguments: {}", err),
+                    format!("Failed to parse job_kill arguments: {err}"),
                     None,
                 )
             }
@@ -772,7 +772,7 @@ impl ToolRouter {
         ToolResult {
             tool_name: TOOL_ECHO_INPUT.to_string(),
             status: "ok".to_string(),
-            output: format!("echo_input 返回：{}", text),
+            output: format!("echo_input 返回：{text}"),
             duration_ms: 0,
         }
     }

@@ -52,7 +52,7 @@ pub const BASE_PROMPT_TEMPLATE: &str = r#"You are Pony Agent, an AI agent that c
 "#;
 
 /// Agent Team 策略段模板（工具名换为占位符，整段由 `agent_team_policy_enabled()` 门控）。
-pub const TEAM_POLICY_TEMPLATE: &str = r#"Agent Teams is available in this session
+pub const TEAM_POLICY_TEMPLATE: &str = r"Agent Teams is available in this session
 
 - Shared workspace: the Team Lead and every teammate share one working directory and filesystem; edits are immediately visible to every member. Split write work into disjoint scopes, record the expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write scopes on shared tasks are coordination metadata; to hard-enforce per-agent filesystem and tool boundaries at runtime, pass explicit `write_scopes` (empty array `[]` for strict read-only) and `allowed_tools` to {{tool:spawn_teammate}} or {{tool:subagent}} (nested spawning is disabled by default).
 - Prefer {{tool:workspace.gather_context}}/{{tool:workspace.edit_file}}/{{tool:workspace.write_file}} over shell commands for file inspection and edits. If a file operation returns cas_conflict (content-addressed CAS mismatch), read the current file, rebase the intended change onto the new content, and retry. {{tool:workspace.run_command}} and other process-spawning paths are not covered by the filesystem version guard: coordinate them explicitly and have the Lead review the final diff and run tests.
@@ -63,7 +63,7 @@ pub const TEAM_POLICY_TEMPLATE: &str = r#"Agent Teams is available in this sessi
 - Shared-task workflow: {{tool:team_task_list}} reads the board and echoes each revision; {{tool:team_task_update}} with action claim plus expected_revision takes a pending task whose dependencies are all completed, then complete it with the new revision. Only the Team Lead or the task owner may mutate a task; a teammate can only claim for itself; deleted is terminal; deleting a task that still blocks another task is rejected. Task readiness never starts an owner.
 - Role lifecycle: {{tool:interrupt_agent}} is Lead-only; it marks a teammate interrupted and preserves its pending inbox. The drive loop stops before its next drain boundary (the engine has no mid-turn stop API, so an already-running turn is not aborted immediately).
 - Background {{tool:subagent}} (`run_in_background=true`): returns `subagent_id` immediately with no default short wall-clock timeout (pass `timeout_ms` only when a hard deadline is needed). Finished/failed runs are visible in {{tool:list_agents}} (`subagents`), can be stopped via {{tool:interrupt_agent}}, and automatically deliver settlement notices to the parent session (and Lead inbox). Never poll with shell `sleep` via {{tool:workspace.run_command}}; either end your turn to wait for automatic settlement wakeup, or block on {{tool:list_agents}} with `wait_ms`.
-- The Lead must not give the final answer while a required teammate is still running: re-run {{tool:list_agents}} plus {{tool:team_task_list}}, read the Lead inbox with {{tool:drain_inbox}} target=lead, and report any failure honestly."#;
+- The Lead must not give the final answer while a required teammate is still running: re-run {{tool:list_agents}} plus {{tool:team_task_list}}, read the Lead inbox with {{tool:drain_inbox}} target=lead, and report any failure honestly.";
 
 static BASE_RENDERED: OnceLock<String> = OnceLock::new();
 static TEAM_RENDERED: OnceLock<String> = OnceLock::new();

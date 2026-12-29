@@ -285,7 +285,7 @@ pub fn parse_cli_manifest(raw: &str) -> Result<CliManifest, UpdateError> {
             "清单 platforms 为空，无法定位任何制品".to_string(),
         ));
     }
-    for (platform, asset) in manifest.platforms.iter_mut() {
+    for (platform, asset) in &mut manifest.platforms {
         let normalized = asset.sha256.trim().to_ascii_lowercase();
         if normalized.len() != 64 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(UpdateError::Manifest(format!(
@@ -1090,9 +1090,7 @@ impl UpdateConfig {
             .map(|value| value.trim().to_string())
             .filter(|value| {
                 value.starts_with("https://") || (allow_insecure && value.starts_with("http://"))
-            })
-            .map(|value| value.trim_end_matches('/').to_string())
-            .unwrap_or_else(|| DEFAULT_UPDATE_API_BASE.to_string());
+            }).map_or_else(|| DEFAULT_UPDATE_API_BASE.to_string(), |value| value.trim_end_matches('/').to_string());
         let repo = std::env::var(REPO_ENV)
             .ok()
             .map(|value| value.trim().to_string())
@@ -1102,8 +1100,7 @@ impl UpdateConfig {
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|seconds| (1..=MAX_ALLOWED_DOWNLOAD_BUDGET_SECS).contains(seconds))
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS));
+            .map_or(Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS), Duration::from_secs);
         Self {
             api_base,
             repo,
@@ -1145,8 +1142,7 @@ fn is_local_http_url(raw: &str) -> bool {
             url.scheme() == "http"
                 && url
                     .host_str()
-                    .map(|host| LOOPBACK_ALLOWED_HOSTS.contains(&host))
-                    .unwrap_or(false)
+                    .is_some_and(|host| LOOPBACK_ALLOWED_HOSTS.contains(&host))
         }
         Err(_) => false,
     }
@@ -1510,20 +1506,16 @@ where
     F: FnMut(UpdateProgressEvent),
 {
     let budget = config.download_budget;
-    match tokio::time::timeout(
+    if let Ok(result) = tokio::time::timeout(
         budget,
         download_to_file(client, url, dest, plan, config, on_progress),
     )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            let _ = std::fs::remove_file(dest);
-            Err(UpdateError::Network(format!(
-                "制品下载超过 {} 秒预算，已中止",
-                budget.as_secs()
-            )))
-        }
+    .await { result } else {
+        let _ = std::fs::remove_file(dest);
+        Err(UpdateError::Network(format!(
+            "制品下载超过 {} 秒预算，已中止",
+            budget.as_secs()
+        )))
     }
 }
 
@@ -1798,18 +1790,14 @@ impl Drop for UpdateLock {
 /// `<exe>.<tag>`：临时文件 / 锁文件 / 备份文件统一放同目录（rename 才能保证原子性）。
 fn with_extension_tag(target: &Path, tag: &str) -> PathBuf {
     let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony".to_string());
+        .file_name().map_or_else(|| "pony".to_string(), |name| name.to_string_lossy().to_string());
     target.with_file_name(format!("{name}.{tag}"))
 }
 
 /// `<exe>.<tag>-<pid>`：进程内唯一临时名（`.new-<pid>` / `.old-<pid>`）。
 fn sibling_path(target: &Path, tag: &str) -> PathBuf {
     let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony".to_string());
+        .file_name().map_or_else(|| "pony".to_string(), |name| name.to_string_lossy().to_string());
     target.with_file_name(format!("{name}.{tag}-{}", std::process::id()))
 }
 

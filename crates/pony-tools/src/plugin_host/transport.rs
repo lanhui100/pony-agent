@@ -426,7 +426,7 @@ impl PluginTransport {
         })?;
         stdin
             .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
+            .and_then(|()| stdin.flush())
             .map_err(|_| {
                 PluginHostError::Unavailable(
                     "写入插件 stdin 失败（进程已退出）。".to_string(),

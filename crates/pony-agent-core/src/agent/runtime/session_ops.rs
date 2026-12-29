@@ -112,8 +112,7 @@ impl AgentRuntime {
             .iter()
             .rev()
             .find(|message| message.role == "user")
-            .map(|message| message.content.as_str())
-            .unwrap_or("");
+            .map_or("", |message| message.content.as_str());
         self.context_builder.retrieve_context_state(
             inspection_user_message,
             &[],

@@ -270,8 +270,8 @@ fn png_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 24 || &header[12..16] != b"IHDR" {
         return Err("malformed PNG header (missing IHDR)".to_string());
     }
-    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]) as u64;
-    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]) as u64;
+    let width = u64::from(u32::from_be_bytes([header[16], header[17], header[18], header[19]]));
+    let height = u64::from(u32::from_be_bytes([header[20], header[21], header[22], header[23]]));
     if width == 0 || height == 0 {
         return Err("malformed PNG header (zero dimension)".to_string());
     }
@@ -301,9 +301,9 @@ fn jpeg_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                 return Err("malformed JPEG header (truncated SOF segment)".to_string());
             }
             let height =
-                u16::from_be_bytes([header[marker_index + 3], header[marker_index + 4]]) as u64;
+                u64::from(u16::from_be_bytes([header[marker_index + 3], header[marker_index + 4]]));
             let width =
-                u16::from_be_bytes([header[marker_index + 5], header[marker_index + 6]]) as u64;
+                u64::from(u16::from_be_bytes([header[marker_index + 5], header[marker_index + 6]]));
             if width == 0 || height == 0 {
                 return Err("malformed JPEG header (zero dimension)".to_string());
             }
@@ -335,8 +335,8 @@ fn gif_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 10 {
         return Err("malformed GIF header (truncated)".to_string());
     }
-    let width = u16::from_le_bytes([header[6], header[7]]) as u64;
-    let height = u16::from_le_bytes([header[8], header[9]]) as u64;
+    let width = u64::from(u16::from_le_bytes([header[6], header[7]]));
+    let height = u64::from(u16::from_le_bytes([header[8], header[9]]));
     if width == 0 || height == 0 {
         return Err("malformed GIF header (zero dimension)".to_string());
     }
@@ -349,8 +349,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     }
     match &header[12..16] {
         b"VP8X" => {
-            let width = 1 + u32::from_le_bytes([header[24], header[25], header[26], 0]) as u64;
-            let height = 1 + u32::from_le_bytes([header[27], header[28], header[29], 0]) as u64;
+            let width = 1 + u64::from(u32::from_le_bytes([header[24], header[25], header[26], 0]));
+            let height = 1 + u64::from(u32::from_le_bytes([header[27], header[28], header[29], 0]));
             if width == 0 || height == 0 {
                 return Err("malformed WebP VP8X header (zero dimension)".to_string());
             }
@@ -361,8 +361,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                 return Err("malformed WebP lossless header (missing signature)".to_string());
             }
             let bits = u32::from_le_bytes([header[21], header[22], header[23], header[24]]);
-            let width = (bits & 0x3FFF) as u64 + 1;
-            let height = ((bits >> 14) & 0x3FFF) as u64 + 1;
+            let width = u64::from(bits & 0x3FFF) + 1;
+            let height = u64::from((bits >> 14) & 0x3FFF) + 1;
             Ok((width, height))
         }
         b"VP8 " => {
@@ -374,8 +374,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
             if header[23..26] != [0x9D, 0x01, 0x2A] {
                 return Err("malformed WebP lossy header (missing sync code)".to_string());
             }
-            let width = (u16::from_le_bytes([header[26], header[27]]) & 0x3FFF) as u64;
-            let height = (u16::from_le_bytes([header[28], header[29]]) & 0x3FFF) as u64;
+            let width = u64::from(u16::from_le_bytes([header[26], header[27]]) & 0x3FFF);
+            let height = u64::from(u16::from_le_bytes([header[28], header[29]]) & 0x3FFF);
             if width == 0 || height == 0 {
                 return Err("malformed WebP lossy header (zero dimension)".to_string());
             }
@@ -389,8 +389,8 @@ fn bmp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 26 {
         return Err("malformed BMP header (truncated)".to_string());
     }
-    let width = u32::from_le_bytes([header[18], header[19], header[20], header[21]]) as i64;
-    let height = u32::from_le_bytes([header[22], header[23], header[24], header[25]]) as i64;
+    let width = i64::from(u32::from_le_bytes([header[18], header[19], header[20], header[21]]));
+    let height = i64::from(u32::from_le_bytes([header[22], header[23], header[24], header[25]]));
     if width <= 0 || height == 0 {
         return Err("malformed BMP header (invalid dimension)".to_string());
     }

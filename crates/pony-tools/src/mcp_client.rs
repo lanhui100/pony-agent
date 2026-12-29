@@ -187,15 +187,12 @@ fn mcp_child_env(spec_env: &[(String, String)]) -> Vec<(std::ffi::OsString, std:
         // `std::env::var_os` 走 `GetEnvironmentVariableW`，大小写不敏感。
         if let Some(value) = std::env::var_os(name) {
             let value = if is_proxy_env_name(name) {
-                match redact_proxy_userinfo(&value) {
-                    Some(redacted) => redacted,
-                    None => {
-                        // 只打变量名，绝不打值（值里可能带代理账号口令）。
-                        eprintln!(
-                            "[pony-agent] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
-                        );
-                        continue;
-                    }
+                if let Some(redacted) = redact_proxy_userinfo(&value) { redacted } else {
+                    // 只打变量名，绝不打值（值里可能带代理账号口令）。
+                    eprintln!(
+                        "[pony-agent] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
+                    );
+                    continue;
                 }
             } else {
                 value
@@ -212,14 +209,11 @@ fn mcp_child_env(spec_env: &[(String, String)]) -> Vec<(std::ffi::OsString, std:
             continue;
         }
         let value = if is_proxy_env_name(key) {
-            match redact_proxy_userinfo(std::ffi::OsStr::new(value)) {
-                Some(redacted) => redacted,
-                None => {
-                    eprintln!(
-                        "[pony-agent] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
-                    );
-                    continue;
-                }
+            if let Some(redacted) = redact_proxy_userinfo(std::ffi::OsStr::new(value)) { redacted } else {
+                eprintln!(
+                    "[pony-agent] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
+                );
+                continue;
             }
         } else {
             std::ffi::OsString::from(value)
@@ -680,7 +674,7 @@ impl McpClient {
         let stdin = guard.as_mut().ok_or(McpClientError::NotConnected)?;
         stdin
             .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
+            .and_then(|()| stdin.flush())
             .map_err(|_| McpClientError::NotConnected)
     }
 

@@ -222,7 +222,7 @@ pub fn validate_display_name(name: &str) -> Result<String, String> {
         return Err("名称不能为空".into());
     }
     if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
-        return Err(format!("名称不能超过 {} 个字符", MAX_DISPLAY_NAME_CHARS));
+        return Err(format!("名称不能超过 {MAX_DISPLAY_NAME_CHARS} 个字符"));
     }
     Ok(trimmed.to_string())
 }

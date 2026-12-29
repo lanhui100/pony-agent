@@ -120,8 +120,7 @@ impl SecretStore for CompositeSecretStore {
                                 "[pony-agent] secret store 写入回退：后端 {} 失败（secret_ref={secret_ref}），已由后端 {} 承接：{}",
                                 self.backends
                                     .first()
-                                    .map(|first| first.label)
-                                    .unwrap_or("unknown"),
+                                    .map_or("unknown", |first| first.label),
                                 slot.label,
                                 failures.join(" | ")
                             );
@@ -184,21 +183,21 @@ impl FileSecretStore {
         }
 
         let content = fs::read_to_string(&self.path)
-            .map_err(|error| format!("read secret file failed: {}", error))?;
+            .map_err(|error| format!("read secret file failed: {error}"))?;
         serde_json::from_str::<FileSecretStorage>(&content)
-            .map_err(|error| format!("parse secret file failed: {}", error))
+            .map_err(|error| format!("parse secret file failed: {error}"))
     }
 
     fn persist_storage(&self, storage: &FileSecretStorage) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create secret directory failed: {}", error))?;
+                .map_err(|error| format!("create secret directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize secret file failed: {}", error))?;
+            .map_err(|error| format!("serialize secret file failed: {error}"))?;
         fs::write(&self.path, json)
-            .map_err(|error| format!("write secret file failed: {}", error))?;
+            .map_err(|error| format!("write secret file failed: {error}"))?;
         restrict_secret_file_permissions(&self.path);
         Ok(())
     }
@@ -268,7 +267,7 @@ impl KeyringSecretStore {
 
     fn entry(&self, secret_ref: &str) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.service, secret_ref)
-            .map_err(|error| format!("create system secret entry failed: {}", error))
+            .map_err(|error| format!("create system secret entry failed: {error}"))
     }
 }
 
@@ -284,7 +283,7 @@ impl SecretStore for KeyringSecretStore {
                 if message.to_lowercase().contains("no entry") {
                     Ok(None)
                 } else {
-                    Err(format!("read system secret failed: {}", message))
+                    Err(format!("read system secret failed: {message}"))
                 }
             }
         }
@@ -293,7 +292,7 @@ impl SecretStore for KeyringSecretStore {
     fn set(&self, secret_ref: &str, value: &str) -> Result<(), String> {
         self.entry(secret_ref)?
             .set_password(value)
-            .map_err(|error| format!("write system secret failed: {}", error))
+            .map_err(|error| format!("write system secret failed: {error}"))
     }
 
     fn delete(&self, secret_ref: &str) -> Result<(), String> {
@@ -305,7 +304,7 @@ impl SecretStore for KeyringSecretStore {
                 if message.to_lowercase().contains("no entry") {
                     Ok(())
                 } else {
-                    Err(format!("delete system secret failed: {}", message))
+                    Err(format!("delete system secret failed: {message}"))
                 }
             }
         }

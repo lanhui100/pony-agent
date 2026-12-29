@@ -106,8 +106,7 @@ impl HostControlPlane {
                 let files_tracked = node
                     .turn_id
                     .as_deref()
-                    .map(|turn_id| store.count_pre_images(&session_id, turn_id))
-                    .unwrap_or(0);
+                    .map_or(0, |turn_id| store.count_pre_images(&session_id, turn_id));
                 RewindPointView {
                     node_id: node.node_id.clone(),
                     turn_id: node.turn_id.clone(),
@@ -136,15 +135,12 @@ impl HostControlPlane {
             });
             sessions.rewind_plan(Some(session_id.as_str()), &command.node_id)?
         };
-        let keep_node_id = match plan.keep_node_id.clone() {
-            Some(node_id) => node_id,
-            None => {
-                let mut sessions = self.sessions_rwlock.write().unwrap_or_else(|e| {
-                    tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
-                    e.into_inner()
-                });
-                sessions.ensure_rewind_root_checkpoint(Some(session_id.as_str()))?
-            }
+        let keep_node_id = if let Some(node_id) = plan.keep_node_id.clone() { node_id } else {
+            let mut sessions = self.sessions_rwlock.write().unwrap_or_else(|e| {
+                tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+                e.into_inner()
+            });
+            sessions.ensure_rewind_root_checkpoint(Some(session_id.as_str()))?
         };
 
         // 文件还原在会话锁之外进行（纯 fs IO），且先于截断——见模块文档最后一条契约。

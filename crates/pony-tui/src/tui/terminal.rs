@@ -55,7 +55,7 @@ pub const TERMINAL_SCREEN_RESET: &[u8] = b"\x1b[?2026l\x1b[?1049l\x1b[?25h";
 pub fn capture_terminal_state() {
     unsafe {
         let mut original: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut original) == 0 {
+        if libc::tcgetattr(libc::STDIN_FILENO, &raw mut original) == 0 {
             ORIGINAL_TERMIOS_PTR.store(Box::into_raw(Box::new(original)), Ordering::SeqCst);
         }
     }
@@ -83,7 +83,7 @@ pub fn restore_terminal_for_signal() {
         if tty_fd >= 0 {
             libc::write(
                 tty_fd,
-                TERMINAL_INPUT_MODES_RESET.as_ptr() as *const libc::c_void,
+                TERMINAL_INPUT_MODES_RESET.as_ptr().cast::<libc::c_void>(),
                 TERMINAL_INPUT_MODES_RESET.len(),
             );
         }
@@ -94,7 +94,7 @@ pub fn restore_terminal_for_signal() {
         if tty_fd >= 0 {
             libc::write(
                 tty_fd,
-                TERMINAL_SCREEN_RESET.as_ptr() as *const libc::c_void,
+                TERMINAL_SCREEN_RESET.as_ptr().cast::<libc::c_void>(),
                 TERMINAL_SCREEN_RESET.len(),
             );
         }
@@ -130,7 +130,7 @@ pub fn write_signal_notice(sig: libc::c_int) {
     unsafe {
         libc::write(
             libc::STDERR_FILENO,
-            buf.as_ptr() as *const libc::c_void,
+            buf.as_ptr().cast::<libc::c_void>(),
             len,
         );
     }
@@ -348,7 +348,7 @@ pub fn write_restore_bytes(bytes: &[u8]) -> io::Result<()> {
         let written = unsafe {
             libc::write(
                 tty_fd,
-                bytes.as_ptr() as *const libc::c_void,
+                bytes.as_ptr().cast::<libc::c_void>(),
                 bytes.len(),
             )
         };

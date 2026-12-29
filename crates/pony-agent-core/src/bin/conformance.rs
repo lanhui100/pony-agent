@@ -298,7 +298,7 @@ fn load_schemas(dir: &Path) -> Result<BTreeMap<String, SchemaDoc>, String> {
         }
         Validator::check_supported_keywords(&root, "/")
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        map.insert(contract.to_string(), SchemaDoc { version, root });
+        map.insert((*contract).to_string(), SchemaDoc { version, root });
     }
     Ok(map)
 }
@@ -317,7 +317,7 @@ fn load_cases(options: &Options) -> Result<Vec<Case>, String> {
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&options.kit)
         .map_err(|err| format!("读取 kit 目录失败 {}: {err}", options.kit.display()))?
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
@@ -421,7 +421,7 @@ struct Validator<'a> {
     root: &'a Value,
 }
 
-impl<'a> Validator<'a> {
+impl Validator<'_> {
     /// fail-closed：schema 用了白名单外的关键字就直接报配置非法。
     fn check_supported_keywords(schema: &Value, path: &str) -> Result<(), String> {
         let object = match schema.as_object() {
@@ -476,19 +476,15 @@ impl<'a> Validator<'a> {
         };
 
         if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
-            match self.resolve_ref(reference) {
-                Some(target) => {
-                    self.validate(&target, instance, path, out);
-                    return;
-                }
-                None => {
-                    out.push(Failure {
-                        path: path.to_string(),
-                        message: format!("unresolvable $ref {reference}"),
-                    });
-                    return;
-                }
+            if let Some(target) = self.resolve_ref(reference) {
+                self.validate(&target, instance, path, out);
+                return;
             }
+            out.push(Failure {
+                path: path.to_string(),
+                message: format!("unresolvable $ref {reference}"),
+            });
+            return;
         }
 
         if let Some(expected) = object.get("type") {
@@ -505,7 +501,7 @@ impl<'a> Validator<'a> {
             if !allowed.iter().any(|candidate| candidate == instance) {
                 let list = allowed
                     .iter()
-                    .map(|value| value.to_string())
+                    .map(std::string::ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
                 out.push(Failure {
@@ -619,7 +615,7 @@ impl<'a> Validator<'a> {
                             message: format!("unexpected additional field '{key}'"),
                         }),
                         Value::Object(_) => {
-                            self.validate(additional, value, &format!("{path}{key}"), out)
+                            self.validate(additional, value, &format!("{path}{key}"), out);
                         }
                         _ => {}
                     }
@@ -759,7 +755,7 @@ fn describe_type(expected: &Value) -> String {
         Value::String(name) => name.clone(),
         Value::Array(names) => names
             .iter()
-            .map(|value| value.to_string())
+            .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join("|"),
         other => other.to_string(),
@@ -803,8 +799,7 @@ fn matches_single_type(name: &str, instance: &Value) -> bool {
         "null" => instance.is_null(),
         "integer" => instance
             .as_f64()
-            .map(|value| value.fract() == 0.0)
-            .unwrap_or(false),
+            .is_some_and(|value| value.fract() == 0.0),
         "number" => instance.is_number(),
         _ => true,
     }

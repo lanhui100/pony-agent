@@ -537,14 +537,14 @@ fn clamp_upstream_policy_logging(policy: UpstreamPolicy) -> UpstreamPolicy {
         return clamped;
     }
     let provided = [
-        ("request_timeout_ms", policy.request_timeout_ms as i128),
-        ("decision_max_attempts", policy.decision_max_attempts as i128),
-        ("retry_budget_ms", policy.retry_budget_ms as i128),
+        ("request_timeout_ms", i128::from(policy.request_timeout_ms)),
+        ("decision_max_attempts", i128::from(policy.decision_max_attempts)),
+        ("retry_budget_ms", i128::from(policy.retry_budget_ms)),
     ];
     let clamped_to = [
-        ("request_timeout_ms", clamped.request_timeout_ms as i128),
-        ("decision_max_attempts", clamped.decision_max_attempts as i128),
-        ("retry_budget_ms", clamped.retry_budget_ms as i128),
+        ("request_timeout_ms", i128::from(clamped.request_timeout_ms)),
+        ("decision_max_attempts", i128::from(clamped.decision_max_attempts)),
+        ("retry_budget_ms", i128::from(clamped.retry_budget_ms)),
     ];
     let bounds = [
         (
@@ -926,8 +926,7 @@ impl ProviderRegistryStore {
                     .iter()
                     .find(|endpoint| &endpoint.protocol == protocol)
             })
-            .map(|endpoint| endpoint.auth_type.clone())
-            .unwrap_or(ProviderAuthType::Auto)
+            .map_or(ProviderAuthType::Auto, |endpoint| endpoint.auth_type.clone())
     }
 
     pub fn set_service_api_key(&self, service: &str, key: &str) -> Result<(), String> {
@@ -1096,14 +1095,14 @@ impl ProviderRegistryStore {
         validation::validate_registry_storage_semantics(storage)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create provider config directory failed: {}", error))?;
+                .map_err(|error| format!("create provider config directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize provider config failed: {}", error))?;
+            .map_err(|error| format!("serialize provider config failed: {error}"))?;
 
         fs::write(&self.path, json)
-            .map_err(|error| format!("write provider config failed: {}", error))
+            .map_err(|error| format!("write provider config failed: {error}"))
     }
 
     fn load_storage(&self) -> ProviderRegistryStorage {
@@ -2057,7 +2056,7 @@ fn derive_env_var_name(provider_name: &str) -> String {
     if env_name.is_empty() {
         "CUSTOM_PROVIDER_API_KEY".to_string()
     } else {
-        format!("{}_API_KEY", env_name)
+        format!("{env_name}_API_KEY")
     }
 }
 

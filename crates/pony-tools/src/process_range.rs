@@ -197,7 +197,7 @@ pub fn is_valid_unit_name(name: &str) -> bool {
 /// 只产出 argv 列表（不执行），因此可以用单测逐字断言：args 的顺序/内容零改动，
 /// 含空格、含 `$VAR` 字面量、含 `--` 自身都不受影响（`--expand-environment=no` 保证不展开）。
 pub fn scope_wrapped_argv(program: &str, args: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = SCOPE_RUN_ARGS.iter().map(|arg| arg.to_string()).collect();
+    let mut argv: Vec<String> = SCOPE_RUN_ARGS.iter().map(|arg| (*arg).to_string()).collect();
     argv.push("--".to_string());
     argv.push(program.to_string());
     argv.extend(args.iter().cloned());

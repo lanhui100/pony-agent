@@ -156,7 +156,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => match normalized.components().next_back() {
                 // 卷根/前缀之上的 `..` 钳制在根上。
-                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                Some(Component::RootDir | Component::Prefix(_)) => {}
                 Some(Component::Normal(_)) => {
                     normalized.pop();
                 }

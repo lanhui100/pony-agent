@@ -25,7 +25,7 @@ impl AgentRuntime {
             .persist_mcp_source_snapshot(snapshot.clone());
         self.capability_registry
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace_mcp_source_snapshot(snapshot);
     }
 
@@ -60,7 +60,7 @@ impl AgentRuntime {
             .persist_skill_source_snapshot(snapshot.clone());
         self.capability_registry
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace_skill_source_snapshot(snapshot)
     }
 
@@ -82,7 +82,7 @@ impl AgentRuntime {
     }
 
     pub fn capability_registry_snapshot(&self) -> CapabilityRegistry {
-        self.capability_registry.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub fn capability_registry_handle(&self) -> Arc<RwLock<CapabilityRegistry>> {

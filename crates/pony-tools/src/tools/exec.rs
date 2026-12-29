@@ -111,8 +111,7 @@ pub fn capability_unavailable_result(tool_name: &str) -> ToolResult {
         tool_name,
         "capability_unavailable",
         format!(
-            "工具 `{}` 所属的子代理/团队运行时尚未接线，该能力当前不可用；请勿据此假设已派生子代理或已产生子任务。",
-            tool_name
+            "工具 `{tool_name}` 所属的子代理/团队运行时尚未接线，该能力当前不可用；请勿据此假设已派生子代理或已产生子任务。"
         ),
         Some(
             "见 docs/audit/agent-core-improvement-plan.md（计划 W29 落地真实子代理与 workflow 引擎）；\

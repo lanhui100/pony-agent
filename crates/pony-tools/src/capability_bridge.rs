@@ -1017,7 +1017,7 @@ fn capability_from_tool_descriptor(source_id: &str, descriptor: &ToolDescriptor)
         host_mediated: permission.host_mediated.unwrap_or(true),
         permission_scope: permission
             .permission_scope
-            .clone()
+
             .unwrap_or_else(|| "none".to_string()),
     }
 }

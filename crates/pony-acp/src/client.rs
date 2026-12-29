@@ -164,7 +164,7 @@ impl DelegatingRequestHandler {
         let slots = self
             .slots
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // B3 fail-closed 闸门：未在 initialize 声明的能力，即使槽位被注入 handler 也不服务
         // 反向请求（否则「caps=false 却真实执行 fs/terminal」与声明面自相矛盾）。
         let fs = if slots.declared.fs {
@@ -186,22 +186,19 @@ impl AcpInboundRequestHandler for DelegatingRequestHandler {
         let (permission, fs, terminal) = self.slot_snapshot();
         match request.method.as_str() {
             // §6 硬约束：无 handler ⇒ 一律 cancelled（绝不 default allow）。
-            method::SESSION_REQUEST_PERMISSION => match permission {
-                Some(handler) => match from_params::<RequestPermissionRequest>(&request.params) {
-                    Ok(parsed) => match serde_json::to_value(handler.decide(&parsed)) {
-                        Ok(value) => AcpInboundResponse::Result(value),
-                        Err(error) => internal_error(format!("序列化权限应答失败：{error}")),
-                    },
-                    Err(error) => invalid_params(&request.method, error),
+            method::SESSION_REQUEST_PERMISSION => if let Some(handler) = permission { match from_params::<RequestPermissionRequest>(&request.params) {
+                Ok(parsed) => match serde_json::to_value(handler.decide(&parsed)) {
+                    Ok(value) => AcpInboundResponse::Result(value),
+                    Err(error) => internal_error(format!("序列化权限应答失败：{error}")),
                 },
-                None => {
-                    cancelled_permission_response("未注入 PermissionHandler，权限请求 fail-closed");
-                    match serde_json::to_value(RequestPermissionResponse {
-                        outcome: RequestPermissionOutcome::Cancelled,
-                    }) {
-                        Ok(value) => AcpInboundResponse::Result(value),
-                        Err(error) => internal_error(format!("构造权限取消应答失败：{error}")),
-                    }
+                Err(error) => invalid_params(&request.method, error),
+            } } else {
+                cancelled_permission_response("未注入 PermissionHandler，权限请求 fail-closed");
+                match serde_json::to_value(RequestPermissionResponse {
+                    outcome: RequestPermissionOutcome::Cancelled,
+                }) {
+                    Ok(value) => AcpInboundResponse::Result(value),
+                    Err(error) => internal_error(format!("构造权限取消应答失败：{error}")),
                 }
             },
             method::FS_READ_TEXT_FILE => match fs {
@@ -605,7 +602,7 @@ impl AcpAgentClient {
         let mut slots = self
             .handlers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         slots.permission = Some(permission);
         slots.fs = fs;
         slots.terminal = terminal;
@@ -622,7 +619,7 @@ impl AcpAgentClient {
         let mut slots = self
             .handlers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !slots.declared.fs {
             // B3：握手已固化「不声明 fs」⇒ 装配被拒绝（不追认新能力；绝不执行反向请求）。
             pony_observability::otel::log::log_json(
@@ -642,7 +639,7 @@ impl AcpAgentClient {
         let mut slots = self
             .handlers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !slots.declared.terminal {
             pony_observability::otel::log::log_json(
                 "warn",
@@ -740,18 +737,15 @@ impl AcpAgentClient {
                 "session/load 响应不符合 v1 schema：{error}。"
             ))
         })?;
-        match response.session_id.as_deref() {
-            Some(session_id) => self.session_id = Some(session_id.to_string()),
-            None => {
-                // 两形态兼容：opencode 只回 configOptions/modes ⇒ 沿用请求 id（不伪造）。
-                pony_observability::otel::log::log_json_with_fields(
-                    "info",
-                    "acp session/load 响应缺 sessionId，沿用请求中的会话标识（不伪造）",
-                    None,
-                    &[("session_id", json!(fallback_session_id))],
-                );
-                self.session_id = Some(fallback_session_id);
-            }
+        if let Some(session_id) = response.session_id.as_deref() { self.session_id = Some(session_id.to_string()) } else {
+            // 两形态兼容：opencode 只回 configOptions/modes ⇒ 沿用请求 id（不伪造）。
+            pony_observability::otel::log::log_json_with_fields(
+                "info",
+                "acp session/load 响应缺 sessionId，沿用请求中的会话标识（不伪造）",
+                None,
+                &[("session_id", json!(fallback_session_id))],
+            );
+            self.session_id = Some(fallback_session_id);
         }
         Ok(response)
     }

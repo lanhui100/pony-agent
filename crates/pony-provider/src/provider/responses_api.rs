@@ -240,7 +240,7 @@ where
             }
             ChunkPoll::Item(Ok(bytes)) => {
                 let chunk_len = bytes.as_ref().len();
-                for &byte in bytes.as_ref().iter() {
+                for &byte in bytes.as_ref() {
                     if byte == b'\n' {
                         if !line_buf.is_empty() {
                             let line_str = String::from_utf8_lossy(&line_buf);
@@ -275,7 +275,7 @@ where
                 ));
             }
             ChunkPoll::End => break,
-        };
+        }
     }
 
     // 尾行冲刷：流以无换行 data 行结束时也要处理。
@@ -352,8 +352,7 @@ impl ResponsesSseAccumulator {
 
         let value = serde_json::from_str::<Value>(payload).map_err(|error| {
             format!(
-                "解析 provider SSE chunk 失败: {}; 原始 chunk: {}",
-                error, payload
+                "解析 provider SSE chunk 失败: {error}; 原始 chunk: {payload}"
             )
         })?;
         self.saw_event = true;
@@ -447,7 +446,7 @@ impl ResponsesSseAccumulator {
                     match adopt_index.and_then(|index| self.function_calls.get_mut(index)) {
                         Some(partial) => {
                             if partial.item_id.is_none() && !item_id.is_empty() {
-                                partial.item_id = Some(item_id.clone());
+                                partial.item_id = Some(item_id);
                             }
                             if let Some(call_id) = call_id {
                                 partial.call_id = Some(call_id);
@@ -500,16 +499,14 @@ impl ResponsesSseAccumulator {
     pub fn finish(self, response_preview: &str) -> Result<ResponsesStreamMessage, String> {
         if !self.saw_event {
             return Err(format!(
-                "provider 流式返回中未找到 SSE data 事件；响应预览: {}",
-                response_preview
+                "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
             ));
         }
 
         let dropped_function_calls = self.function_calls.len().saturating_sub(1);
         if dropped_function_calls > 0 {
             provider_log(format!(
-                "responses:stream multiple function calls; keeping first; dropped={}",
-                dropped_function_calls
+                "responses:stream multiple function calls; keeping first; dropped={dropped_function_calls}"
             ));
         }
         let tool_call = self
@@ -520,8 +517,7 @@ impl ResponsesSseAccumulator {
 
         if self.output_text.trim().is_empty() && tool_call.is_none() {
             return Err(format!(
-                "provider 流式返回中未提取到文本内容；响应预览: {}",
-                response_preview
+                "provider 流式返回中未提取到文本内容；响应预览: {response_preview}"
             ));
         }
 
@@ -549,9 +545,7 @@ fn partial_responses_tool_call_to_tool_call(partial: PartialResponsesToolCall) -
     let arguments = if partial.arguments.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str::<Value>(&partial.arguments)
-            .map(|v| if v.is_null() { json!({}) } else { v })
-            .unwrap_or_else(|_| json!({}))
+        serde_json::from_str::<Value>(&partial.arguments).map_or_else(|_| json!({}), |v| if v.is_null() { json!({}) } else { v })
     };
 
     ToolCall {
@@ -611,13 +605,10 @@ where
         Ok(false)
     }, guard);
 
-    match finished {
-        Some(result) => result,
-        None => {
-            read_result?;
-            let acc = accumulator.expect("accumulator still present at end of stream");
-            acc.finish(response_preview)
-        }
+    if let Some(result) = finished { result } else {
+        read_result?;
+        let acc = accumulator.expect("accumulator still present at end of stream");
+        acc.finish(response_preview)
     }
 }
 
@@ -889,7 +880,7 @@ pub struct ResponsesSyncOutput {
 /// （build_provider_call_cache_record 的 panic 契约）。
 pub fn extract_responses_usage(payload: &Value) -> Option<TokenUsage> {
     let usage = payload.get("usage")?;
-    provider_log(format!("usage:responses raw={}", usage));
+    provider_log(format!("usage:responses raw={usage}"));
 
     let cached_tokens = usage
         .get("input_tokens_details")
@@ -984,8 +975,7 @@ pub fn parse_responses_output(payload: &Value) -> Result<ResponsesSyncOutput, St
     let dropped_function_calls = function_calls.len().saturating_sub(1);
     if dropped_function_calls > 0 {
         provider_log(format!(
-            "responses:sync multiple function calls; keeping first; dropped={}",
-            dropped_function_calls
+            "responses:sync multiple function calls; keeping first; dropped={dropped_function_calls}"
         ));
     }
     let tool_call = function_calls

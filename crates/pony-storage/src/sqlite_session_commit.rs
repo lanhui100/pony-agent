@@ -1816,8 +1816,7 @@ impl SqliteSessionBackend {
                     .or_default()
                     .push(self.hydrate_trace_observation(conn, &session_id, trace)),
                 Err(error) => eprintln!(
-                    "[pony-agent][session] malformed normalized trace row for session {}: {}",
-                    session_id, error
+                    "[pony-agent][session] malformed normalized trace row for session {session_id}: {error}"
                 ),
             }
         }
@@ -2072,24 +2071,21 @@ impl SqliteSessionBackend {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .ok();
-        let (raw, trace_order) = match legacy {
-            Some(row) => row,
-            None => {
-                let repaired: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT raw_json, trace_order FROM normalized_turn_traces
-                         WHERE session_id = ?1 AND turn_id = ?2",
-                        params![session_id, turn_id],
-                        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .ok()
-                    .and_then(|(raw, order)| raw.map(|raw| (raw, order)));
-                // 两边都没有 trace 行 ⇒ 无可追加（fold 侧同样是 no-op）。
-                let Some(row) = repaired else {
-                    return Ok(());
-                };
-                row
-            }
+        let (raw, trace_order) = if let Some(row) = legacy { row } else {
+            let repaired: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT raw_json, trace_order FROM normalized_turn_traces
+                     WHERE session_id = ?1 AND turn_id = ?2",
+                    params![session_id, turn_id],
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .ok()
+                .and_then(|(raw, order)| raw.map(|raw| (raw, order)));
+            // 两边都没有 trace 行 ⇒ 无可追加（fold 侧同样是 no-op）。
+            let Some(row) = repaired else {
+                return Ok(());
+            };
+            row
         };
         let mut trace: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("parse legacy trace: {e}"))?;

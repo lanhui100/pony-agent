@@ -87,12 +87,8 @@ impl UsagePolicy {
                 PolicyWindow::Session => "session",
                 PolicyWindow::Day => "day",
             },
-            self.soft_ratio
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_else(|| "none".to_string()),
-            self.hard_limit_usd
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_else(|| "none".to_string()),
+            self.soft_ratio.map_or_else(|| "none".to_string(), |value| format!("{value:.6}")),
+            self.hard_limit_usd.map_or_else(|| "none".to_string(), |value| format!("{value:.6}")),
             self.enforcement,
         );
         let digest = Sha256::digest(canonical.as_bytes());

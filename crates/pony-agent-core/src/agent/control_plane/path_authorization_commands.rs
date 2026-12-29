@@ -17,7 +17,7 @@ impl HostControlPlane {
             return Err("authorize_path 的 path 不能为空。".to_string());
         }
         let canonical = std::fs::canonicalize(trimmed)
-            .map_err(|error| format!("无法解析授权路径 {}：{error}。", trimmed))?;
+            .map_err(|error| format!("无法解析授权路径 {trimmed}：{error}。"))?;
         let canonical = crate::agent::path_permission::normalize_canonical(&canonical);
         self.sessions_rwlock
             .write()
@@ -35,7 +35,7 @@ impl HostControlPlane {
             return Err("revoke_authorization 的 path 不能为空。".to_string());
         }
         let canonical = std::fs::canonicalize(trimmed)
-            .map_err(|error| format!("无法解析撤销路径 {}：{error}。", trimmed))?;
+            .map_err(|error| format!("无法解析撤销路径 {trimmed}：{error}。"))?;
         let canonical = crate::agent::path_permission::normalize_canonical(&canonical);
         Ok(self
             .sessions_rwlock

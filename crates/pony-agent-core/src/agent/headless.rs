@@ -397,7 +397,7 @@ impl SinkBuffer {
 fn lock(buffer: &Mutex<SinkBuffer>) -> MutexGuard<'_, SinkBuffer> {
     buffer
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 把事件序列化成单行 JSON：`{seq, type, ...payload}`（payload 字段平铺在根级）。

@@ -34,7 +34,7 @@ impl TracePersistenceHandle {
     ) -> Result<(), TracePersistenceCommand> {
         match self.sender.try_send(command) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(command)) | Err(TrySendError::Disconnected(command)) => {
+            Err(TrySendError::Full(command) | TrySendError::Disconnected(command)) => {
                 Err(command)
             }
         }
@@ -60,7 +60,7 @@ fn trace_persistence_worker_loop(
     sessions: Arc<RwLock<SessionStore>>,
     receiver: Receiver<TracePersistenceCommand>,
 ) {
-    for command in receiver.iter() {
+    for command in &receiver {
         let mut store = sessions.write().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent][trace-persist] sessions rwlock poisoned");
             e.into_inner()

@@ -1074,9 +1074,7 @@ impl HostTurnEngine {
         let session_id = request
             .session_id
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("subagent-{}", Uuid::new_v4()));
+            .filter(|value| !value.is_empty()).map_or_else(|| format!("subagent-{}", Uuid::new_v4()), str::to_string);
         let (inherited_workspace_id, history, forked_native_transcript) =
             crate::agent::subagent_fork::load_validated_fork_context(
                 self.shared_sessions.as_deref(),
@@ -2145,9 +2143,7 @@ impl SubagentTurnEngine for HostTurnEngine {
         request: &SubagentRunRequest<'_>,
     ) -> Result<SubagentRunOutcome, String> {
         let root = request
-            .workspace_root
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| self.resolved_workspace_root());
+            .workspace_root.map_or_else(|| self.resolved_workspace_root(), std::path::Path::to_path_buf);
         self.run_turn_with_request(request, root)
     }
 

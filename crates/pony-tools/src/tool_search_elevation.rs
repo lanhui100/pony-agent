@@ -174,11 +174,7 @@ impl ToolSearchElevator {
             3
         } else if candidate.model_name.to_lowercase().contains(query) {
             2
-        } else if candidate.summary.to_lowercase().contains(query) {
-            1
-        } else {
-            0
-        }
+        } else { u8::from(candidate.summary.to_lowercase().contains(query)) }
     }
 }
 

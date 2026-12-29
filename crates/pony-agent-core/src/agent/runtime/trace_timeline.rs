@@ -19,8 +19,7 @@ pub(super) fn validate_turn_images(images: &[TurnInputImage]) -> Result<(), Stri
         .sum::<u64>();
     if total_bytes > MAX_TURN_IMAGE_BYTES {
         return Err(format!(
-            "Attached image payload is too large for a single turn. Limit={} bytes.",
-            MAX_TURN_IMAGE_BYTES
+            "Attached image payload is too large for a single turn. Limit={MAX_TURN_IMAGE_BYTES} bytes."
         ));
     }
 
@@ -34,8 +33,7 @@ pub(super) fn should_recall_recent_images(retrieved: &RetrievedContextState) -> 
         .iter()
         .rev()
         .find(|message| message.role == "user")
-        .map(|message| !message.attachments.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|message| !message.attachments.is_empty());
     if !latest_user_message_has_attachments {
         return false;
     }
@@ -215,7 +213,7 @@ pub(super) fn build_stream_started_trace_timeline(
 
     if build_context_uses_retrieval(build_context_observation) {
         timeline.push(TraceTimelineEntry {
-            id: format!("retrieval-{}", sequence),
+            id: format!("retrieval-{sequence}"),
             kind: "prepare_retrieval".to_string(),
             label: "PREPARE RETRIEVAL".to_string(),
             state: "completed".to_string(),
@@ -245,7 +243,7 @@ pub(super) fn build_stream_started_trace_timeline(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -277,7 +275,7 @@ pub(super) fn build_stream_started_trace_timeline(
     sequence += 1;
 
     timeline.push(TraceTimelineEntry {
-        id: format!("model-{}", sequence),
+        id: format!("model-{sequence}"),
         kind: "call_model".to_string(),
         label: "CALL MODEL #1".to_string(),
         state: "active".to_string(),
@@ -336,7 +334,7 @@ pub(super) fn build_stream_progress_trace_timeline(
 
     if build_context_uses_retrieval(build_context_observation) {
         timeline.push(TraceTimelineEntry {
-            id: format!("retrieval-{}", sequence),
+            id: format!("retrieval-{sequence}"),
             kind: "prepare_retrieval".to_string(),
             label: "PREPARE RETRIEVAL".to_string(),
             state: "completed".to_string(),
@@ -366,7 +364,7 @@ pub(super) fn build_stream_progress_trace_timeline(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -404,7 +402,7 @@ pub(super) fn build_stream_progress_trace_timeline(
             "completed"
         };
         timeline.push(TraceTimelineEntry {
-            id: format!("model-{}", sequence),
+            id: format!("model-{sequence}"),
             kind: "call_model".to_string(),
             label: format!("CALL MODEL #{}", model_index + 1),
             state: model_state.to_string(),
@@ -463,7 +461,7 @@ pub(super) fn build_stream_progress_trace_timeline(
                 "completed"
             };
             timeline.push(TraceTimelineEntry {
-                id: format!("tool-{}", sequence),
+                id: format!("tool-{sequence}"),
                 kind: "call_tool".to_string(),
                 label: format!("CALL TOOL #{} · {}", model_index + 1, parent_tool.name),
                 state: tool_state.to_string(),
@@ -496,7 +494,7 @@ pub(super) fn build_stream_progress_trace_timeline(
             // return_result；running 中间态不产生）。
             if parent_tool.status != "running" {
                 timeline.push(TraceTimelineEntry {
-                    id: format!("return-{}", sequence),
+                    id: format!("return-{sequence}"),
                     kind: "return_result".to_string(),
                     label: "RETURN RESULT".to_string(),
                     state: if parent_tool.status == "error" {
@@ -620,7 +618,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     if let Some(observation) = build_context_observation {
         if build_context_uses_retrieval(observation) {
             timeline.push(TraceTimelineEntry {
-                id: format!("retrieval-{}", sequence),
+                id: format!("retrieval-{sequence}"),
                 kind: "prepare_retrieval".to_string(),
                 label: "PREPARE RETRIEVAL".to_string(),
                 state: "completed".to_string(),
@@ -651,7 +649,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -700,7 +698,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
             "completed".to_string()
         };
         timeline.push(TraceTimelineEntry {
-            id: format!("model-{}", sequence),
+            id: format!("model-{sequence}"),
             kind: "call_model".to_string(),
             label: format!("CALL MODEL #{}", model_index + 1),
             state,
@@ -750,7 +748,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
                 "completed".to_string()
             };
             timeline.push(TraceTimelineEntry {
-                id: format!("tool-{}", sequence),
+                id: format!("tool-{sequence}"),
                 kind: "call_tool".to_string(),
                 label: format!("CALL TOOL #{} · {}", model_index + 1, parent_tool.name),
                 state: tool_state.clone(),
@@ -782,7 +780,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
             // PA-095 #3：return_result 条目（与事件折叠重建同构——tool/result →
             // return_result）。
             timeline.push(TraceTimelineEntry {
-                id: format!("return-{}", sequence),
+                id: format!("return-{sequence}"),
                 kind: "return_result".to_string(),
                 label: "RETURN RESULT".to_string(),
                 state: tool_state,
@@ -819,7 +817,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
         .rev()
         .find(|entry| entry.kind == "call_model")
     {
-        last_model_entry.state = terminal_state.to_string();
+        last_model_entry.state = terminal_state;
         last_model_entry.provider_requested_name =
             provider_meta.map(|meta| meta.requested_name.clone());
         last_model_entry.provider_name = provider_meta.map(|meta| meta.provider_name.clone());
@@ -847,7 +845,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
 
     if phase == "completed" {
         timeline.push(TraceTimelineEntry {
-            id: format!("checkpoint-{}", sequence),
+            id: format!("checkpoint-{sequence}"),
             kind: "checkpoint_persist".to_string(),
             label: "PERSIST CHECKPOINT".to_string(),
             state: "completed".to_string(),

@@ -336,11 +336,11 @@ pub fn format_update_feedback(outcome: &UpdateCheckOutcome) -> String {
         if let Some(notes) = &outcome.release_notes {
             let trimmed = notes.trim();
             if !trimmed.is_empty() {
-                msg.push_str(&format!("\n📝 更新说明：\n{}\n", trimmed));
+                msg.push_str(&format!("\n📝 更新说明：\n{trimmed}\n"));
             }
         }
         if let Some(url) = &outcome.release_url {
-            msg.push_str(&format!("\n🔗 发布页面：{}", url));
+            msg.push_str(&format!("\n🔗 发布页面：{url}"));
         }
         msg.push_str(
             "\n\n💡 升级指引：\n- 源码开发环境：git pull && npm run cli:build\n- 桌面端：在设置中点击「检查更新」并一键升级\n- 本机升级（CLI 二进制）：pony update",
@@ -433,7 +433,7 @@ impl GoalRoundCancelToken {
         }
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session.to_string());
     }
 
@@ -441,7 +441,7 @@ impl GoalRoundCancelToken {
     pub fn reset_for(&self, session_id: &str) {
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session_id.trim());
     }
 
@@ -454,7 +454,7 @@ impl GoalRoundCancelToken {
         }
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(session)
     }
 }
@@ -711,35 +711,32 @@ pub fn gateway_display(url: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let sanitized = match url::Url::parse(trimmed) {
-        Ok(parsed) => {
-            let host = parsed.host_str().unwrap_or("");
-            if host.is_empty() {
-                // 非分层 URL（如 `mailto:`）：无可展示的 host，直接不给。
-                return String::new();
-            }
-            let mut out = format!("{}://{}", parsed.scheme(), host);
-            if let Some(port) = parsed.port() {
-                out.push(':');
-                out.push_str(&port.to_string());
-            }
-            let path = parsed.path();
-            if !path.is_empty() && path != "/" {
-                out.push_str(path);
-            }
-            out
+    let sanitized = if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or("");
+        if host.is_empty() {
+            // 非分层 URL（如 `mailto:`）：无可展示的 host，直接不给。
+            return String::new();
         }
-        Err(_) => {
-            // 无 scheme / 不可解析：保守清洗 —— 丢弃 query 与 fragment，再剥凭据前缀。
-            let without_query = trimmed
-                .split(['?', '#'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            match without_query.rsplit_once('@') {
-                Some((_, host_and_path)) => host_and_path.to_string(),
-                None => without_query.to_string(),
-            }
+        let mut out = format!("{}://{}", parsed.scheme(), host);
+        if let Some(port) = parsed.port() {
+            out.push(':');
+            out.push_str(&port.to_string());
+        }
+        let path = parsed.path();
+        if !path.is_empty() && path != "/" {
+            out.push_str(path);
+        }
+        out
+    } else {
+        // 无 scheme / 不可解析：保守清洗 —— 丢弃 query 与 fragment，再剥凭据前缀。
+        let without_query = trimmed
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        match without_query.rsplit_once('@') {
+            Some((_, host_and_path)) => host_and_path.to_string(),
+            None => without_query.to_string(),
         }
     };
     gateway_display_ellipsize(&sanitized, 48)

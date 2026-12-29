@@ -187,11 +187,7 @@ impl FrontendDiagnosticsStore {
                     event.stall_level,
                     event.trigger_kind,
                     data_json,
-                    if event.truncated.unwrap_or(false) {
-                        1
-                    } else {
-                        0
-                    }
+                    i32::from(event.truncated.unwrap_or(false))
                 ])
                 .map_err(|e| format!("insert trace event: {e}"))?;
             }
@@ -214,11 +210,7 @@ impl FrontendDiagnosticsStore {
                     snapshot.trigger_kind,
                     snapshot.stall_gap_ms,
                     serde_json::to_string(&snapshot.snapshot).unwrap_or_else(|_| "{}".to_string()),
-                    if snapshot.truncated.unwrap_or(false) {
-                        1
-                    } else {
-                        0
-                    }
+                    i32::from(snapshot.truncated.unwrap_or(false))
                 ])
                 .map_err(|e| format!("insert stall snapshot: {e}"))?;
             }
@@ -407,8 +399,7 @@ impl FrontendDiagnosticsStore {
         let trace_origin_wall_ms = events
             .events
             .first()
-            .map(|event| event.ts_wall_ms)
-            .unwrap_or(0);
+            .map_or(0, |event| event.ts_wall_ms);
         let trace_events: Vec<Value> = events
             .events
             .iter()
@@ -522,7 +513,7 @@ fn build_export_file_name(format: &str, session_id: &Option<String>) -> String {
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("global");
-    format!("frontend-trace-{}-{}.json", safe_session_id, format)
+    format!("frontend-trace-{safe_session_id}-{format}.json")
 }
 
 fn retention_window_ms() -> i64 {

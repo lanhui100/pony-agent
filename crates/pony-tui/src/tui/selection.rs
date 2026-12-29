@@ -237,7 +237,7 @@ pub fn extract_selection_across_with_meta(
 pub fn encode_osc52_copy(text: &str) -> String {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    format!("\x1b]52;c;{}\x07", b64)
+    format!("\x1b]52;c;{b64}\x07")
 }
 
 /// 判断给定坐标是否落在由 anchor 和 head 围成的选区内

@@ -431,7 +431,7 @@ impl AcpTransport {
                         stderr_tail,
                         malformed_streak,
                         fatal,
-                    )
+                    );
                 }
             });
         let reader = match reader {
@@ -898,7 +898,7 @@ fn write_line(
     })?;
     stdin
         .write_all(line.as_bytes())
-        .and_then(|_| stdin.flush())
+        .and_then(|()| stdin.flush())
         .map_err(|error| {
             AcpTransportError::Unavailable(format!(
                 "写入 agent stdin 失败（进程可能已退出）：{error}。"
@@ -970,22 +970,19 @@ fn read_loop(
         if let Some(method) = value.get("method").and_then(Value::as_str) {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let id = value.get("id").filter(|id| !id.is_null()).cloned();
-            let outcome = match id {
-                Some(id) => request_sender
-                    .send(AcpInboundRequest {
-                        id,
-                        method: method.to_string(),
-                        params,
-                    })
-                    .map_err(|_| {
-                        AcpTransportError::Unavailable(
-                            "入站请求分发线程已退出（应答侧不可用）。".to_string(),
-                        )
-                    }),
-                None => {
-                    dispatch_notification(&notification_handler, &stderr_tail, method, params);
-                    Ok(())
-                }
+            let outcome = if let Some(id) = id { request_sender
+            .send(AcpInboundRequest {
+                id,
+                method: method.to_string(),
+                params,
+            })
+            .map_err(|_| {
+                AcpTransportError::Unavailable(
+                    "入站请求分发线程已退出（应答侧不可用）。".to_string(),
+                )
+            }) } else {
+                dispatch_notification(&notification_handler, &stderr_tail, method, params);
+                Ok(())
             };
             if let Err(error) = outcome {
                 // 应答写不出去 = agent 已不可写：记录真源错误码后停止读线程（不重试）。
@@ -1120,9 +1117,7 @@ fn extract_result(value: &Value) -> Result<Value, AcpTransportError> {
         let code = error.get("code").and_then(Value::as_i64);
         let message = error
             .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| error.to_string());
+            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
         // B178-3 如实归因：agent 明确回了 error 帧时，绝不归成超时。
         // - `-32000`（既有 ACP auth_required）或 `-32603`（internal error；真机 agy/opencode
         //   在「未登录 / 内部初始化失败」时用它）⇒ AuthRequired；
@@ -1156,14 +1151,12 @@ fn extract_result(value: &Value) -> Result<Value, AcpTransportError> {
         if auth_required {
             return Err(AcpTransportError::AuthRequired(format!(
                 "agent 要求先认证（code={}）：{message}。",
-                code.map(|code| code.to_string())
-                    .unwrap_or_else(|| "unknown".to_string())
+                code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
             )));
         }
         return Err(AcpTransportError::Agent(format!(
             "agent 返回 JSON-RPC error（{}）：{message}。",
-            code.map(|code| code.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
+            code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
         )));
     }
     value.get("result").cloned().ok_or_else(|| {

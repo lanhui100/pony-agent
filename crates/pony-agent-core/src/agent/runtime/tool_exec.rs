@@ -209,7 +209,7 @@ impl AgentRuntime {
         tool_call: &ToolCall,
         context: &ToolExecutionContext,
     ) -> CapabilityToolExecutionResult {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let action = match registry.resolve_tool_call(tool_call) {
             Ok(action) => action,
             Err(failure_kind) => {
@@ -335,7 +335,7 @@ impl AgentRuntime {
         let skill_opt = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .match_executable_skill_tool_name(&tool_call.name);
         if let Some(skill) = skill_opt {
             let mediation_envelope = self.build_skill_mediation_envelope(tool_call, &skill);
@@ -368,7 +368,7 @@ impl AgentRuntime {
             let mut hook_trace_records = mediation.trace_records;
             hook_trace_records.push(self.build_skill_resolution_trace_record(
                 &SkillInvocationRequest {
-                    skill_id: skill.skill_id.clone(),
+                    skill_id: skill.skill_id,
                     arguments: mediation.arguments,
                 },
                 &execution,
@@ -538,10 +538,10 @@ impl AgentRuntime {
             .unwrap_or_else(|| json!({}));
         let request = crate::agent::capability_bridge::CapabilityInvocationRequest {
             capability_id: capability_id.to_string(),
-            arguments: arguments.clone(),
+            arguments,
         };
 
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let result = match registry.resolve_invocation(&request) {
             // design Decision 11 forbids echoing the request arguments back as resource content.
             // The real McpTransport-backed `McpResourceSurface` (mcp_resources.rs, which rejects
@@ -732,8 +732,7 @@ impl AgentRuntime {
             .arguments
             .get("query")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+            .map_or("", str::trim);
         let source_id = tool_call
             .arguments
             .get("sourceId")
@@ -744,14 +743,13 @@ impl AgentRuntime {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 20) as usize)
-            .unwrap_or(8);
+            .map_or(8, |value| value.clamp(1, 20) as usize);
 
         let normalized_query = query.to_ascii_lowercase();
         let candidates = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .list_capabilities(source_id, Some("tool"))
             .into_iter()
             .filter(|capability| self.capability_visible_in_tool_search(capability))
@@ -866,7 +864,7 @@ impl AgentRuntime {
         request: &SkillInvocationRequest,
         context: &ToolExecutionContext,
     ) -> SkillToolExecutionResult {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (skill, actions) = match registry.resolve_skill_tool_actions(request) {
             Ok(resolved) => resolved,
             Err(failure_layer) => {
@@ -888,7 +886,7 @@ impl AgentRuntime {
             skill
                 .composed_capability_kinds
                 .iter()
-                .map(|kind| kind.as_str())
+                .map(pony_protocol::capability_types::CapabilityKind::as_str)
                 .collect::<Vec<_>>()
                 .join(",")
         ));

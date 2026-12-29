@@ -152,7 +152,7 @@ pub(super) fn parallel_tools_enabled() -> bool {
 pub(super) fn parse_parallel_tools_enabled(raw: Option<&str>) -> bool {
     matches!(
         raw.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
-        Some("1") | Some("true") | Some("on") | Some("yes")
+        Some("1" | "true" | "on" | "yes")
     )
 }
 
@@ -273,16 +273,14 @@ pub(super) fn runtime_now_ms() -> u64 {
 
 pub(super) fn build_tool_hop_limit_error(limit: usize) -> String {
     format!(
-        "同一 turn 内连续工具调用超过 {} 次，已停止继续 follow-up 以避免进入无限循环；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_HOPS_PER_TURN。",
-        limit
+        "同一 turn 内连续工具调用超过 {limit} 次，已停止继续 follow-up 以避免进入无限循环；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_HOPS_PER_TURN。"
     )
 }
 
 
 pub(super) fn build_tool_followup_limit_error(limit: usize) -> String {
     format!(
-        "同一 turn 内 follow-up 轮次超过 {} 次，已停止继续 follow-up 以避免重复探索；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN。",
-        limit
+        "同一 turn 内 follow-up 轮次超过 {limit} 次，已停止继续 follow-up 以避免重复探索；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN。"
     )
 }
 

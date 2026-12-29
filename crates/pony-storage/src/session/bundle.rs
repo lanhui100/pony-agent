@@ -419,7 +419,7 @@ pub fn export_session(
     let attachment_degraded = !warnings.is_empty();
     let mut report = ExportReport {
         session_id: session_id.to_string(),
-        cwd: meta.cwd.clone(),
+        cwd: meta.cwd,
         out: out.to_path_buf(),
         format_label: format.label(),
         event_count,
@@ -601,9 +601,7 @@ fn collect_indexed_attachments(
         return;
     };
     let attachment_root = db_path
-        .parent()
-        .map(|parent| parent.join("attachments"))
-        .unwrap_or_else(|| PathBuf::from("attachments"));
+        .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"));
     for asset_id in asset_ids.iter().filter_map(|value| value.as_str()) {
         let Some(relative) = assets
             .get(asset_id)
@@ -714,9 +712,7 @@ fn import_bundle_root(
         let backup = group_dir.join(format!(
             "{}.bak-{}",
             target_dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| manifest.session_id.clone()),
+                .file_name().map_or_else(|| manifest.session_id.clone(), |name| name.to_string_lossy().into_owned()),
             now_ms()
         ));
         fs::rename(&target_dir, &backup)
@@ -1202,7 +1198,7 @@ fn inspect_events(
                     format!("`events.jsonl` 第 {} 行缺 seq", index + 2),
                 )
             })?;
-        let expected = last_seq.map(|previous| previous + 1).unwrap_or(0);
+        let expected = last_seq.map_or(0, |previous| previous + 1);
         if seq != expected {
             return Err(validation(
                 "seq",
@@ -1409,7 +1405,7 @@ fn tar_header(path: &str, size: u64) -> [u8; TAR_BLOCK] {
     write_octal(&mut header[124..136], size);
     write_octal(&mut header[136..148], 0);
     // chksum 先填空格，算完再写回。
-    for byte in header[148..156].iter_mut() {
+    for byte in &mut header[148..156] {
         *byte = b' ';
     }
     header[156] = b'0';
@@ -1422,7 +1418,7 @@ fn tar_header(path: &str, size: u64) -> [u8; TAR_BLOCK] {
     if let Some(prefix) = prefix {
         write_ascii(&mut header[345..500], prefix);
     }
-    let checksum: u32 = header.iter().map(|byte| *byte as u32).sum();
+    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
     let octal = format!("{checksum:06o}\0 ");
     header[148..156].copy_from_slice(octal.as_bytes());
     header
@@ -1476,10 +1472,10 @@ fn read_tar_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, BundleError> {
         let prefix = tar_field(block, 345, 155);
         let checksum_recorded = tar_octal(block, 148, 8)?;
         let mut header = block.to_vec();
-        for byte in header[148..156].iter_mut() {
+        for byte in &mut header[148..156] {
             *byte = b' ';
         }
-        let checksum_actual: u64 = header.iter().map(|byte| *byte as u64).sum();
+        let checksum_actual: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
         if checksum_recorded != checksum_actual {
             return Err(BundleError::Tar {
                 detail: format!(

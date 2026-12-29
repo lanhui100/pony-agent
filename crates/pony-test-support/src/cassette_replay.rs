@@ -217,7 +217,7 @@ impl CassetteReplayServer {
                 let summary = summarize_request(&body);
                 requests_bg
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(body);
 
                 let (status, reason, content_type, resp_body) = if let Some(entry) = entries.get(cursor) {
@@ -226,7 +226,7 @@ impl CassetteReplayServer {
                     recorded.request_summary = Some(summary);
                     served_bg
                         .lock()
-                        .unwrap_or_else(|p| p.into_inner())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(recorded);
                     (
                         entry.status,
@@ -284,14 +284,14 @@ impl CassetteReplayServer {
     pub fn captured_requests(&self) -> Vec<Value> {
         self.requests
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
     pub fn request_count(&self) -> usize {
         self.requests
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
@@ -309,7 +309,7 @@ impl CassetteReplayServer {
         let entries = self
             .served_entries
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         Cassette::new(name, entries)
     }

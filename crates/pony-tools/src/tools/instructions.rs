@@ -121,7 +121,7 @@ pub(super) fn seed_root_instruction_baseline(bucket_key: &str, workspace_root: &
     {
         let memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if memory
             .sessions
             .get(bucket_key)
@@ -146,7 +146,7 @@ pub(super) fn seed_root_instruction_baseline(bucket_key: &str, workspace_root: &
 
     let mut memory = touched_instruction_memory()
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     memory.tick();
     let session = memory.sessions.entry(bucket_key.to_string()).or_default();
     if session.root_seeded {
@@ -185,7 +185,7 @@ pub(super) fn take_touched_instruction_prelude(
     let already_injected = {
         let memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         memory
             .sessions
             .get(&bucket_key)
@@ -203,7 +203,7 @@ pub(super) fn take_touched_instruction_prelude(
         // 淘汰后同目录指令被重复注入。
         let mut memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if memory.sessions.contains_key(&bucket_key) {
             let now = memory.tick();
             if let Some(session) = memory.sessions.get_mut(&bucket_key) {
@@ -216,7 +216,7 @@ pub(super) fn take_touched_instruction_prelude(
     // 2) 锁内重判 + 记账 + 渲染（同一临界区）。
     let mut memory = touched_instruction_memory()
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = memory.tick();
     let session = memory.sessions.entry(bucket_key).or_default();
     session.last_used = now;
@@ -354,4 +354,3 @@ impl ToolRouter {
         }
     }
 }
-

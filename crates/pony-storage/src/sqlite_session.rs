@@ -277,9 +277,7 @@ impl SqliteSessionBackend {
         storage_read_only: bool,
     ) -> Self {
         let attachment_root = db_path
-            .parent()
-            .map(|parent| parent.join("attachments"))
-            .unwrap_or_else(|| PathBuf::from("attachments"));
+            .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"));
 
         // Detect legacy JSON file for migration
         let legacy_json_path = db_path
@@ -948,12 +946,11 @@ impl SqliteSessionBackend {
             let raw = row.map_err(|e| format!("read trace row: {e}"))?;
             match serde_json::from_str::<TurnTraceRecord>(&raw) {
                 Ok(trace) => {
-                    traces.push(self.hydrate_trace_observation(conn, session_id, trace))
+                    traces.push(self.hydrate_trace_observation(conn, session_id, trace));
                 }
                 Err(error) => {
                     eprintln!(
-                        "[pony-agent][session] malformed trace row for session {}: {}",
-                        session_id, error
+                        "[pony-agent][session] malformed trace row for session {session_id}: {error}"
                     );
                 }
             }
@@ -1389,7 +1386,7 @@ impl SqliteSessionBackend {
                         meta_patch.updated_at_ms.map(|v| v as i64),
                         has_title_override,
                         title_override_val,
-                        meta_patch.archived.map(|b| if b { 1i64 } else { 0i64 }),
+                        meta_patch.archived.map(i64::from),
                     ],
                 )
                 .map_err(|e| format!("update session meta: {e}"))?;
@@ -2357,30 +2354,27 @@ impl SqliteSessionBackend {
                 |row| row.get::<_, String>(0),
             )
             .ok();
-        match recorded {
-            Some(raw) => {
-                let version: u64 = raw
-                    .parse()
-                    .map_err(|_| format!("events.schema_version unparsable: {raw}"))?;
-                if version == pony_protocol::turn_event::EVENT_SCHEMA_VERSION {
-                    Ok(version)
-                } else {
-                    Err(format!(
-                        "event schema version mismatch: store={} current={}",
-                        version,
-                        pony_protocol::turn_event::EVENT_SCHEMA_VERSION
-                    ))
-                }
+        if let Some(raw) = recorded {
+            let version: u64 = raw
+                .parse()
+                .map_err(|_| format!("events.schema_version unparsable: {raw}"))?;
+            if version == pony_protocol::turn_event::EVENT_SCHEMA_VERSION {
+                Ok(version)
+            } else {
+                Err(format!(
+                    "event schema version mismatch: store={} current={}",
+                    version,
+                    pony_protocol::turn_event::EVENT_SCHEMA_VERSION
+                ))
             }
-            None => {
-                // 缺失 key（本 change 之前的存量库）：视为 v1 并回填。
-                conn.execute(
-                    "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('events.schema_version', ?1)",
-                    params![pony_protocol::turn_event::EVENT_SCHEMA_VERSION.to_string()],
-                )
-                .map_err(|e| format!("schema version backfill: {e}"))?;
-                Ok(pony_protocol::turn_event::EVENT_SCHEMA_VERSION)
-            }
+        } else {
+            // 缺失 key（本 change 之前的存量库）：视为 v1 并回填。
+            conn.execute(
+                "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('events.schema_version', ?1)",
+                params![pony_protocol::turn_event::EVENT_SCHEMA_VERSION.to_string()],
+            )
+            .map_err(|e| format!("schema version backfill: {e}"))?;
+            Ok(pony_protocol::turn_event::EVENT_SCHEMA_VERSION)
         }
     }
 
@@ -2523,12 +2517,9 @@ impl SqliteSessionBackend {
                             node.turn_trace_history = refs
                                 .iter()
                                 .filter_map(|reference| {
-                                    match full_table_by_id.get(reference.turn_id.as_str()) {
-                                        Some(trace) => Some((*trace).clone()),
-                                        None => {
-                                            missing += 1;
-                                            None
-                                        }
+                                    if let Some(trace) = full_table_by_id.get(reference.turn_id.as_str()) { Some((*trace).clone()) } else {
+                                        missing += 1;
+                                        None
                                     }
                                 })
                                 .collect();
@@ -3293,7 +3284,7 @@ impl SessionBackend for SqliteSessionBackend {
         let mutation_result = match mutation {
             SessionTraceMutation::ReplaceAll { traces } => self
                 .replace_session_traces_tx(&tx, session_id, &traces)
-                .map(|_| SessionBackendMutationResult::Succeeded),
+                .map(|()| SessionBackendMutationResult::Succeeded),
             SessionTraceMutation::UpsertOne { trace, trace_order } => self
                 .upsert_turn_trace_tx(
                     &tx,
@@ -3305,7 +3296,7 @@ impl SessionBackend for SqliteSessionBackend {
                     // refs 保护 prune 归 PA-090 迁移阶段实现。
                     false,
                 )
-                .map(|_| SessionBackendMutationResult::Succeeded),
+                .map(|()| SessionBackendMutationResult::Succeeded),
             SessionTraceMutation::UpdateTerminalEvent {
                 turn_id,
                 event_id,

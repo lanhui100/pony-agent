@@ -498,8 +498,8 @@ fn is_literal_byte(byte: u8) -> bool {
 
 fn push_escape(out: &mut String, byte: u8) {
     out.push(ESCAPE_PREFIX);
-    out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
-    out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
+    out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+    out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
 }
 
 /// 拒绝明显不安全的 session id（**拒绝，不是转义后放行**）。
@@ -1045,7 +1045,7 @@ fn finish_writer(path: &Path, session_id: &str, mut file: File) -> Result<LogWri
         file,
         session_id: session_id.to_string(),
         committed_len: committed,
-        next_seq: last_seq.map(|seq| seq + 1).unwrap_or(0),
+        next_seq: last_seq.map_or(0, |seq| seq + 1),
     })
 }
 
@@ -1140,7 +1140,7 @@ impl LogWriter {
             .map_err(|e| io_err(format!("fsync rollback truncation of `{}`", self.path.display()), e))?;
         let (committed, last_seq) = scan_committed_tail(&mut self.file, &self.session_id)?;
         self.committed_len = committed;
-        self.next_seq = last_seq.map(|seq| seq + 1).unwrap_or(0);
+        self.next_seq = last_seq.map_or(0, |seq| seq + 1);
         Ok(())
     }
 
@@ -1308,13 +1308,10 @@ impl LogReader {
             if trimmed.is_empty() {
                 continue;
             }
-            let event = match serde_json::from_str::<SessionLogEvent>(trimmed) {
-                Ok(event) => event,
-                Err(_) => {
-                    // 解析失败的最后一行：同样按撕裂尾行丢弃（不 panic、不报错）。
-                    self.done = true;
-                    return Ok(None);
-                }
+            let event = if let Ok(event) = serde_json::from_str::<SessionLogEvent>(trimmed) { event } else {
+                // 解析失败的最后一行：同样按撕裂尾行丢弃（不 panic、不报错）。
+                self.done = true;
+                return Ok(None);
             };
             if let Some(floor) = self.after_seq {
                 if event.seq <= floor {

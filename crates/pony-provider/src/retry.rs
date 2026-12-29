@@ -787,10 +787,8 @@ impl ProviderRetryPolicy {
             // ⑤⑦ → NonRetryable（R1⑤⑦；401/403 同落此分支，不区分冻结）。
             // PA-171 C3：quota-only（UpstreamQuota）同样 NonRetryable ⇒ 立即 Abort，
             // 由 provider 侧按恢复窗口登记冷却（不再 5 次短退避打满）。
-            Some(ErrorCode::UpstreamAuth)
-            | Some(ErrorCode::UpstreamBadRequest)
-            | Some(ErrorCode::UpstreamQuota)
-            | None => FailureKind::NonRetryable {
+            Some(ErrorCode::UpstreamAuth | ErrorCode::UpstreamBadRequest |
+ErrorCode::UpstreamQuota) | None => FailureKind::NonRetryable {
                 details: err.to_string(),
             },
             // 码表唯一出口仅产出上述七码；兜底永不可达（穷尽即契约）。
@@ -982,7 +980,7 @@ pub fn parse_retry_after_marker(err: &str) -> Option<u64> {
     let index = head.find(RETRY_AFTER_MARKER)?;
     let digits: String = head[index + RETRY_AFTER_MARKER.len()..]
         .chars()
-        .take_while(|ch| ch.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     digits.parse::<u64>().ok()
 }
@@ -1179,7 +1177,7 @@ pub fn parse_failover_exhausted_marker(err: &str) -> Option<usize> {
     let index = head.find(FAILOVER_EXHAUSTED_MARKER)?;
     let digits: String = head[index + FAILOVER_EXHAUSTED_MARKER.len()..]
         .chars()
-        .take_while(|ch| ch.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     digits.parse::<usize>().ok()
 }
@@ -1327,7 +1325,7 @@ where
         if attempt > 0 {
             if let Err(d) = policy.sleeper.sleep(delay, cancelled) {
                 return Err(RetryDecision::Abort {
-                    reason: format!("sleep cancelled: {:?}", d),
+                    reason: format!("sleep cancelled: {d:?}"),
                 });
             }
             budget.record_attempt(delay.as_millis() as u64);

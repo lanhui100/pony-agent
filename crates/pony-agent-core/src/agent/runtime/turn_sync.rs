@@ -285,7 +285,7 @@ impl AgentRuntime {
             sync_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、跑 ToolCallStart hook。
-                for tool_call in current_tool_calls[segment.calls.clone()].iter() {
+                for tool_call in &current_tool_calls[segment.calls.clone()] {
                     sync_tool_call_pre!(tool_call);
                 }
                 // 1b) 执行阶段：并发段整段交 `parallel_tools` 引擎（结果保序）；其余逐调用顺序执行。
@@ -461,17 +461,14 @@ impl AgentRuntime {
                 };
                 response.tool_call = normalized.tool_call.clone();
                 response.assistant_message = normalized.assistant_message;
-                match normalized.tool_call {
-                    Some(normalized_call) => next_tool_calls[0] = normalized_call,
-                    None => {
-                        // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
-                        // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
-                        next_tool_calls.clear();
-                        if response.output_text.trim().is_empty()
-                            && !normalized.output_text.trim().is_empty()
-                        {
-                            response.output_text = normalized.output_text;
-                        }
+                if let Some(normalized_call) = normalized.tool_call { next_tool_calls[0] = normalized_call } else {
+                    // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
+                    // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
+                    next_tool_calls.clear();
+                    if response.output_text.trim().is_empty()
+                        && !normalized.output_text.trim().is_empty()
+                    {
+                        response.output_text = normalized.output_text;
                     }
                 }
             }
@@ -951,7 +948,7 @@ impl AgentRuntime {
                     turn_started_at: &turn_started_at,
                     provider_meta: &provider_meta,
                     display_message: prepared.display_message,
-                    hook_trace_records: initial_model_hook_trace_records.clone(),
+                    hook_trace_records: initial_model_hook_trace_records,
                     error,
                 });
             }
@@ -997,8 +994,8 @@ impl AgentRuntime {
             &first_decision.provider_mode,
             first_decision.fallback_reason.as_deref(),
         ) {
-            let mut planning_hook_trace_records = initial_model_hook_trace_records.clone();
-            planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+            let mut planning_hook_trace_records = initial_model_hook_trace_records;
+            planning_hook_trace_records.extend(planner_hook_trace_records);
             let failed_trace = self.telemetry_builder.failed_trace_before_tool();
             self.persist_failed_sync_turn_trace_with_hooks(
                 input.session_id.as_deref(),
@@ -1045,7 +1042,7 @@ impl AgentRuntime {
             return result;
         }
         // W-B（B3）同步路径对齐：首跳响应到手后才退休；本函数无 hop 重绑（范围见 ADR）。
-        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records.clone(); planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records; planning_hook_trace_records.extend(planner_hook_trace_records);
         let (
             assistant_message,
             assistant_reasoning_content,
@@ -1064,7 +1061,7 @@ impl AgentRuntime {
             // D3a：首个 hop 的整批调用 = planner 修补后的首个调用 + 上游响应的余下调用（保序）。
             let tool_calls = sync_tool_batch(tool_call, &first_decision.tool_calls);
             match self.handle_sync_tool_turn(
-                &sync_turn_id, &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
+                &sync_turn_id, &input, ask_injection.as_ref(), user_message, display_message.clone(),
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
                 &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
@@ -1128,10 +1125,10 @@ impl AgentRuntime {
                     tool_activities.clone(),
                     provider_call_records.clone(),
                     hook_trace_records.clone(),
-                    Some(provider_source.clone()),
-                    Some(provider_mode.clone()),
-                    Some(build_context_observation.clone()),
-                    fallback_reason.clone(),
+                    Some(provider_source),
+                    Some(provider_mode),
+                    Some(build_context_observation),
+                    fallback_reason,
                     first_token_latency_ms,
                     u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
                     error.clone(),
@@ -1196,10 +1193,10 @@ impl AgentRuntime {
                 tool_activities.clone(),
                 provider_call_records.clone(),
                 hook_trace_records.clone(),
-                Some(provider_source.clone()),
-                Some(provider_mode.clone()),
-                Some(build_context_observation.clone()),
-                fallback_reason.clone(),
+                Some(provider_source),
+                Some(provider_mode),
+                Some(build_context_observation),
+                fallback_reason,
                 first_token_latency_ms,
                 turn_duration_ms,
                 error.clone(),
@@ -1246,10 +1243,10 @@ impl AgentRuntime {
                 tool_activities.clone(),
                 provider_call_records.clone(),
                 hook_trace_records.clone(),
-                Some(provider_source.clone()),
-                Some(provider_mode.clone()),
-                Some(build_context_observation.clone()),
-                fallback_reason.clone(),
+                Some(provider_source),
+                Some(provider_mode),
+                Some(build_context_observation),
+                fallback_reason,
                 first_token_latency_ms,
                 turn_duration_ms,
                 error.clone(),

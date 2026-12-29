@@ -616,13 +616,11 @@ fn settle_timeline(state: &mut TraceProjectionState, turn_id: &str, turn_duratio
     let has_call_model = state
         .timeline
         .get(turn_id)
-        .map(|t| t.iter().any(|e| e.kind == "call_model"))
-        .unwrap_or(false);
+        .is_some_and(|t| t.iter().any(|e| e.kind == "call_model"));
     let has_model_activity = state
         .chunk_text
         .get(turn_id)
-        .map(|text| !text.is_empty())
-        .unwrap_or(false)
+        .is_some_and(|text| !text.is_empty())
         || state.token_metrics.contains_key(turn_id);
     if !has_call_model && has_model_activity {
         let sequence = next_timeline_seq(state, turn_id);
@@ -727,13 +725,12 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                 let tool_hop = state
                     .timeline
                     .get(&turn_id)
-                    .map(|timeline| {
+                    .map_or(0, |timeline| {
                         timeline
                             .iter()
                             .filter(|entry| entry.kind == "call_model")
                             .count()
-                    })
-                    .unwrap_or(0);
+                    });
                 let sequence = next_timeline_seq(state, &turn_id);
                 let timeline = state.timeline.entry(turn_id.clone()).or_default();
                 let index = timeline.len();
@@ -741,7 +738,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                     id: format!("tool-{sequence}"),
                     kind: "call_tool".to_string(),
                     // PA-095 #3：与运行时产物同构（hop 序号前缀）。
-                    label: format!("CALL TOOL #{} · {}", tool_hop, name),
+                    label: format!("CALL TOOL #{tool_hop} · {name}"),
                     state: "running".to_string(),
                     sequence,
                     tool_activities: vec![TurnToolActivity {
@@ -1440,8 +1437,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
 
     let target_branch = node_map
         .get(target_node_id)
-        .map(|n| n.branch_id.as_str())
-        .unwrap_or(target_node_id);
+        .map_or(target_node_id, |n| n.branch_id.as_str());
     let mut allowed_branches = branch_lineage(target_branch, branches);
     allowed_branches.insert(target_branch.to_string());
     for b in &ancestor_branches {
@@ -1456,7 +1452,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
     {
         allowed_branches.insert("main".to_string());
         allowed_branches.insert("branch-main".to_string());
-        allowed_branches.insert("".to_string());
+        allowed_branches.insert(String::new());
     }
 
     // 3. 构建明确被排除/撤回的 turn_id 与 node_id 集合

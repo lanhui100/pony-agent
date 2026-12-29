@@ -529,9 +529,7 @@ pub fn goal_store_path() -> PathBuf {
 
     #[cfg(not(test))]
     crate::sqlite_session::default_sqlite_path()
-        .parent()
-        .map(|dir| dir.join("goal_store.json"))
-        .unwrap_or_else(|| PathBuf::from("goal_store.json"))
+        .parent().map_or_else(|| PathBuf::from("goal_store.json"), |dir| dir.join("goal_store.json"))
 }
 
 fn goal_store_guard() -> std::sync::MutexGuard<'static, Option<HashMap<String, GoalData>>> {
@@ -768,9 +766,7 @@ fn goal_store_tmp_path(path: &Path) -> PathBuf {
         .as_nanos();
     let ext = format!("{pid}.{nanos}.tmp");
     let mut name = path
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_else(|| std::ffi::OsString::from("goal_store.json"));
+        .file_name().map_or_else(|| std::ffi::OsString::from("goal_store.json"), std::ffi::OsStr::to_os_string);
     name.push(".");
     name.push(ext);
     path.with_file_name(name)
@@ -838,8 +834,7 @@ pub fn is_goal_round_prompt(text: &str) -> bool {
             attr.strip_prefix(name)
                 .and_then(|value| value.strip_prefix("=\""))
                 .and_then(|value| value.strip_suffix('"'))
-                .map(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
-                .unwrap_or(false)
+                .is_some_and(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
         })
     };
     is_uint_attr("round") && is_uint_attr("max")

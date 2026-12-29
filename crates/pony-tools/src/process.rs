@@ -345,7 +345,7 @@ fn probe_range(pgid: i32) -> RangeProbe {
         None => {
             let source = match (rc, errno) {
                 (0, _) => "kill0-alive",
-                (_, libc::EPERM) | (_, libc::EACCES) => "kill0-eperm",
+                (_, libc::EPERM | libc::EACCES) => "kill0-eperm",
                 _ => "unavailable",
             };
             RangeProbe {
@@ -1428,85 +1428,76 @@ impl ProcessManager {
         if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stdout") {
             let _ = child.stdout.take();
         }
-        let stdout_pipe = match child.stdout.take() {
-            Some(pipe) => pipe,
-            None => {
-                #[cfg(windows)]
-                let job_error = {
-                    let terminate = job.terminate(1).err();
-                    let reap = kill_and_reap(
-                        &mut child,
-                        "failed to clean up child after stdout pipe failure",
-                    )
-                    .err();
-                    job.close();
-                    let mut errors = Vec::new();
-                    if let Some(error) = terminate {
-                        errors.push(format!("Job termination: {error}"));
-                    }
-                    if let Some(error) = reap {
-                        errors.push(format!("child cleanup: {error}"));
-                    }
-                    (!errors.is_empty()).then(|| errors.join("; "))
-                };
-                #[cfg(not(windows))]
-                let job_error: Option<String> = None;
-                return Err(match job_error {
-                    Some(cleanup) => format!("stdout pipe unavailable; cleanup failed: {cleanup}"),
-                    None => "stdout pipe unavailable".to_string(),
-                });
-            }
+        let stdout_pipe = if let Some(pipe) = child.stdout.take() { pipe } else {
+            #[cfg(windows)]
+            let job_error = {
+                let terminate = job.terminate(1).err();
+                let reap = kill_and_reap(
+                    &mut child,
+                    "failed to clean up child after stdout pipe failure",
+                )
+                .err();
+                job.close();
+                let mut errors = Vec::new();
+                if let Some(error) = terminate {
+                    errors.push(format!("Job termination: {error}"));
+                }
+                if let Some(error) = reap {
+                    errors.push(format!("child cleanup: {error}"));
+                }
+                (!errors.is_empty()).then(|| errors.join("; "))
+            };
+            #[cfg(not(windows))]
+            let job_error: Option<String> = None;
+            return Err(match job_error {
+                Some(cleanup) => format!("stdout pipe unavailable; cleanup failed: {cleanup}"),
+                None => "stdout pipe unavailable".to_string(),
+            });
         };
         #[cfg(all(windows, test))]
         if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stderr") {
             let _ = child.stderr.take();
         }
-        let stderr_pipe = match child.stderr.take() {
-            Some(pipe) => pipe,
-            None => {
-                #[cfg(windows)]
-                let job_error = {
-                    let terminate = job.terminate(1).err();
-                    let reap = kill_and_reap(
-                        &mut child,
-                        "failed to clean up child after stderr pipe failure",
-                    )
-                    .err();
-                    job.close();
-                    let mut errors = Vec::new();
-                    if let Some(error) = terminate {
-                        errors.push(format!("Job termination: {error}"));
-                    }
-                    if let Some(error) = reap {
-                        errors.push(format!("child cleanup: {error}"));
-                    }
-                    (!errors.is_empty()).then(|| errors.join("; "))
-                };
-                #[cfg(not(windows))]
-                let job_error: Option<String> = None;
-                return Err(match job_error {
-                    Some(cleanup) => format!("stderr pipe unavailable; cleanup failed: {cleanup}"),
-                    None => "stderr pipe unavailable".to_string(),
-                });
-            }
+        let stderr_pipe = if let Some(pipe) = child.stderr.take() { pipe } else {
+            #[cfg(windows)]
+            let job_error = {
+                let terminate = job.terminate(1).err();
+                let reap = kill_and_reap(
+                    &mut child,
+                    "failed to clean up child after stderr pipe failure",
+                )
+                .err();
+                job.close();
+                let mut errors = Vec::new();
+                if let Some(error) = terminate {
+                    errors.push(format!("Job termination: {error}"));
+                }
+                if let Some(error) = reap {
+                    errors.push(format!("child cleanup: {error}"));
+                }
+                (!errors.is_empty()).then(|| errors.join("; "))
+            };
+            #[cfg(not(windows))]
+            let job_error: Option<String> = None;
+            return Err(match job_error {
+                Some(cleanup) => format!("stderr pipe unavailable; cleanup failed: {cleanup}"),
+                None => "stderr pipe unavailable".to_string(),
+            });
         };
         let stdin_pipe = child.stdin.take();
 
         // B206 / C5：spawn 后**立刻**记录组长 start-time，作为终止前的身份栅栏依据。
         // 读不到 ⇒ fail closed（返回 Err），且先把已 spawn 的子进程收掉，绝不泄漏。
         #[cfg(not(windows))]
-        let start_time_jiffies = match read_start_time(child.id() as i32) {
-            Some(value) => value,
-            None => {
-                signal_range(child.id() as i32, libc::SIGKILL);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "B206: failed to record start-time identity for `{}` (pid {}); spawn rejected (fail closed)",
-                    request.program,
-                    child.id()
-                ));
-            }
+        let start_time_jiffies = if let Some(value) = read_start_time(child.id() as i32) { value } else {
+            signal_range(child.id() as i32, libc::SIGKILL);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "B206: failed to record start-time identity for `{}` (pid {}); spawn rejected (fail closed)",
+                request.program,
+                child.id()
+            ));
         };
 
         let stdout = Arc::new(Mutex::new(BoundedBuffer::new(self.inner.stdout_cap)));
@@ -1531,20 +1522,16 @@ impl ProcessManager {
         // （无法证明目标没执行过，重放可能重复副作用），也禁止记一个假 unit 名去骗终止期。
         #[cfg(not(windows))]
         let scope_unit = if wants_scope {
-            match std::fs::read_to_string(format!("/proc/{}/cgroup", child.id()))
+            if let Some(unit) = std::fs::read_to_string(format!("/proc/{}/cgroup", child.id()))
                 .ok()
-                .and_then(|contents| process_range::parse_scope_unit_from_cgroup(&contents))
-            {
-                Some(unit) => Some(unit),
-                None => {
-                    signal_range(child.id() as i32, libc::SIGKILL);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "B207: systemd-run spawn 成功但无法从 /proc/{}/cgroup 解析 scope unit 名；已收掉子进程并拒绝交付（禁止回退 Pid 重放，fail loud）",
-                        child.id()
-                    ));
-                }
+                .and_then(|contents| process_range::parse_scope_unit_from_cgroup(&contents)) { Some(unit) } else {
+                signal_range(child.id() as i32, libc::SIGKILL);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "B207: systemd-run spawn 成功但无法从 /proc/{}/cgroup 解析 scope unit 名；已收掉子进程并拒绝交付（禁止回退 Pid 重放，fail loud）",
+                    child.id()
+                ));
             }
         } else {
             None

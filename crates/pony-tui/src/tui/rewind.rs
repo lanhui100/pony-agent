@@ -163,11 +163,11 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
             overlay.stage = RewindStage::Turn;
             RewindAction::Consumed
         }
-        (RewindStage::Turn, KeyCode::Up) | (RewindStage::Turn, KeyCode::Char('k')) => {
+        (RewindStage::Turn, KeyCode::Up | KeyCode::Char('k')) => {
             overlay.select_prev();
             RewindAction::Consumed
         }
-        (RewindStage::Turn, KeyCode::Down) | (RewindStage::Turn, KeyCode::Char('j')) => {
+        (RewindStage::Turn, KeyCode::Down | KeyCode::Char('j')) => {
             overlay.select_next();
             RewindAction::Consumed
         }
@@ -177,11 +177,11 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
             }
             RewindAction::Consumed
         }
-        (RewindStage::Scope, KeyCode::Up) | (RewindStage::Scope, KeyCode::Char('k')) => {
+        (RewindStage::Scope, KeyCode::Up | KeyCode::Char('k')) => {
             overlay.select_scope_prev();
             RewindAction::Consumed
         }
-        (RewindStage::Scope, KeyCode::Down) | (RewindStage::Scope, KeyCode::Char('j')) => {
+        (RewindStage::Scope, KeyCode::Down | KeyCode::Char('j')) => {
             overlay.select_scope_next();
             RewindAction::Consumed
         }
@@ -215,7 +215,7 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 
     let command = RewindSessionCommand {
         session_id: Some(state.session_id.clone()),
-        node_id: point.node_id.clone(),
+        node_id: point.node_id,
         mode,
     };
     let response = match control_plane.rewind_session(command) {
@@ -238,7 +238,7 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
         response.turn_index,
         match mode {
             RewindMode::ConversationAndFiles =>
-                format!("代码还原 {} 改 {} 删", restored, deleted),
+                format!("代码还原 {restored} 改 {deleted} 删"),
             RewindMode::ConversationOnly => "仅会话（文件保持原样）".to_string(),
         }
     );
@@ -250,7 +250,7 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
         ));
     }
     state.set_status_notice(notice);
-    if let Some(message) = response.user_message.clone() {
+    if let Some(message) = response.user_message {
         if !message.trim().is_empty() {
             state.set_input(&message);
         }
@@ -303,7 +303,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
         RewindStage::Scope => {
             let point = overlay.current_point();
             let turn_index = point.map(|point| point.turn_index).unwrap_or(0);
-            let title = format!("撤回 · 第 {} 轮之前", turn_index);
+            let title = format!("撤回 · 第 {turn_index} 轮之前");
             let rect = panel_rect(88, REWIND_SCOPE_ROWS.len() as u16 + 5);
             let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 返回");
             let inner_w = body.width as usize;

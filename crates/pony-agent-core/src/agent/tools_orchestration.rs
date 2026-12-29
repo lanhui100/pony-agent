@@ -123,7 +123,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_SUBAGENT,
                 "invalid_arguments",
-                format!("Failed to parse subagent arguments: {}", err),
+                format!("Failed to parse subagent arguments: {err}"),
                 None,
             ),
         }
@@ -343,7 +343,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_WORKFLOW,
                 "invalid_arguments",
-                format!("Failed to parse workflow arguments: {}", err),
+                format!("Failed to parse workflow arguments: {err}"),
                 None,
             ),
         }
@@ -417,7 +417,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_SPAWN_TEAMMATE,
                 "invalid_arguments",
-                format!("Failed to parse spawn_teammate arguments: {}", err),
+                format!("Failed to parse spawn_teammate arguments: {err}"),
                 None,
             ),
         }
@@ -456,7 +456,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         if let Some(wait_ms) = call
             .arguments
             .get("wait_ms")
-            .and_then(|value| value.as_u64())
+            .and_then(serde_json::Value::as_u64)
         {
             match crate::agent::orchestration::wait_agent_for_session(
                 WaitAgentArgs {
@@ -535,7 +535,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_SEND_MESSAGE,
                 "invalid_arguments",
-                format!("Failed to parse send_message arguments: {}", err),
+                format!("Failed to parse send_message arguments: {err}"),
                 None,
             ),
         }
@@ -576,7 +576,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_INTERRUPT_AGENT,
                 "invalid_arguments",
-                format!("Failed to parse interrupt_agent arguments: {}", err),
+                format!("Failed to parse interrupt_agent arguments: {err}"),
                 None,
             ),
         }
@@ -631,7 +631,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_DRAIN_INBOX,
                 "invalid_arguments",
-                format!("Failed to parse drain_inbox arguments: {}", err),
+                format!("Failed to parse drain_inbox arguments: {err}"),
                 None,
             ),
         }
@@ -691,7 +691,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             Err(err) => error_result(
                 TOOL_TEAM_TASK_CREATE,
                 "invalid_arguments",
-                format!("Failed to parse team_task_create arguments: {}", err),
+                format!("Failed to parse team_task_create arguments: {err}"),
                 None,
             ),
         }
@@ -717,7 +717,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 return error_result(
                     TOOL_TEAM_TASK_UPDATE,
                     "invalid_arguments",
-                    format!("Failed to parse team_task_update arguments: {}", err),
+                    format!("Failed to parse team_task_update arguments: {err}"),
                     None,
                 )
             }

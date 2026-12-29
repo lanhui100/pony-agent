@@ -1196,7 +1196,7 @@ fn build_governed_executor_inner(
     // ── workspace_read_document: local office document → Markdown via anydoc, workspace-scoped,
     // with explicit output/input byte budgets and truncated evidence. ──
     let read_document_handler = Arc::new(
-        ReadDocumentHandler::new(workspace.clone()).with_authorizations(Arc::clone(&shared_authorizations)),
+        ReadDocumentHandler::new(workspace).with_authorizations(Arc::clone(&shared_authorizations)),
     );
 
     // Register every primitive handler (composites are registered separately below).

@@ -57,7 +57,7 @@ fn compute_fuzzy_score(query: &str, target: &str) -> Option<f64> {
     }
 
     if q_chars.peek().is_none() {
-        Some(matched_count as f64 / t.len() as f64)
+        Some(f64::from(matched_count) / t.len() as f64)
     } else {
         None
     }

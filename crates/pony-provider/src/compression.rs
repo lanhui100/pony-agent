@@ -512,7 +512,7 @@ pub fn compressible_native_transcript(transcript: &[Value], keep_user_turns: usi
 ///
 /// 这个 prompt 将作为 system 消息发送给 LLM，要求生成结构化摘要。
 pub fn build_compression_system_prompt() -> String {
-    r#"You are performing a context compression task. Create a structured summary of the following conversation for another AI agent to continue the work seamlessly.
+    r"You are performing a context compression task. Create a structured summary of the following conversation for another AI agent to continue the work seamlessly.
 
 Your summary MUST use the following XML format:
 
@@ -531,7 +531,7 @@ Guidelines:
 - Do not include code snippets — record what was done and why, not the full code.
 - Focus on information that the next agent needs to continue without asking the user to repeat themselves.
 - Do not call any tools; output only the <session_summary>...</session_summary> text directly.
-- If the conversation is in Chinese, write the summary in Chinese. Otherwise, write in English."#.to_string()
+- If the conversation is in Chinese, write the summary in Chinese. Otherwise, write in English.".to_string()
 }
 
 /// 构建摘要前缀说明
@@ -547,9 +547,9 @@ pub fn build_summary_prefix() -> String {
 
 /// 构建摘要后缀
 pub fn build_summary_suffix() -> String {
-    r#"</session_summary>
+    r"</session_summary>
 
-Continue directly from where the conversation left off based on the summary above. Do not acknowledge the summary or recap what happened — just pick up the work as if the break never happened."#.to_string()
+Continue directly from where the conversation left off based on the summary above. Do not acknowledge the summary or recap what happened — just pick up the work as if the break never happened.".to_string()
 }
 
 /// 将 LLM 返回的摘要文本包装为历史消息
@@ -739,8 +739,7 @@ fn estimate_turn_message_tokens(message: &TurnHistoryMessage) -> usize {
             .map(|a| {
                 a.name
                     .as_deref()
-                    .map(estimate_text_tokens)
-                    .unwrap_or(0)
+                    .map_or(0, estimate_text_tokens)
             })
             .sum::<usize>()
 }

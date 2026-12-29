@@ -156,7 +156,7 @@ fn fit_widths(mut widths: Vec<usize>, width: usize) -> Option<Vec<usize>> {
 fn cell_line(cell: &str, header: bool) -> Line<'static> {
     let mut spans = parse_inline_formatting(cell);
     if header {
-        for span in spans.iter_mut() {
+        for span in &mut spans {
             span.style = span.style.fg(theme::INK).add_modifier(Modifier::BOLD);
         }
     }
@@ -198,7 +198,7 @@ fn render_row(cells: &[String], widths: &[usize], aligns: &[Align], header: bool
         let line = cell_line(cell, header);
         wrapped.push(wrap_line(&line, widths[index].max(1)));
     }
-    let height = wrapped.iter().map(|chunks| chunks.len()).max().unwrap_or(1).max(1);
+    let height = wrapped.iter().map(std::vec::Vec::len).max().unwrap_or(1).max(1);
     let mut out: Vec<Line<'static>> = Vec::with_capacity(height);
     for row_index in 0..height {
         let mut spans: Vec<Span<'static>> = Vec::new();

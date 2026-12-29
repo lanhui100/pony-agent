@@ -60,12 +60,12 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                 let header = lines[i];
                 let parts: Vec<&str> = header.split("@@").collect();
                 if parts.len() < 3 {
-                    return Err(format!("Malformed hunk header: {}", header));
+                    return Err(format!("Malformed hunk header: {header}"));
                 }
                 let range_info = parts[1].trim();
                 let ranges: Vec<&str> = range_info.split_whitespace().collect();
                 if ranges.len() < 2 {
-                    return Err(format!("Invalid hunk ranges: {}", range_info));
+                    return Err(format!("Invalid hunk ranges: {range_info}"));
                 }
 
                 let parse_range = |s: &str| -> (usize, usize) {
@@ -360,8 +360,7 @@ pub fn apply_patch_in_workspace(
                     line_offset = line_offset.saturating_add(delta);
                 } else {
                     return Err(format!(
-                        "Hunk failed to match context in file {}: {:?}",
-                        old_rel, old_ctx
+                        "Hunk failed to match context in file {old_rel}: {old_ctx:?}"
                     ));
                 }
             }

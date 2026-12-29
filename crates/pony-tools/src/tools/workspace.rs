@@ -184,7 +184,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_WRITE_FILE,
                     "create_parent_failed",
-                    format!("创建父目录失败：{}。", error),
+                    format!("创建父目录失败：{error}。"),
                     Some("请确认目标目录在当前工作区内且进程有写权限。".to_string()),
                 );
             }
@@ -194,7 +194,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_WRITE_FILE,
                 "write_failed",
-                format!("写入文件失败：{}。", error),
+                format!("写入文件失败：{error}。"),
                 Some("请确认目标文件可写，且当前进程有写权限。".to_string()),
             );
         }
@@ -453,7 +453,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_EDIT_FILE,
                     "read_failed",
-                    format!("读取文件失败：{}。", error),
+                    format!("读取文件失败：{error}。"),
                     Some("请确认目标文件存在且为可读文本文件。".to_string()),
                 )
             }
@@ -547,7 +547,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_EDIT_FILE,
                 "write_failed",
-                format!("写回文件失败：{}。", error),
+                format!("写回文件失败：{error}。"),
                 Some("请确认目标文件可写，且当前进程有写权限。".to_string()),
             );
         }
@@ -608,7 +608,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_READ_FILE,
                     "metadata_failed",
-                    format!("读取文件元信息失败：{}。", error),
+                    format!("读取文件元信息失败：{error}。"),
                     Some("请确认目标文件存在，且当前进程有读取权限。".to_string()),
                 )
             }
@@ -640,7 +640,7 @@ impl ToolRouter {
                     return error_result(
                         TOOL_WORKSPACE_READ_FILE,
                         "read_failed",
-                        format!("读取文件失败：{}。", error),
+                        format!("读取文件失败：{error}。"),
                         Some("请确认目标文件存在，且当前进程有读取权限。".to_string()),
                     )
                 }
@@ -689,7 +689,7 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_READ_FILE,
                 "read_failed",
-                format!("读取文件失败：{}。", error),
+                format!("读取文件失败：{error}。"),
                 Some(
                     "请确认目标文件是 UTF-8 文本，或改用 workspace_path_info 判断文件类型。"
                         .to_string(),
@@ -757,7 +757,7 @@ impl ToolRouter {
                 self.record_file_observation(context, ws_id, &resolved, &content_hash);
                 let segment = lines
                     .iter()
-                    .map(|(line_number, line)| format!("{:>4} | {}", line_number, line))
+                    .map(|(line_number, line)| format!("{line_number:>4} | {line}"))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let outline_suffix = outline.as_deref().unwrap_or("");
@@ -781,7 +781,7 @@ impl ToolRouter {
             Err(ReadSegmentError::StartOutOfRange { total_lines }) => error_result(
                 TOOL_WORKSPACE_READ_FILE_SEGMENT,
                 "line_out_of_range",
-                format!("起始行 {} 超出文件总行数 {}。", start_line, total_lines),
+                format!("起始行 {start_line} 超出文件总行数 {total_lines}。"),
                 Some(
                     "请缩小 startLine，或先用 workspace_path_info / workspace_gather_context 查看文件概况。"
                         .to_string(),
@@ -790,7 +790,7 @@ impl ToolRouter {
             Err(ReadSegmentError::Io(error)) => error_result(
                 TOOL_WORKSPACE_READ_FILE_SEGMENT,
                 "read_failed",
-                format!("读取文件失败：{}。", error),
+                format!("读取文件失败：{error}。"),
                 Some("请确认目标文件是 UTF-8 文本，且当前进程有读取权限。".to_string()),
             ),
         }
@@ -826,7 +826,7 @@ impl ToolRouter {
                         let path = entry.path();
                         let label = self.display_resolved_workspace_relative(&path, context, ws_id);
                         if path.is_dir() {
-                            format!("{}/", label)
+                            format!("{label}/")
                         } else {
                             label
                         }
@@ -852,7 +852,7 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_LIST_FILES,
                 "read_failed",
-                format!("读取目录失败：{}。", error),
+                format!("读取目录失败：{error}。"),
                 Some("请确认目标目录存在，且当前进程有访问权限。".to_string()),
             ),
         }
@@ -884,7 +884,7 @@ impl ToolRouter {
                     "other"
                 };
                 let child_count = if metadata.is_dir() {
-                    fs::read_dir(&path).ok().map(|entries| entries.count())
+                    fs::read_dir(&path).ok().map(std::iter::Iterator::count)
                 } else {
                     None
                 };
@@ -912,7 +912,7 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_PATH_INFO,
                 "metadata_failed",
-                format!("读取路径元信息失败：{}。", error),
+                format!("读取路径元信息失败：{error}。"),
                 Some("请确认目标路径存在，且当前进程有访问权限。".to_string()),
             ),
         }
@@ -957,7 +957,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_GLOB_FILES,
                 "invalid_pattern",
-                format!("无效的 glob 模式：{}。", error),
+                format!("无效的 glob 模式：{error}。"),
                 Some("请使用合法 glob 模式，例如 `src/**/*.rs`。".to_string()),
             );
         }
@@ -1103,7 +1103,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_SEARCH_TEXT,
                     "invalid_file_pattern",
-                    format!("无效的 filePattern glob：{}。", error),
+                    format!("无效的 filePattern glob：{error}。"),
                     Some("请使用合法 glob 模式，例如 `*.rs` 或 `src/**/*.rs`。".to_string()),
                 );
             }
@@ -1144,12 +1144,12 @@ impl ToolRouter {
                 .map(|value| value.to_string_lossy().to_string());
             (parent, basename)
         } else if root_entry.is_dir() {
-            (root_entry.clone(), None)
+            (root_entry, None)
         } else {
             return error_result(
                 TOOL_WORKSPACE_SEARCH_TEXT,
                 "unsupported_path_kind",
-                format!("当前路径类型不支持文本搜索：{}。", searched_path),
+                format!("当前路径类型不支持文本搜索：{searched_path}。"),
                 Some("请传入工作区内的文件或目录路径。".to_string()),
             );
         };

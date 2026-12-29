@@ -218,9 +218,9 @@ impl ToolRouter {
                 block_on(async move { request.body(body_text).send().await })
                 .map_err(|error| {
                     if is_reqwest_timeout_error(&error) {
-                        format!("timeout: Exa 搜索请求超时：{}。", error)
+                        format!("timeout: Exa 搜索请求超时：{error}。")
                     } else {
-                        format!("Exa 搜索请求失败：{}。", error)
+                        format!("Exa 搜索请求失败：{error}。")
                     }
                 })
             },
@@ -248,7 +248,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WEB_SEARCH_QUERY,
                     "read_body_failed",
-                    format!("读取 Exa 响应失败：{}。", error),
+                    format!("读取 Exa 响应失败：{error}。"),
                     None,
                 )
             }
@@ -374,7 +374,7 @@ pub(super) fn build_web_client(timeout_ms: u64) -> Result<Client, String> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{}。", error))
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}。"))
 }
 
 /// One validated HTTP hop in the pinned fetch pipeline: the requested URL, the response status
@@ -480,7 +480,7 @@ pub(super) fn build_pinned_web_client(
     }
     builder
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{}。", error))
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}。"))
 }
 
 /// Verify that the actual peer of a completed connection belongs to the decision's validated
@@ -614,9 +614,9 @@ impl PinnedSender for ReqwestPinnedSender {
         let request = pony_observability::otel::with_current_traceparent(client.get(parsed));
         let response = block_on(async move { request.send().await }).map_err(|error| {
             if is_reqwest_timeout_error(&error) {
-                WebFetchTransportError::Request(format!("timeout: 抓取 URL 超时：{}。", error))
+                WebFetchTransportError::Request(format!("timeout: 抓取 URL 超时：{error}。"))
             } else {
-                WebFetchTransportError::Request(format!("抓取 URL 失败：{}。", error))
+                WebFetchTransportError::Request(format!("抓取 URL 失败：{error}。"))
             }
         })?;
 

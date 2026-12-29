@@ -604,7 +604,7 @@ impl GatherContextComposite {
                         index: 1,
                         tool: segment_call.descriptor_id.clone(),
                         arguments: with_requested_start_line(
-                            segment_call.arguments.clone(),
+                            segment_call.arguments,
                             start_line_arg,
                         ),
                         outcome: segment_outcome,
@@ -718,7 +718,7 @@ impl GatherContextComposite {
                         index: 2,
                         tool: segment_call.descriptor_id.clone(),
                         arguments: with_requested_start_line(
-                            segment_call.arguments.clone(),
+                            segment_call.arguments,
                             start_line_arg,
                         ),
                         outcome: segment_outcome,
@@ -1249,8 +1249,8 @@ fn build_nested_gather_plan(
     ToolPlan {
         kind: TOOL_WORKSPACE_GATHER_CONTEXT.to_string(),
         summary: match mode {
-            "file" => format!("围绕文件 `{}` 聚合元信息与代码片段。", display_path),
-            "directory" => format!("围绕目录 `{}` 聚合元信息与目录列表。", display_path),
+            "file" => format!("围绕文件 `{display_path}` 聚合元信息与代码片段。"),
+            "directory" => format!("围绕目录 `{display_path}` 聚合元信息与目录列表。"),
             "search" => format!(
                 "围绕 `{}` 聚合搜索上下文{}。",
                 display_path,
@@ -1260,7 +1260,7 @@ fn build_nested_gather_plan(
                     "，并补充命中附近片段"
                 }
             ),
-            _ => format!("围绕 `{}` 聚合上下文。", display_path),
+            _ => format!("围绕 `{display_path}` 聚合上下文。"),
         },
         parallel: matches!(mode, "file" | "directory"),
         continue_on_error: true,

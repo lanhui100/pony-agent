@@ -286,8 +286,7 @@ impl ToolRegistrySnapshot {
                 .or_insert(index);
             let replace = product_priorities
                 .get(&contract.name)
-                .map(|existing| priority > *existing)
-                .unwrap_or(true);
+                .is_none_or(|existing| priority > *existing);
             if replace {
                 product_priorities.insert(contract.name.clone(), priority);
                 product_winners.insert(contract.name, contract.execution_primitive);
@@ -300,8 +299,7 @@ impl ToolRegistrySnapshot {
             let primitive = contract.execution_primitive.clone();
             let model_visible = product_winners
                 .get(&contract.name)
-                .map(|winner| winner == &primitive)
-                .unwrap_or(false);
+                .is_some_and(|winner| winner == &primitive);
             let exposure = if model_visible {
                 tool_exposure_for_name(&primitive)
             } else if primitive == TOOL_WORKSPACE_PATH_INFO {
@@ -351,8 +349,7 @@ impl ToolRegistrySnapshot {
             let visible = descriptor.exposure != ToolExposure::Internal
                 && product_winners
                     .get(&descriptor.identity.model_name)
-                    .map(|winner| winner == &descriptor.identity.primitive_name)
-                    .unwrap_or(false);
+                    .is_some_and(|winner| winner == &descriptor.identity.primitive_name);
             let slot = product_first_index
                 .get(&descriptor.identity.model_name)
                 .copied()
@@ -793,7 +790,7 @@ impl TurnToolView {
             .descriptors
             .iter()
             .filter(|descriptor| self.allows_model_descriptor(&descriptor.identity.descriptor_id))
-            .map(|descriptor| descriptor.contract_view())
+            .map(ToolDescriptor::contract_view)
             .collect())
     }
 
@@ -807,4 +804,3 @@ impl TurnToolView {
         Ok(())
     }
 }
-

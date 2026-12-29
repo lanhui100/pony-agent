@@ -166,7 +166,7 @@ impl HostControlPlane {
             });
             normalize_skill_source_snapshot_against_capabilities(
                 &registry,
-                command.snapshot.clone(),
+                command.snapshot,
             )?
         };
 

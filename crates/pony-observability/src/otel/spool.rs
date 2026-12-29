@@ -176,9 +176,7 @@ pub fn spool_path() -> PathBuf {
             #[cfg(not(test))]
             let db = pony_protocol::sqlite_paths::default_sqlite_path();
             let dir = db
-                .parent()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."))
+                .parent().map_or_else(|| PathBuf::from("."), PathBuf::from)
                 .join("otel-spool");
             dir.join("export-failures.jsonl")
         })

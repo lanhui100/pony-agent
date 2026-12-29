@@ -713,7 +713,7 @@ impl AgentRuntime {
         let Some(sid) = session_id else {
             return self.workspace_root.as_ref().map(PathBuf::from);
         };
-        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let sessions = self.sessions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let owner = sessions.read_workspace_owner(sid);
         sessions
             .resolve_workspace_root(owner.as_deref())

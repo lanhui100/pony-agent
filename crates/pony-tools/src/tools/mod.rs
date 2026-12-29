@@ -580,7 +580,7 @@ impl ToolRouter {
     ) -> ToolResult {
         let started_at = Instant::now();
         let context = ToolExecutionContext {
-            workspace_root: workspace_root.map(|path| path.to_path_buf()),
+            workspace_root: workspace_root.map(std::path::Path::to_path_buf),
             ..Default::default()
         };
         let mut result = self.execute_internal(call, true, &context);

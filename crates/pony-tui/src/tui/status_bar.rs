@@ -106,7 +106,7 @@ pub(crate) fn count_teammate_running_and_total(entries: &[AgentRosterEntry]) -> 
 /// 不让既有快照瞬间归零。节流口径见 [`GLANCE_REFRESH_MS`]：作业起止最多延迟一个周期可见。
 pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControlPlane) -> bool {
     if let Some(last) = state.last_glance_sync {
-        if last.elapsed().as_millis() < GLANCE_REFRESH_MS as u128 {
+        if last.elapsed().as_millis() < u128::from(GLANCE_REFRESH_MS) {
             return false;
         }
     }

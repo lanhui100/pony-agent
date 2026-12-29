@@ -107,7 +107,7 @@ impl PonySentryClient {
         let mut queue = self
             .breadcrumbs
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if queue.len() >= MAX_BREADCRUMBS {
             queue.pop_front();
@@ -124,7 +124,7 @@ impl PonySentryClient {
         let mut queue = self
             .breadcrumbs
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         queue.drain(..).collect()
     }
 
@@ -211,11 +211,11 @@ impl PonySentryClient {
             .or_else(|| {
                 info.payload()
                     .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
+                    .map(|s| (*s).to_string())
             })
             .unwrap_or_else(|| "unknown panic".to_string());
 
-        let location = info.location().map(|l| l.to_string());
+        let location = info.location().map(std::string::ToString::to_string);
         let sanitized_msg = sanitize(&message);
         let breadcrumbs = self.take_breadcrumbs();
 
@@ -249,7 +249,7 @@ impl PonySentryClient {
             // B1：导出态 id only（见 capture_error 同条注释）。
             trace_id: crate::otel::exported_trace_id(),
             fingerprint: Some(fingerprint_for("Panic")),
-            culprit: location.clone(),
+            culprit: location,
         };
 
         // H1：panic 现场的 culprit（含文件路径）与栈帧同样必须脱敏。
@@ -285,8 +285,7 @@ impl PonySentryClient {
         let needs_stack = payload
             .exception
             .as_ref()
-            .map(|exception| exception.stacktrace.is_none())
-            .unwrap_or(false);
+            .is_some_and(|exception| exception.stacktrace.is_none());
         self.enqueue(
             payload,
             needs_stack.then(Backtrace::force_capture),
@@ -370,12 +369,12 @@ static RECENT_ENQUEUED_PAYLOADS: Mutex<std::collections::VecDeque<IngestPayload>
 fn remember_enqueued_payload(payload: &IngestPayload) {
     let mut guard = LAST_ENQUEUED_PAYLOAD
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *guard = Some(payload.clone());
 
     let mut queue = RECENT_ENQUEUED_PAYLOADS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if queue.len() >= RECENT_ENQUEUED_PAYLOADS_CAPACITY {
         queue.pop_front();
     }
@@ -386,7 +385,7 @@ fn remember_enqueued_payload(payload: &IngestPayload) {
 pub fn last_enqueued_payload() -> Option<IngestPayload> {
     let guard = LAST_ENQUEUED_PAYLOAD
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.clone()
 }
 
@@ -396,7 +395,7 @@ pub fn find_enqueued_payload(
 ) -> Option<IngestPayload> {
     let queue = RECENT_ENQUEUED_PAYLOADS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     queue.iter().rev().find(|p| predicate(p)).cloned()
 }
 
@@ -426,16 +425,14 @@ fn normalize_payload(payload: &mut IngestPayload) {
     if !payload
         .event_id
         .as_deref()
-        .map(is_lower_hex_32)
-        .unwrap_or(false)
+        .is_some_and(is_lower_hex_32)
     {
         payload.event_id = Some(new_event_id());
     }
     let trace_is_valid = payload
         .trace_id
         .as_deref()
-        .map(is_lower_hex_32)
-        .unwrap_or(false);
+        .is_some_and(is_lower_hex_32);
     if !trace_is_valid {
         payload.trace_id = crate::otel::exported_trace_id();
     }
@@ -521,8 +518,7 @@ fn symbolize_backtrace(backtrace: &Backtrace) -> Vec<Frame> {
             let (filename, lineno) = split_location(location);
             let in_app = filename
                 .as_deref()
-                .map(is_app_path)
-                .unwrap_or(false);
+                .is_some_and(is_app_path);
             let sanitized_filename = filename.map(|path| sanitize(&path));
             match current.as_mut() {
                 Some(frame) => {
@@ -536,7 +532,7 @@ fn symbolize_backtrace(backtrace: &Backtrace) -> Vec<Frame> {
                         function: None,
                         lineno,
                         in_app: Some(in_app),
-                    })
+                    });
                 }
             }
         }
@@ -578,7 +574,7 @@ fn split_location(location: &str) -> (Option<String>, Option<u32>) {
                 let filename = trimmed
                     .rsplitn(3, ':')
                     .nth(2)
-                    .map(|prefix| prefix.to_string())
+                    .map(std::string::ToString::to_string)
                     .filter(|prefix| !prefix.is_empty());
                 (filename, Some(lineno))
             }
@@ -611,8 +607,7 @@ fn apply_stacktrace(payload: &mut IngestPayload, backtrace: Option<Backtrace>) {
                 frame
                     .function
                     .as_deref()
-                    .map(|name| name.contains("pony_agent_core") && !name.contains("ponysentry"))
-                    .unwrap_or(false)
+                    .is_some_and(|name| name.contains("pony_agent_core") && !name.contains("ponysentry"))
             })
             .or_else(|| captured.iter().find(|frame| frame.in_app == Some(true)))
             .or_else(|| captured.first())

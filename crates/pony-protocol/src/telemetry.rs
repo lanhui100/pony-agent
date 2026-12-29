@@ -600,7 +600,7 @@ fn extract_llm_description(arguments: &Value) -> Option<String> {
     arguments
         .get("description")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -608,7 +608,7 @@ fn extract_description_from_result(parsed: &Value) -> Option<String> {
     parsed
         .get("description")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -633,7 +633,7 @@ fn completed_summary(_active_call: &ToolCall, runtime_status: &str, parsed: &Val
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or(runtime_status);
-        return format!("{} (aggregate={}).", plan_summary, aggregate_status);
+        return format!("{plan_summary} (aggregate={aggregate_status}).");
     }
 
     if let Some(summary_text) = parsed
@@ -645,10 +645,10 @@ fn completed_summary(_active_call: &ToolCall, runtime_status: &str, parsed: &Val
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or(runtime_status);
-        return format!("{} (aggregate={}).", summary_text, aggregate_status);
+        return format!("{summary_text} (aggregate={aggregate_status}).");
     }
 
-    format!("Tool call finished with status: {}.", runtime_status)
+    format!("Tool call finished with status: {runtime_status}.")
 }
 
 fn parent_result_text(parsed: &Value, fallback: &str) -> String {
@@ -670,7 +670,7 @@ fn activity_status(runtime_status: &str, aggregate_status: Option<&str>) -> Stri
     }
 
     match aggregate_status {
-        Some("error") | Some("aborted") => "error".to_string(),
+        Some("error" | "aborted") => "error".to_string(),
         _ => "done".to_string(),
     }
 }

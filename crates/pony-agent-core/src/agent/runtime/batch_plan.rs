@@ -117,7 +117,7 @@ where
             let result = one.result.clone();
             collected
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push((index, one));
             result
         },
@@ -130,7 +130,7 @@ where
     let mut slots: Vec<Option<ToolCallOutcome>> = (0..calls.len()).map(|_| None).collect();
     let mut collected = collected
         .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     collected.sort_by_key(|(index, _)| *index);
     for (index, one) in collected {
         if let Some(slot) = slots.get_mut(index) {

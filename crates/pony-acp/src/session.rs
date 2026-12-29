@@ -752,7 +752,7 @@ impl AcpAgentSession {
         // 5) session_id 同步：响应带 sessionId ⇒ 用响应值；缺失沿用请求 id（client 已写 stderr 诊断）。
         let session_id = response
             .session_id
-            .clone()
+
             .unwrap_or_else(|| session_id.to_string());
         Ok(Self {
             client,
@@ -1625,7 +1625,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
     let cas = ControlRequestAuthorization {
         session_id: current.session_id.clone(),
         expected_version: current.version,
-        nonce: current.nonce.clone(),
+        nonce: current.nonce,
         ..Default::default()
     };
     if let Err(error) = dispatcher.cancel_control_request(request_id, &cas) {
@@ -1636,7 +1636,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
             None,
             &[
                 ("request_id", json!(request_id)),
-                ("error", json!(error.to_string())),
+                ("error", json!(error)),
             ],
         );
     }
@@ -1731,7 +1731,7 @@ fn tool_activity(
         tool_call_id,
         title,
         kind,
-        status.map(tool_status_str).unwrap_or("pending"),
+        status.map_or("pending", tool_status_str),
         locations,
         raw_input,
         raw_output,

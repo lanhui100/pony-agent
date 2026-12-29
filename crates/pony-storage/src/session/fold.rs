@@ -1010,7 +1010,7 @@ impl Folder {
         state.history_branches = branches;
         if let Some(mut cursor) = cursor {
             // 索引侧 cursor 行的 `session_id` 取自行键，不信任存储值；fold 同口径。
-            cursor.session_id = session_id.clone();
+            cursor.session_id = session_id;
             state.event_watermark = cursor.event_watermark;
             state.last_commit_watermark = cursor.event_watermark;
             state.history_cursor = cursor;
@@ -1571,9 +1571,7 @@ fn summarize_parity_value(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(serde_json::Value::Array(items)) => {
             let first = items
-                .first()
-                .map(|item| truncate_preview(&item.to_string()))
-                .unwrap_or_else(|| "-".to_string());
+                .first().map_or_else(|| "-".to_string(), |item| truncate_preview(&item.to_string()));
             format!("{} 条，首条 {}", items.len(), first)
         }
         Ok(value) => truncate_preview(&value.to_string()),
@@ -1777,17 +1775,14 @@ pub fn rebuild_index_at_root(
     // 「索引可重建 / 可校验」这条承诺的观测面。
     // 索引现有视图：与 `--explain` 共用 `load_index_baseline`（唯一来源），避免
     // 「重建结论」与「诊断解释」各用一套基线而互相矛盾。
-    let index_view: HashMap<String, SessionState> = match load_index_baseline(backend) {
-        Some(view) => view,
-        None => {
-            // 读不出现有索引 ⇒ 比对基准缺失。重建本身仍可进行（真源不依赖索引），
-            // 但必须显式说清楚「mismatched 这一列不可信」，不许静默当成零差异。
-            eprintln!(
-                "[pony-agent][session] rebuild_index: load_index_store() 返回 None，\
-                 双读比对（mismatched）本轮不可用"
-            );
-            HashMap::new()
-        }
+    let index_view: HashMap<String, SessionState> = if let Some(view) = load_index_baseline(backend) { view } else {
+        // 读不出现有索引 ⇒ 比对基准缺失。重建本身仍可进行（真源不依赖索引），
+        // 但必须显式说清楚「mismatched 这一列不可信」，不许静默当成零差异。
+        eprintln!(
+            "[pony-agent][session] rebuild_index: load_index_store() 返回 None，\
+             双读比对（mismatched）本轮不可用"
+        );
+        HashMap::new()
     };
     let metas = store
         .list_sessions()

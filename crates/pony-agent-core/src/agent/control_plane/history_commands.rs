@@ -170,8 +170,7 @@ impl HostControlPlane {
                 .history_nodes
                 .iter()
                 .find(|node| Some(node.node_id.as_str()) == snapshot.resolved_node_id.as_deref())
-                .map(|node| node.workspace_ref.rollback_capable)
-                .unwrap_or(false),
+                .is_some_and(|node| node.workspace_ref.rollback_capable),
             workspace_rollback_applied: requested_mode
                 == HistoryCheckoutMode::TranscriptAndWorkspace
                 && !degraded,
@@ -217,8 +216,7 @@ impl HostControlPlane {
             .history_nodes
             .iter()
             .find(|node| Some(node.node_id.as_str()) == snapshot.resolved_node_id.as_deref())
-            .map(|node| node.workspace_ref.rollback_capable)
-            .unwrap_or(false);
+            .is_some_and(|node| node.workspace_ref.rollback_capable);
         let mut cursor = Self::history_cursor_state(&snapshot.history_cursor);
         if let Some(watermark) = Self::fresh_cursor_version(self, Some(session_id.as_str())) {
             cursor.cursor_version = Some(watermark);
@@ -400,7 +398,7 @@ impl HostControlPlane {
             GraphRunSubmissionPlanQuery {
                 session_id: Some(resolved_session_id.clone()),
                 node_id: resolved_node_id.clone(),
-                run_id: query.run_id.clone(),
+                run_id: query.run_id,
             },
         ));
         let session = self
@@ -490,23 +488,19 @@ impl HostControlPlane {
                     (run, unresolved)
                 })
             });
-            match hit {
-                Some(Some((hit_run, unresolved))) => (Some(hit_run), unresolved),
-                _ => {
-                    let loaded_run =
-                        self.resolve_graph_run_for_retrieval(None, query.session_id.as_deref());
-                    let unresolved = loaded_run
-                        .as_ref()
-                        .map(|r| {
-                            let store = self.graph_runs.lock().unwrap_or_else(|e| {
-                                eprintln!("[pony-agent] graph run lock poisoned (run_id={}, session_id={:?}), recovering: {e}", r.id, query.session_id);
-                                e.into_inner()
-                            });
-                            crate::agent::graph::has_unresolved_ask_waits(&store, &r.id)
-                        })
-                        .unwrap_or(false);
-                    (loaded_run, unresolved)
-                }
+            if let Some(Some((hit_run, unresolved))) = hit { (Some(hit_run), unresolved) } else {
+                let loaded_run =
+                    self.resolve_graph_run_for_retrieval(None, query.session_id.as_deref());
+                let unresolved = loaded_run
+                    .as_ref()
+                    .is_some_and(|r| {
+                        let store = self.graph_runs.lock().unwrap_or_else(|e| {
+                            eprintln!("[pony-agent] graph run lock poisoned (run_id={}, session_id={:?}), recovering: {e}", r.id, query.session_id);
+                            e.into_inner()
+                        });
+                        crate::agent::graph::has_unresolved_ask_waits(&store, &r.id)
+                    });
+                (loaded_run, unresolved)
             }
         };
 

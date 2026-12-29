@@ -724,8 +724,7 @@ fn commit_event_batch(
             events.len(),
             events
                 .first()
-                .map(|e| e.type_name())
-                .unwrap_or("none")
+                .map_or("none", pony_protocol::turn_event::TurnEvent::type_name)
         ));
         return false;
     }
@@ -1074,9 +1073,7 @@ impl HostControlPlane {
             .run_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(next_graph_run_id);
+            .filter(|value| !value.is_empty()).map_or_else(next_graph_run_id, str::to_string);
 
         let run = {
             let runtime = self.runtime.read().expect("runtime lock poisoned");
@@ -1210,9 +1207,7 @@ impl HostControlPlane {
             .run_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(next_graph_run_id);
+            .filter(|value| !value.is_empty()).map_or_else(next_graph_run_id, str::to_string);
 
         let run = {
             let runtime = self.runtime.read().expect("runtime lock poisoned");
@@ -1519,7 +1514,7 @@ impl HostControlPlane {
                 // (design.md Decision 5). The graph's `has_unresolved_ask_waits` guard keeps the
                 // run in `WaitingUser` until the host answers and `resume_ask_wait` injects the
                 // unique terminal result.
-                let decision = run.last_decision.clone().unwrap_or_else(|| GraphDecision {
+                let decision = run.last_decision.unwrap_or_else(|| GraphDecision {
                     kind: GraphDecisionKind::WaitUser,
                     reason: GraphDecisionReason::TurnCompletedAwaitingUser,
                     summary: format!(
@@ -1811,7 +1806,7 @@ impl HostControlPlane {
                     ("stop_reason", serde_json::json!(stop_reason.as_str())),
                 ],
             ),
-        };
+        }
 
         // ② 宽限期监督（C5）：与①同一取消源，到点仍未退出即由监督者收口。
         self.stop_escalation.on_stop_accepted(
@@ -1900,8 +1895,7 @@ impl HostControlPlane {
             .and_then(|checkpoint| checkpoint.provider_mode.clone());
         let completed_hops = checkpoint
             .as_ref()
-            .map(|checkpoint| checkpoint.completed_hops)
-            .unwrap_or(0);
+            .map_or(0, |checkpoint| checkpoint.completed_hops);
         let user_message = self.watchdog_user_message(session_id.as_deref(), &command.turn_id);
 
         // 必需行为 3：request_stop（返回接受结果）。在 mark-failed 之前调用——
@@ -2027,7 +2021,7 @@ impl HostControlPlane {
                     command.run_id
                 ));
             }
-            (run.active_turn_id.clone(), run.session_id.clone())
+            (run.active_turn_id.clone(), run.session_id)
         };
         let (active_turn_id, run_session_id) = active_turn_id;
 
@@ -2273,7 +2267,7 @@ impl HostControlPlane {
                     input.session_id.as_deref(),
                 )
                 .ok_or_else(|| format!("Graph run `{run_id}` cannot accept a new turn."))?;
-            lifecycle.run.active_turn_id.clone().unwrap_or(next_turn_id)
+            lifecycle.run.active_turn_id.unwrap_or(next_turn_id)
         };
 
         let (turn_result, handoff, decision) = {
@@ -2303,7 +2297,7 @@ impl HostControlPlane {
                 // The runtime already bound the Ask wait (run -> `WaitingUser`) and set the
                 // WaitUser decision; no planner decision or turn-result application may run while
                 // an Ask wait is unresolved (design.md Decision 5).
-                let decision = run.last_decision.clone().unwrap_or_else(|| GraphDecision {
+                let decision = run.last_decision.unwrap_or_else(|| GraphDecision {
                     kind: GraphDecisionKind::WaitUser,
                     reason: GraphDecisionReason::TurnCompletedAwaitingUser,
                     summary: format!("Ask awaits a host answer before run `{run_id}` resumes."),
@@ -2892,9 +2886,7 @@ fn provider_dimension_key_and_label(
         .as_deref()
         .or(trace.provider_requested_name.as_deref())
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "unknown-provider".to_string());
+        .filter(|value| !value.is_empty()).map_or_else(|| "unknown-provider".to_string(), str::to_string);
     (provider.clone(), provider)
 }
 
@@ -2945,7 +2937,7 @@ fn trace_uses_retrieval(trace: &crate::agent::session::TurnTraceRecord) -> bool 
     trace
         .build_context_observation
         .as_ref()
-        .map(|observation| {
+        .is_some_and(|observation| {
             // Wave-61 C3.7：已接线进程会多注入一条团队策略 System 消息，按实际条数抬高
             // `message_count > 2` 这个「用了检索」代理判定的阈值（与 trace_timeline 同源）。
             observation.message_count
@@ -2953,7 +2945,6 @@ fn trace_uses_retrieval(trace: &crate::agent::session::TurnTraceRecord) -> bool 
                 || !observation.prefix_mutation_reasons.is_empty()
                 || !observation.semi_stable_context_text.trim().is_empty()
         })
-        .unwrap_or(false)
 }
 
 fn append_tool_aggregates(

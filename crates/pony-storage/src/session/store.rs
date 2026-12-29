@@ -1090,7 +1090,7 @@ impl SessionStore {
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
             reject_stale_cursor_version(session, expected_cursor_version)?;
-            let requested_mode = mode.clone();
+            let requested_mode = mode;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::HistoryCheckoutStart,
@@ -1175,7 +1175,7 @@ impl SessionStore {
                     None => hydrate_session_from_node(session, &node),
                 }
                 session.history_cursor.visible_node_id = Some(node.node_id.clone());
-                session.history_cursor.active_branch_id = Some(branch_id.clone());
+                session.history_cursor.active_branch_id = Some(branch_id);
                 session.history_cursor.branch_head_node_id = Some(node.node_id.clone());
                 session.history_cursor.workspace_node_id = Some(node.node_id.clone());
                 // Target node is now the branch head, so mode is always Live.
@@ -1944,8 +1944,7 @@ impl SessionStore {
                         && request.expire_before_ms.is_none_or(|cutoff| {
                             asset
                                 .expires_at_ms
-                                .map(|expires_at_ms| expires_at_ms <= cutoff)
-                                .unwrap_or(asset.created_at_ms <= cutoff)
+                                .map_or(asset.created_at_ms <= cutoff, |expires_at_ms| expires_at_ms <= cutoff)
                         })
                 }
                 AttachmentLifecycleStatus::Active | AttachmentLifecycleStatus::MissingPayload => {
@@ -2602,13 +2601,12 @@ impl SessionStore {
             TracePersistenceAction::ReplaceAll => self
                 .sessions
                 .get(session_id)
-                .map(|session| {
+                .map_or(SessionBackendMutationResult::Unsupported, |session| {
                     // PA-088：ReplaceAll 用全量 Union（顶层 ∪ 节点 trace），
                     // 避免用内存顶层（24 行截断）替换表导致节点 refs 解析不到。
                     let union = collect_trace_union(session);
                     self.backend.replace_session_traces(session_id, &union)
-                })
-                .unwrap_or(SessionBackendMutationResult::Unsupported),
+                }),
             TracePersistenceAction::UpsertOne { trace, trace_order } => self
                 .backend
                 .upsert_turn_trace(session_id, &trace, trace_order),
@@ -2647,8 +2645,7 @@ impl SessionStore {
             SessionBackendMutationResult::Failed | SessionBackendMutationResult::NotFound
         ) {
             eprintln!(
-                "[pony-agent][session] trace-level persistence {:?} for session {}",
-                result, session_id
+                "[pony-agent][session] trace-level persistence {result:?} for session {session_id}"
             );
         }
     }
@@ -2679,8 +2676,7 @@ impl SessionStore {
         // 当前内存态；legacy 节点走 snapshot_from_state 内嵌快照路径）。
         if let Some(nid) = node_id {
             let is_referenced = history_node(session, nid)
-                .map(|node| node.event_seq_range.is_some())
-                .unwrap_or(false);
+                .is_some_and(|node| node.event_seq_range.is_some());
             if is_referenced {
                 let mut view = session.clone();
                 let node = history_node(&view, nid)
@@ -2714,7 +2710,7 @@ impl SessionStore {
                     };
                 view.history_cursor.checkout_mode = HistoryCheckoutMode::TranscriptOnly;
                 view.history_cursor.checkout_status = HistoryCheckoutStatus::NotRequested;
-                return snapshot_from_state(&view, attachment_assets, None, workspace_cwd.clone());
+                return snapshot_from_state(&view, attachment_assets, None, workspace_cwd);
             }
         }
         snapshot_from_state(session, attachment_assets, node_id, workspace_cwd)
@@ -2765,8 +2761,7 @@ fn snapshot_from_state(
                 .history_cursor
                 .active_branch_id
                 .as_deref()
-                .map(|active| active == branch.branch_id)
-                .unwrap_or(branch.branch_id == DEFAULT_HISTORY_BRANCH_ID)
+                .map_or(branch.branch_id == DEFAULT_HISTORY_BRANCH_ID, |active| active == branch.branch_id)
         })
         .and_then(|branch| branch.head_node_id.clone())
         .or_else(|| {
@@ -3096,13 +3091,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
             let parent_is_root_or_none = session.history_nodes[first_index]
                 .parent_node_id
                 .as_ref()
-                .map(|p| p == &root_node_id)
-                .unwrap_or(true);
+                .is_none_or(|p| p == &root_node_id);
             let should_insert_root = parent_is_root_or_none
                 && main_branch_base_node_id
                     .as_deref()
-                    .map(|base| base == first_node_id || base == root_node_id.as_str())
-                    .unwrap_or(true);
+                    .is_none_or(|base| base == first_node_id || base == root_node_id.as_str());
             if should_insert_root {
                 let created_at_ms = session.history_nodes[first_index]
                     .created_at_ms
@@ -3162,11 +3155,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
         if main_branch.base_node_id.as_deref() != Some(root_node_id.as_str())
             && has_legacy_root_node
         {
-            main_branch.base_node_id = Some(root_node_id.clone());
+            main_branch.base_node_id = Some(root_node_id);
             changed = true;
         }
         if main_branch.head_node_id != main_branch_head_node_id {
-            main_branch.head_node_id = main_branch_head_node_id.clone();
+            main_branch.head_node_id = main_branch_head_node_id;
             main_branch.updated_at_ms = updated_at_ms;
             changed = true;
         }
@@ -3243,7 +3236,7 @@ fn prepare_session_for_new_turn(session: &mut SessionState) {
         updated_at_ms: created_at_ms,
     });
     session.history_cursor.visible_node_id = Some(visible_node_id.clone());
-    session.history_cursor.active_branch_id = Some(new_branch_id.clone());
+    session.history_cursor.active_branch_id = Some(new_branch_id);
     session.history_cursor.branch_head_node_id = Some(visible_node_id.clone());
     session.history_cursor.workspace_node_id = Some(visible_node_id);
     session.history_cursor.mode = HistoryCursorMode::HistoricalDirty;
@@ -3615,8 +3608,8 @@ pub(super) fn session_state_for_backend(
         (SeparateTraceTableMode::DualWrite, TraceMigrationState::LegacyBlob) => {
             prepared.trace_migration_state = TraceMigrationState::DualWrite;
         }
-        (SeparateTraceTableMode::DualWrite, TraceMigrationState::DualWrite)
-        | (SeparateTraceTableMode::DualWrite, TraceMigrationState::TraceTableAuthoritative) => {}
+        (SeparateTraceTableMode::DualWrite,
+TraceMigrationState::DualWrite | TraceMigrationState::TraceTableAuthoritative) => {}
         (SeparateTraceTableMode::WriteSeparate, TraceMigrationState::TraceTableAuthoritative) => {
             prepared.trace_migration_state = TraceMigrationState::TraceTableAuthoritative;
         }
@@ -3987,24 +3980,21 @@ pub(in crate::session) fn refresh_session_metadata(session: &mut SessionState, t
             .iter()
             .rev()
             .find(|trace| !is_host_continuation_prompt(&trace.title));
-        match trace {
-            Some(trace) => {
-                if !title_overridden {
-                    session.title = trace.title.clone();
-                }
-                session.summary = trace
-                    .session_summary
-                    .clone()
-                    .or(trace.error.clone())
-                    .or(trace.fallback_reason.clone())
-                    .unwrap_or_else(|| DEFAULT_SESSION_SUMMARY.to_string());
+        if let Some(trace) = trace {
+            if !title_overridden {
+                session.title = trace.title.clone();
             }
-            None => {
-                if !title_overridden {
-                    session.title = DEFAULT_SESSION_TITLE.to_string();
-                }
-                session.summary = DEFAULT_SESSION_SUMMARY.to_string();
+            session.summary = trace
+                .session_summary
+                .clone()
+                .or(trace.error.clone())
+                .or(trace.fallback_reason.clone())
+                .unwrap_or_else(|| DEFAULT_SESSION_SUMMARY.to_string());
+        } else {
+            if !title_overridden {
+                session.title = DEFAULT_SESSION_TITLE.to_string();
             }
+            session.summary = DEFAULT_SESSION_SUMMARY.to_string();
         }
     } else {
         if !title_overridden {
@@ -4864,7 +4854,7 @@ pub fn session_is_continuation_fragment(session: &SessionState) -> bool {
 
 fn build_summary(_turn_count: usize, last_referenced_file: Option<&str>) -> String {
     match last_referenced_file {
-        Some(path) => format!("{} / 当前关注 {}", DEFAULT_SESSION_SUMMARY, path),
+        Some(path) => format!("{DEFAULT_SESSION_SUMMARY} / 当前关注 {path}"),
         None => DEFAULT_SESSION_SUMMARY.to_string(),
     }
 }
@@ -4935,8 +4925,7 @@ fn extract_explicit_file_name(text: &str) -> Option<String> {
                 && segment
                     .rsplit('.')
                     .next()
-                    .map(|ext| !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric()))
-                    .unwrap_or(false)
+                    .is_some_and(|ext| !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric()))
         })
 }
 
@@ -4966,9 +4955,7 @@ fn default_storage_path() -> PathBuf {
 
 fn default_attachment_root() -> PathBuf {
     default_storage_path()
-        .parent()
-        .map(|parent| parent.join("attachments"))
-        .unwrap_or_else(|| PathBuf::from("attachments"))
+        .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"))
 }
 
 #[doc(hidden)]
@@ -5150,8 +5137,7 @@ fn attachment_assets_for_query(
                 asset
                     .name
                     .as_deref()
-                    .map(|value| value.to_ascii_lowercase().contains(name))
-                    .unwrap_or(false)
+                    .is_some_and(|value| value.to_ascii_lowercase().contains(name))
                     || asset.relative_path.to_ascii_lowercase().contains(name)
             })
         })
@@ -5215,7 +5201,7 @@ fn decorate_attachment_asset(
     now_ms: u64,
 ) -> AttachmentAsset {
     let mut asset = asset.clone();
-    let reference_count = reference_stat.map(|stat| stat.reference_count).unwrap_or(0);
+    let reference_count = reference_stat.map_or(0, |stat| stat.reference_count);
     let payload_exists = attachment_root.join(&asset.relative_path).is_file();
     let expires_at_ms = if reference_count == 0 && asset.created_at_ms > 0 {
         Some(
@@ -5286,8 +5272,7 @@ fn scan_attachment_assets(
                     created_at_ms: metadata
                         .and_then(|value| value.modified().ok())
                         .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|value| value.as_millis() as u64)
-                        .unwrap_or(0),
+                        .map_or(0, |value| value.as_millis() as u64),
                     status: AttachmentLifecycleStatus::Reclaimable,
                     reference_count: 0,
                     last_referenced_at_ms: None,
@@ -5351,9 +5336,7 @@ fn load_attachment_image(
     attachment: &SessionAttachment,
 ) -> Option<TurnInputImage> {
     let path = attachment_assets
-        .get(&attachment.asset_id)
-        .map(|asset| attachment_root.join(&asset.relative_path))
-        .unwrap_or_else(|| attachment_file_path(attachment_root, attachment));
+        .get(&attachment.asset_id).map_or_else(|| attachment_file_path(attachment_root, attachment), |asset| attachment_root.join(&asset.relative_path));
     let data_url = fs::read_to_string(path).ok()?;
     Some(TurnInputImage {
         data_url,

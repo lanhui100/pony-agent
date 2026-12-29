@@ -1084,8 +1084,7 @@ impl AgentRuntime {
             assistant_message
         };
         let provider_name = provider_meta
-            .map(|meta| meta.provider_name.as_str())
-            .unwrap_or("runtime");
+            .map_or("runtime", |meta| meta.provider_name.as_str());
         let pre_snapshot = {
             let key = session_id.unwrap_or(crate::agent::session::DEFAULT_SESSION_ID);
             self.sessions

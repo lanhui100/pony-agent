@@ -172,7 +172,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "batch_script_write_failed",
-                    format!("创建命令临时目录失败：{}。", error),
+                    format!("创建命令临时目录失败：{error}。"),
                     Some("请确认工作区可写，稍后重试。".to_string()),
                 );
             }
@@ -181,7 +181,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "batch_script_write_failed",
-                    format!("写入命令批处理文件失败：{}。", error),
+                    format!("写入命令批处理文件失败：{error}。"),
                     Some("请确认工作区可写，稍后重试。".to_string()),
                 );
             }
@@ -206,7 +206,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "spawn_failed",
-                    format!("启动命令失败：{}。", error),
+                    format!("启动命令失败：{error}。"),
                     Some("请确认命令语法正确，且当前环境存在对应可执行文件。".to_string()),
                 )
             }
@@ -402,7 +402,7 @@ impl ToolRouter {
                     &[
                         ("session_id", json!(session_id)),
                         ("handle", json!(handle)),
-                        ("error", json!(error.to_string())),
+                        ("error", json!(error.clone())),
                     ],
                 );
             }
@@ -536,12 +536,10 @@ impl ToolRouter {
             let (code, message, hint) = if still_tracked {
                 let message = match &cleanup_error {
                     Some(error) => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理后句柄仍被追踪（清理错误：{}）。",
-                        timeout_ms, error
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理后句柄仍被追踪（清理错误：{error}）。"
                     ),
                     None => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理后句柄仍被追踪。",
-                        timeout_ms
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理后句柄仍被追踪。"
                     ),
                 };
                 (
@@ -552,10 +550,9 @@ impl ToolRouter {
             } else {
                 let message = match &cleanup_error {
                     Some(error) => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理失败：{}。",
-                        timeout_ms, error
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理失败：{error}。"
                     ),
-                    None => format!("命令执行超过超时上限 {} ms，已终止。", timeout_ms),
+                    None => format!("命令执行超过超时上限 {timeout_ms} ms，已终止。"),
                 };
                 ("timeout", message, classify_timeout_hint(command))
             };
@@ -587,7 +584,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_RUN_COMMAND,
                 "cleanup_failed",
-                format!("命令已退出，但进程树清理失败：{}。", error),
+                format!("命令已退出，但进程树清理失败：{error}。"),
                 Some("请重试以完成进程树清理。".to_string()),
             );
         }

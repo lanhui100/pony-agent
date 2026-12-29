@@ -58,8 +58,7 @@ impl MissingNameDiagnostics {
             return None;
         }
         Some(format!(
-            "provider:sse-tool-call-missing-name index={} item_preview={}",
-            index, item_preview
+            "provider:sse-tool-call-missing-name index={index} item_preview={item_preview}"
         ))
     }
 
@@ -95,8 +94,7 @@ impl OpenAiSseAccumulator {
         self.saw_data = true;
         let value = serde_json::from_str::<Value>(payload).map_err(|error| {
             format!(
-                "解析 provider SSE chunk 失败: {}; 原始 chunk: {}",
-                error, payload
+                "解析 provider SSE chunk 失败: {error}; 原始 chunk: {payload}"
             )
         })?;
 
@@ -189,8 +187,7 @@ impl OpenAiSseAccumulator {
 
         if !saw_data {
             return Err(format!(
-                "provider 流式返回中未找到 SSE data 事件；响应预览: {}",
-                response_preview
+                "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
             ));
         }
 
@@ -227,8 +224,7 @@ impl OpenAiSseAccumulator {
 
         if output_text.is_empty() && tool_call.is_none() {
             return Err(format!(
-                "provider 流式返回中未提取到文本内容；响应预览: {}",
-                response_preview
+                "provider 流式返回中未提取到文本内容；响应预览: {response_preview}"
             ));
         }
 
@@ -254,7 +250,7 @@ impl OpenAiSseAccumulator {
             reasoning_content: if reasoning_content.trim().is_empty() {
                 None
             } else {
-                Some(reasoning_content.clone())
+                Some(reasoning_content)
             },
             reasoning_content_value: final_reasoning_value,
             token_usage,
@@ -335,20 +331,17 @@ where
             guard,
         );
 
-    match finished {
-        Some(result) => result,
-        None => {
-            read_result?;
-            let acc = accumulator.expect("accumulator still present at end of stream");
-            acc.finish(response_preview, on_delta).map_err(|error| {
-                format!(
-                    "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
-                    error,
-                    started_at.elapsed().as_millis(),
-                    endpoint,
-                )
-            })
-        }
+    if let Some(result) = finished { result } else {
+        read_result?;
+        let acc = accumulator.expect("accumulator still present at end of stream");
+        acc.finish(response_preview, on_delta).map_err(|error| {
+            format!(
+                "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
+                error,
+                started_at.elapsed().as_millis(),
+                endpoint,
+            )
+        })
     }
 }
 
@@ -482,8 +475,7 @@ fn merge_openai_stream_tool_calls(
         let index = item
             .get("index")
             .and_then(Value::as_u64)
-            .map(|value| value as usize)
-            .unwrap_or(0);
+            .map_or(0, |value| value as usize);
         let partial = tool_calls.entry(index).or_default();
 
         if let Some(id) = item.get("id").and_then(Value::as_str) {
@@ -547,9 +539,7 @@ fn partial_openai_tool_call_to_tool_call(partial: PartialOpenAiToolCall) -> Opti
     let arguments = if partial.arguments.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str::<Value>(&partial.arguments)
-            .map(|v| if v.is_null() { json!({}) } else { v })
-            .unwrap_or_else(|_| json!({}))
+        serde_json::from_str::<Value>(&partial.arguments).map_or_else(|_| json!({}), |v| if v.is_null() { json!({}) } else { v })
     };
     if name.trim().is_empty() && is_hollow_tool_arguments(&arguments) {
         return None;
@@ -714,7 +704,7 @@ pub(super) fn parse_openai_sync_decision(
 
 fn extract_openai_delta_content_text(delta: &Value) -> Option<String> {
     match delta.get("content")? {
-        Value::String(text) => Some(text.to_string()),
+        Value::String(text) => Some(text.clone()),
         Value::Array(items) => {
             let parts = items
                 .iter()

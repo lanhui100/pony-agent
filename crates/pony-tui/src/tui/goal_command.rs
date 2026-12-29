@@ -238,7 +238,7 @@ fn spawn_goal_auto_rounds(
 
     inflight_turns
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(turn_thread);
 }
 
@@ -284,7 +284,7 @@ pub fn handle_goal_command_with_driver(
         };
         let turn_in_flight = turn_loop_in_flight
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(&state.session_id);
         let (pending_asks, pending_approvals) =
             session_pending_host_request_count(control_plane, &state.session_id);

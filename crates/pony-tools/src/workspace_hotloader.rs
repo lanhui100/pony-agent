@@ -131,7 +131,7 @@ impl FileFingerprint {
 pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for &byte in bytes {
-        hash ^= byte as u64;
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3u64);
     }
     hash
@@ -923,7 +923,7 @@ impl WorkspaceHotloader {
             let guard = self
                 .constitution
                 .read()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard
                 .as_ref()
                 .filter(|cached| {
@@ -960,7 +960,7 @@ impl WorkspaceHotloader {
         let layers: Vec<ConstitutionLayer> = snapshots
             .iter()
             .filter(|snapshot| snapshot.read_ok)
-            .map(|snapshot| snapshot.to_layer())
+            .map(ConstitutionSourceSnapshot::to_layer)
             .collect();
         if layers.is_empty() {
             return (snapshots, layers, false);
@@ -974,7 +974,7 @@ impl WorkspaceHotloader {
         *self
             .constitution
             .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(cache);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cache);
         (snapshots, layers, false)
     }
 
@@ -1126,7 +1126,7 @@ impl WorkspaceHotloader {
             };
             let mut entries: Vec<fs::DirEntry> = read_dir.flatten().collect();
             // 确定性：不依赖 read_dir 顺序。
-            entries.sort_by_key(|entry| entry.file_name());
+            entries.sort_by_key(std::fs::DirEntry::file_name);
 
             for entry in entries {
                 let path = entry.path();
@@ -1193,16 +1193,13 @@ impl WorkspaceHotloader {
                     }
                 };
 
-                let metadata = match fs::metadata(&skill_file) {
-                    Ok(m) => m,
-                    Err(_) => {
-                        omitted.push(SkillOmission {
-                            name: folder_name,
-                            reason: SkillOmissionReason::NotAFile,
-                            path: skill_file,
-                        });
-                        continue;
-                    }
+                let metadata = if let Ok(m) = fs::metadata(&skill_file) { m } else {
+                    omitted.push(SkillOmission {
+                        name: folder_name,
+                        reason: SkillOmissionReason::NotAFile,
+                        path: skill_file,
+                    });
+                    continue;
                 };
                 let mtime = metadata.modified().ok();
                 let file_size = metadata.len();
@@ -1220,7 +1217,7 @@ impl WorkspaceHotloader {
                     let read_guard = self
                         .skill_files
                         .read()
-                        .unwrap_or_else(|poison| poison.into_inner());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     read_guard.get(&cache_key).cloned()
                 };
 
@@ -1240,40 +1237,37 @@ impl WorkspaceHotloader {
                     _ => {
                         any_changed = true;
                         // B7：只为解析 frontmatter 读取有界前缀。
-                        match FileFingerprint::compute_bounded(
+                        if let Some((fingerprint, content)) = FileFingerprint::compute_bounded(
                             &skill_file,
                             SKILL_FRONTMATTER_READ_LIMIT,
                         ) {
-                            Some((fingerprint, content)) => {
-                                let (
-                                    parsed_name,
-                                    description,
-                                    user_invocable,
-                                    allowed_tools,
-                                    disable_model_invocation,
-                                    model_invocable,
-                                ) = parse_skill_metadata(&content, &folder_name);
-                                HotloadedSkill {
-                                    name: parsed_name,
-                                    description,
-                                    user_invocable,
-                                    allowed_tools,
-                                    path: skill_file.clone(),
-                                    fingerprint,
-                                    scope,
-                                    rank,
-                                    disable_model_invocation,
-                                    model_invocable,
-                                }
+                            let (
+                                parsed_name,
+                                description,
+                                user_invocable,
+                                allowed_tools,
+                                disable_model_invocation,
+                                model_invocable,
+                            ) = parse_skill_metadata(&content, &folder_name);
+                            HotloadedSkill {
+                                name: parsed_name,
+                                description,
+                                user_invocable,
+                                allowed_tools,
+                                path: skill_file.clone(),
+                                fingerprint,
+                                scope,
+                                rank,
+                                disable_model_invocation,
+                                model_invocable,
                             }
-                            None => {
-                                omitted.push(SkillOmission {
-                                    name: folder_name,
-                                    reason: SkillOmissionReason::NotAFile,
-                                    path: skill_file,
-                                });
-                                continue;
-                            }
+                        } else {
+                            omitted.push(SkillOmission {
+                                name: folder_name,
+                                reason: SkillOmissionReason::NotAFile,
+                                path: skill_file,
+                            });
+                            continue;
                         }
                     }
                 };
@@ -1333,13 +1327,13 @@ impl WorkspaceHotloader {
         };
         // 合并结果按 canonical workspace root 分桶（BLOCKING-1：单例不得跨工作区共享）。
         let workspace_bucket = canonical_workspace
-            .clone()
+
             .unwrap_or_else(|| workspace_root.to_path_buf());
         {
             let mut guard = self
                 .skills
                 .write()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !any_changed && guard.touch(&workspace_bucket).as_ref() == Some(&report.skills) {
                 return (report, true);
             }
@@ -1349,14 +1343,14 @@ impl WorkspaceHotloader {
         let evicted_workspaces = self
             .skills
             .write()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .store(workspace_bucket, report.skills.clone());
 
         {
             let mut guard = self
                 .skill_files
                 .write()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // 只替换本工作区的缓存切片，其他工作区的条目保持不变。
             let prefix = format!("{workspace_label}:");
             guard.retain(|key, _| !key.starts_with(&prefix));
@@ -1625,7 +1619,7 @@ impl WorkspaceHotloader {
                 baseline_key.clone(),
                 baseline,
                 catalog_budget,
-                report.omitted.clone(),
+                report.omitted,
                 static_prefix.clone(),
             );
         }
@@ -2124,10 +2118,10 @@ fn build_session_delta_notice(
             .filter(|n| !new_names.contains(n))
             .collect();
         if !added.is_empty() {
-            delta_notice.push_str(&format!("- Newly installed skills: {:?}\n", added));
+            delta_notice.push_str(&format!("- Newly installed skills: {added:?}\n"));
         }
         if !removed.is_empty() {
-            delta_notice.push_str(&format!("- Removed skills: {:?}\n", removed));
+            delta_notice.push_str(&format!("- Removed skills: {removed:?}\n"));
         }
     }
     delta_notice
@@ -2693,7 +2687,7 @@ fn render_constitution_with_budget(
         .filter(|candidate| candidate.oversized && candidate.source_index != top_source_index)
         .map(|candidate| candidate.layer.source_path.clone())
         .collect();
-    for candidate in candidates.iter_mut() {
+    for candidate in &mut candidates {
         if candidate.oversized && candidate.source_index != top_source_index {
             candidate.kept = false;
         }

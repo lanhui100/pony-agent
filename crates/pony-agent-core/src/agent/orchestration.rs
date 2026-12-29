@@ -1112,7 +1112,7 @@ fn settle_background_subagent(
             }
         }
         Err(err) => {
-            eprintln!("[subagent] background turn failed ({}): {}", bg_id, err);
+            eprintln!("[subagent] background turn failed ({bg_id}): {err}");
             finish_subagent_run_with_output(
                 bg_id,
                 SubagentRunStatus::Failed,
@@ -1859,7 +1859,7 @@ fn run_teammate_drive_loop(
                 }
             }
             Err(err) => {
-                eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
+                eprintln!("[team] teammate drive failed ({drive_target}): {err}");
                 break;
             }
         }
@@ -2831,7 +2831,7 @@ pub fn drive_teammate_turn_in(
     set_teammate_error(target, None);
 
     // 整合收件箱内的消息内容
-    let mut combined_prompt = format!("You are teammate '{}'. Incoming messages:\n", target);
+    let mut combined_prompt = format!("You are teammate '{target}'. Incoming messages:\n");
     for msg in &result.messages {
         combined_prompt.push_str(&format!("- {}\n", msg.content));
     }
@@ -2845,31 +2845,28 @@ pub fn drive_teammate_turn_in(
     let selection = teammate_provider_selection(target);
     // W3 trace：派发时捕获的宿主 traceparent 在此消费；无登记 ⇒ `None`（队友 turn 自起 root）。
     let parent_traceparent = teammate_traceparent(target);
-    let final_reply = match engine {
-        Some(engine) => match execute_teammate_turn_with_engine(
-            engine.as_ref(),
-            target,
-            workspace_root,
-            &combined_prompt,
-            selection.as_ref(),
-            parent_traceparent.as_deref(),
-            &result.messages,
-        )? {
-            Some(reply) => reply,
-            None => return Ok(None),
-        },
-        None => {
-            // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
-            // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
-            // 无引擎时沿用既有 `Active` 口径，避免与冻结的 e2e 用例
-            // （`tests/teammate_e2e_communication_test.rs` 第 5 步）冲突。
-            set_teammate_status(target, TeammateStatus::Active);
-            format!(
-                "Processed {} message(s) for teammate {}",
-                result.messages.len(),
-                target
-            )
-        }
+    let final_reply = if let Some(engine) = engine { match execute_teammate_turn_with_engine(
+        engine.as_ref(),
+        target,
+        workspace_root,
+        &combined_prompt,
+        selection.as_ref(),
+        parent_traceparent.as_deref(),
+        &result.messages,
+    )? {
+        Some(reply) => reply,
+        None => return Ok(None),
+    } } else {
+        // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
+        // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
+        // 无引擎时沿用既有 `Active` 口径，避免与冻结的 e2e 用例
+        // （`tests/teammate_e2e_communication_test.rs` 第 5 步）冲突。
+        set_teammate_status(target, TeammateStatus::Active);
+        format!(
+            "Processed {} message(s) for teammate {}",
+            result.messages.len(),
+            target
+        )
     };
 
     // 检查点 #3（引擎执行期间收到中断）：保留 Interrupted，不得被收口覆写回 Inactive。
@@ -2894,7 +2891,7 @@ pub fn drive_teammate_turn_in(
     if target != LEAD_TARGET {
         let _ = send_message(SendMessageArgs {
             target: LEAD_TARGET.to_string(),
-            message: format!("Teammate '{}' finished turn:\n{}", target, final_reply),
+            message: format!("Teammate '{target}' finished turn:\n{final_reply}"),
             mode: Some(MessageDeliveryMode::Queue),
         });
         if engine_was_wired {

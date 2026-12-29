@@ -355,7 +355,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_GATHER_CONTEXT,
                     "metadata_failed",
-                    format!("读取路径元信息失败：{}。", error),
+                    format!("读取路径元信息失败：{error}。"),
                     Some("请确认目标路径存在，且当前进程有访问权限。".to_string()),
                 )
             }
@@ -704,7 +704,7 @@ impl ToolRouter {
             .into_iter()
             .map(|(index, nested_call, result)| {
                 let output = parse_tool_output(&result.output);
-                let aggregate_status = nested_output_status(&result, &output).to_string();
+                let aggregate_status = nested_output_status(&result, &output);
                 json!({
                     "index": index,
                     "tool": nested_call.name,
@@ -972,8 +972,8 @@ pub(super) fn build_nested_tool_plan(
     ToolPlan {
         kind: tool_name.to_string(),
         summary: match mode {
-            "file" => format!("围绕文件 `{}` 聚合元信息与代码片段。", display_path),
-            "directory" => format!("围绕目录 `{}` 聚合元信息与目录列表。", display_path),
+            "file" => format!("围绕文件 `{display_path}` 聚合元信息与代码片段。"),
+            "directory" => format!("围绕目录 `{display_path}` 聚合元信息与目录列表。"),
             "search" => format!(
                 "围绕 `{}` 聚合搜索上下文{}。",
                 display_path,
@@ -983,7 +983,7 @@ pub(super) fn build_nested_tool_plan(
                     "，并补充命中附近片段"
                 }
             ),
-            _ => format!("围绕 `{}` 聚合上下文。", display_path),
+            _ => format!("围绕 `{display_path}` 聚合上下文。"),
         },
         parallel: matches!(mode, "file" | "directory"),
         continue_on_error: true,

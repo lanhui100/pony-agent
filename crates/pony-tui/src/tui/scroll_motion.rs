@@ -23,7 +23,7 @@ pub fn calculate_scroll_offset(total_lines: usize, visible_height: usize) -> u32
 /// 饱和而不是截断：超过 u16::MAX 的逻辑偏移只能饱和渲染（终端行数上限所限），
 /// 但**内部状态**仍是 u32 真值，不再因为 cast 而回绕。
 pub fn clamp_render_scroll(offset: u32) -> u16 {
-    offset.min(u16::MAX as u32) as u16
+    offset.min(u32::from(u16::MAX)) as u16
 }
 
 // 状态感知动效字形集（精细化点阵与轨道流）：

@@ -374,7 +374,7 @@ fn plugin_tool_descriptors(
                 // ADR 0065 决策 7：模型可见名必须同时登记进 `aliases`，否则
                 // `ToolRegistrySnapshot::resolve("plugin__<name>__<tool>")` 取不到
                 // （registry 的别名索引是模型名反查 descriptor 的唯一入口；MCP 侧同口径）。
-                aliases: vec![model_name.clone()],
+                aliases: vec![model_name],
                 description: tool.description.clone(),
                 input_schema: tool.input_schema.clone(),
                 kind: ToolKind::External,

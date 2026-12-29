@@ -389,7 +389,7 @@ impl AgentRuntime {
             error,
             // PA-095 #3：cancelled 终态事件必须携带 session_id——否则进入空会话
             // 缓冲，flush 被 skip，事件流丢失 turn:cancelled 终态（对拍/重建缺终态）。
-            session_id.map(|id| id.to_string()),
+            session_id.map(std::string::ToString::to_string),
             // wave-60 C3：终态携带该轮 checkpoint 记录的停止原因（无记录 ⇒ 下游落 legacy）。
             control
                 .load_checkpoint(Some(turn_id), None)
@@ -511,14 +511,10 @@ impl AgentRuntime {
     pub(super) fn suspended_turn_texts(suspension: &ToolTurnSuspension) -> (String, String) {
         let assistant_message = suspension
             .pending_request
-            .as_ref()
-            .map(|request| format!("Ask `{}` awaits a host answer before the run resumes.", request.request_id))
-            .unwrap_or_else(|| "工具调用进入控制请求状态，等待宿主应答后继续。".to_string());
+            .as_ref().map_or_else(|| "工具调用进入控制请求状态，等待宿主应答后继续。".to_string(), |request| format!("Ask `{}` awaits a host answer before the run resumes.", request.request_id));
         let session_summary = suspension
             .pending_request
-            .as_ref()
-            .map(|request| request.request_id.clone())
-            .unwrap_or_else(|| SUSPENDED_TURN_PHASE.to_string());
+            .as_ref().map_or_else(|| SUSPENDED_TURN_PHASE.to_string(), |request| request.request_id.clone());
         (assistant_message, session_summary)
     }
 

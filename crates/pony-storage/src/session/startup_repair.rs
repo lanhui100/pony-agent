@@ -148,7 +148,7 @@ pub fn refold_missing_trace_cache(
             continue;
         }
         // 水位取终态 seq：下次启动据此判断缓存是否已覆盖事件流。
-        let watermark = events.last().map(|(seq, _branch, _event)| *seq).unwrap_or(0);
+        let watermark = events.last().map_or(0, |(seq, _branch, _event)| *seq);
         for (order, trace) in traces.iter().enumerate() {
             let mut cache_trace = trace.clone();
             cache_trace.sequence = Some(watermark);

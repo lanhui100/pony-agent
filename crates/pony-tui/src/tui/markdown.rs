@@ -41,7 +41,7 @@ pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
     if let Some(dot_idx) = trimmed.find(". ") {
         let num_part = &trimmed[..dot_idx];
         if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
-            let mut spans = vec![Span::styled(format!("  {}. ", num_part), faint())];
+            let mut spans = vec![Span::styled(format!("  {num_part}. "), faint())];
             spans.extend(parse_inline_formatting(&trimmed[dot_idx + 2..]));
             return spans;
         }
@@ -332,7 +332,7 @@ pub fn tokenize_code_segment(segment: &str) -> Vec<Span<'static>> {
         }
 
         // 类型 (首字母大写)
-        if token.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+        if token.chars().next().map(char::is_uppercase).unwrap_or(false) {
             spans.push(Span::styled(
                 token,
                 Style::default().fg(theme::VSCODE_TYPE),

@@ -488,8 +488,8 @@ pub fn build_submission_plan_run_control_hook_envelope(
         source: source.to_string(),
         checkpoint_kind: checkpoint.map(|item| item.checkpoint_kind.clone()),
         recovery_mode: checkpoint.map(|item| item.recovery_mode.clone()),
-        resumable: checkpoint.map(|item| item.resumable).unwrap_or(false),
-        replayable: checkpoint.map(|item| item.replayable).unwrap_or(false),
+        resumable: checkpoint.is_some_and(|item| item.resumable),
+        replayable: checkpoint.is_some_and(|item| item.replayable),
     })
 }
 

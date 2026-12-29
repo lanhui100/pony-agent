@@ -82,12 +82,11 @@ impl ToolRouter {
                     "invalid_workspace".to_string(),
                     format!("工作区 `{ws_id}` 未注册或不存在。"),
                 ));
-            } else {
-                return Err((
-                    "invalid_workspace".to_string(),
-                    format!("工作区 `{ws_id}` 未注册。"),
-                ));
             }
+            return Err((
+                "invalid_workspace".to_string(),
+                format!("工作区 `{ws_id}` 未注册。"),
+            ));
         }
         Ok(self.workspace_root.clone())
     }
@@ -500,14 +499,13 @@ impl ToolRouter {
                     return Err((
                         "requires_authorization".to_string(),
                         format!(
-                            "读取路径 {} 位于工作区之外且未获得授权，需要用户显式授权后才能读取。",
-                            display
+                            "读取路径 {display} 位于工作区之外且未获得授权，需要用户显式授权后才能读取。"
                         ),
                     ));
                 }
                 return Err((
                     "invalid_path".to_string(),
-                    format!("无法解析路径 {}：{}", raw_path, error),
+                    format!("无法解析路径 {raw_path}：{error}"),
                 ));
             }
         };
@@ -693,8 +691,7 @@ impl ToolRouter {
                 return Err((
                     "invalid_path".to_string(),
                     format!(
-                        "无法解析路径 {}：工作区内发现多个同名文件 {}，请提供更精确的相对路径。",
-                        raw_path, candidates
+                        "无法解析路径 {raw_path}：工作区内发现多个同名文件 {candidates}，请提供更精确的相对路径。"
                     ),
                 ));
             }
@@ -739,8 +736,7 @@ impl ToolRouter {
                 Err((
                     "invalid_path".to_string(),
                     format!(
-                        "无法解析路径 {}：工作区内发现多个缺扩展名候选文件 {}，请提供更精确的相对路径。",
-                        raw_path, candidates
+                        "无法解析路径 {raw_path}：工作区内发现多个缺扩展名候选文件 {candidates}，请提供更精确的相对路径。"
                     ),
                 ))
             }
@@ -752,8 +748,7 @@ pub(super) fn truncate_preview(content: &str, max_chars: usize) -> String {
     let preview = content.chars().take(max_chars).collect::<String>();
     if content.chars().count() > max_chars {
         format!(
-            "{}\n\n[内容已截断，当前仅展示前 {} 个字符]",
-            preview, max_chars
+            "{preview}\n\n[内容已截断，当前仅展示前 {max_chars} 个字符]"
         )
     } else {
         preview

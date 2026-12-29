@@ -303,7 +303,7 @@ impl ToolActivity {
         let label = self.running.as_deref().or(self.last.as_deref());
         let count = self
             .call_count
-            .max(if label.is_some() { 1 } else { 0 });
+            .max(u64::from(label.is_some()));
         if count == 0 {
             return None;
         }

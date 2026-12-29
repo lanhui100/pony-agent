@@ -586,7 +586,7 @@ impl CliTurnSink {
     fn facts(&self) -> std::sync::MutexGuard<'_, TurnFacts> {
         self.facts
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 取走结构化事件（非结构化模式为空调度）。
@@ -900,7 +900,7 @@ fn run_single_turn(
         duration_ms: facts
             .duration_ms
             .unwrap_or_else(|| started.elapsed().as_millis() as u64),
-        failure_reason: facts.failure_reason.clone(),
+        failure_reason: facts.failure_reason,
         harness_mode: Some(effective_harness_mode.as_str().to_string()),
     };
 
@@ -961,7 +961,7 @@ fn mark_output_dead(err: &io::Error) {
     );
 }
 
-const DEFAULT_AGENTS_MD: &str = r#"# AGENTS.md
+const DEFAULT_AGENTS_MD: &str = r"# AGENTS.md
 
 Welcome to the project! This document outlines engineering conventions, instructions, and workflows for AI Agents.
 
@@ -978,7 +978,7 @@ Welcome to the project! This document outlines engineering conventions, instruct
 - **Build**: Define the primary project build command here.
 - **Test**: Run all unit and integration tests before finishing tasks.
 - **Lint/Check**: Ensure type checks and style checks pass.
-"#;
+";
 
 fn handle_init(workspace: &std::path::Path, format: OutputFormat) -> Result<(), String> {
     let target = workspace.join("AGENTS.md");

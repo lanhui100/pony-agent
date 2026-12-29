@@ -170,7 +170,7 @@ pub fn append_entry(conn: &Connection, entry: &LedgerEntry) -> Result<(), Ledger
             entry.output_tokens as i64,
             entry.cache_read_tokens as i64,
             entry.cost_usd,
-            if entry.is_priced() { 1i64 } else { 0i64 },
+            i64::from(entry.is_priced()),
         ],
     )
     .map_err(|error| LedgerError::sql("append", error))?;
@@ -382,9 +382,7 @@ pub fn day_key_for_epoch_ms(epoch_ms: i64) -> String {
     use chrono::TimeZone;
     chrono::Local
         .timestamp_millis_opt(epoch_ms)
-        .single()
-        .map(|instant| instant.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "1970-01-01".to_string())
+        .single().map_or_else(|| "1970-01-01".to_string(), |instant| instant.format("%Y-%m-%d").to_string())
 }
 
 /// 按指定固定偏移切日（测试/非本地时区场景用；语义与 [`day_key_for_epoch_ms`] 一致）。
@@ -395,9 +393,7 @@ pub fn day_key_for_epoch_ms_with_offset(
     use chrono::TimeZone;
     offset
         .timestamp_millis_opt(epoch_ms)
-        .single()
-        .map(|instant| instant.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "1970-01-01".to_string())
+        .single().map_or_else(|| "1970-01-01".to_string(), |instant| instant.format("%Y-%m-%d").to_string())
 }
 
 /// 当前时钟（epoch 毫秒）。

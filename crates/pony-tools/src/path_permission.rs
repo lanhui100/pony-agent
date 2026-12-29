@@ -35,7 +35,7 @@ fn existing_ancestor_path(path: &Path) -> Option<PathBuf> {
         if candidate.exists() {
             return Some(candidate);
         }
-        current = candidate.parent().map(|parent| parent.to_path_buf());
+        current = candidate.parent().map(std::path::Path::to_path_buf);
     }
     None
 }

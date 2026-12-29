@@ -253,7 +253,7 @@ pub fn ellipsize_width(text: &str, width: usize) -> String {
 pub fn fmt_token_count(n: u64) -> String {
     fn one_decimal(value: f64) -> String {
         let rounded = (value * 10.0).round() / 10.0;
-        let text = format!("{:.1}", rounded);
+        let text = format!("{rounded:.1}");
         text.strip_suffix(".0").unwrap_or(&text).to_string()
     }
     if n < 1_000 {

@@ -269,7 +269,7 @@ impl RawHookSpec {
                 if argv.is_empty() {
                     return Err(format!("hook `{name}` 的 argv 不能是空数组。"));
                 }
-                if argv.iter().any(|arg| arg.is_empty()) {
+                if argv.iter().any(std::string::String::is_empty) {
                     return Err(format!(
                         "hook `{name}` 的 argv 不允许空字符串元素（argv[0] 是可执行文件路径）。"
                     ));
@@ -861,7 +861,7 @@ fn workspace_hooks_path() -> std::path::PathBuf {
 fn workspace_hooks_enabled() -> bool {
     matches!(
         std::env::var("PONY_HOOKS_ENABLE").ok().as_deref(),
-        Some("1") | Some("true") | Some("TRUE") | Some("yes")
+        Some("1" | "true" | "TRUE" | "yes")
     )
 }
 
@@ -953,7 +953,7 @@ pub fn build_hooks_from_json_str_with_workspace_root(
         }
 
         let failure_policy = match raw.on_failure.as_deref() {
-            None | Some("fail_turn") | Some("failTurn") => HookFailurePolicy::FailTurn,
+            None | Some("fail_turn" | "failTurn") => HookFailurePolicy::FailTurn,
             Some("ignore") => HookFailurePolicy::Ignore,
             Some("degrade") => HookFailurePolicy::Degrade,
             Some(other) => return Err(format!("hook `{name}` 的 onFailure=`{other}` 不受支持。")),

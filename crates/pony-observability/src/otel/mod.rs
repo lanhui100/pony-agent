@@ -1222,7 +1222,7 @@ pub fn begin_turn_trace_with_parent(
                 attributes.retain(|kv| !matches!(kv.key.as_str(), ATTR_LANGFUSE_SESSION_ID | ATTR_LANGFUSE_TRACE_NAME));
                 attributes.push(KeyValue::new(ATTR_PONY_CHILD_SESSION_ID, session_id.to_string()));
             }
-            let parent = parent_context.clone().unwrap_or_default();
+            let parent = parent_context.unwrap_or_default();
             let mut span = state.tracer.build_with_context(
                 opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
                     .with_kind(opentelemetry::trace::SpanKind::Internal)
@@ -1491,8 +1491,7 @@ impl Drop for TurnTraceGuard {
             // 合成/极短轮 `elapsed()` 取整为 0 时由下限兜底，且仍遵守「>0 才落键」。
             let wall_ms = self
                 .turn_started_at
-                .map(|started| started.elapsed().as_millis() as u64)
-                .unwrap_or(0);
+                .map_or(0, |started| started.elapsed().as_millis() as u64);
             let duration_ms = wall_ms.max(derived.duration_ms);
             if duration_ms > 0 {
                 self.turn_duration_ms = self.turn_duration_ms.or(Some(duration_ms));
@@ -1531,7 +1530,7 @@ impl Drop for TurnTraceGuard {
         }
         if let Some(calls) = self.turn_calls.take() {
             if let Some(span) = self.span.as_mut() {
-                span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_CALLS, calls as i64));
+                span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_CALLS, i64::from(calls)));
             }
         }
         // Wave-5 K4：整轮聚合成本——显式记录优先，否则回落到本轮 llm.chat 累计值；
@@ -1773,7 +1772,7 @@ struct OtelState {
 fn lock_state() -> MutexGuard<'static, Option<Arc<OtelState>>> {
     STATE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn current_state() -> Option<Arc<OtelState>> {
@@ -1830,7 +1829,7 @@ fn is_plaintext_remote(endpoint: &str) -> bool {
     if parsed.scheme() != "http" {
         return false;
     }
-    !matches!(parsed.host_str(), Some("localhost") | Some("127.0.0.1") | Some("::1"))
+    !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// 目标端点是否为远端主机（非本机/回环地址）。用于未配 token 时发起告警。
@@ -1838,7 +1837,7 @@ fn is_remote_endpoint(endpoint: &str) -> bool {
     let Ok(parsed) = url::Url::parse(endpoint) else {
         return true;
     };
-    !matches!(parsed.host_str(), Some("localhost") | Some("127.0.0.1") | Some("::1"))
+    !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// 有值才输出该键（A2：缺失值一律不输出键，禁止空串占位）。
@@ -2028,7 +2027,7 @@ fn register_active_turn(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = guard.insert(task_id, entry);
         return Some(ActiveTurnSlot {
             task_id: Some(task_id),
@@ -2058,14 +2057,13 @@ fn unregister_active_turn(slot: Option<ActiveTurnSlot>) {
     if let Some(task_id) = slot.task_id {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let owns = guard
             .get(&task_id)
-            .map(|current| {
+            .is_some_and(|current| {
                 current.turn_id == slot.turn_id
                     && current.span_context.trace_id().to_string() == slot.trace_id
-            })
-            .unwrap_or(false);
+            });
         if !owns {
             // 登记已被同 task 的后续 turn 覆盖：只放弃自己的归属，绝不动别人的登记。
             return;
@@ -2099,7 +2097,7 @@ fn current_active_turn() -> Option<ActiveTurn> {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard.get(&task_id).cloned();
     }
     THREAD_TURNS.with(|stack| stack.borrow().last().cloned())
@@ -2115,7 +2113,7 @@ fn accumulate_active_turn_cost(cost: f64) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.accumulated_cost_usd += cost;
         }
@@ -2138,7 +2136,7 @@ fn accumulate_active_turn_usage(input_tokens: Option<u64>, output_tokens: Option
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.accumulated_input_tokens += inp;
             entry.accumulated_output_tokens += out;
@@ -2190,7 +2188,7 @@ fn accumulate_active_turn_call(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             merge(entry);
         }
@@ -2248,7 +2246,7 @@ fn read_active_turn_call_truth() -> ActiveTurnCallTruth {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard.get(&task_id).map(extract).unwrap_or_default();
     }
     THREAD_TURNS.with(|stack| stack.borrow().last().map(extract).unwrap_or_default())
@@ -2275,7 +2273,7 @@ fn accumulate_active_turn_usage_details(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             merge(&mut entry.accumulated_reasoning_tokens, reasoning_tokens);
             merge(&mut entry.accumulated_cached_input_tokens, cached_input_tokens);
@@ -2304,18 +2302,16 @@ fn take_active_turn_usage_details() -> (Option<u64>, Option<u64>) {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(get_details)
-            .unwrap_or((None, None));
+            .map_or((None, None), get_details);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(get_details)
-            .unwrap_or((None, None))
+            .map_or((None, None), get_details)
     })
 }
 
@@ -2329,18 +2325,16 @@ fn take_active_turn_usage() -> (Option<u64>, Option<u64>) {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(get_tokens)
-            .unwrap_or((None, None));
+            .map_or((None, None), get_tokens);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(get_tokens)
-            .unwrap_or((None, None))
+            .map_or((None, None), get_tokens)
     })
 }
 
@@ -2352,7 +2346,7 @@ fn accumulate_active_turn_tool_failure() {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.tool_failures = entry.tool_failures.saturating_add(1);
         }
@@ -2382,18 +2376,16 @@ fn take_active_turn_tool_failures() -> u64 {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(|entry| entry.tool_failures)
-            .unwrap_or(0);
+            .map_or(0, |entry| entry.tool_failures);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(|entry| entry.tool_failures)
-            .unwrap_or(0)
+            .map_or(0, |entry| entry.tool_failures)
     })
 }
 
@@ -2402,18 +2394,16 @@ fn take_active_turn_cost() -> f64 {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(|entry| entry.accumulated_cost_usd)
-            .unwrap_or(0.0);
+            .map_or(0.0, |entry| entry.accumulated_cost_usd);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(|entry| entry.accumulated_cost_usd)
-            .unwrap_or(0.0)
+            .map_or(0.0, |entry| entry.accumulated_cost_usd)
     })
 }
 
@@ -2426,7 +2416,7 @@ pub fn record_active_turn_output(response: &str) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.turn_output_preview = Some(text);
         }
@@ -2443,7 +2433,7 @@ fn take_active_turn_output() -> Option<String> {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get_mut(&task_id)
             .and_then(|entry| entry.turn_output_preview.take());
@@ -2471,7 +2461,7 @@ fn mark_active_turn_error(reason: &str) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             record(entry);
         }
@@ -2491,7 +2481,7 @@ fn take_active_turn_error() -> Option<String> {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get_mut(&task_id)
             .and_then(|entry| entry.accumulated_error.take());

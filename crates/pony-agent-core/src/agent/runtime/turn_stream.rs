@@ -721,7 +721,7 @@ impl AgentRuntime {
             stream_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、发工具事件、跑 ToolCallStart hook。
-                for tool_call in current_tool_calls[segment.calls.clone()].iter() {
+                for tool_call in &current_tool_calls[segment.calls.clone()] {
                     stream_tool_call_pre!(tool_call);
                 }
                 // 1b) 执行阶段：并发段整段交 `parallel_tools` 引擎（结果保序）；其余逐调用顺序执行。
@@ -1117,7 +1117,7 @@ impl AgentRuntime {
                     persisted_display.as_str(),
                     &input.images,
                     Some(provider_meta),
-                    return_trace_steps.clone(),
+                    return_trace_steps,
                     tool_activities.clone(),
                     first_token_latency.get(),
                     Some(turn_started_at.elapsed().as_millis() as u64),
@@ -1190,17 +1190,14 @@ impl AgentRuntime {
                 };
                 response.tool_call = normalized.tool_call.clone();
                 response.assistant_message = normalized.assistant_message;
-                match normalized.tool_call {
-                    Some(normalized_call) => next_tool_calls[0] = normalized_call,
-                    None => {
-                        // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
-                        // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
-                        next_tool_calls.clear();
-                        if response.output_text.trim().is_empty()
-                            && !normalized.output_text.trim().is_empty()
-                        {
-                            response.output_text = normalized.output_text;
-                        }
+                if let Some(normalized_call) = normalized.tool_call { next_tool_calls[0] = normalized_call } else {
+                    // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
+                    // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
+                    next_tool_calls.clear();
+                    if response.output_text.trim().is_empty()
+                        && !normalized.output_text.trim().is_empty()
+                    {
+                        response.output_text = normalized.output_text;
                     }
                 }
             }
@@ -1441,7 +1438,7 @@ impl AgentRuntime {
             if let Some(error) = checkpoint_hook_outcome.fail_turn_error {
                 let mut checkpoint_terminal_hook_trace_records = hook_trace_records.clone();
                 checkpoint_terminal_hook_trace_records
-                    .extend(checkpoint_hook_trace_records.clone());
+                    .extend(checkpoint_hook_trace_records);
                 self.fail_stream_turn_gated_dispatch(
                     sink,
                     control,
@@ -1473,8 +1470,8 @@ impl AgentRuntime {
                 self.dispatch_hook_trace_records(TurnHookPoint::TurnFinalizeEnd);
             let finalize_hook_trace_records = finalize_hook_outcome.trace_records.clone();
             let mut terminal_hook_trace_records = hook_trace_records.clone();
-            terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
-            terminal_hook_trace_records.extend(finalize_hook_trace_records.clone());
+            terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
+            terminal_hook_trace_records.extend(finalize_hook_trace_records);
             if let Some(error) = finalize_hook_outcome.fail_turn_error {
                 self.fail_stream_turn_gated_dispatch(
                     sink,
@@ -1602,7 +1599,7 @@ impl AgentRuntime {
                 Some(provider_meta),
                 Some(response.provider_source.clone()),
                 Some(response.provider_mode.clone()),
-                accumulated_fallback_reason.clone(),
+                accumulated_fallback_reason,
                 Some(context_observation.clone()),
                 persisted.input_tokens,
                 persisted.cache_hit_input_tokens,
@@ -2819,7 +2816,7 @@ impl AgentRuntime {
                 None,
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 None,
                 Some(provider_call_records.clone()),
                 None,
@@ -2849,7 +2846,7 @@ impl AgentRuntime {
                 Vec::new(),
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 first_decision.output_text.as_str(),
                 // 工具分派失败：没有任何已闭合的工具往返。
                 None,
@@ -2953,7 +2950,7 @@ impl AgentRuntime {
                 Vec::new(),
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 first_decision.output_text.as_str(),
                 // 无工具返回分支取消：本轮没有已闭合的工具往返。
                 None,
@@ -3052,7 +3049,7 @@ impl AgentRuntime {
                     None,
                     first_token_latency_ms,
                     Some(turn_started_at.elapsed().as_millis() as u64),
-                    Some(build_context_observation.clone()),
+                    Some(build_context_observation),
                     None,
                     Some(provider_call_records.clone()),
                     None,
@@ -3060,7 +3057,7 @@ impl AgentRuntime {
                     input.session_id.clone(),
                     // P0-3：首轮回复正文已由 `stream_text_chunks` 渲染出去（`completed_text`），
                     // 失败（保存附件）后仍须保留它，避免失败轮只剩占位文案。
-                    Some(completed_text.clone()),
+                    Some(completed_text),
                 );
                 otel_turn_scope.set_phase("failed");
                 return;
@@ -3199,7 +3196,7 @@ impl AgentRuntime {
         );
         if let Some(error) = checkpoint_hook_outcome.fail_turn_error {
             let mut checkpoint_terminal_hook_trace_records = planner_hook_trace_records.clone();
-            checkpoint_terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
+            checkpoint_terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
             self.fail_stream_turn_gated_dispatch(
                 sink,
                 control,
@@ -3207,7 +3204,7 @@ impl AgentRuntime {
                 &turn_id,
                 &display_message,
                 Some(&provider_meta),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 self.telemetry_builder.failed_trace_before_tool(),
                 Vec::new(),
                 provider_call_records.clone(),
@@ -3228,8 +3225,8 @@ impl AgentRuntime {
             self.dispatch_hook_trace_records(TurnHookPoint::TurnFinalizeEnd);
         let finalize_hook_trace_records = finalize_hook_outcome.trace_records.clone();
         let mut terminal_hook_trace_records = planner_hook_trace_records.clone();
-        terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
-        terminal_hook_trace_records.extend(finalize_hook_trace_records.clone());
+        terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
+        terminal_hook_trace_records.extend(finalize_hook_trace_records);
         if let Some(error) = finalize_hook_outcome.fail_turn_error {
             self.fail_stream_turn_gated_dispatch(
                 sink,
@@ -3238,7 +3235,7 @@ impl AgentRuntime {
                 &turn_id,
                 &display_message,
                 Some(&provider_meta),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 self.telemetry_builder.failed_trace_before_tool(),
                 Vec::new(),
                 provider_call_records.clone(),
@@ -3355,7 +3352,7 @@ impl AgentRuntime {
             Some(first_decision.provider_source.clone()),
             Some(first_decision.provider_mode.clone()),
             first_decision.fallback_reason.clone(),
-            Some(build_context_observation.clone()),
+            Some(build_context_observation),
             Some(persisted.input_tokens).flatten(),
             Some(persisted.cache_hit_input_tokens).flatten(),
             Some(persisted.reasoning_tokens).flatten(),

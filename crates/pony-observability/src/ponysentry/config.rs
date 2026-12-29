@@ -123,7 +123,7 @@ impl PonySentryConfig {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 option_env!("PONYSENTRY_BUILD_CLIENT_TOKEN")
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .filter(|s| !s.trim().is_empty())
             });
 

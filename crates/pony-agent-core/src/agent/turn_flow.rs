@@ -762,7 +762,7 @@ pub fn emit_stream_event_with_step(
             event_version: None,
             sequence: None,
             emitted_at_ms: None,
-            phase: phase.map(|value| value.to_string()),
+            phase: phase.map(std::string::ToString::to_string),
             text,
             reasoning_content,
             error: None,
@@ -882,7 +882,7 @@ pub fn build_terminal_turn_event_envelope(
 ) -> TurnEventEnvelope {
     let sequence = next_turn_event_sequence(turn_id);
     let envelope = TurnEventEnvelope {
-        event_id: format!("{}:{}", turn_id, sequence),
+        event_id: format!("{turn_id}:{sequence}"),
         event_type: resolve_canonical_event_type(
             name,
             phase,
@@ -981,12 +981,11 @@ pub fn emit_event(
             payload.turn_id,
             payload.sequence,
             payload.phase,
-            payload.text.as_ref().map(|text| text.len()).unwrap_or(0),
+            payload.text.as_ref().map_or(0, std::string::String::len),
             payload
                 .tool_activities
                 .as_ref()
-                .map(|tools| tools.len())
-                .unwrap_or(0)
+                .map_or(0, std::vec::Vec::len)
         ));
     }
     sink.emit(name, payload.clone());
@@ -1486,7 +1485,7 @@ fn build_tool_event(payload: &TurnStreamEvent) -> Option<crate::agent::turn_even
             step,
             call_id: activity.id.clone(),
             result: activity.result_text.clone(),
-            error: activity.error.as_ref().map(|e| e.to_string()),
+            error: activity.error.as_ref().map(std::string::ToString::to_string),
             status: Some(activity.status.clone()),
             duration_ms: activity
                 .duration_seconds
@@ -1787,7 +1786,7 @@ pub fn stream_text_chunks(
 }
 
 pub fn runtime_log(message: String) {
-    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {}", message));
+    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {message}"));
 }
 
 #[cfg(test)]

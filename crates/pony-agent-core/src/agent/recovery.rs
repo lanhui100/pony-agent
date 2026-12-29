@@ -136,12 +136,12 @@ impl ExecutionRecoveryPolicy {
         if let Some(stream_state) = ctx.stream_state {
             if stream_state.may_stream_to_sync_fallback() && (err_lower.contains("stream") || err_lower.contains("chunk")) {
                 return RecoveryAction::FallbackToSyncRequest {
-                    reason: format!("Stream interrupted in state {:?}; falling back to non-streaming sync", stream_state),
+                    reason: format!("Stream interrupted in state {stream_state:?}; falling back to non-streaming sync"),
                 };
             }
             if !stream_state.may_auto_retry() {
                 return RecoveryAction::Abort {
-                    reason: format!("Stream state {:?} forbids retry", stream_state),
+                    reason: format!("Stream state {stream_state:?} forbids retry"),
                     is_exhausted: false,
                 };
             }

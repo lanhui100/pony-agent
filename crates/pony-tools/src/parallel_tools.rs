@@ -111,7 +111,7 @@ where
         // 不允许静默丢弃已完成调用（`into_inner` 取回底层数据）。
         let mut slot = results
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot[index] = Some(result);
     };
 
@@ -149,7 +149,7 @@ where
 
     let results = results
         .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .into_iter()
         .enumerate()
         .map(|(index, slot)| {

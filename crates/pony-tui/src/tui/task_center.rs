@@ -1180,7 +1180,7 @@ pub(crate) const DEFAULT_CONTENT_WIDTH: usize = 100;
 
 /// 抽屉高度上限：正文区的 2/3（留 1/3 给最新消息），至少 4 行。
 fn height_cap(available_height: u16) -> u16 {
-    let two_thirds = (available_height as u32 * 2 / 3) as u16;
+    let two_thirds = (u32::from(available_height) * 2 / 3) as u16;
     two_thirds.max(4)
 }
 

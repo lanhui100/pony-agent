@@ -402,7 +402,7 @@ pub fn validate_and_resolve_file_in_workspace(
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(format!("Access outside workspace rejected: {}", file_path));
+        return Err(format!("Access outside workspace rejected: {file_path}"));
     }
     let ws_root = if let Some(session_root) = session_workspace_root {
         let canonical_session = session_root.canonicalize().map_err(|e| e.to_string())?;
@@ -430,11 +430,11 @@ pub fn validate_and_resolve_file_in_workspace(
 
     let full_path = ws_root.join(file_path);
     if !full_path.exists() {
-        return Err(format!("File does not exist: {}", file_path));
+        return Err(format!("File does not exist: {file_path}"));
     }
     let canonical_file = full_path.canonicalize().map_err(|e| e.to_string())?;
     if !canonical_file.starts_with(&canonical_ws) {
-        return Err(format!("Access outside workspace rejected: {}", file_path));
+        return Err(format!("Access outside workspace rejected: {file_path}"));
     }
 
     Ok((canonical_ws, canonical_file))
@@ -470,10 +470,10 @@ pub fn lsp_definition(args: LspDefinitionArgs) -> Result<LspDefinitionResult, St
 
     let mut locations = Vec::new();
     if let Some(target_ident) = extract_word_at_pos(&content, args.line, args.character) {
-        let pattern_fn = format!("fn {} ", target_ident);
-        let pattern_fn_par = format!("fn {}(", target_ident);
-        let pattern_struct = format!("struct {} ", target_ident);
-        let pattern_let = format!("let {} ", target_ident);
+        let pattern_fn = format!("fn {target_ident} ");
+        let pattern_fn_par = format!("fn {target_ident}(");
+        let pattern_struct = format!("struct {target_ident} ");
+        let pattern_let = format!("let {target_ident} ");
 
         for (l_idx, line) in content.lines().enumerate() {
             if line.contains(&pattern_fn) || line.contains(&pattern_fn_par) || line.contains(&pattern_struct) || line.contains(&pattern_let) {
@@ -526,7 +526,7 @@ pub fn lsp_hover(args: LspHoverArgs) -> Result<LspHoverResult, String> {
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
 
     let contents = if let Some(ident) = extract_word_at_pos(&content, args.line, args.character) {
-        format!("Symbol: `{}` (analyzed via local LSP AST/heuristic)", ident)
+        format!("Symbol: `{ident}` (analyzed via local LSP AST/heuristic)")
     } else {
         String::new()
     };

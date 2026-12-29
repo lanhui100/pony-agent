@@ -210,7 +210,7 @@ impl HostControlPlane {
                         display_name_zh: tool.display_name_zh.clone(),
                         detail: (!detail.is_empty()).then_some(detail),
                         duration_seconds: tool.duration_seconds,
-                        error_detail: tool.error.as_ref().map(|value| value.to_string()),
+                        error_detail: tool.error.as_ref().map(std::string::ToString::to_string),
                     });
                 }
             }

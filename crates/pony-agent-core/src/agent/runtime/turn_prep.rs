@@ -368,9 +368,7 @@ impl AgentRuntime {
             .display_message
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| user_message.clone());
+            .filter(|value| !value.is_empty()).map_or_else(|| user_message.clone(), str::to_string);
 
         // Phase-4 P0: seed a consumed Ask resume injection into the provider context as a
         // completed assistant tool-call + terminal tool-result pair (design.md Decision 5). The
@@ -1128,7 +1126,7 @@ impl AgentRuntime {
         } else {
             self.capability_registry
                 .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .list_skills_for_planner()
         };
         if !effective_policy.is_unrestricted() {
@@ -1395,20 +1393,16 @@ impl AgentRuntime {
         resolved_tool_call: Option<&ToolCall>,
     ) -> HookTraceRecord {
         let provider_tool = provider_tool_call
-            .map(|tool_call| tool_call.name.as_str())
-            .unwrap_or("none");
+            .map_or("none", |tool_call| tool_call.name.as_str());
         let resolved_tool = resolved_tool_call
-            .map(|tool_call| tool_call.name.as_str())
-            .unwrap_or("none");
+            .map_or("none", |tool_call| tool_call.name.as_str());
         let summary = if provider_tool == resolved_tool {
             format!(
-                "planner tool selection kept normalized tool path `{}`",
-                resolved_tool
+                "planner tool selection kept normalized tool path `{resolved_tool}`"
             )
         } else {
             format!(
-                "planner tool selection rewrote normalized tool path from `{}` to `{}`",
-                provider_tool, resolved_tool
+                "planner tool selection rewrote normalized tool path from `{provider_tool}` to `{resolved_tool}`"
             )
         };
         build_observe_hook_trace_record(
@@ -1618,7 +1612,7 @@ impl AgentRuntime {
         &self,
         tool_call: &ToolCall,
     ) -> CapabilityMediationEnvelope {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let candidate_ids =
             candidate_capability_ids_for_tool_name(&registry, &tool_call.name);
         let resolved_capability = candidate_ids
@@ -1656,7 +1650,7 @@ impl AgentRuntime {
         let source = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .inspect_skill_source(&skill.source_id);
         CapabilityMediationEnvelope {
             session_id: None,

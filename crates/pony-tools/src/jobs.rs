@@ -368,31 +368,28 @@ impl JobSession {
             handle,
         } = &self.kind
         {
-            let outcome = match manager.poll(session_id, handle) {
-                Ok(result) => {
-                    self.append_poll_output(&result);
-                    if result.state == ProcessState::Exited {
-                        let code = result.exit_code;
-                        *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
-                        self.is_alive.store(false, Ordering::Release);
-                        let status = if code == Some(0) {
-                            "completed".to_string()
-                        } else {
-                            "failed".to_string()
-                        };
-                        *status_guard = status.clone();
-                        Some((status, code))
-                    } else {
-                        None
-                    }
-                }
-                Err(_) => {
-                    // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
+            let outcome = if let Ok(result) = manager.poll(session_id, handle) {
+                self.append_poll_output(&result);
+                if result.state == ProcessState::Exited {
+                    let code = result.exit_code;
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                     self.is_alive.store(false, Ordering::Release);
-                    *status_guard = "failed".to_string();
-                    let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    Some(("failed".to_string(), code))
+                    let status = if code == Some(0) {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    *status_guard = status.clone();
+                    Some((status, code))
+                } else {
+                    None
                 }
+            } else {
+                // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
+                self.is_alive.store(false, Ordering::Release);
+                *status_guard = "failed".to_string();
+                let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some(("failed".to_string(), code))
             };
             // B008：终态后回收 ProcessManager 条目。必须在**释放 `status` 锁之后**再进
             // ProcessManager（那里还会取 child/state 锁），避免跨模块持锁。

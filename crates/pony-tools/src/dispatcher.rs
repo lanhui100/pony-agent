@@ -816,7 +816,7 @@ impl GovernedDispatcher {
         // ids/aliases) happens here — an invalid external descriptor never becomes visible.
         let next_registry = current
             .registry
-            .replace_source(&source_id, next_snapshot_id.clone(), descriptors.clone())?;
+            .replace_source(&source_id, next_snapshot_id, descriptors.clone())?;
 
         // L3-B3：同一 `source_id` 重注册 = **该来源整代替换**，不是叠加。
         // 先剪除该来源的旧 descriptor binding（handler 表），再装入新 binding；被剪除的
@@ -996,7 +996,7 @@ impl GovernedDispatcher {
             request.descriptor_id.clone(),
             request.call_id.clone(),
             None,
-            request.origin.clone(),
+            request.origin,
             0,
             &pipeline.outcome,
             pipeline.decision.as_ref(),
@@ -1325,7 +1325,7 @@ impl Inner {
         PipelineOutcome {
             outcome,
             decision: Some(ready.decision.clone()),
-            final_args_digest: ready.final_args_digest.clone(),
+            final_args_digest: ready.final_args_digest,
         }
     }
 
@@ -1465,36 +1465,32 @@ impl Inner {
                     ),
                 )
             })?;
-            match backend.availability() {
-                SandboxAvailability::Unavailable => {
-                    return Err(DispatchError::new(
-                        "sandbox_unavailable",
-                        format!(
-                            "descriptor `{}` requires a sandbox that is unavailable",
-                            descriptor.identity.descriptor_id
-                        ),
-                    ));
-                }
-                _ => {
-                    let sandbox_request = SandboxRequest {
-                        workspace_root: context
-                            .workspace_root
-                            .clone()
-                            .unwrap_or_else(|| ".".to_string()),
-                        allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
-                        environment_allowlist: Vec::new(),
-                        isolate_environment: true,
-                    };
-                    if let Err(message) = backend.validate(&sandbox_request) {
-                        return Err(DispatchError::new(
-                            "sandbox_denied",
-                            format!(
-                                "sandbox rejected `{}`: {message}",
-                                descriptor.identity.descriptor_id
-                            ),
-                        ));
-                    }
-                }
+            if backend.availability() == SandboxAvailability::Unavailable {
+                return Err(DispatchError::new(
+                    "sandbox_unavailable",
+                    format!(
+                        "descriptor `{}` requires a sandbox that is unavailable",
+                        descriptor.identity.descriptor_id
+                    ),
+                ));
+            }
+            let sandbox_request = SandboxRequest {
+                workspace_root: context
+                    .workspace_root
+                    .clone()
+                    .unwrap_or_else(|| ".".to_string()),
+                allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
+                environment_allowlist: Vec::new(),
+                isolate_environment: true,
+            };
+            if let Err(message) = backend.validate(&sandbox_request) {
+                return Err(DispatchError::new(
+                    "sandbox_denied",
+                    format!(
+                        "sandbox rejected `{}`: {message}",
+                        descriptor.identity.descriptor_id
+                    ),
+                ));
             }
         }
 
@@ -2558,7 +2554,7 @@ fn stable_digest(value: &Value) -> String {
     let canonical = serde_json::to_string(value).unwrap_or_default();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in canonical.bytes() {
-        hash ^= byte as u64;
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
@@ -2691,7 +2687,7 @@ fn validate_object_arguments(
     }
     let properties = schema.get("properties").and_then(Value::as_object);
     if let Some(properties) = properties {
-        for (name, property_value) in object.iter() {
+        for (name, property_value) in object {
             if let Some(property_schema) = properties.get(name) {
                 validate_against_schema(
                     property_value,
@@ -2786,7 +2782,7 @@ fn next_control_request_seq() -> u64 {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos() as u64)
             .unwrap_or(0);
-        (nanos ^ ((std::process::id() as u64).rotate_left(32))) % MODULUS
+        (nanos ^ (u64::from(std::process::id()).rotate_left(32))) % MODULUS
     });
     (seed + GLOBAL_SEQ.fetch_add(1, Ordering::Relaxed)) % MODULUS
 }

@@ -85,7 +85,7 @@ fn normalized_tables_available(conn: &Connection) -> bool {
 }
 
 /// 规范化库的元数据投影（`normalized_sessions` 本身就是元数据表，不再读 blob）。
-const NORMALIZED_META_SQL: &str = r#"
+const NORMALIZED_META_SQL: &str = r"
 SELECT session_id,
        COALESCE(title_override, title, '') AS effective_title,
        title_override,
@@ -101,7 +101,7 @@ SELECT session_id,
             THEN 1 ELSE 0 END AS has_content,
        last_referenced_file
   FROM normalized_sessions s
-"#;
+";
 
 /// 迁移相位（与 `load_index_store` 同口径；缺失/不可读按 legacy）。
 fn normalized_phase(conn: &Connection) -> bool {
@@ -301,12 +301,9 @@ fn materialize_node_traces(session: &mut SessionState, table_traces: &[TurnTrace
         let mut missing = 0usize;
         node.turn_trace_history = refs
             .iter()
-            .filter_map(|reference| match full_table_by_id.get(reference.turn_id.as_str()) {
-                Some(trace) => Some((*trace).clone()),
-                None => {
-                    missing += 1;
-                    None
-                }
+            .filter_map(|reference| if let Some(trace) = full_table_by_id.get(reference.turn_id.as_str()) { Some((*trace).clone()) } else {
+                missing += 1;
+                None
             })
             .collect();
         if missing > 0 {

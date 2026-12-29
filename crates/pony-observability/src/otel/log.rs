@@ -29,7 +29,7 @@ fn log_file_slot() -> MutexGuard<'static, Option<PathBuf>> {
     LOG_FILE
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 注入桌面端日志落盘路径（追加写；父目录不存在则按需创建，启动自检日志）。

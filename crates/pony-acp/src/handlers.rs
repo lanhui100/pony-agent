@@ -162,9 +162,7 @@ impl WorkspaceFsHandler {
             Ok(relative) => format!("<workspace>/{}", relative.display()),
             // 外部路径只给文件名，绝不给宿主绝对目录结构。
             Err(_) => path
-                .file_name()
-                .map(|name| format!("<external>/{}", name.to_string_lossy()))
-                .unwrap_or_else(|| "<external>".to_string()),
+                .file_name().map_or_else(|| "<external>".to_string(), |name| format!("<external>/{}", name.to_string_lossy())),
         }
     }
 }
@@ -309,7 +307,7 @@ fn read_slice(
     // 这里绝不再按路径重开，否则校验与读取又会被中间替换切开。
     let mut reader = std::io::BufReader::new(file);
     let skip = line.unwrap_or(1).max(1) as usize - 1;
-    let take = limit.map(|value| value as usize).unwrap_or(usize::MAX);
+    let take = limit.map_or(usize::MAX, |value| value as usize);
     let mut selected = String::new();
     let mut index = 0usize;
     let mut collected = 0usize;
@@ -708,8 +706,7 @@ impl TerminalHandler for ManagedTerminalHandler {
             if Instant::now() >= deadline {
                 // 有界等待：不无限阻塞；超时明确报错（仍可 kill/release）。
                 return Err(AcpHandlerError::Internal(format!(
-                    "terminal/wait_for_exit 超过 {:?} 仍未退出（terminalId 仍可 kill/release）。",
-                    budget
+                    "terminal/wait_for_exit 超过 {budget:?} 仍未退出（terminalId 仍可 kill/release）。"
                 )));
             }
             std::thread::sleep(TERMINAL_POLL_INTERVAL);
