@@ -107,6 +107,7 @@ impl Job {
         Ok(())
     }
 
+    #[expect(clippy::not_unsafe_ptr_arg_deref, reason = "Win32 RawHandle 为操作系统句柄而非内存解引用指针，保持安全公开签名")]
     pub fn assign_and_verify(&self, process: RawHandle) -> Result<(), String> {
         #[cfg(test)]
         if self.failure.lock().unwrap().assign {
@@ -124,7 +125,7 @@ impl Job {
         }
         let mut in_job = 0;
         // SAFETY: `raw` and `process` are valid handles and `in_job` is a valid writable BOOL output.
-        if unsafe { IsProcessInJob(process, raw, &mut in_job) } == 0 {
+        if unsafe { IsProcessInJob(process, raw, std::ptr::from_mut(&mut in_job)) } == 0 {
             return Err(last_error("IsProcessInJob"));
         }
         if in_job == 0 {
@@ -171,7 +172,7 @@ impl Job {
                 JobObjectExtendedLimitInformation,
                 std::ptr::from_mut(&mut info).cast(),
                 info_len,
-                &mut return_len,
+                std::ptr::from_mut(&mut return_len),
             )
         } == 0
         {
@@ -185,7 +186,7 @@ impl Job {
         let guard = self.handle.lock().unwrap();
         let mut in_job = 0;
         // SAFETY: `process` and `guard` are valid handles and `in_job` is a valid writable output.
-        if unsafe { IsProcessInJob(process, raw_handle(guard.as_ref())?, &mut in_job) } == 0 {
+        if unsafe { IsProcessInJob(process, raw_handle(guard.as_ref())?, std::ptr::from_mut(&mut in_job)) } == 0 {
             return Err(last_error("IsProcessInJob"));
         }
         Ok(in_job != 0)
@@ -197,7 +198,7 @@ impl Job {
         let guard = self.handle.lock().unwrap();
         let mut flags = 0;
         // SAFETY: `guard` holds a valid Job handle and `flags` is a valid writable output.
-        if unsafe { GetHandleInformation(raw_handle(guard.as_ref())?, &mut flags) } == 0 {
+        if unsafe { GetHandleInformation(raw_handle(guard.as_ref())?, std::ptr::from_mut(&mut flags)) } == 0 {
             return Err(last_error("GetHandleInformation"));
         }
         Ok(flags)

@@ -964,10 +964,10 @@ fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
     // （对应「所有 LimitFlags 关闭、所有计数为 0」的默认作业配置）。
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
-    // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
     let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
         .expect("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size fits in u32");
+    // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
+    // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
     let configured = unsafe {
         SetInformationJobObject(
             handle.as_raw_handle(),

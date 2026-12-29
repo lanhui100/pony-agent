@@ -867,7 +867,7 @@ fn try_lock_exclusive(file: &std::fs::File) -> bool {
     let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
     // 锁住全部字节区间（0xFFFFFFFF/0xFFFFFFFF = 整个文件）。
     // SAFETY: `handle` is a valid open file handle and `overlapped` is a valid initialized `OVERLAPPED`.
-    let locked = unsafe { LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, &mut overlapped) };
+    let locked = unsafe { LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, std::ptr::from_mut(&mut overlapped)) };
     if locked != 0 {
         return true;
     }

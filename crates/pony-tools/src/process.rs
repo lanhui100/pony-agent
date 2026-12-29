@@ -186,6 +186,7 @@ fn failed_start_cleanup(child: &mut Child, job: &Job, cause: String) -> String {
 ///
 /// B165：可见性提升到 crate 级，供 `acp::process_tree` 复用（ACP 侧同样以
 /// `CREATE_SUSPENDED` 启动、纳管成功后再恢复），避免第二份 ntdll FFI。
+#[expect(clippy::not_unsafe_ptr_arg_deref, reason = "Win32 RawHandle 为操作系统句柄而非内存解引用指针，保持安全公开签名")]
 pub fn resume_process(process: std::os::windows::io::RawHandle) -> Result<(), String> {
     use windows_sys::Win32::Foundation::HANDLE;
     #[link(name = "ntdll")]
@@ -1326,8 +1327,8 @@ impl ProcessManager {
     // ── internals ─────────────────────────────────────────────────────────────────────────────
 
     #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[cfg_attr(not(windows), expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(not(windows), expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn start_inner(&self, request: &ProcessStartRequest) -> Result<String, String> {
         ensure_program_present(request)?;
         // B207b：spawn 侧接线（scope 包装 + 管道 / cwd / 平台隔离 / 沙箱环境）收在
