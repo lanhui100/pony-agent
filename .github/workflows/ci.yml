@@ -530,3 +530,91 @@ jobs:
           VERIFY_MACOS_RESULT: ${{ needs.verify-macos.result }}
           RELEASE_CHECK_RESULT: ${{ needs.release-check.result }}
         run: node scripts/verify-ci-gate.mjs
+
+  # 受信主干推送后异步预热 Pony Agent Review 二进制缓存（不进入 verify 必过门，不拖慢 PR CI）。
+  # GitHub 对 workflow_run / pull_request_target 强制 Cache mode: read，故写缓存必须由 push: main 承担；
+  # 检出路径与 hashFiles 清单与 .github/workflows/pr-review.yml 保持逐字一致（由 pr-review.spec.mjs 机械锁死）。
+  warm-pony-review-cache:
+    name: Warm Pony Review Binary Cache (main)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      PONY_BUILD_LANE: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - name: Checkout main (aligned path for identical hashFiles key)
+        uses: actions/checkout@v4
+        with:
+          path: trusted-base
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check existing cached pony binary
+        id: pony_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/pony-bin
+          key: >-
+            pony-linux-x86_64-v1-${{ hashFiles(
+              'trusted-base/Cargo.toml',
+              'trusted-base/Cargo.lock',
+              'trusted-base/rust-toolchain.toml',
+              'trusted-base/crates/pony-cli/**',
+              'trusted-base/crates/pony-tui/**',
+              'trusted-base/crates/pony-agent-core/**',
+              'trusted-base/crates/pony-provider/**',
+              'trusted-base/crates/pony-protocol/**',
+              'trusted-base/crates/pony-tools/**',
+              'trusted-base/crates/pony-storage/**',
+              'trusted-base/crates/pony-observability/**',
+              'trusted-base/crates/pony-acp/**',
+              'trusted-base/crates/pony-workflow/**',
+              'trusted-base/crates/pony-http/**'
+            ) }}
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: steps.pony_cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: "1.91.1"
+          cache: false
+          rustflags: ""
+      - uses: Swatinem/rust-cache@v2
+        if: steps.pony_cache.outputs.cache-hit != 'true'
+        with:
+          prefix-key: v0-rust-review-warm
+          workspaces: trusted-base -> target
+      - name: Linux system deps (dbus / openssl / pkg-config)
+        if: steps.pony_cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
+      - name: Build pony binary for review cache
+        if: steps.pony_cache.outputs.cache-hit != 'true'
+        working-directory: trusted-base
+        run: |
+          set -euo pipefail
+          cargo build -p pony-tui --bin pony
+          mkdir -p "$RUNNER_TEMP/pony-bin"
+          cp target/debug/pony "$RUNNER_TEMP/pony-bin/pony"
+          chmod +x "$RUNNER_TEMP/pony-bin/pony"
+          "$RUNNER_TEMP/pony-bin/pony" --version
+      - name: Save warmed pony binary cache
+        if: steps.pony_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/pony-bin
+          key: >-
+            pony-linux-x86_64-v1-${{ hashFiles(
+              'trusted-base/Cargo.toml',
+              'trusted-base/Cargo.lock',
+              'trusted-base/rust-toolchain.toml',
+              'trusted-base/crates/pony-cli/**',
+              'trusted-base/crates/pony-tui/**',
+              'trusted-base/crates/pony-agent-core/**',
+              'trusted-base/crates/pony-provider/**',
+              'trusted-base/crates/pony-protocol/**',
+              'trusted-base/crates/pony-tools/**',
+              'trusted-base/crates/pony-storage/**',
+              'trusted-base/crates/pony-observability/**',
+              'trusted-base/crates/pony-acp/**',
+              'trusted-base/crates/pony-workflow/**',
+              'trusted-base/crates/pony-http/**'
+            ) }}

@@ -330,8 +330,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      # actions/cache@v4 在显式声明 permissions 的 workflow_run job 中写入缓存需 actions: write
-      actions: write
       contents: read
       issues: write
       # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
@@ -396,10 +394,10 @@ jobs:
         if: steps.secrets_check.outputs.configured == 'true'
         with:
           node-version: 22
-      - name: Restore cached pony binary (trusted base)
+      - name: Restore cached pony binary (read-only; warmed by ci.yml on push:main)
         id: pony_cache
         if: steps.secrets_check.outputs.configured == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/pony-bin
           key: >-
