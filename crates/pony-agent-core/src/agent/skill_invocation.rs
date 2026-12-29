@@ -908,7 +908,7 @@ mod turn_injection_d6_tests {
                 ProviderMessage::system("system prompt"),
                 ProviderMessage::user("第一轮消息"),
                 ProviderMessage::developer("Previous assistant reply: 第一轮回复"),
-                ProviderMessage::user("当前 studio 模式还有很多不完善的地方，dev team 验证诊断并修复"),
+                ProviderMessage::user("当前 Bots 模式还有很多不完善的地方，dev team 验证诊断并修复"),
             ],
             images: Vec::new(),
             native_messages: Vec::new(),
@@ -927,7 +927,7 @@ mod turn_injection_d6_tests {
         assert_eq!(request.input.len(), 5);
         assert_eq!(
             request.input[3].content,
-            "当前 studio 模式还有很多不完善的地方，dev team 验证诊断并修复"
+            "当前 Bots 模式还有很多不完善的地方，dev team 验证诊断并修复"
         );
         assert_eq!(request.input[4].content, stub);
         assert_eq!(

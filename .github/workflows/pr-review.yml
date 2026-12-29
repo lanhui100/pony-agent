@@ -3,8 +3,8 @@ name: PR Review & Redline Gate
 # 两段式触发（均仅执行受信默认分支 main 的 workflow 定义，PR 无法篡改审核或伪造自动合并）：
 # 1. pull_request_target：即时轻量段（0 token，<20s），负责红线路径检查与 fail-closed 撤销陈旧 auto-merge；
 # 2. workflow_run（监听 CI 成功）：高成本审核段，仅在 CI 全绿且非 Draft PR 时判定纯文案跳过（复用 ci-scope），
-#    需要审查时通过缓存复用/增量构建 trusted-base pony 二进制执行 Pony Agent Review，
-#    审核 PASS 且未命中红线时锁定 head SHA 武装自动 Squash 合并。
+#    需要审查时通过缓存复用/增量构建受信默认分支（github.sha）的 pony 二进制执行 Pony Agent Review，
+#    同时保持 PR 差异对比范围为 pr.base.sha...pr.head.sha，审核 PASS 且未命中红线时锁定 head SHA 武装自动 Squash 合并。
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -44,6 +44,13 @@ jobs:
           path: pr-head
           fetch-depth: 0
           persist-credentials: false
+      - name: Checkout trusted main (isolated rules & scripts)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-base
+          fetch-depth: 1
+          persist-credentials: false
       - name: Assert workspace root has no PR files
         run: |
           set -euo pipefail
@@ -55,27 +62,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Check redline paths using trusted base rules
+      - name: Check redline paths using trusted main rules
         id: check
         env:
+          TRUSTED_SHA: ${{ github.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
-          # 审核脚本与红线规则一律从受信 base 提交读取；缺失即 Fail-Closed，绝不回退到 PR 工作区文件。
+          if ! actual_trusted="$(git -C "$TRUSTED_WS" rev-parse HEAD)" || [ "$actual_trusted" != "$TRUSTED_SHA" ]; then
+            echo "::error::trusted-base 目录 HEAD (${actual_trusted:-<empty>}) 与预期 TRUSTED_SHA (${TRUSTED_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          # 审核脚本与红线规则一律从受信主干（github.sha）读取；缺失即 Fail-Closed，绝不回退到 PR 工作区或陈旧 pr.base.sha。
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           node "$TRUSTED_DIR/pr-review.mjs" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
@@ -224,31 +237,45 @@ jobs:
           path: pr-head
           fetch-depth: 0
           persist-credentials: false
+      - name: Checkout trusted main (isolated rules & scripts)
+        if: steps.resolve.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-base
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-node@v4
         if: steps.resolve.outputs.should_run == 'true'
         with:
           node-version: 22
-      - name: Check redline paths using trusted base rules
+      - name: Check redline paths using trusted main rules
         id: redline
         if: steps.resolve.outputs.should_run == 'true'
         env:
+          TRUSTED_SHA: ${{ github.sha }}
           PR_BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
           PR_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
+          if ! actual_trusted="$(git -C "$TRUSTED_WS" rev-parse HEAD)" || [ "$actual_trusted" != "$TRUSTED_SHA" ]; then
+            echo "::error::trusted-base 目录 HEAD (${actual_trusted:-<empty>}) 与预期 TRUSTED_SHA (${TRUSTED_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 scripts/pr-review.mjs（fail-closed）。"
             exit 1
           fi
-          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           node "$TRUSTED_DIR/pr-review.mjs" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
@@ -256,28 +283,30 @@ jobs:
             --workspace "$PR_HEAD_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --github-output "$GITHUB_OUTPUT"
-      - name: 变更面判定（复用受信 base ci-scope，纯文案 PR 跳过 LLM 审查）
+      - name: 变更面判定（复用受信主干 ci-scope，纯文案 PR 跳过 LLM 审查）
         id: scope
         if: steps.resolve.outputs.should_run == 'true'
         env:
+          TRUSTED_SHA: ${{ github.sha }}
           PR_BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
           PR_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
           TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
           mkdir -p "$TRUSTED_DIR"
-          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
-            echo "::warning::受信 base 无 scripts/ci-scope.mjs，按 fail-closed 照常审查"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            echo "::warning::受信主干无 scripts/ci-scope.mjs，按 fail-closed 照常审查"
             echo "needs_review=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
           SCOPE_OUT="$RUNNER_TEMP/review-scope.out"
           (cd "$PR_HEAD_WS" && node "$TRUSTED_DIR/ci-scope.mjs" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA") > "$SCOPE_OUT"
           cat "$SCOPE_OUT" >> "$GITHUB_OUTPUT"
           if ! grep -q '^needs_review=' "$SCOPE_OUT"; then
-            echo "::warning::受信 base 版 ci-scope 未输出 needs_review，按 fail-closed 照常审查"
+            echo "::warning::受信主干版 ci-scope 未输出 needs_review，按 fail-closed 照常审查"
             echo "needs_review=true" >> "$GITHUB_OUTPUT"
           fi
           {
@@ -301,8 +330,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      # actions/cache@v4 在显式声明 permissions 的 workflow_run job 中写入缓存需 actions: write
-      actions: write
       contents: read
       issues: write
       # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
@@ -342,11 +369,13 @@ jobs:
           path: pr-head
           fetch-depth: 0
           persist-credentials: false
-      - name: Checkout trusted base (isolated review runner & workspace)
+      - name: Checkout trusted main (isolated review runner & workspace)
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve-review-target.outputs.base_sha }}
+          ref: ${{ github.sha }}
+          # 受信审核器、技能与规则一律固定取默认分支最新提交（github.sha），与 PR 自身陈旧的 pr.base.sha 解耦：
+          # 主干合入审核器修复或缓存更新后，所有未 rebase 的存量 PR 重跑即可立即生效并共享最新主干缓存。
           # PR head 一律检出到 pr-head/ 子目录 + 断言 workspace 根不存在 PR 文件与 .cargo 配置，
           # 故 cargo 从 trusted-base 向上读不到不可信配置。
           path: trusted-base
@@ -365,10 +394,10 @@ jobs:
         if: steps.secrets_check.outputs.configured == 'true'
         with:
           node-version: 22
-      - name: Restore cached pony binary (trusted base)
+      - name: Restore cached pony binary (read-only; warmed by ci.yml on push:main)
         id: pony_cache
         if: steps.secrets_check.outputs.configured == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/pony-bin
           key: >-
@@ -429,6 +458,7 @@ jobs:
         if: steps.secrets_check.outputs.configured == 'true'
         continue-on-error: true
         env:
+          TRUSTED_SHA: ${{ github.sha }}
           PR_BASE_SHA: ${{ needs.resolve-review-target.outputs.base_sha }}
           PR_HEAD_SHA: ${{ needs.resolve-review-target.outputs.head_sha }}
           PONYLLM_GATEWAY_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
@@ -439,7 +469,11 @@ jobs:
           set -euo pipefail
           TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
-          # 将 PR head 对象导入受信 base 对象库（不将 PR 文件检出到 trusted-base 工作树）
+          # 校验受信工作区停在默认分支最新提交（github.sha），仅向对象库导入 PR 提交对象（不检出任何 PR 文件）
+          if ! actual_trusted="$(git -C "$TRUSTED_WS" rev-parse HEAD)" || [ "$actual_trusted" != "$TRUSTED_SHA" ]; then
+            echo "::error::trusted-base 目录 HEAD (${actual_trusted:-<empty>}) 与预期 TRUSTED_SHA (${TRUSTED_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
           if ! actual_head="$(git -C "$PR_HEAD_WS" rev-parse HEAD)" || [ "$actual_head" != "$PR_HEAD_SHA" ]; then
             echo "::error::pr-head 目录 HEAD (${actual_head:-<empty>}) 与预期 PR_HEAD_SHA (${PR_HEAD_SHA}) 不一致（fail-closed）。"
             exit 1
@@ -452,22 +486,33 @@ jobs:
             echo "::error::导入后 trusted-base 仍缺少 PR head 提交对象 ${PR_HEAD_SHA}（fail-closed）。"
             exit 1
           fi
+          # 若 PR 目标非默认分支或存在跨分支历史导致 trusted-base 尚缺 PR_BASE_SHA，则从隔离的 pr-head 仅导入该对象（不改工作树）
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            if git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git -C "$PR_HEAD_WS" update-ref refs/pony-import/pr-base "$PR_BASE_SHA"
+              git -C "$TRUSTED_WS" fetch --no-tags "$PR_HEAD_WS" refs/pony-import/pr-base
+            fi
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::trusted-base 对象库缺少 PR base 提交对象 ${PR_BASE_SHA}（fail-closed）。"
+            exit 1
+          fi
           if ! git -C "$TRUSTED_WS" merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" >/dev/null 2>&1; then
             echo "::error::trusted-base 对象库无法计算 ${PR_BASE_SHA} 与 ${PR_HEAD_SHA} 的 merge-base（fail-closed）。"
             exit 1
           fi
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
-            echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           set +e
           node "$TRUSTED_DIR/pr-review.mjs" \
             --base "$PR_BASE_SHA" \

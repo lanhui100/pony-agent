@@ -612,7 +612,7 @@ pub struct TuiState {
     pub provider_phase: Option<pony_agent_core::agent::retry::ProviderPhase>,
     /// wave-36b：鼠标捕获开关（默认开，F2 切换）。
     pub mouse_capture: bool,
-    pub studio: super::studio::StudioState,
+    pub bots: super::bots::BotsState,
     pub mouse_selection: MouseSelectionState,
     pub scroll_offset: u32,
     /// 最近一次渲染可滚动到的最大偏移；事件循环据此判断「是否已回到底部」，
@@ -867,7 +867,7 @@ impl Default for TuiState {
             provider_retry: None,
             provider_phase: None,
             mouse_capture: true,
-            studio: super::studio::StudioState::default(),
+            bots: super::bots::BotsState::default(),
             mouse_selection: MouseSelectionState::default(),
             scroll_offset: 0,
             max_scroll_offset: 0,
@@ -1167,7 +1167,7 @@ impl TuiState {
         self.is_streaming = false;
         self.turn_lifecycle = super::BackgroundTurnLifecycle::Settled;
         // 终态不再渲染流式状态行：驻留态一律清空，避免下一轮首帧闪出旧工具文案。
-        self.status_dwell.reset(); self.studio.card_detail_dwells.clear();
+        self.status_dwell.reset(); self.bots.card_detail_dwells.clear();
         // 等待窗口同属本轮瞬时态，终态必须退出（不得跨轮残留等待词）。
         self.upstream_idle.reset();
         self.clear_switch_blocked_notice();
@@ -1328,7 +1328,7 @@ impl TuiState {
         self.resume_instruction = None;
         // 状态行：工具活动与驻留文本同属会话作用域（跨会话不得残留旧工具文案）。
         self.tool_activity.reset();
-        self.status_dwell.reset(); self.studio.card_detail_dwells.clear();
+        self.status_dwell.reset(); self.bots.card_detail_dwells.clear();
         // 等待窗口同属会话作用域（旧会话的等待窗口不得带进新会话）。
         self.upstream_idle.reset();
         // W3：花名册面板与"返回主会话"目标都绑定会话作用域，复位时一并清空
@@ -1558,7 +1558,7 @@ impl TuiState {
         self.active_assistant_index = None;
         // 状态行：轮内工具活动与可见文本同属轮次作用域（跨轮不得残留计数 / 旧工具文案）。
         self.tool_activity.reset();
-        self.status_dwell.reset(); self.studio.card_detail_dwells.remove("lead");
+        self.status_dwell.reset(); self.bots.card_detail_dwells.remove("lead");
         // 本轮开始的唯一复位点（含 goal 自动续轮等绕过派发点的入口）⇒
         // 上一轮的等待窗口立即失效，本轮要等到真实的 `calling_model` 事件才重新点亮。
         self.upstream_idle.reset();
@@ -1583,7 +1583,7 @@ impl TuiState {
         self.pending_user_turn = None;
         self.resume_instruction = None;
         self.clear_provider_retry();
-        self.status_dwell.reset(); self.studio.card_detail_dwells.remove("lead");
+        self.status_dwell.reset(); self.bots.card_detail_dwells.remove("lead");
         self.upstream_idle.reset();
         self.clear_switch_blocked_notice();
     }
@@ -2850,7 +2850,7 @@ impl TuiState {
         self.turn_in_flight = false;
         // 状态行聚合文本同属会话作用域（旧会话的工具计数不得带进新会话）。
         self.tool_activity.reset();
-        self.status_dwell.reset(); self.studio.card_detail_dwells.clear();
+        self.status_dwell.reset(); self.bots.card_detail_dwells.clear();
         self.upstream_idle.reset();
         self.jobs_state = None;
         self.job_detail = None;

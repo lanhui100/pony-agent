@@ -52,7 +52,7 @@ pub const DRAWER_INPUT_GAP: u16 = 1;
 /// 口径：输入框最多占 8 行；正文可视行 = `MAX_COMPOSER_ROWS - 1` 时开始出现呼吸行，
 pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     const MAX_CONTENT_WIDTH: u16 = 120;
-    const STUDIO_MAX_CONTENT_WIDTH: u16 = 168;
+    const BOTS_MAX_CONTENT_WIDTH: u16 = 168;
     const HEADER_BRAND: &str = "PONY";
     let area = f.area();
     fill(f, area, theme::CANVAS);
@@ -78,12 +78,12 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         return;
     }
 
-    // 超宽终端下消息流限制正文行宽（约 120 列），工坊双栏模式放宽至 168 列以释放 6:4 主理阅读区与右栏双列网格：
-    let studio_wide = state.studio.is_active_for_size(area.width, area.height)
+    // 超宽终端下消息流限制正文行宽（约 120 列），Bots 双栏模式放宽至 168 列以释放 6:4 主理阅读区与右栏双列网格：
+    let bots_wide = state.bots.is_active_for_size(area.width, area.height)
         && state.mode == InteractionMode::Normal
         && state.task_center.is_none();
-    let max_width = if studio_wide {
-        STUDIO_MAX_CONTENT_WIDTH
+    let max_width = if bots_wide {
+        BOTS_MAX_CONTENT_WIDTH
     } else {
         MAX_CONTENT_WIDTH
     };
@@ -149,13 +149,13 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     let rule_rect = Rect { y: content.y + 1, height: 1, ..content };
     f.render_widget(Paragraph::new(hairline(usize::from(content.width))), rule_rect);
 
-    state.studio.last_frame_rendered_studio = false;
-    // 工坊模式（Studio）：复用统一 Header 与 Hairline，宽屏（≥100 列）且无模态打断时渲染双栏视图。
-    if state.studio.is_active_for_size(area.width, area.height)
+    state.bots.last_frame_rendered_bots = false;
+    // Bots 模式（Bots）：复用统一 Header 与 Hairline，宽屏（≥100 列）且无模态打断时渲染双栏视图。
+    if state.bots.is_active_for_size(area.width, area.height)
         && state.mode == InteractionMode::Normal
         && state.task_center.is_none()
     {
-        crate::tui::studio::render::render_studio_body(f, content, state);
+        crate::tui::bots::render::render_bots_body(f, content, state);
         return;
     }
 

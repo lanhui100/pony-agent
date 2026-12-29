@@ -53,10 +53,10 @@ pub const VSCODE_NUMBER: Color = Color::Rgb(181, 206, 168);    // 淡青绿 123,
 pub const VSCODE_VARIABLE: Color = Color::Rgb(156, 220, 254);  // 天蓝色 self, args, variables
 pub const VSCODE_ATTR: Color = Color::Rgb(86, 156, 214);       // 鲜亮蓝 #[], @decorator
 
-// ── 工坊模式（Studio）与 8×8 半块像素头像调色板（零蓝色） ──
-pub const STUDIO_PROG_TRACK: Color = Color::Rgb(44, 41, 36);
-pub const STUDIO_PROG_FILL: Color = Color::Rgb(178, 174, 166);
-pub const STUDIO_BADGE_BG: Color = Color::Rgb(42, 39, 34);
+// ── Bots 模式（Bots）与 8×8 半块像素头像调色板（零蓝色） ──
+pub const BOTS_PROG_TRACK: Color = Color::Rgb(44, 41, 36);
+pub const BOTS_PROG_FILL: Color = Color::Rgb(178, 174, 166);
+pub const BOTS_BADGE_BG: Color = Color::Rgb(42, 39, 34);
 pub const AVATAR_JADE_1: Color = Color::Rgb(46, 134, 98);
 pub const AVATAR_JADE_2: Color = Color::Rgb(79, 192, 146);
 pub const AVATAR_JADE_3: Color = Color::Rgb(142, 224, 188);

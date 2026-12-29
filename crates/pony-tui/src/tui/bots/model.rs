@@ -1,4 +1,4 @@
-//! 工坊模式（Studio Mode）纯数据投影、排序与纯轮次消息过滤（零 TTY 依赖，全量可单测）。
+//! Bots 模式（Bots Mode）纯数据投影、排序与纯轮次消息过滤（零 TTY 依赖，全量可单测）。
 
 use std::collections::HashMap;
 
@@ -7,8 +7,8 @@ use crate::tui::session_history::SessionHistorySnapshot;
 use crate::tui::i18n::{Locale, localize_agent_name, localize_lead_name, ui_strings};
 use crate::tui::render::metrics::{RunningStatusFields, elapsed_label, turn_lifecycle};
 use crate::tui::status_dwell::{StatusCandidate, StatusTone, ToolActivity, followup_phase_text};
-use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
-use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
+use crate::tui::bots::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
+use crate::tui::bots::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::{
     ChatMessage, InteractionMode, MessageRole, RuntimeMode, SessionLiveView, TuiState,
     TurnLifecycle, clean_tool_name_display, format_elapsed_seconds,
@@ -16,13 +16,13 @@ use crate::tui::{
 
 /// 左栏顶部任务进度条数据：仅当会话存在至少 1 条任务（团队任务或会话待办）时构造，展示 `任务 x/y`（不展示百分比）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StudioTaskProgress {
+pub struct BotsTaskProgress {
     pub title: String,
     pub done: usize,
     pub total: usize,
 }
 
-impl StudioTaskProgress {
+impl BotsTaskProgress {
     #[must_use]
     pub fn counter_label(&self) -> String {
         format!("任务 {}/{}", self.done, self.total)
@@ -41,7 +41,7 @@ impl StudioTaskProgress {
 
 /// 左栏 `Ctrl+O` 目标与任务面板投影（目标 + 团队任务 + 会话待办）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StudioGoalSummary {
+pub struct BotsGoalSummary {
     pub objective: String,
     pub phase_label: &'static str,
     pub rounds_label: String,
@@ -49,8 +49,8 @@ pub struct StudioGoalSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StudioGoalTasksView {
-    pub goal: Option<StudioGoalSummary>,
+pub struct BotsGoalTasksView {
+    pub goal: Option<BotsGoalSummary>,
     pub team_tasks: Vec<TuiTask>,
     pub session_todos: Vec<TuiTask>,
 }
@@ -96,7 +96,7 @@ impl AgentLivePhase {
 
 /// 统一的智能体卡片视图模型（主理 / 搭档 / 外援完全同构）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StudioAgentCard {
+pub struct BotsAgentCard {
     /// 稳定唯一键（用于焦点保持、详情匹配与确定性头像分配）。
     pub key: String,
     /// 展示名（卡片第一行左侧主标题）。
@@ -119,7 +119,7 @@ pub struct StudioAgentCard {
     pub tone: AvatarTone,
 }
 
-impl StudioAgentCard {
+impl BotsAgentCard {
     /// 首行极简状态标签：执行工具时优先展示映射中文工具名，其余阶段展示阶段文案。
     #[must_use]
     pub fn phase_display_label(&self) -> std::borrow::Cow<'_, str> {
@@ -163,7 +163,7 @@ fn goal_phase_label(phase: GoalPhase) -> &'static str {
 
 /// 投影左栏 `Ctrl+O` 目标与任务视图（同时汇聚目标、团队任务与会话待办）。
 #[must_use]
-pub fn project_goal_tasks(state: &TuiState) -> StudioGoalTasksView {
+pub fn project_goal_tasks(state: &TuiState) -> BotsGoalTasksView {
     let goal = state.goal_state.as_ref().map(|g| {
         let objective = g.objective.trim();
         let objective_str = if objective.is_empty() {
@@ -183,7 +183,7 @@ pub fn project_goal_tasks(state: &TuiState) -> StudioGoalTasksView {
         } else {
             None
         };
-        StudioGoalSummary {
+        BotsGoalSummary {
             objective: objective_str,
             phase_label: goal_phase_label(g.phase),
             rounds_label,
@@ -197,7 +197,7 @@ pub fn project_goal_tasks(state: &TuiState) -> StudioGoalTasksView {
         .map_or_else(Vec::new, |b| b.tasks.clone());
     let session_todos = state.todos_state.clone().unwrap_or_default();
 
-    StudioGoalTasksView {
+    BotsGoalTasksView {
         goal,
         team_tasks,
         session_todos,
@@ -206,7 +206,7 @@ pub fn project_goal_tasks(state: &TuiState) -> StudioGoalTasksView {
 
 /// 从 `TuiState` 投影任务进度条：合并团队任务与会话待办，仅存在任务时返回 `Some`。
 #[must_use]
-pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
+pub fn project_task_progress(state: &TuiState) -> Option<BotsTaskProgress> {
     let team_tasks: &[TuiTask] = state
         .task_board_state
         .as_ref()
@@ -239,7 +239,7 @@ pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
         })
         .unwrap_or_else(|| "当前任务".to_string());
 
-    Some(StudioTaskProgress { title, done, total })
+    Some(BotsTaskProgress { title, done, total })
 }
 
 fn empty_detail() -> StatusCandidate {
@@ -430,7 +430,7 @@ fn project_running_phase_and_detail(
 
 /// 投影左栏固定锚定的主理（Lead）卡片（状态与消息流唯一生命周期真源对齐）。
 #[must_use]
-pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
+pub fn project_lead_card(state: &TuiState) -> BotsAgentCard {
     let needs_you = state.pending_request.is_some()
         || matches!(
             state.mode,
@@ -488,7 +488,7 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
         None
     };
 
-    StudioAgentCard {
+    BotsAgentCard {
         key: "lead".to_string(),
         display_name: localize_lead_name(Locale::default()),
         elapsed,
@@ -560,7 +560,7 @@ fn project_teammate_card(
     entry: &AgentRosterEntry,
     live_views: &HashMap<String, SessionLiveView>,
     now_ms: u64,
-) -> StudioAgentCard {
+) -> BotsAgentCard {
     let live = entry
         .session_id
         .as_deref()
@@ -669,7 +669,7 @@ fn project_teammate_card(
     let key = format!("teammate:{}", entry.target);
     let display_name = localized_teammate_display_name(entry);
 
-    StudioAgentCard {
+    BotsAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Teammate, &key),
         tone: tone_for_agent(AgentRoleKind::Teammate, &key),
         key,
@@ -689,7 +689,7 @@ fn project_subagent_card(
     row: &SubagentViewRow,
     live_views: &HashMap<String, SessionLiveView>,
     now_ms: u64,
-) -> Option<StudioAgentCard> {
+) -> Option<BotsAgentCard> {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     // 已完成的外援自动退场。
     let (visual_state, phase, active_tool_label, detail) = match row.status {
@@ -777,7 +777,7 @@ fn project_subagent_card(
         ui_strings(Locale::default()).roles.subagent,
     );
 
-    Some(StudioAgentCard {
+    Some(BotsAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Subagent, &key),
         tone: tone_for_agent(AgentRoleKind::Subagent, &key),
         key,
@@ -795,7 +795,7 @@ fn project_subagent_card(
 
 /// 投影右栏全部在场智能体卡片（搭档 + 活跃/异常外援），按 `待拍板 > 忙碌 > 异常 > 空闲` 排序。
 #[must_use]
-pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard> {
+pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<BotsAgentCard> {
     let mut cards = Vec::new();
     let live_views = &state.session_live_views;
 
@@ -826,7 +826,7 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
     });
 
     // 历史兜底：live 三源（非 lead 名册 / 子智能体运行表 / ACP 活跃注册表）全空时才补历史卡片，
-    // 保证历史会话切到工坊不整栏空白；追加在 live 卡片之后，不参与 live 排序语义。
+    // 保证历史会话切到 Bots 不整栏空白；追加在 live 卡片之后，不参与 live 排序语义。
     if live_agent_sources_are_empty(state) {
         if let Some(snapshot) = state
             .history_snapshot
@@ -852,7 +852,7 @@ fn live_agent_sources_are_empty(state: &TuiState) -> bool {
 }
 
 /// 历史智能体的只读卡片：一律 `Idle`、无动效、无 `session_id`、无 `mention_target`（历史进程已结束）。
-fn project_history_agent_cards(snapshot: &SessionHistorySnapshot) -> Vec<StudioAgentCard> {
+fn project_history_agent_cards(snapshot: &SessionHistorySnapshot) -> Vec<BotsAgentCard> {
     let mut cards = Vec::new();
     for teammate in &snapshot.teammates {
         cards.push(history_agent_card(
@@ -887,7 +887,7 @@ fn history_agent_card(
     name: &str,
     description: &str,
     role: AgentRoleKind,
-) -> StudioAgentCard {
+) -> BotsAgentCard {
     let key = format!("{key_prefix}:{name}");
     let description = description.trim();
     let display_name = if description.is_empty() {
@@ -895,7 +895,7 @@ fn history_agent_card(
     } else {
         description.to_string()
     };
-    StudioAgentCard {
+    BotsAgentCard {
         sprite: sprite_for_agent(role, &key),
         tone: tone_for_agent(role, &key),
         key,
@@ -1013,9 +1013,9 @@ pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
         .collect()
 }
 
-/// 当前工坊视图内是否存在需要推进像素动效的智能体（全员空闲/异常时返回 `false` ⇒ 0 重绘）。
+/// 当前 Bots 视图内是否存在需要推进像素动效的智能体（全员空闲/异常时返回 `false` ⇒ 0 重绘）。
 #[must_use]
-pub fn has_any_animating_agent(lead: &StudioAgentCard, right: &[StudioAgentCard]) -> bool {
+pub fn has_any_animating_agent(lead: &BotsAgentCard, right: &[BotsAgentCard]) -> bool {
     lead.state.animates_avatar() || right.iter().any(|c| c.state.animates_avatar())
 }
 

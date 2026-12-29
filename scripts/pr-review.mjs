@@ -26,12 +26,15 @@ const DEFAULT_MODEL = process.env.PONY_REVIEW_MODEL || "deepseek-free";
 const DEFAULT_REDLINE_FILE = ".github/redline-paths.txt";
 const DEFAULT_TIMEOUT_SECS = 1800;
 const MAX_TIMEOUT_SECS = 86400;
+const DEFAULT_MAX_TOOL_HOPS = 24;
+const MAX_TOOL_HOPS_CAP = 1000;
 const DEFAULT_MAX_RETRIES = 2;
 const MAX_RETRIES_CAP = 5;
 const DEFAULT_RETRY_BASE_DELAY_SECS = 15;
 const MAX_RETRY_BASE_DELAY_SECS = 120;
 const MIN_RETRY_REMAINING_SECS = 30;
 const STDERR_TAIL_LIMIT = 1000;
+const REPLY_DIAG_EDGE_CHARS = 300;
 // 仅重试可恢复的上游 provider/网关网络退出码（ExitCode::ProviderNetwork = 4）。
 // Usage(2)/Config(3)/PermissionDenied(6)/Timeout(7) 等一律不重试，保持 Fail-Closed。
 const RETRYABLE_EXIT_CODES = new Set([4]);
@@ -119,6 +122,24 @@ export function parseTimeoutSecs(rawValue) {
   return parsed;
 }
 
+export function parseMaxToolHops(rawValue) {
+  if (typeof rawValue === "number") {
+    if (!Number.isInteger(rawValue) || rawValue < 1 || rawValue > MAX_TOOL_HOPS_CAP) {
+      throw new Error(`--max-tool-hops 必须是 1..${MAX_TOOL_HOPS_CAP} 的整数，实际为 ${rawValue}`);
+    }
+    return rawValue;
+  }
+  const str = String(rawValue ?? "").trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`--max-tool-hops 必须是 1..${MAX_TOOL_HOPS_CAP} 的整数，实际为 ${JSON.stringify(rawValue)}`);
+  }
+  const parsed = Number.parseInt(str, 10);
+  if (parsed < 1 || parsed > MAX_TOOL_HOPS_CAP) {
+    throw new Error(`--max-tool-hops 超出允许范围（1..${MAX_TOOL_HOPS_CAP}），实际为 ${parsed}`);
+  }
+  return parsed;
+}
+
 export function parseNonNegativeInt(flagName, rawValue, maxValue) {
   if (typeof rawValue === "number") {
     if (!Number.isInteger(rawValue) || rawValue < 0 || rawValue > maxValue) {
@@ -191,6 +212,52 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
 }
 
+function sanitizeDiagText(text) {
+  return String(text ?? "")
+    .replace(/\b(?:sk|pk|pllm|ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{6,}\b/g, "[REDACTED_TOKEN]")
+    .replace(/\b(?:sk|pk)-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_TOKEN]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "[REDACTED_TOKEN]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]")
+    .replace(/```/g, "`\u200b`\u200b`")
+    .replace(/[\r\n]+/g, "\\n");
+}
+
+function countTripleBackticks(text) {
+  let count = 0;
+  let pos = 0;
+  while (true) {
+    const idx = text.indexOf("```", pos);
+    if (idx < 0) break;
+    count += 1;
+    pos = idx + 3;
+  }
+  return count;
+}
+
+export function formatReplyDiagExcerpt(rawText, edgeChars = REPLY_DIAG_EDGE_CHARS) {
+  const safeEdge = Math.max(40, Math.min(1000, Number(edgeChars) || REPLY_DIAG_EDGE_CHARS));
+  const raw = typeof rawText === "string" ? rawText : "";
+  const trimmed = raw.trim();
+  const fenceCount = countTripleBackticks(trimmed);
+  if (trimmed.length === 0) {
+    return "len=0, fences=0, excerpt=(空输出)";
+  }
+  const rawWindow = safeEdge * 2 + 64;
+  if (trimmed.length <= rawWindow) {
+    const sanitized = sanitizeDiagText(trimmed);
+    if (sanitized.length <= safeEdge * 2 + 24) {
+      return `len=${trimmed.length}, fences=${fenceCount}, excerpt=${sanitized}`;
+    }
+    return `len=${trimmed.length}, fences=${fenceCount}, head=${sanitized.slice(0, safeEdge)} ... tail=${sanitized.slice(-safeEdge)}`;
+  }
+  // 超长输出先按边界切片再脱敏，避免对数 MB 响应跑全量正则（防止 O(N^2) 回溯）。
+  const sliceLen = safeEdge + 64;
+  const head = sanitizeDiagText(trimmed.slice(0, sliceLen)).slice(0, safeEdge);
+  const tail = sanitizeDiagText(trimmed.slice(-sliceLen)).slice(-safeEdge);
+  return `len=${trimmed.length}, fences=${fenceCount}, head=${head} ... tail=${tail}`;
+}
+
 export function extractJsonPayload(rawText) {
   if (typeof rawText !== "string" || rawText.trim().length === 0) {
     throw new Error("审核输出为空");
@@ -199,23 +266,37 @@ export function extractJsonPayload(rawText) {
   const fenceRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
   const matches = [...trimmed.matchAll(fenceRegex)];
   if (matches.length > 1) {
-    throw new Error(`审核输出包含 ${matches.length} 个代码块，违反单一 JSON 契约（Fail-Closed）`);
+    throw new Error(
+      `审核输出包含 ${matches.length} 个代码块，违反单一 JSON 契约（Fail-Closed；${formatReplyDiagExcerpt(rawText)}）`,
+    );
   }
   if (matches.length === 1) {
     const outside = trimmed.replace(fenceRegex, "").trim();
     if (outside.length > 0) {
-      throw new Error("审核输出在 JSON 代码块之外夹杂额外文本（Fail-Closed）");
+      throw new Error(
+        `审核输出在 JSON 代码块之外夹杂额外文本（Fail-Closed；${formatReplyDiagExcerpt(rawText)}）`,
+      );
     }
     try {
       return JSON.parse(matches[0][1].trim());
     } catch (err) {
-      throw new Error(`代码块内 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(
+        `代码块内 JSON 解析失败：${err instanceof Error ? err.message : String(err)}（${formatReplyDiagExcerpt(rawText)}）`,
+      );
     }
   }
   try {
     return JSON.parse(trimmed);
-  } catch {
-    throw new Error("无法从审核输出中解析合法单一 JSON 对象");
+  } catch (err) {
+    const syntaxReason = err instanceof Error ? err.message : String(err);
+    const shapeHint = !trimmed.startsWith("{")
+      ? "首字符非 `{`（疑似夹带说明文字或 Markdown）"
+      : !trimmed.endsWith("}")
+        ? "尾字符非 `}`（疑似输出截断或尾部夹杂文本）"
+        : `JSON 语法错误：${syntaxReason}`;
+    throw new Error(
+      `无法从审核输出中解析合法单一 JSON 对象（${shapeHint}；${formatReplyDiagExcerpt(rawText)}）`,
+    );
   }
 }
 
@@ -420,6 +501,7 @@ export function extractReviewTextFromEnvelope(envelope) {
 
 export function buildPonyArgs(opts) {
   const timeoutSecs = parseTimeoutSecs(opts.timeoutSecs);
+  const maxToolHops = parseMaxToolHops(opts.maxToolHops ?? DEFAULT_MAX_TOOL_HOPS);
   const args = [];
   if (opts.gateway) {
     args.push("-g", opts.gateway);
@@ -439,6 +521,8 @@ export function buildPonyArgs(opts) {
     "deny",
     "--timeout-secs",
     String(timeoutSecs),
+    "--max-tool-hops",
+    String(maxToolHops),
     "-p",
     opts.prompt,
   );
@@ -452,13 +536,17 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
   const redlineHint = redlineMatched.length > 0
     ? `\n注意：本次改动命中红线路径（${redlineMatched.join(", ")}），请重点核查安全、权限、存储迁移或门禁自改风险。`
     : "";
+  const orchestrationHint = changedFiles.length <= 10
+    ? "本次改动文件数较少（≤ 10 个），优先单路速审直接给出结论；仅在确有必要时才派发只读子智能体，并把已查明的关键 diff 摘要带入子智能体避免重读；"
+    : "自主结合变更复杂度与风险面决定单路速审或按正交维度并行派发只读子智能体对抗复核（派发时附带关键 diff 摘要，避免子智能体零上下文重读）；";
   return [
     `请严格遵循项目内技能 \`.agents/skills/pr-review/SKILL.md\`，对 \`${baseRef}...${headRef}\` 的代码变更执行只读无头审核。`,
     `变更文件清单（共 ${changedFiles.length} 个）：\n${fileList}${redlineHint}`,
     `要求：`,
-    `1. 自主结合变更复杂度与风险面决定单路速审或按正交维度并行派发只读子智能体对抗复核；`,
-    `2. 严禁修改任何文件；`,
-    `3. 最终回复必须只输出符合 SKILL.md 约定的单个 JSON 对象（pass / summary / blockers[含稳定短标识 pattern] / notes），不要输出任何额外文字。`,
+    `1. 工作区位于受信主干，请直接通过 \`GitDiff(targetRef: "${baseRef}...${headRef}")\` 与 \`GitShow(rev: "${headRef}:<path>")\` 获取 PR 真实变更，避免探测工作区外路径或重复碎片化读取；`,
+    `2. ${orchestrationHint}`,
+    `3. 严禁修改任何文件；`,
+    `4. 事实核验充分后立即收敛，最终回复必须且只能输出符合 SKILL.md 约定的单个纯 JSON 对象（pass / summary / blockers[含稳定短标识 pattern] / notes），首字符为 \`{\`、尾字符为 \`}\`，严禁前后附带任何说明文字或额外代码块。`,
   ].join("\n\n");
 }
 
@@ -509,15 +597,30 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
   return `${lines.join("\n")}\n`;
 }
 
-export function renderFailClosedMarkdown({ errorMessage, providerLabel, model }) {
-  return [
+export function renderFailClosedMarkdown({ errorMessage, providerLabel, model, diagMeta = null }) {
+  const lines = [
     "## Pony Agent Review 审核结论：⛔ FAIL-CLOSED（审核异常阻断）",
     "",
     `- **失败原因**：${errorMessage}`,
     `- **审核模型**：\`${providerLabel} / ${model}\``,
-    "- **处理建议**：请检查审核日志、模型网关或输出格式后重新触发本检查。",
-    "",
-  ].join("\n");
+  ];
+  if (diagMeta && typeof diagMeta === "object") {
+    const metaParts = [];
+    if (typeof diagMeta.turnId === "string" && diagMeta.turnId.trim()) {
+      metaParts.push(`turn_id=\`${diagMeta.turnId.trim()}\``);
+    }
+    if (Number.isFinite(diagMeta.durationMs)) {
+      metaParts.push(`耗时=${Math.round(diagMeta.durationMs / 1000)}s`);
+    }
+    if (metaParts.length > 0) {
+      lines.push(`- **运行元数据**：${metaParts.join("，")}`);
+    }
+    if (typeof diagMeta.replyExcerpt === "string" && diagMeta.replyExcerpt.trim()) {
+      lines.push(`- **原始回复脱敏摘要**：\`${diagMeta.replyExcerpt.trim()}\``);
+    }
+  }
+  lines.push("- **处理建议**：请检查审核日志、模型网关或输出格式后重新触发本检查。", "");
+  return lines.join("\n");
 }
 
 export function resolveMergeDecision(report, redlineMatched = []) {
@@ -564,6 +667,9 @@ function parseArgs(argv) {
     redlineFile: DEFAULT_REDLINE_FILE,
     ponyBin: "",
     timeoutSecs: DEFAULT_TIMEOUT_SECS,
+    maxToolHops: process.env.PONY_REVIEW_MAX_TOOL_HOPS
+      ? parseMaxToolHops(process.env.PONY_REVIEW_MAX_TOOL_HOPS)
+      : DEFAULT_MAX_TOOL_HOPS,
     maxRetries: DEFAULT_MAX_RETRIES,
     retryBaseDelaySecs: DEFAULT_RETRY_BASE_DELAY_SECS,
     outJson: "",
@@ -592,6 +698,7 @@ function parseArgs(argv) {
       case "--redline-file": opts.redlineFile = next(); break;
       case "--pony-bin": opts.ponyBin = next(); break;
       case "--timeout-secs": opts.timeoutSecs = parseTimeoutSecs(next()); break;
+      case "--max-tool-hops": opts.maxToolHops = parseMaxToolHops(next()); break;
       case "--max-retries": opts.maxRetries = parseNonNegativeInt("--max-retries", next(), MAX_RETRIES_CAP); break;
       case "--retry-base-delay-secs": opts.retryBaseDelaySecs = parseNonNegativeInt("--retry-base-delay-secs", next(), MAX_RETRY_BASE_DELAY_SECS); break;
       case "--out-json": opts.outJson = next(); break;
@@ -604,7 +711,7 @@ function parseArgs(argv) {
         console.log(
           "Usage: node scripts/pr-review.mjs [--base origin/main] [--head HEAD] [-w <dir>]\n" +
           "  [--provider ponyllm] [-m deepseek-free] [-g <gateway-url>]\n" +
-          "  [--timeout-secs 1800] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
+          "  [--timeout-secs 1800] [--max-tool-hops 24] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
           "  [--out-json <path>] [--out-markdown <path>]\n" +
           "  [--check-redline-only] [--validate-json <path>]",
         );
@@ -634,6 +741,7 @@ function appendGithubReviewOutput(outputPath, mergeDecision, headRef) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const providerLabel = opts.gateway ? "gateway" : opts.provider;
+  let failClosedDiagMeta = null;
 
   try {
     if (opts.validateJson) {
@@ -727,6 +835,7 @@ function main() {
           gateway: opts.gateway,
           workspace: opts.workspace,
           timeoutSecs: remainingSecs,
+          maxToolHops: opts.maxToolHops,
           prompt,
         });
         const stdoutFd = fs.openSync(stdoutLogPath, "w");
@@ -781,8 +890,18 @@ function main() {
         throw new Error("pony stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
       }
       const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(stdoutLogPath, "utf8"));
+      const turnId = typeof envelope.turn_id === "string" && envelope.turn_id.trim() ? envelope.turn_id.trim() : "";
+      const durationMs = Date.now() - overallStartMs;
+      failClosedDiagMeta = { turnId, durationMs, replyExcerpt: "" };
       const replyText = extractReviewTextFromEnvelope(envelope);
-      const report = validateReviewReport(extractJsonPayload(replyText));
+      let report;
+      try {
+        report = validateReviewReport(extractJsonPayload(replyText));
+      } catch (parseErr) {
+        failClosedDiagMeta.replyExcerpt = formatReplyDiagExcerpt(replyText);
+        throw parseErr;
+      }
+      failClosedDiagMeta = null;
       const mergeDecision = resolveMergeDecision(report, redlineMatched);
       const finalPayload = {
         ...report,
@@ -816,7 +935,12 @@ function main() {
     if (opts.outMarkdown) {
       fs.writeFileSync(
         opts.outMarkdown,
-        renderFailClosedMarkdown({ errorMessage: msg, providerLabel, model: opts.model }),
+        renderFailClosedMarkdown({
+          errorMessage: msg,
+          providerLabel,
+          model: opts.model,
+          diagMeta: failClosedDiagMeta,
+        }),
         "utf8",
       );
     }
