@@ -11,6 +11,7 @@ mod tui_batch3_regression;
 mod tui_batch4_regression;
 mod tui_batch5_regression;
 mod tui_batch6_virtualization;
+mod tui_ctrl_c_exit_guard;
 mod tui_ctrl_o_global_shortcut;
 mod tui_dialog_wave39;
 mod tui_enter_key_wave40;
