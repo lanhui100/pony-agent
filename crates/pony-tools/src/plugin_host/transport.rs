@@ -153,7 +153,7 @@ impl std::fmt::Debug for PluginTransport {
         formatter
             .debug_struct("PluginTransport")
             .field("pid", &self.child.id())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -163,7 +163,7 @@ impl PluginTransport {
     /// 隔离面全部在此收口：`env_clear()` + 白名单、`current_dir = workspace_root`、
     /// Unix 独立进程组。调用方必须先校验 `command` 与 `workspace_root`。
     ///
-    /// Windows 上带 shebang 的脚本命令由 [`resolve_script_command`] 换成「解释器 + 脚本」启动
+    /// Windows 上带 shebang 的脚本命令由 `resolve_script_command` 换成「解释器 + 脚本」启动
     /// （CreateProcess 只认 PE，不会像 Unix 内核那样按 `#!` 起解释器；ADR 0067 决策 1 的
     /// 「插件 = 可执行程序」因此需要这条平台适配，否则 `.py` 插件在 Windows 恒 `%1 is not a
     /// valid Win32 application`）。
@@ -286,6 +286,7 @@ impl PluginTransport {
     }
 
     /// 发送通知（无 id、不等待响应）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), PluginHostError> {
         self.write_line(&json!({
             "jsonrpc": "2.0",
@@ -295,6 +296,7 @@ impl PluginTransport {
     }
 
     /// 发送请求并按 `deadline` 等待同 id 响应，返回 `result`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(
         &self,
         method: &str,
@@ -426,7 +428,7 @@ impl PluginTransport {
         })?;
         stdin
             .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
+            .and_then(|()| stdin.flush())
             .map_err(|_| {
                 PluginHostError::Unavailable(
                     "写入插件 stdin 失败（进程已退出）。".to_string(),
@@ -464,11 +466,10 @@ impl PluginTransport {
     fn error_message(error: &Value) -> String {
         error
             .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| error.to_string())
+            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn extract_result(method: &str, value: Value) -> Result<Value, PluginHostError> {
         if let Some(error) = value.get("error") {
             return Err(PluginHostError::Server(format!(
@@ -487,6 +488,8 @@ impl PluginTransport {
     ///
     /// 顺序：关 stdin（EOF 让规范插件自行退出）→ 宽限 200ms → Unix 对进程组 SIGKILL
     /// → `kill()` + `wait()` 回收僵尸进程。**必须**同步回收：验收要求"超时后无残留子进程"。
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     pub fn terminate(&mut self) {
         if let Ok(mut terminated) = self.terminated.lock() {
             if *terminated {

@@ -1,6 +1,6 @@
 //! workspace 路径解析与判定：workspace 相对路径、root 解析、路径分类（读/写/授权）、
 //! 受控 tmp 目录、别名额与路径修复。供文件工具面与 Run cwd 解析共用。
-use super::*;
+use super::{ToolRouter, ToolCall, ToolExecutionContext, Value, PathBuf, Path, ToolResult, error_result, Component, fs};
 
 pub(super) const MAX_PATH_REPAIR_SEARCH_FILES: usize = 2_000;
 
@@ -82,12 +82,11 @@ impl ToolRouter {
                     "invalid_workspace".to_string(),
                     format!("工作区 `{ws_id}` 未注册或不存在。"),
                 ));
-            } else {
-                return Err((
-                    "invalid_workspace".to_string(),
-                    format!("工作区 `{ws_id}` 未注册。"),
-                ));
             }
+            return Err((
+                "invalid_workspace".to_string(),
+                format!("工作区 `{ws_id}` 未注册。"),
+            ));
         }
         Ok(self.workspace_root.clone())
     }
@@ -95,6 +94,7 @@ impl ToolRouter {
 
 impl ToolRouter {
     /// 受控 tmp 目录（PA-080）：`<root>/.tmp/`，与 PA-078 导入目录布局一致。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn controlled_tmp_dir(&self, root: &Path) -> PathBuf {
         root.join(".tmp")
     }
@@ -500,14 +500,13 @@ impl ToolRouter {
                     return Err((
                         "requires_authorization".to_string(),
                         format!(
-                            "读取路径 {} 位于工作区之外且未获得授权，需要用户显式授权后才能读取。",
-                            display
+                            "读取路径 {display} 位于工作区之外且未获得授权，需要用户显式授权后才能读取。"
                         ),
                     ));
                 }
                 return Err((
                     "invalid_path".to_string(),
-                    format!("无法解析路径 {}：{}", raw_path, error),
+                    format!("无法解析路径 {raw_path}：{error}"),
                 ));
             }
         };
@@ -598,7 +597,7 @@ impl ToolRouter {
     ) -> Result<PathBuf, (String, String)> {
         let ws_id = workspace_id.or(context.workspace_id.as_deref());
         let raw_root = self.resolved_workspace_root(context, ws_id)?;
-        let canonical = raw_root.canonicalize().unwrap_or_else(|_| raw_root);
+        let canonical = raw_root.canonicalize().unwrap_or(raw_root);
         Ok(crate::path_permission::normalize_canonical(
             &canonical,
         ))
@@ -613,6 +612,7 @@ impl ToolRouter {
         self.display_resolved_workspace_relative(path, &ToolExecutionContext::default(), None)
     }
 
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
     pub(super) fn display_resolved_workspace_relative(
         &self,
         path: &Path,
@@ -641,6 +641,7 @@ impl ToolRouter {
             .unwrap_or_else(|| path.display().to_string().replace('\\', "/"))
     }
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub(super) fn try_repair_file_path(
         &self,
         raw_path: &str,
@@ -674,8 +675,7 @@ impl ToolRouter {
             .filter(|path| {
                 path.file_name()
                     .and_then(|value| value.to_str())
-                    .map(|value| value.eq_ignore_ascii_case(file_name))
-                    .unwrap_or(false)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(file_name))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -693,8 +693,7 @@ impl ToolRouter {
                 return Err((
                     "invalid_path".to_string(),
                     format!(
-                        "无法解析路径 {}：工作区内发现多个同名文件 {}，请提供更精确的相对路径。",
-                        raw_path, candidates
+                        "无法解析路径 {raw_path}：工作区内发现多个同名文件 {candidates}，请提供更精确的相对路径。"
                     ),
                 ));
             }
@@ -708,9 +707,7 @@ impl ToolRouter {
                     Err(_) => return false,
                 };
                 let relative_without_extension = relative
-                    .parent()
-                    .map(|parent| parent.join(relative.file_stem().unwrap_or_default()))
-                    .unwrap_or_else(|| PathBuf::from(relative.file_stem().unwrap_or_default()));
+                    .parent().map_or_else(|| PathBuf::from(relative.file_stem().unwrap_or_default()), |parent| parent.join(relative.file_stem().unwrap_or_default()));
 
                 relative_without_extension
                     .display()
@@ -720,8 +717,7 @@ impl ToolRouter {
                     || path
                         .file_stem()
                         .and_then(|value| value.to_str())
-                        .map(|value| value.eq_ignore_ascii_case(file_name))
-                        .unwrap_or(false)
+                        .is_some_and(|value| value.eq_ignore_ascii_case(file_name))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -739,8 +735,7 @@ impl ToolRouter {
                 Err((
                     "invalid_path".to_string(),
                     format!(
-                        "无法解析路径 {}：工作区内发现多个缺扩展名候选文件 {}，请提供更精确的相对路径。",
-                        raw_path, candidates
+                        "无法解析路径 {raw_path}：工作区内发现多个缺扩展名候选文件 {candidates}，请提供更精确的相对路径。"
                     ),
                 ))
             }
@@ -752,8 +747,7 @@ pub(super) fn truncate_preview(content: &str, max_chars: usize) -> String {
     let preview = content.chars().take(max_chars).collect::<String>();
     if content.chars().count() > max_chars {
         format!(
-            "{}\n\n[内容已截断，当前仅展示前 {} 个字符]",
-            preview, max_chars
+            "{preview}\n\n[内容已截断，当前仅展示前 {max_chars} 个字符]"
         )
     } else {
         preview
@@ -964,6 +958,7 @@ pub(super) fn glob_matches_path_or_basename(relative: &str, pattern: &str) -> bo
 #[cfg(test)]
 mod write_scope_tests {
     use super::*;
+    use super::super::*;
     use crate::dispatcher::DispatchContext;
     use crate::governed_executor::build_governed_executor;
     use crate::path_permission::{AuthorizeStore, PathPurpose};

@@ -36,7 +36,6 @@ const KEY_LANGFUSE_OUTPUT: &str = "langfuse.observation.output";
 const PREVIEW_LIMIT_BYTES_4K: usize = 4096;
 
 /// 并发安全串行锁
-
 fn capture_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

@@ -60,6 +60,7 @@ pub struct SubagentRunOutcome {
 /// 新增字段全部可选，既有调用方经 [`SubagentRunRequest::new`] 构造后行为与旧
 /// `run_turn_with_selection_and_parent` 逐字一致。
 #[expect(clippy::struct_excessive_bools, reason = "subagent dispatch request carries orthogonal boolean mode flags")]
+#[derive(Debug)]
 pub struct SubagentRunRequest<'a> {
     pub prompt: &'a str,
     pub timeout_ms: u64,
@@ -458,11 +459,17 @@ pub struct SubagentInflightGuard {
     _test_read: Option<SubagentTestReader>,
 }
 
+impl std::fmt::Debug for SubagentInflightGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentInflightGuard").finish_non_exhaustive()
+    }
+}
+
 /// 子代理入口统一门：prompt 字节 >200000 → `prompt_too_large`；
 /// 并发运行数已达生效上限（[`subagent_max_concurrent`]）→ `subagent_busy`。
 /// 返回的 guard Drop 时必然归还许可。
 pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String> {
-    if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
+    if prompt.len() > SUBAGENT_MAX_PROMPT_BYTES {
         return Err("prompt_too_large".to_string());
     }
     #[cfg(test)]
@@ -680,6 +687,7 @@ pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
 }
 
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
+#[derive(Debug)]
 pub struct HostTurnEngine {
     /// 父会话工作区根（wave-58 契约 F1-5）。
     ///
@@ -806,12 +814,14 @@ impl HostTurnEngine {
     }
 
     /// 注入父会话工作区根，返回自身（契约 F1-5）。
+    #[must_use]
     pub fn with_workspace_root(mut self, root: Option<PathBuf>) -> Self {
         self.workspace_root = root;
         self
     }
 
     /// W3b：注入宿主共享的会话存储（`None` = 保持独立 store 旧行为）。
+    #[must_use]
     pub fn with_shared_sessions(
         mut self,
         shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
@@ -1074,9 +1084,7 @@ impl HostTurnEngine {
         let session_id = request
             .session_id
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("subagent-{}", Uuid::new_v4()));
+            .filter(|value| !value.is_empty()).map_or_else(|| format!("subagent-{}", Uuid::new_v4()), str::to_string);
         let (inherited_workspace_id, history, forked_native_transcript) =
             crate::agent::subagent_fork::load_validated_fork_context(
                 self.shared_sessions.as_deref(),
@@ -1242,6 +1250,7 @@ impl HostTurnEngine {
         })
     }
 
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn await_subagent_worker_outcome(
         &self,
         ctx: AwaitWorkerCtx<'_>,
@@ -2145,9 +2154,7 @@ impl SubagentTurnEngine for HostTurnEngine {
         request: &SubagentRunRequest<'_>,
     ) -> Result<SubagentRunOutcome, String> {
         let root = request
-            .workspace_root
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| self.resolved_workspace_root());
+            .workspace_root.map_or_else(|| self.resolved_workspace_root(), std::path::Path::to_path_buf);
         self.run_turn_with_request(request, root)
     }
 
@@ -2866,6 +2873,7 @@ thread_local! {
 }
 
 /// RAII 作用域守卫：在编排工具调用期间传递父会话 `ExecutionPolicy`，退出时恢复原值。
+#[derive(Debug)]
 pub struct ParentExecutionPolicyGuard {
     previous: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }

@@ -338,11 +338,11 @@ fn session_survives_index_row_deletion_because_the_log_is_the_truth() {
         "索引行必须真的被删掉（不是「看起来不在」）"
     );
     assert!(
-        fixture.index_view().get(session_id).is_none(),
+        !fixture.index_view().contains_key(session_id),
         "索引原样视图（维护句柄）里也必须已经没有这一行：若能读到，来源只可能是日志"
     );
     assert!(
-        fixture.index_view_raw().get(session_id).is_none(),
+        !fixture.index_view_raw().contains_key(session_id),
         "索引原样视图（`load_index_store`，双读比对基准）同样不得有这一行"
     );
 
@@ -408,7 +408,7 @@ fn corrupted_index_blob_does_not_hide_the_session() {
     // 把索引行的 blob 改成垃圾 JSON（模拟索引损坏 / 半写）。
     fixture.overwrite_index_blob(session_id, "{ this is not json");
     assert!(
-        fixture.index_view().get(session_id).is_none(),
+        !fixture.index_view().contains_key(session_id),
         "索引侧已损坏 ⇒ 索引原样视图读不出该行（对照组）"
     );
 
@@ -530,7 +530,7 @@ fn removed_sessions_are_not_resurrected_by_the_read_path() {
     );
     assert!(!fixture.index_row_exists(deleted), "索引行也必须删掉");
     assert!(
-        fixture.runtime_view().get(deleted).is_none(),
+        !fixture.runtime_view().contains_key(deleted),
         "已删除会话不得被读路径复活"
     );
 
@@ -556,7 +556,7 @@ fn removed_sessions_are_not_resurrected_by_the_read_path() {
         "前置：索引行仍残留（模拟旧快照/未传播的删除）"
     );
     assert!(
-        fixture.runtime_view().get(tombstone).is_none(),
+        !fixture.runtime_view().contains_key(tombstone),
         "日志墓碑必须让读路径视该会话不存在（删除单调不可复活）"
     );
 }

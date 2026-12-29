@@ -27,13 +27,15 @@ fn write_skill(ws: &std::path::Path, name: &str, body: &str) {
 }
 
 fn ctx_with_policy(ws: &std::path::Path, policy: ExecutionPolicy) -> ToolExecutionContext {
-    let mut ctx = ToolExecutionContext::default();
-    ctx.workspace_root = Some(ws.to_path_buf());
-    ctx.dispatch_context = Some(DispatchContext {
+
+    ToolExecutionContext {
+        workspace_root: Some(ws.to_path_buf()),
+        dispatch_context: Some(DispatchContext {
         execution_policy: Some(policy),
         ..DispatchContext::default()
-    });
-    ctx
+    }),
+        ..Default::default()
+    }
 }
 
 fn make_call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {

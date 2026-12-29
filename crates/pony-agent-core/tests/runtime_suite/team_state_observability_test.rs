@@ -43,6 +43,7 @@ fn scenario_guard() -> MutexGuard<'static, ()> {
 static ENGINE_FAILS: AtomicBool = AtomicBool::new(false);
 
 /// 在途闸门：非 `None` 时 turn 会挂住直到放行，用于确定性制造「驱动在跑」窗口。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 static ENGINE_GATE: Mutex<Option<Arc<(Mutex<bool>, Condvar)>>> = Mutex::new(None);
 
 /// 行为可切换的 Stub 引擎（进程内唯一注入）。

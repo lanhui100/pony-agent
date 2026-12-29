@@ -7,7 +7,7 @@
 //! Ask wait bind/resume surface wires a run's `wait_user` suspension to a
 //! `PendingControlRequest` (design.md Decision 5). Everything returns serializable
 //! `serde_json::Value` projections so no Tauri type leaks into core.
-use super::*;
+use super::{HostControlPlane};
 use crate::agent::ask_control;
 use crate::agent::ask_persistence::{AskLifecycleState, PersistedAsk};
 use crate::agent::dispatcher::ControlRequestAuthorization;
@@ -255,7 +255,7 @@ impl HostControlPlane {
         if let Some(object) = value.as_object_mut() {
             object.insert(
                 "state".to_string(),
-                json!(consumed.request.state.clone()),
+                json!(consumed.request.state),
             );
             object.insert("lifecycleState".to_string(), json!("answered"));
             object.insert("answeredAtMs".to_string(), json!(updated.answered_at_ms));
@@ -513,7 +513,7 @@ impl HostControlPlane {
         if let Some(object) = value.as_object_mut() {
             object.insert(
                 "state".to_string(),
-                json!(consumed.request.state.clone()),
+                json!(consumed.request.state),
             );
             object.insert("lifecycleState".to_string(), json!("cancelled"));
             object.insert("sessionId".to_string(), json!(updated.session_id));
@@ -547,7 +547,7 @@ impl HostControlPlane {
     /// `graph_resume_ask` resumes the run; **without** one the answer is queued as a one-shot
     /// session injection that the next turn consumes via `take_pending_ask_injection`, so an
     /// answer is never silently dropped.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     fn land_answered_ask(
         &self,
         session_id: &str,
@@ -639,57 +639,54 @@ impl HostControlPlane {
                     e.into_inner()
                 });
                 let binding = self.find_ask_wait_binding(&graph_runs, &record.request_id);
-                match (record.run_id.as_deref(), binding) {
-                    (_, Some((run_id, expected_version))) => {
-                        match self.graph_runner.resume_ask_wait(
-                            &mut graph_runs,
-                            &run_id,
-                            &record.request_id,
-                            expected_version,
-                            effective_answer.clone(),
-                        ) {
-                            Ok(_) => AskLanding::Resume,
-                            Err(error) => {
-                                // Bound resume failed (run gone / stale binding): degrade to the
-                                // session queue so the answer still reaches the next turn.
-                                eprintln!(
-                                    "[pony-agent] answer landing sweep: bound resume failed for \
-                                     `{}` ({error}); degrading to session queue",
-                                    record.request_id
-                                );
-                                let injection = build_session_injection(
-                                    &record.session_id,
-                                    &record.request_id,
-                                    record.run_id.as_deref(),
-                                    &record.turn_id,
-                                    &record.call_id,
-                                    record.version,
-                                    &effective_answer,
-                                    AskResumeTool::from_intent(record.intent.as_ref()),
-                                );
-                                graph_runs.queue_ask_injection_for_session(
-                                    &record.session_id,
-                                    injection,
-                                );
-                                AskLanding::Queue
-                            }
+                if let (_, Some((run_id, expected_version))) = (record.run_id.as_deref(), binding) {
+                    match self.graph_runner.resume_ask_wait(
+                        &mut graph_runs,
+                        &run_id,
+                        &record.request_id,
+                        expected_version,
+                        effective_answer.clone(),
+                    ) {
+                        Ok(_) => AskLanding::Resume,
+                        Err(error) => {
+                            // Bound resume failed (run gone / stale binding): degrade to the
+                            // session queue so the answer still reaches the next turn.
+                            eprintln!(
+                                "[pony-agent] answer landing sweep: bound resume failed for \
+                                 `{}` ({error}); degrading to session queue",
+                                record.request_id
+                            );
+                            let injection = build_session_injection(
+                                &record.session_id,
+                                &record.request_id,
+                                record.run_id.as_deref(),
+                                &record.turn_id,
+                                &record.call_id,
+                                record.version,
+                                &effective_answer,
+                                AskResumeTool::from_intent(record.intent.as_ref()),
+                            );
+                            graph_runs.queue_ask_injection_for_session(
+                                &record.session_id,
+                                injection,
+                            );
+                            AskLanding::Queue
                         }
                     }
-                    _ => {
-                        let injection = build_session_injection(
-                            &record.session_id,
-                            &record.request_id,
-                            record.run_id.as_deref(),
-                            &record.turn_id,
-                            &record.call_id,
-                            record.version,
-                            &effective_answer,
-                            AskResumeTool::from_intent(record.intent.as_ref()),
-                        );
-                        graph_runs
-                            .queue_ask_injection_for_session(&record.session_id, injection);
-                        AskLanding::Queue
-                    }
+                } else {
+                    let injection = build_session_injection(
+                        &record.session_id,
+                        &record.request_id,
+                        record.run_id.as_deref(),
+                        &record.turn_id,
+                        &record.call_id,
+                        record.version,
+                        &effective_answer,
+                        AskResumeTool::from_intent(record.intent.as_ref()),
+                    );
+                    graph_runs
+                        .queue_ask_injection_for_session(&record.session_id, injection);
+                    AskLanding::Queue
                 }
             };
             if let Err(error) = store.mark_landed(
@@ -1061,13 +1058,11 @@ impl HostControlPlane {
             let landed = pending
                 .session_id
                 .as_deref()
-                .map(|session_id| {
+                .is_some_and(|session_id| {
                     graph_runs
                         .peek_ask_injection_for_session(session_id)
-                        .map(|injection| injection.request_id == request_id)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false);
+                        .is_some_and(|injection| injection.request_id == request_id)
+                });
             if landed {
                 return Ok(json!({
                     "requestId": request_id,

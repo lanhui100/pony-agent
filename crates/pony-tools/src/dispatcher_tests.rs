@@ -107,9 +107,11 @@ fn error_code(outcome: &ToolOutcome) -> Option<String> {
 }
 
 fn approval_required_declaration() -> ToolPermissionDeclaration {
-    let mut declaration = ToolPermissionDeclaration::default();
-    declaration.requires_approval = true;
-    declaration
+
+    ToolPermissionDeclaration {
+        requires_approval: true,
+        ..Default::default()
+    }
 }
 
 // ── origin authorization + exposure ──────────────────────────────────────────────────────
@@ -411,8 +413,10 @@ fn approval_required_persists_a_pending_request_bound_to_invocation_facts() {
 
 #[test]
 fn host_mediated_descriptor_maps_to_waiting_host_control_outcome() {
-    let mut declaration = ToolPermissionDeclaration::default();
-    declaration.host_mediated = true;
+    let declaration = ToolPermissionDeclaration {
+        host_mediated: true,
+        ..Default::default()
+    };
     let registry = registry(vec![descriptor_with_declaration(
         "builtin:host_mediated",
         ToolKind::Interactive,
@@ -1028,8 +1032,10 @@ fn dispatch_many_stops_unstarted_siblings_after_a_pending_control_child() {
         }
     }
 
-    let mut approval = ToolPermissionDeclaration::default();
-    approval.requires_approval = true;
+    let approval = ToolPermissionDeclaration {
+        requires_approval: true,
+        ..Default::default()
+    };
     let registry = registry(vec![
         descriptor_with_declaration(
             "builtin:approve_me",
@@ -1111,8 +1117,10 @@ fn single_child_dispatch_stops_siblings_after_a_pending_control_child() {
         }
     }
 
-    let mut approval = ToolPermissionDeclaration::default();
-    approval.requires_approval = true;
+    let approval = ToolPermissionDeclaration {
+        requires_approval: true,
+        ..Default::default()
+    };
     let registry = registry(vec![
         descriptor_with_declaration(
             "builtin:approve_me",

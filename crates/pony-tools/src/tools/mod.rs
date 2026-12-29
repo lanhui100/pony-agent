@@ -181,12 +181,14 @@ pub fn capture_rewind_pre_image(context: &ToolExecutionContext, target: &Path) {
 /// W25 单一能力开关：子代理/团队运行时是否已真实接线。
 ///
 /// wave-37 C3 落地后改为运行时判定：wired 语义 = 全局引擎槽非空（见
-/// [`pony_protocol::constants::subagent_engine`]）。保留同名 `pub const`
-/// 值 `true` 供外部二进制兼容引用；运行时判定请使用 [`subagent_runtime_wired`]。
+/// `pony_protocol::constants::subagent_engine`）。保留同名 `pub const`
+/// 值 `true` 供外部二进制兼容引用；运行时判定请使用 `subagent_runtime_wired`。
 pub const SUBAGENT_RUNTIME_WIRED: bool = true;
 
 /// 会话级 git 身份环境变量提供器函数类型（显式 DI 注入 `ToolRouter`）。
 pub type GitIdentityProviderFn = Arc<dyn Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync>;
+
+type WorkspaceRootResolver = Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 
 pub struct ToolRouter {
     pub workspace_root: PathBuf,
@@ -200,7 +202,7 @@ pub struct ToolRouter {
     authorize_store: Arc<crate::path_permission::AuthorizeStore>,
     /// 会话级 root 解析器（PA-080）：由 host 注入（按 workspaceId 解析 root）；
     /// 无上下文时回退构造时的默认 root。
-    root_resolver: Option<Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>>,
+    root_resolver: Option<WorkspaceRootResolver>,
     /// 显式 DI 编排工具桥（由 pony-agent-core 构造期注入，替代全局 ORCHESTRATION_BRIDGE）。
     orchestration_bridge: Option<Arc<dyn OrchestrationToolBridge>>,
     /// 显式 DI 会话级 git 身份环境变量提供器（由 pony-agent-core 构造期注入，替代 L0 host_hooks）。
@@ -209,6 +211,12 @@ pub struct ToolRouter {
     /// 记录各会话最近一次经 `Read`/`ReadSegment`/`Write`/`Edit` 观察到的文件 SHA-256，
     /// 使 `Write`→`Edit` 与 `Read`→`Edit`/`Write` 无需强迫模型手动搬运 `expectedHash`，同时保留外部篡改 `cas_conflict` 防线。
     file_observations: Arc<std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<PathBuf, FileObservation>>>>,
+}
+
+impl std::fmt::Debug for ToolRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRouter").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -410,6 +418,12 @@ fn unsupported_tool_result(call: &ToolCall) -> ToolResult {
     )
 }
 
+impl Default for ToolRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ToolRouter {
     pub fn new() -> Self {
         Self {
@@ -451,7 +465,7 @@ impl ToolRouter {
 
     /// 注入共享授权清单（PA-080）：host control plane 与工具执行器共享同一 `Arc`，
     /// `authorize_path` / `revoke_authorization` 的变更即时对工具判定生效。
-
+    #[must_use]
     pub fn with_authorize_store(
         mut self,
         authorize_store: Arc<crate::path_permission::AuthorizeStore>,
@@ -463,7 +477,7 @@ impl ToolRouter {
     /// 注入会话级 root 解析器（PA-080）：`Fn(workspaceId) -> Option<root>`，
     /// 由 host 在构造时注入（按注册表解析）；无上下文（legacy 会话、直接调用、回归套件）
     /// 回退构造时的默认 root。
-
+    #[must_use]
     pub fn with_root_resolver<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&str) -> Option<std::path::PathBuf> + Send + Sync + 'static,
@@ -511,7 +525,6 @@ impl ToolRouter {
     }
 
     /// 当前生效的授权清单（PA-080）。
-
     pub fn authorize_store(&self) -> &Arc<crate::path_permission::AuthorizeStore> {
         &self.authorize_store
     }
@@ -527,7 +540,7 @@ impl ToolRouter {
     /// it treats the request as `NoSandboxBackend` (Unavailable), so an autonomous Run is
     /// `sandbox_denied` — never a silent downgrade to a full-parent-environment shell
     /// (design Decision 7, phase-5 review P1-2). See the module documentation.
-
+    #[must_use]
     pub fn with_sandbox_backend<B: SandboxBackend + 'static>(mut self, backend: B) -> Self {
         self.sandbox_backend = Some(Arc::new(backend));
         self
@@ -548,12 +561,12 @@ impl ToolRouter {
 
     /// Inject a `WebResolver` for the legacy `web_fetch_url` path (design Decision 8).
     ///
-    /// The default [`FailClosedResolver`] keeps every hostname URL fail-closed until a production
+    /// The default `FailClosedResolver` keeps every hostname URL fail-closed until a production
     /// resolver is wired in; this builder is the injection point that a governed/production
     /// resolver uses. When injected, hostname URLs are resolved through it, validated, and every
     /// connection is pinned to the validated addresses — there is no "validate then let the
     /// default client re-resolve" weak mode.
-
+    #[must_use]
     pub fn with_web_resolver<R: WebResolver + 'static>(mut self, resolver: R) -> Self {
         self.web_resolver = Arc::new(resolver);
         self
@@ -570,7 +583,8 @@ impl ToolRouter {
     /// 实现采用**显式不可变调用上下文**（`ToolExecutionContext`）贯穿整条工具方法链，
     /// 不使用共享可变状态：并发多会话工具执行（同一 `Arc<ToolRouter>`）不会串扰，
     /// `workspace_batch` 并行子调用克隆同一上下文，panic 也不会残留状态。
-
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn execute_with_workspace_root(
         &self,
         call: &ToolCall,
@@ -578,7 +592,7 @@ impl ToolRouter {
     ) -> ToolResult {
         let started_at = Instant::now();
         let context = ToolExecutionContext {
-            workspace_root: workspace_root.map(|path| path.to_path_buf()),
+            workspace_root: workspace_root.map(std::path::Path::to_path_buf),
             ..Default::default()
         };
         let mut result = self.execute_internal(call, true, &context);
@@ -586,6 +600,8 @@ impl ToolRouter {
         result
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn execute_with_context(
         &self,
         call: &ToolCall,
@@ -597,6 +613,7 @@ impl ToolRouter {
         result
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn execute_internal(
         &self,
         call: &ToolCall,

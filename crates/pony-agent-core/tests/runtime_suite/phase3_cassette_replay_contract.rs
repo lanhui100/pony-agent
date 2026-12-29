@@ -112,7 +112,7 @@ fn replay_selection(base_url: &str, tag: &str) -> ResolvedProviderSelection {
 }
 
 fn run_replay_turn(
-    workspace: &PathBuf,
+    workspace: &std::path::Path,
     server: &CassetteReplayServer,
     tag: &str,
     message: &str,
@@ -126,7 +126,7 @@ fn run_replay_turn(
         Box::new(StaticResolver {
             selection: replay_selection(server.base_url(), tag),
         }),
-        Box::new(build_governed_executor(Some(workspace.clone()), None)),
+        Box::new(build_governed_executor(Some(workspace.to_path_buf()), None)),
         Box::new(LocalTurnPlanner),
         Box::new(DefaultTurnContextBuilder),
         Box::new(DefaultTurnTelemetryBuilder),

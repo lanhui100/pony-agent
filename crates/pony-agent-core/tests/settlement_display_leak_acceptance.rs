@@ -421,7 +421,7 @@ fn dual_projection_after_compaction_keeps_settlement_system_invariants() {
     // Assert —— 模型面
     assert_eq!(generation, 1, "压缩必须推进 replace_generation");
     assert_eq!(
-        model.first().map(|message| (message.role.as_str(), message.content.as_str(), message.kind.clone())),
+        model.first().map(|message| (message.role.as_str(), message.content.as_str(), message.kind)),
         Some(("user", "会话压缩摘要", Some(HistoryMessageKind::CompactionCheckpoint))),
         "模型面头部必须是压缩检查点，实际 = {model:?}"
     );
@@ -1481,9 +1481,9 @@ fn duplicate_user_message_same_turn_is_last_wins_for_display_text_and_detail() {
     let parent = "dup-last-wins";
     let notice_v1 = notice(parent, "sub-v1", "第一版结算任务", "第一版输出关键字");
     let notice_v2 = notice(parent, "sub-v2", "第二版结算任务", "第二版输出关键字");
-    let detail1 = format_subagent_settlement_message(&[notice_v1.clone()]);
+    let detail1 = format_subagent_settlement_message(std::slice::from_ref(&notice_v1));
     let summary1 = format_settlement_timeline_label(&[notice_v1]);
-    let detail2 = format_subagent_settlement_message(&[notice_v2.clone()]);
+    let detail2 = format_subagent_settlement_message(std::slice::from_ref(&notice_v2));
     let summary2 = format_settlement_timeline_label(&[notice_v2]);
     assert_ne!(summary1, summary2, "前提：两版摘要必须不同（用于区分 last-wins）");
     assert_ne!(detail1, detail2, "前提：两版正文必须不同");
@@ -1713,7 +1713,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> String {
 fn write_http_json(stream: &mut TcpStream, body: &str) {
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     let _ = stream.write_all(payload.as_bytes());

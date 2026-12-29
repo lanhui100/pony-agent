@@ -1,6 +1,6 @@
 //! Markdown 行渲染与代码带高亮（原 `tui.rs` 内联实现，机械外移）。
 
-use super::*;
+use super::{Span, Style, theme, Modifier, faint, ink_soft, Line, RAIL, blank_rail, pad_line_with_bg, wrap_line, RenderedLines, LineCopyMeta, line_display_width, LineBreakKind, push_prefixed_with_meta, str_width, truncate_width};
 
 pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
     let trimmed = line.trim_start();
@@ -41,7 +41,7 @@ pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
     if let Some(dot_idx) = trimmed.find(". ") {
         let num_part = &trimmed[..dot_idx];
         if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
-            let mut spans = vec![Span::styled(format!("  {}. ", num_part), faint())];
+            let mut spans = vec![Span::styled(format!("  {num_part}. "), faint())];
             spans.extend(parse_inline_formatting(&trimmed[dot_idx + 2..]));
             return spans;
         }
@@ -332,7 +332,7 @@ pub fn tokenize_code_segment(segment: &str) -> Vec<Span<'static>> {
         }
 
         // 类型 (首字母大写)
-        if token.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+        if token.chars().next().is_some_and(char::is_uppercase) {
             spans.push(Span::styled(
                 token,
                 Style::default().fg(theme::VSCODE_TYPE),
@@ -390,6 +390,7 @@ pub fn push_code_band_padding(lines: &mut Vec<Line<'static>>, width: usize) {
 /// 代码块材质：语言标签行与代码行共用同一条 `CODE_FILL` 陶土暗底色带，无竖线、无边框。
 /// 色带从轨道后起排，右端内缩 `CODE_BAND_INSET` 列；超出宽度的代码按显示宽度折行，
 /// 内部增加 CODE_BAND_PAD 列内边距，提升呼吸感与专业代码编辑器质感。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn push_code_band_line(lines: &mut Vec<Line<'static>>, body: Line<'static>, width: usize) {
     let band_w = width
         .saturating_sub(RAIL + CODE_BAND_INSET)

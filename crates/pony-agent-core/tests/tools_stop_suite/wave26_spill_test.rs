@@ -325,7 +325,7 @@ fn t1_large_file_read_spills_instead_of_file_too_large() {
                 }
 
                 match json_str(spill, "preview") {
-                    Some(text) if text.is_empty() => {
+                    Some("") => {
                         violations.push("`preview` 为空字符串（期望非空的原文预览）".to_string())
                     }
                     Some(text) if text.len() >= 4_000 => violations.push(format!(
@@ -494,7 +494,7 @@ fn t3_spill_read_default_slice_contract() {
         )),
     }
     match json_str(payload, "content") {
-        Some(content) if content.is_empty() => {
+        Some("") => {
             violations.push("`result.content` 为空（期望默认分片的正文内容）".to_string())
         }
         Some(content) if content.len() as u64 > DEFAULT_SPILL_LIMIT => violations.push(format!(

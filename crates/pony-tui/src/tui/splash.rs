@@ -2,7 +2,7 @@
 //! 四件事：数学精雕 2×2 象限几何掩码与 24-bit 平滑品牌渐变、全量 16 种硬边象限块与消缝渲染（零 AA 灰边、零 stdin 探测）、
 //! 尺寸自适应阶梯（Rich 16×9 / Compact 14×8）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
-use super::*;
+use super::{Span, Style, PermissionMode, theme, TuiState, Line, str_width, ellipsize_width, workspace_header_label_with_home, Modifier, CHAT_BOTTOM_GAP, SessionItem, is_main_session_id, ink_soft, muted, faint, blank, pad_display, push_wrapped};
 
 /// 空态首页精选的新会话高频命令（全部校验自 `AVAILABLE_COMMANDS`，确保零漂移）。
 const SPLASH_CURATED_COMMANDS: &[(&str, &str)] = &[
@@ -27,11 +27,10 @@ const SPLASH_TWO_COL_MIN_WIDTH: usize = 76;
 
 /// 真彩门禁：`COLORTERM` 含 `truecolor` / `24bit` 才启用 alpha 抗锯齿（纯函数、零 I/O）。
 fn colorterm_supports_truecolor(raw: Option<&str>) -> bool {
-    raw.map(|value| {
+    raw.is_some_and(|value| {
         let value = value.to_ascii_lowercase();
         value.contains("truecolor") || value.contains("24bit")
     })
-    .unwrap_or(false)
 }
 
 /// 读取进程 `COLORTERM` 判定 AA 是否可用（只读环境变量，不触碰 stdio）。
@@ -146,6 +145,7 @@ fn splash_gradient_indexed(t_milli: u32) -> u8 {
         .unwrap_or(SPLASH_INDEXED_256[0])
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn splash_gradient_color(t_milli: u32, truecolor: bool) -> ratatui::style::Color {
     if truecolor {
         let rgb = splash_gradient_rgb(t_milli);
@@ -183,6 +183,7 @@ const QUADRANT_CELLS: [&str; 16] = [
 /// - 全空：` `（无样式，透出画布底色）
 /// - 全亮（`0b1111`）：上下色差微小或 256 色同索引时合并为 `█` 消缝；否则 `▀` 指定 `fg`/`bg`
 /// - 边缘格（1~3 子像素亮）：选对应象限字形，仅设纯色 `fg`、不写死 `bg`（空子像素透底）
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn splash_quadrant_pixel_span(cells: [Option<u32>; 4], truecolor: bool) -> Span<'static> {
     let mut mask = 0usize;
     let mut sum_t = 0u32;
@@ -404,6 +405,8 @@ fn pony_banner_lines_within(
 ///   富余 ≥ 26 行 → Rich（16 列 × 9 字符行，32×18 硬边象限子像素）
 ///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，28×16 硬边象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn splash_banner(
     state: &TuiState,
     width: usize,

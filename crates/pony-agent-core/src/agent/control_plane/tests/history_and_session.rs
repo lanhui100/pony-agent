@@ -862,7 +862,7 @@ fn history_commands_and_runtime_view_follow_persisted_history_graph() {
         .turn_id
         .as_deref()
         .is_some_and(|value| value.starts_with("sync:history-control:")));
-    assert_eq!(historical_nodes[1].workspace_ref.rollback_capable, false);
+    assert!(!historical_nodes[1].workspace_ref.rollback_capable);
 
     let fork = control_plane
         .fork_from_history_node(ForkFromHistoryNodeCommand {

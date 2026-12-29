@@ -124,8 +124,10 @@ fn editor_mode_is_modal_so_enter_cannot_leak_into_composer() {
 #[test]
 fn open_prefills_declared_value_and_reports_source() {
     let (path, provider_id) = fixture("prefill");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
 
     state.open_model_window_editor().expect("open editor");
@@ -142,8 +144,10 @@ fn open_prefills_declared_value_and_reports_source() {
 #[test]
 fn open_leaves_buffer_blank_when_window_inherited_from_preset() {
     let (path, provider_id) = fixture("blank");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
 
     state.open_model_window_editor().expect("open editor");
@@ -164,9 +168,11 @@ fn open_leaves_buffer_blank_when_window_inherited_from_preset() {
 #[test]
 fn commit_writes_only_the_edited_model_and_keeps_siblings_intact() {
     let (path, provider_id) = fixture("commit");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
-    state.model = "model-undeclared".to_string();
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        model: "model-undeclared".to_string(),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
     state.handle_model_window_editor_key(&key(KeyCode::Down));
@@ -206,8 +212,10 @@ fn commit_writes_only_the_edited_model_and_keeps_siblings_intact() {
 #[test]
 fn clearing_declaration_restores_preset_inheritance_on_disk() {
     let (path, provider_id) = fixture("clear");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
     state.handle_model_window_editor_key(&key(KeyCode::Down));
@@ -238,8 +246,10 @@ fn clearing_declaration_restores_preset_inheritance_on_disk() {
 #[test]
 fn out_of_range_input_keeps_editor_open_with_error_and_writes_nothing() {
     let (path, provider_id) = fixture("invalid");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path.clone());
+    let mut state = TuiState {
+        provider_registry_path: Some(path.clone()),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
     let before = std::fs::read_to_string(&path).expect("read before");
@@ -269,8 +279,10 @@ fn out_of_range_input_keeps_editor_open_with_error_and_writes_nothing() {
 #[test]
 fn esc_discards_edits_without_touching_disk() {
     let (path, provider_id) = fixture("cancel");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path.clone());
+    let mut state = TuiState {
+        provider_registry_path: Some(path.clone()),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
     let before = std::fs::read_to_string(&path).expect("read before");
@@ -287,8 +299,10 @@ fn esc_discards_edits_without_touching_disk() {
 #[test]
 fn typing_rejects_characters_that_cannot_be_part_of_a_window() {
     let (path, provider_id) = fixture("chars");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
     state.handle_model_window_editor_key(&key(KeyCode::Down));
@@ -306,8 +320,10 @@ fn typing_rejects_characters_that_cannot_be_part_of_a_window() {
 #[test]
 fn model_panel_shows_window_and_its_source() {
     let (path, provider_id) = fixture("render-panel");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
 
     let text = all_text(&screen(&mut state, 100, 30));
@@ -324,8 +340,10 @@ fn model_panel_shows_window_and_its_source() {
 #[test]
 fn editor_panel_render_makes_the_choice_explicit() {
     let (path, provider_id) = fixture("render-editor");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
@@ -362,8 +380,10 @@ fn editor_panel_render_makes_the_choice_explicit() {
 #[test]
 fn right_arrow_fills_common_preset_and_commit_writes_it() {
     let (path, provider_id) = fixture("preset");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
     state.handle_model_window_editor_key(&key(KeyCode::Down));
@@ -388,8 +408,10 @@ fn right_arrow_fills_common_preset_and_commit_writes_it() {
 #[test]
 fn modality_toggles_switch_to_custom_and_persist() {
     let (path, provider_id) = fixture("inputs");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
@@ -425,8 +447,10 @@ fn modality_toggles_switch_to_custom_and_persist() {
 #[test]
 fn up_down_and_tab_navigate_all_seven_rows_without_changing_window_preset() {
     let (path, provider_id) = fixture("nav-six-rows");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
@@ -480,8 +504,10 @@ fn up_down_and_tab_navigate_all_seven_rows_without_changing_window_preset() {
 #[test]
 fn output_capabilities_toggle_and_persist_preserving_core() {
     let (path, provider_id) = fixture("core-output");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
@@ -511,8 +537,10 @@ fn output_capabilities_toggle_and_persist_preserving_core() {
 #[test]
 fn max_output_edit_without_freezing_custom_preset_or_touching_temperature() {
     let (path, provider_id) = fixture("max-output-temp");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
 
@@ -549,8 +577,10 @@ fn max_output_edit_without_freezing_custom_preset_or_touching_temperature() {
 #[test]
 fn render_moves_focus_chevron_across_all_seven_editable_rows() {
     let (path, provider_id) = fixture("render-focus");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
@@ -582,8 +612,10 @@ fn render_moves_focus_chevron_across_all_seven_editable_rows() {
 #[test]
 fn tier_and_note_edit_and_persist_in_capability_editor() {
     let (path, provider_id) = fixture("tier-note-tui");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path);
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
 

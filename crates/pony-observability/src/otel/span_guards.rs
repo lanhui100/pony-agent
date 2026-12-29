@@ -26,12 +26,12 @@ use super::{
 
 /// 开一个 `llm.chat` 子 span（父 = 当前活动 turn），返回守卫（`Drop` 即结束）。
 ///
-/// 语义：属性按 [`llm_span_attributes`] 生成；token 用量在响应侧拿到后调用
+/// 语义：属性按 `llm_span_attributes` 生成；token 用量在响应侧拿到后调用
 /// [`LlmSpanGuard::record_usage`] 补写（缺失则不输出该键）。
 /// 失败语义：门禁关闭/未 init 时返回空操作守卫，不 panic。
 ///
 /// wave-53 C3：等价于 [`start_llm_span_with_provider`] 传 `provider_name = None`
-/// （无展示名通道 ⇒ 不输出 [`ATTR_GEN_AI_PROVIDER_NAME`]）。
+/// （无展示名通道 ⇒ 不输出 `ATTR_GEN_AI_PROVIDER_NAME`）。
 pub fn start_llm_span(provider_kind: &str, model: Option<&str>, operation: &str) -> LlmSpanGuard {
     start_llm_span_with_provider(provider_kind, None, model, operation)
 }
@@ -39,7 +39,7 @@ pub fn start_llm_span(provider_kind: &str, model: Option<&str>, operation: &str)
 /// 带供应商展示名的 `llm.chat` 子 span（wave-53 C3 附加式 API）。
 ///
 /// 冻结契约：`gen_ai.system = gen_ai_system_enum(system)`（入参也过映射，保证幂等）；
-/// `provider_name` 非空 ⇒ 输出 [`ATTR_GEN_AI_PROVIDER_NAME`]（展示名，如 `PonyLlm`）。
+/// `provider_name` 非空 ⇒ 输出 `ATTR_GEN_AI_PROVIDER_NAME`（展示名，如 `PonyLlm`）。
 /// 与 [`start_llm_span`] 的唯一差异是多了展示名通道，其余语义（父 span/门禁/失败语义）一致。
 pub fn start_llm_span_with_provider(
     system: &str,
@@ -212,7 +212,7 @@ impl LlmSpanGuard {
     /// 记录思考 token 与缓存命中输入 token（wave-51 C3）。
     ///
     /// 语义：**有值才写** —— `None` ⇒ **不得输出**对应键
-    /// （[`ATTR_GEN_AI_USAGE_REASONING_TOKENS`] / [`ATTR_GEN_AI_USAGE_CACHED_INPUT_TOKENS`]）；
+    /// （`ATTR_GEN_AI_USAGE_REASONING_TOKENS` / `ATTR_GEN_AI_USAGE_CACHED_INPUT_TOKENS`）；
     /// `Some(0)` 是**有效取值**，必须原样输出 0（不得当作缺失丢弃）。
     /// 类型契约：属性值为 `i64`，`u64 -> i64` 必须**安全饱和**
     /// （超出 `i64::MAX` 钳到 `i64::MAX`），禁止 `as` 直转产生负数。
@@ -235,7 +235,7 @@ impl LlmSpanGuard {
     ///
     /// 调用方：provider 调用返回真实 usage 之后（Wave-5 K4）。
     /// 语义：`None` / 非有限 / 负值 ⇒ 不输出 `gen_ai.cost.usd`；门禁关闭时守卫为空操作
-    /// （零导出），且调用方应先用 [`is_span_capture_enabled`] 短路掉价格计算。
+    /// （零导出），且调用方应先用 `is_span_capture_enabled` 短路掉价格计算。
     /// 同时把该成本累加到当前 turn，供 `agent.turn.cost.usd` 聚合。
     /// wave-53 C2：有效成本 ⇒ 该调用标记为「已计价」（`pony.cost.priced=true`）。
     pub fn record_cost(&mut self, cost: Option<f64>) {
@@ -330,7 +330,7 @@ impl LlmSpanGuard {
     /// 语义：四键同生同灭，映射见 [`llm_request_shape_attributes`]；门禁关闭时为空操作。
     /// `messages` 必须是**实际发出的**消息条数（native transcript 优先），`has_system_prefix`
     /// 必须是对同一消息序列首条 role 的真实判定，`transport` 必须是实际传输方式
-    /// （[`LLM_REQUEST_TRANSPORT_STREAM`] / [`LLM_REQUEST_TRANSPORT_BUFFERED`]）——
+    /// （`LLM_REQUEST_TRANSPORT_STREAM` / `LLM_REQUEST_TRANSPORT_BUFFERED`）——
     /// 三者都不得用占位值。
     #[expect(clippy::fn_params_excessive_bools, reason = "request shape flags")]
     pub fn record_request_shape(

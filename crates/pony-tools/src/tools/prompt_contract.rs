@@ -21,6 +21,7 @@ use super::{ToolExposure, canonical_tool_name};
 ///
 /// `primitive` 是稳定 primitive 名（工具注册表的键），`text` 里的 `{{tool}}` 在渲染时替换为
 /// 该 primitive 的**模型可见名**。该工具不在模型可见面时，含此条款的整行提示词被删除。
+#[derive(Debug)]
 pub struct ToolGuideline {
     /// 模板槽位键（`{{guideline:<key>}}`）。
     pub key: &'static str,

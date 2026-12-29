@@ -91,7 +91,6 @@ fn fixture_script() -> String {
 }
 
 /// 进程级 XDG 隔离的串行闸（本文件仅 P1-11 需要读 acp-agents.json）。
-
 fn write_acp_agents_config(config_home: &Path, spec: Value) {
     let dir = config_home.join("pony-agent");
     std::fs::create_dir_all(&dir).expect("创建 pony-agent 配置目录");

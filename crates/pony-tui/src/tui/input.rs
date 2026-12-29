@@ -1,7 +1,7 @@
 //! 键盘/输入判定层（原 `tui.rs` 内联实现，机械外移）。
 //! 只做「事件 → 动作」的纯判定，不触碰终端、不持有状态机。
 
-use super::*;
+use super::{KeyCode, KeyModifiers, InteractionMode, ComposerControlAction, StreamingKeyDisposition, TERMINAL_MULTIPLEXER_ENV_KEYS, KeyboardEnhancementFlags, SubSessionShortcut, SubSessionStep};
 
 /// Ctrl+Z 是否为「挂起 TUI」快捷键（纯函数，便于在无 TTY 环境断言）。
 ///
@@ -113,6 +113,7 @@ pub fn composer_control_action(key: &crossterm::event::KeyEvent) -> Option<Compo
 ///   （在 TUI 中即覆盖原有的「Up=上翻消息」行为）。
 ///
 /// 纯函数，便于在无 TTY 环境断言（见 `tui/tests/composer_history_recall_tests.rs`）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn composer_history_recall(key: &crossterm::event::KeyEvent, composer_is_empty: bool) -> bool {
     composer_is_empty
         && key.code == KeyCode::Up
@@ -159,7 +160,6 @@ pub fn composer_vertical_navigation(
 /// 契约变更（`tui-streaming-input` C1，2026-11-06）：主循环已改由
 /// [`streaming_key_disposition`] 裁决，本函数**保留为公共符号**（契约 §2 要求不删），
 /// 既是既有测试的回归护栏，也是「编辑类快捷键不受流式影响」这一不变量的可测入口。
-#[allow(dead_code)]
 pub fn should_skip_while_streaming(key: &crossterm::event::KeyEvent) -> bool {
     composer_control_action(key).is_none()
 }
@@ -174,6 +174,7 @@ pub fn should_skip_while_streaming(key: &crossterm::event::KeyEvent) -> bool {
 ///   Ctrl+U/J/W/A/E 编辑快捷键、Ctrl+T/Ctrl+R 面板快捷键（模型面板另有 Ctrl+M 别名，
 ///   仅 kitty 协议终端上报为 `Char('m')`+CONTROL；其余终端降级为 Enter）、F2/F3、Esc）一律 `Forward`
 ///   —— 流式守卫不再吞键（C1/C3）。Esc / Ctrl+C / 面板模态分支在调用点**先于**本裁决生效。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn streaming_key_disposition(
     key: &crossterm::event::KeyEvent,
     composer_has_text: bool,
@@ -253,10 +254,9 @@ where
         .iter()
         .find(|key| {
             get(key)
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false)
+                .is_some_and(|value| !value.trim().is_empty())
         })
-        .map(|key| key.to_string())
+        .map(std::string::ToString::to_string)
 }
 
 /// ADR 0075：push 键盘增强标志的**唯一决策点**（按终端拓扑分级）。
@@ -282,8 +282,7 @@ pub fn keyboard_enhancement_push_flags_for(
         return None;
     }
     if multiplexer
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false)
+        .is_some_and(|value| !value.trim().is_empty())
     {
         return Some(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES);
     }
@@ -321,6 +320,7 @@ pub enum InputPumpAction {
 /// - `Ok(_)`（含 `Ok(false)` = 本轮无事件）：继续泵；
 /// - `Err(_)`：输入源已不可用（stdin 关闭 / 非 TTY / EINTR 等），必须退出线程——
 ///   旧实现 `unwrap_or(false)` 会把它当成"无事件"，于是 50ms 一轮永久热旋，且用户毫无提示。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn classify_input_poll(result: std::io::Result<bool>) -> InputPumpAction {
     match result {
         Ok(_) => InputPumpAction::Continue,
@@ -340,6 +340,7 @@ pub enum CtrlCAction {
 ///
 /// 流式中 ⇒ 中断本轮（等价 Esc），**不退出**；否则有草稿 ⇒ 先清草稿（防误触丢整段输入）；
 /// 否则进入退出分支（再由 [`CtrlCExitArm`] 守卫二次确认退出）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn ctrl_c_action(is_streaming: bool, has_draft: bool) -> CtrlCAction {
     if is_streaming {
         CtrlCAction::InterruptTurn

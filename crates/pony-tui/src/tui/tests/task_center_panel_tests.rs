@@ -12,9 +12,11 @@ use super::*;
 
 /// 打开抽屉（默认页签 Goal）的空状态机。
 fn drawer_state() -> TuiState {
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::new());
-    state
+
+    TuiState {
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    }
 }
 
 /// 构造一条后台任务视图行（命令/描述/起始时刻都用固定值，断言只看措辞与计数）。
@@ -83,13 +85,15 @@ fn tabs_cycle_with_wraparound_and_reset_scroll() {
 #[test]
 fn status_bar_uses_icon_and_short_wording_for_jobs() {
     // 决策 3A：底栏左槽是「语义图标 + 极简中文短词」，失败用 `✘N` 而非长句。
-    let mut state = TuiState::default();
-    state.jobs_state = Some(jobs_panel::JobsViewState {
+    let state = TuiState {
+        jobs_state: Some(jobs_panel::JobsViewState {
         jobs: vec![
             job_row("job-running", jobs_panel::JobStatus::Running),
             job_row("job-failed", jobs_panel::JobStatus::Failed),
         ],
-    });
+    }),
+        ..Default::default()
+    };
     let summary = task_summary(&state).expect("有在跑/失败作业时后台任务段必须出现");
     assert!(
         summary.contains("◈ 后台 1 (!1)"),
@@ -234,8 +238,8 @@ fn completed_goal_is_hidden_from_status_bar() {
 /// 底栏 3A：Subagent 运行态计入 `⚡ 智能体`。
 #[test]
 fn running_subagent_counts_toward_agents_segment() {
-    let mut state = TuiState::default();
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        subagent_runs: vec![SubagentViewRow {
         session_id: "subagent-1".to_string(),
         description: "跑测试".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
@@ -243,7 +247,9 @@ fn running_subagent_counts_toward_agents_segment() {
         finished_at_ms: None,
         error: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     state.task_glance.subagents_running = 1;
     let summary = task_summary(&state).expect("有运行中子代理时智能体段必须出现");
     assert!(summary.contains("◆ 智能体 1"), "子代理必须计入智能体段：{summary}");
@@ -320,13 +326,15 @@ fn goal_tab_suspended_row_is_self_explanatory_once() {
 /// 后台作业运行中时，底栏图标应按 `◈` ↔ `◇` 低频呼吸；流式态下 3 倍分频；纯失败态静态红 `◈` + `!N`。
 #[test]
 fn status_bar_jobs_running_icon_pulses_and_error_uses_bang() {
-    let mut state = TuiState::default();
-    state.jobs_state = Some(jobs_panel::JobsViewState {
+    let mut state = TuiState {
+        jobs_state: Some(jobs_panel::JobsViewState {
         jobs: vec![
             job_row("job-running", jobs_panel::JobStatus::Running),
             job_row("job-failed", jobs_panel::JobStatus::Failed),
         ],
-    });
+    }),
+        ..Default::default()
+    };
 
     // 空闲态（450ms tick）：奇偶拍在 `◈` 与 `◇` 之间交替。
     state.is_streaming = false;
@@ -384,9 +392,11 @@ fn status_bar_agents_and_tasks_use_bang_badge() {
 /// 不再因硬编码 34 列在半词处截断，同时完整保留左槽摘要与右槽模型/权限且总宽不超限。
 #[test]
 fn status_line_uses_dynamic_middle_budget_on_wide_terminal() {
-    let mut state = TuiState::default();
-    state.model = "mock-team-model".to_string();
-    state.permission_mode = PermissionMode::WorkspaceWrite;
+    let mut state = TuiState {
+        model: "mock-team-model".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        ..Default::default()
+    };
     state.task_glance.team_open = 2;
     state.task_glance.team_done = 1;
     state.task_glance.team_total = 3;
@@ -443,9 +453,11 @@ fn status_line_uses_dynamic_middle_budget_on_wide_terminal() {
 /// 2) 窄屏（48 列）保持既有让位顺序（先丢权限、再丢中槽，保留模型身份）且不 panic。
 #[test]
 fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
-    let mut state = TuiState::default();
-    state.model = "mock-team-model".to_string();
-    state.permission_mode = PermissionMode::WorkspaceWrite;
+    let mut state = TuiState {
+        model: "mock-team-model".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        ..Default::default()
+    };
     state.task_glance.team_open = 2;
     state.task_glance.team_total = 3;
 
@@ -575,8 +587,10 @@ fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
 fn goal_tab_and_panel_hide_rounds_stopped_when_completed_or_paused() {
     let reason = pony_agent_core::agent::goal::GoalRoundStopReason::TurnSuspended;
     for phase in [GoalPhase::Completed, GoalPhase::Paused] {
-        let mut state = TuiState::default();
-        state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Goal));
+        let mut state = TuiState {
+            task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Goal)),
+            ..Default::default()
+        };
         let mut goal = TuiGoal::new("g-1".into(), "完成任务".into(), Some(5));
         goal.phase = phase;
         goal.round_count = 2;
@@ -600,8 +614,10 @@ fn goal_tab_and_panel_hide_rounds_stopped_when_completed_or_paused() {
     }
 
     // set_goal 切到 Completed/Paused 以及 clear_goal_banner 都应清理 goal_rounds_stopped
-    let mut state = TuiState::default();
-    state.goal_rounds_stopped = Some(reason.clone());
+    let mut state = TuiState {
+        goal_rounds_stopped: Some(reason.clone()),
+        ..Default::default()
+    };
     let mut paused_goal = TuiGoal::new("g-2".into(), "暂停".into(), Some(5));
     paused_goal.phase = GoalPhase::Paused;
     paused_goal.round_count = 1;
@@ -615,9 +631,9 @@ fn goal_tab_and_panel_hide_rounds_stopped_when_completed_or_paused() {
 
 #[test]
 fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels() {
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+    let mut state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
         target: "tm-1".into(),
         name: "coder".into(),
         role: "dev".into(),
@@ -629,8 +645,8 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         started_at_ms: None,
         finished_at_ms: None,
         last_error: None,
-    }]));
-    state.subagent_runs = vec![SubagentViewRow {
+    }])),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "sub-done".into(),
         description: "清理代码".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
@@ -638,9 +654,10 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         finished_at_ms: None,
         error: None,
         model: None,
-    }];
-
-    state.spinner_tick = 0;
+    }],
+        spinner_tick: 0,
+        ..Default::default()
+    };
     let lines_t0 = task_center::content_lines(&state);
     let coder_t0 = lines_t0.iter().find(|(t, _)| t.contains("coder")).unwrap().0.clone();
     assert!(coder_t0.starts_with("⣾ "), "tick=0 应为 4 点高盲文帧 ⣾: {coder_t0}");
@@ -664,9 +681,9 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
 
 #[test]
 fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.subagent_runs = vec![
+    let mut state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        subagent_runs: vec![
         SubagentViewRow {
             session_id: "sub-1".into(),
             description: "第一条".into(),
@@ -685,7 +702,9 @@ fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
             error: None,
             model: None,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     // 选中第 0 行与第 1 行时，两行文本内容与前缀列宽完全不变（无 ▏ 抖动）
     let before = task_center::content_lines(&state);
@@ -751,8 +770,10 @@ fn late_goal_rounds_stopped_ignored_when_paused_or_completed_and_cleared_on_resu
     }
 
     // Blocked 态仍展示停止原因；从 Blocked 切回 Active（resume）或切换新目标 id 时应清空旧原因
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Goal));
+    let mut state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Goal)),
+        ..Default::default()
+    };
     let mut blocked = TuiGoal::new("g-blk".into(), "阻塞目标".into(), Some(5));
     blocked.phase = GoalPhase::Blocked;
     state.set_goal(blocked);
@@ -771,9 +792,9 @@ fn late_goal_rounds_stopped_ignored_when_paused_or_completed_and_cleared_on_resu
 
 #[test]
 fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates() {
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
         target: "tm-fail".into(),
         name: "failed-dev".into(),
         role: "dev".into(),
@@ -785,8 +806,8 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         started_at_ms: None,
         finished_at_ms: None,
         last_error: None,
-    }]));
-    state.subagent_runs = vec![SubagentViewRow {
+    }])),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "sub-wait".into(),
         description: "等待审批".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
@@ -794,7 +815,9 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         finished_at_ms: None,
         error: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     assert!(
         !task_center::has_running_agents_in_drawer(&state),
         "静态 WaitingApproval 与 failed+driving 队友不应触发 160ms 空转"
@@ -803,10 +826,10 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
 
 #[test]
 fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.spinner_tick = 2;
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        spinner_tick: 2,
+        agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
         target: "tm-done".into(),
         name: "reviewer".into(),
         role: "review".into(),
@@ -818,8 +841,8 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
         started_at_ms: None,
         finished_at_ms: None,
         last_error: None,
-    }]));
-    state.subagent_runs = vec![
+    }])),
+        subagent_runs: vec![
         SubagentViewRow {
             session_id: "sub-err".into(),
             description: "拉取代码".into(),
@@ -838,8 +861,8 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             error: None,
             model: None,
         },
-    ];
-    state.acp_delegates = vec![AcpDelegateRow {
+    ],
+        acp_delegates: vec![AcpDelegateRow {
         delegate_id: 1,
         agent_id: "codex".into(),
         acp_session_id: "acp-1".into(),
@@ -847,7 +870,9 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
         cwd: "/tmp/repo".into(),
         started_at_ms: 0,
         description: Some("修复脚本".into()),
-    }];
+    }],
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     let find = |needle: &str| {
@@ -883,8 +908,10 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
 #[test]
 fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() {
     // 1) Jobs 页签无 ▏、零偏移、选中行整行铺满 SURFACE_SEL 且 GHOST 提亮为 MUTED
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Jobs));
+    let mut state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Jobs)),
+        ..Default::default()
+    };
     let mut j1 = job_row("job-1", jobs_panel::JobStatus::Running);
     j1.description = Some("构建任务一".into());
     let mut j2 = job_row("job-2", jobs_panel::JobStatus::Completed);
@@ -907,9 +934,9 @@ fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() 
     assert_eq!(row0_sel, row0_unsel);
 
     // 2) 窄宽度下 CJK 长文案折行，每一条续行均铺满 SURFACE_SEL 且不出现 GHOST 低对比度前景
-    let mut narrow_state = TuiState::default();
-    narrow_state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    narrow_state.subagent_runs = vec![SubagentViewRow {
+    let narrow_state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "sub-cjk".into(),
         description: "这是一段非常长的中文子智能体任务描述用来触发窄终端折行".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
@@ -917,7 +944,9 @@ fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() 
         finished_at_ms: None,
         error: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     let backend = ratatui::backend::TestBackend::new(28, 12);
     let mut terminal = ratatui::Terminal::new(backend).expect("创建窄终端");
     terminal
@@ -956,10 +985,10 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
     // 正在运行的子智能体：15 秒前启动，应显示实时计时。
     let running_start_ms = now_ms.saturating_sub(15_000);
 
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.spinner_tick = 1;
-    state.subagent_runs = vec![
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        spinner_tick: 1,
+        subagent_runs: vec![
         SubagentViewRow {
             session_id: "sub-running".into(),
             description: "代码库调研".into(),
@@ -996,7 +1025,9 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
             error: None,
             model: None,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     let find = |needle: &str| {
@@ -1262,9 +1293,9 @@ fn drawer_live_subagent_errors_render_user_facing_enum_without_raw_leak() {
         ),
     ];
 
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.subagent_runs = cases
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        subagent_runs: cases
         .iter()
         .enumerate()
         .map(|(idx, (desc, raw, _, _))| SubagentViewRow {
@@ -1276,7 +1307,9 @@ fn drawer_live_subagent_errors_render_user_facing_enum_without_raw_leak() {
             error: Some((*raw).to_string()),
             model: None,
         })
-        .collect();
+        .collect(),
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     for (desc, _, expected_summary, forbidden) in cases {
@@ -1339,9 +1372,11 @@ fn drawer_history_subagent_errors_render_user_facing_enum_without_raw_leak() {
         ..TurnTraceRecord::default()
     }];
 
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.history_snapshot = Some(session_history::from_traces(&traces));
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        history_snapshot: Some(session_history::from_traces(&traces)),
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     let auth_line = lines
@@ -1369,9 +1404,9 @@ fn drawer_history_subagent_errors_render_user_facing_enum_without_raw_leak() {
 
 #[test]
 fn drawer_failed_teammate_renders_user_facing_enum_and_preserves_none_fallback() {
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.agent_roster_state = Some(AgentRosterState::new(vec![
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        agent_roster_state: Some(AgentRosterState::new(vec![
         AgentRosterEntry {
             target: "tm-auth-fail".into(),
             name: "鉴权队友".into(),
@@ -1398,7 +1433,9 @@ fn drawer_failed_teammate_renders_user_facing_enum_and_preserves_none_fallback()
             finished_at_ms: None,
             last_error: None,
         },
-    ]));
+    ])),
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     let auth_line = lines
@@ -1430,9 +1467,9 @@ fn drawer_agent_error_rendering_is_idempotent_for_pre_mapped_text() {
     let mapped_auth = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}");
     let double_transient = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_TRANSIENT}");
 
-    let mut state = TuiState::default();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+    let state = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
         target: "tm-mapped".into(),
         name: "幂等队友".into(),
         role: "worker".into(),
@@ -1444,8 +1481,8 @@ fn drawer_agent_error_rendering_is_idempotent_for_pre_mapped_text() {
         started_at_ms: None,
         finished_at_ms: None,
         last_error: Some(mapped_auth.clone()),
-    }]));
-    state.subagent_runs = vec![SubagentViewRow {
+    }])),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "sub-mapped".into(),
         description: "幂等子代理".into(),
         status: SubagentRunStatus::Failed,
@@ -1453,7 +1490,9 @@ fn drawer_agent_error_rendering_is_idempotent_for_pre_mapped_text() {
         finished_at_ms: None,
         error: Some(double_transient),
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
 
     let lines = task_center::content_lines(&state);
     let tm_line = lines
@@ -1482,10 +1521,10 @@ fn enter_unpersisted_failed_teammate_maps_last_error_without_raw_leak() {
     let control_plane = pony_agent_core::agent::control_plane::HostControlPlane::new();
     let goal_cancel = crate::GoalRoundCancelToken::new();
     let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
-    let mut state = TuiState::default();
-    state.session_id = "main-tm-err".to_string();
-    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+    let mut state = TuiState {
+        session_id: "main-tm-err".to_string(),
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
         target: "tm-failed-detail".into(),
         name: "鉴权失败队友".into(),
         role: "reviewer".into(),
@@ -1497,7 +1536,9 @@ fn enter_unpersisted_failed_teammate_maps_last_error_without_raw_leak() {
         started_at_ms: None,
         finished_at_ms: None,
         last_error: Some("provider 返回错误状态：401 Unauthorized；耗时=4ms".into()),
-    }]));
+    }])),
+        ..Default::default()
+    };
 
     assert!(crate::tui::runtime_bridge::enter_teammate_session(
         &mut state,
@@ -1523,9 +1564,9 @@ fn enter_unpersisted_failed_teammate_maps_last_error_without_raw_leak() {
 fn drawer_non_failed_subagent_ignores_stale_error_in_live_and_history_modes() {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
 
-    let mut live = TuiState::default();
-    live.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
-    live.subagent_runs = vec![SubagentViewRow {
+    let live = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "sub-done-stale".into(),
         description: "已完成子代理".into(),
         status: SubagentRunStatus::Completed,
@@ -1533,7 +1574,9 @@ fn drawer_non_failed_subagent_ignores_stale_error_in_live_and_history_modes() {
         finished_at_ms: None,
         error: Some("provider 返回错误状态：401 Unauthorized；耗时=4ms".into()),
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     let live_line = task_center::content_lines(&live)
         .into_iter()
         .find(|(text, _)| text.contains("已完成子代理"))
@@ -1544,8 +1587,10 @@ fn drawer_non_failed_subagent_ignores_stale_error_in_live_and_history_modes() {
         "非 Failed 子代理不得显示错误后缀: {live_line:?}"
     );
 
-    let mut hist = TuiState::default();
-    hist.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    let mut hist = TuiState {
+        task_center: Some(TaskCenterState::open_tab(TaskCenterTab::Agents)),
+        ..Default::default()
+    };
     hist.history_snapshot = Some(session_history::SessionHistorySnapshot {
         subagents: vec![SubagentViewRow {
             session_id: "sub-hist-done".into(),

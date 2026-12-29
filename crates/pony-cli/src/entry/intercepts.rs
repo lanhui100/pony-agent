@@ -439,9 +439,7 @@ fn run_sessions_backfill_if_requested(args: &[String], program_name: &str) -> Op
     let db_path = args
         .iter()
         .position(|arg| arg == "--db")
-        .and_then(|index| args.get(index + 1))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+        .and_then(|index| args.get(index + 1)).map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     // `--db` 只接受「已存在 + .db 后缀 + 会话库结构自检通过」的路径，拒绝任意路径注入。
     if let Err(error) = validate_backfill_db(&db_path) {
         eprintln!(
@@ -520,9 +518,7 @@ fn run_sessions_rebuild_index_if_requested(args: &[String], program_name: &str) 
     let db_path = args
         .iter()
         .position(|arg| arg == "--db")
-        .and_then(|index| args.get(index + 1))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+        .and_then(|index| args.get(index + 1)).map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     if let Err(error) = validate_backfill_db(&db_path) {
         eprintln!(
             "{}",
@@ -642,7 +638,7 @@ pub(super) fn run_maintenance_subcommand_if_requested(argv: &[String], program_n
         // 维护命名空间下的 `--help` 明确打印用法（而不是把 `--db` 当成未知参数报错）。
         if matches!(
             argv.get(1).map(String::as_str),
-            Some("sessions") | Some("config") | Some("models")
+            Some("sessions" | "config" | "models")
         ) {
             print_usage(OutputFormat::Text, program_name);
             return Some(0);
@@ -794,9 +790,7 @@ fn run_sessions_migrate_logs_if_requested(args: &[String], program_name: &str) -
     }
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
     let force = args.iter().any(|arg| arg == "--force");
-    let db_path = flag_value(args, "--db")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+    let db_path = flag_value(args, "--db").map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     if let Err(error) = validate_backfill_db(&db_path) {
         eprintln!(
             "{}",
@@ -885,9 +879,7 @@ fn run_sessions_vacuum_if_requested(args: &[String], program_name: &str) -> Opti
         return None;
     }
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
-    let db_path = flag_value(args, "--db")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+    let db_path = flag_value(args, "--db").map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     if let Err(error) = validate_backfill_db(&db_path) {
         eprintln!(
             "{}",
@@ -1017,9 +1009,7 @@ fn run_sessions_export_if_requested(args: &[String], program_name: &str) -> Opti
         );
         return Some(2);
     };
-    let db_path = flag_value(args, "--db")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+    let db_path = flag_value(args, "--db").map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     let log_root = session_log_root_for_db(&db_path);
     let out_path = std::path::PathBuf::from(&out_raw);
     let attachment_source = db_path.is_file().then_some(db_path.as_path());
@@ -1093,9 +1083,7 @@ fn run_sessions_import_if_requested(args: &[String], program_name: &str) -> Opti
         );
         return Some(2);
     };
-    let db_path = flag_value(args, "--db")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path);
+    let db_path = flag_value(args, "--db").map_or_else(pony_agent_core::agent::sqlite_session::default_sqlite_path, std::path::PathBuf::from);
     let log_root = session_log_root_for_db(&db_path);
     let options = ImportOptions {
         dry_run: args.iter().any(|arg| arg == "--dry-run"),
@@ -1171,8 +1159,7 @@ fn validate_backfill_db(path: &std::path::Path) -> Result<(), String> {
     let is_db_suffix = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .map(|extension| extension.eq_ignore_ascii_case("db"))
-        .unwrap_or(false);
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("db"));
     if !is_db_suffix {
         return Err(format!("拒绝非 .db 文件（防路径注入）：{}", path.display()));
     }
@@ -1197,6 +1184,39 @@ pub(super) fn run_version_flag_if_requested(args: &[String], program_name: &str)
     }
     println!("{}", version_banner(program_name));
     Some(ExitCode::Success.code())
+}
+
+/// B184：面向 stdout 的输出统一收口（EPIPE **方案②**：不恢复 SIGPIPE 默认处置）。
+///
+/// 缘由：Rust 默认忽略 SIGPIPE，`pony ... | head -1` 提前关闭管道后 `println!` 会触发
+/// `ErrorKind::BrokenPipe` 并从 print 宏 panic（实测 exit 101）。方案②比「恢复 SIG_DFL」
+/// 更可控：BrokenPipe ⇒ 返回 `true`，由调用方以退出码 0 优雅收尾（下游截断是正常用法，
+/// 不是错误）；其余 IO 错误照旧在 stderr 上报，不吞。覆盖输出点：`models list` /
+/// `acp --list` / `acp` 的 JSONL/SSE/text 事件。
+pub(super) fn emit_stdout_bytes(bytes: &[u8], program_name: &str) -> bool {
+    use std::io::Write;
+    let result = {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(bytes).and_then(|()| stdout.flush())
+    };
+    match result {
+        Ok(()) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => true,
+        Err(error) => {
+            eprintln!(
+                "{}",
+                pl!(program_name, "[{prog}] stdout 写入失败：{error}")
+            );
+            false
+        }
+    }
+}
+
+pub(super) fn emit_stdout_line(line: &str, program_name: &str) -> bool {
+    let mut payload = String::with_capacity(line.len() + 1);
+    payload.push_str(line);
+    payload.push('\n');
+    emit_stdout_bytes(payload.as_bytes(), program_name)
 }
 
 /// 维护子命令的 `--help` 护栏（B046 事故现场回归）。
@@ -1237,37 +1257,4 @@ mod maintenance_help_guard_tests {
             );
         }
     }
-}
-
-/// B184：面向 stdout 的输出统一收口（EPIPE **方案②**：不恢复 SIGPIPE 默认处置）。
-///
-/// 缘由：Rust 默认忽略 SIGPIPE，`pony ... | head -1` 提前关闭管道后 `println!` 会触发
-/// `ErrorKind::BrokenPipe` 并从 print 宏 panic（实测 exit 101）。方案②比「恢复 SIG_DFL」
-/// 更可控：BrokenPipe ⇒ 返回 `true`，由调用方以退出码 0 优雅收尾（下游截断是正常用法，
-/// 不是错误）；其余 IO 错误照旧在 stderr 上报，不吞。覆盖输出点：`models list` /
-/// `acp --list` / `acp` 的 JSONL/SSE/text 事件。
-pub(super) fn emit_stdout_bytes(bytes: &[u8], program_name: &str) -> bool {
-    use std::io::Write;
-    let result = {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(bytes).and_then(|()| stdout.flush())
-    };
-    match result {
-        Ok(()) => false,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => true,
-        Err(error) => {
-            eprintln!(
-                "{}",
-                pl!(program_name, "[{prog}] stdout 写入失败：{error}")
-            );
-            false
-        }
-    }
-}
-
-pub(super) fn emit_stdout_line(line: &str, program_name: &str) -> bool {
-    let mut payload = String::with_capacity(line.len() + 1);
-    payload.push_str(line);
-    payload.push('\n');
-    emit_stdout_bytes(payload.as_bytes(), program_name)
 }

@@ -1733,7 +1733,7 @@ pub(super) mod task_reopen_reassign_tests {
 
         // 3. 按宿主过滤的重叠告警只看到同宿主任务，不得泄露会话 B 的任务标题/ID
         let warnings_a = task_write_scope_overlap_warnings_for_session(
-            &[scope_root.clone()],
+            std::slice::from_ref(&scope_root),
             Some(&task_a2),
             Some(&host_a),
         );

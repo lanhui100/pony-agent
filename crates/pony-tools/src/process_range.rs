@@ -1,7 +1,7 @@
 // Windows/macOS 无 systemd：本模块的 cgroup/scope 面只被 Linux cfg 分支消费。
 // 非 Linux 构建里这些类型是「不可达但保留」的基础设施（不是死代码债），故只在非 Linux 上允许 dead_code；
 // Linux 构建仍受 `-D warnings` 约束（CI 的 deny-warnings 检查不被削弱）。
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "非 Linux 平台无 systemd cgroup/scope，保留模块以维持跨平台类型与测试契约"))]
 
 //! B207：托管范围 owner 抽象（signal / 静默等待 / 成员数 / 清理正交分离）。
 //!
@@ -104,6 +104,7 @@ pub enum RangeOwnership {
 // `signal_range` / `wait_range_empty` / `scan_range_members`（同 crate 内 `pub(crate)`），
 // 把结论映射成 owner 口径，而不是重写一份 pgid 探针。
 #[cfg(not(windows))]
+#[derive(Debug)]
 pub struct PidRangeOwner {
     pgid: i32,
 }
@@ -139,6 +140,8 @@ impl RangeOwner for PidRangeOwner {
     /// B207：**仅供非 Pid 诊断口径的对照**——语义是「**组内非僵尸成员数**」（`/proc` 扫描），
     /// **不等价**于 cgroup 的 `TasksCurrent`（不覆盖 `setsid`/reparent 逃逸者），
     /// **不得**当作 cgroup 等价物使用；Pid 终止路径（B206）也从不调用它。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn inspect_task_count(&self) -> Option<u32> {
         super::scan_range_members(self.pgid).map(|members| members.len() as u32)
     }
@@ -176,7 +179,6 @@ const B207_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// 因此真实 unit 名由 systemd 生成、由 [`parse_scope_unit_from_cgroup`] 事后解析；
 /// 本函数只在「显式 `--unit=` 部署模式」（未来可选）+ 单测里使用。
 // B207c 待落地：若改用 `--unit=<minted>`（不依赖 cgroup 解析），这两处即为生产消费者。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn unit_name_for(leader_pid: i32, seq: u64) -> String {
     format!("{UNIT_PREFIX}{leader_pid}-{seq}{UNIT_SUFFIX}")
 }
@@ -196,8 +198,9 @@ pub fn is_valid_unit_name(name: &str) -> bool {
 ///
 /// 只产出 argv 列表（不执行），因此可以用单测逐字断言：args 的顺序/内容零改动，
 /// 含空格、含 `$VAR` 字面量、含 `--` 自身都不受影响（`--expand-environment=no` 保证不展开）。
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 pub fn scope_wrapped_argv(program: &str, args: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = SCOPE_RUN_ARGS.iter().map(|arg| arg.to_string()).collect();
+    let mut argv: Vec<String> = SCOPE_RUN_ARGS.iter().map(|arg| (*arg).to_string()).collect();
     argv.push("--".to_string());
     argv.push(program.to_string());
     argv.extend(args.iter().cloned());
@@ -214,6 +217,7 @@ pub fn parse_scope_unit_from_cgroup(contents: &str) -> Option<String> {
     for line in contents.lines() {
         let path = line.rsplit(':').next().unwrap_or("");
         for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+            #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "systemd cgroup scope unit 名固定使用小写 .scope 后缀")]
             if segment.ends_with(".scope") && is_valid_unit_name(segment) {
                 found = Some(segment.to_string());
             }
@@ -345,6 +349,7 @@ fn run_bin(bin: &str, args: &[&str]) -> Result<String, String> {
 /// （该接线属 B207b）。此时绝不谎报静止 —— `wait_quiescent` 恒返回 [`RangeQuiescence::Unavailable`]，
 /// 由调用方按契约 §6.2 转 `Err`。
 #[cfg(not(windows))]
+#[derive(Debug)]
 pub struct SystemdScopeOwner {
     unit: Option<String>,
     /// 仅测试注入：把 `systemctl` 换成一个**必定失败**的可执行文件，用来确定性复现
@@ -359,7 +364,6 @@ impl SystemdScopeOwner {
     /// 同 [`unit_name_for`]：B207b 的真实路径用 [`Self::new`]（systemd 生成的 unit 名），
     /// 本构造器服务于「显式 `--unit=` 部署模式」与单测。
     // B207c 待落地：若改用 `--unit=<minted>`（不依赖 cgroup 解析），这两处即为生产消费者。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn for_leader(leader_pid: i32, seq: u64) -> Result<Self, String> {
         Self::new(unit_name_for(leader_pid, seq))
     }
@@ -481,9 +485,7 @@ pub fn owner_for(
         // B207b：spawn 期已把真实 unit 名记进 `ManagedProcess::scope_unit`；拿不到（或名字非法）
         // ⇒ 未附着 owner ⇒ `Unavailable` ⇒ 终止路径 `Err`（契约 §6.2：绝不谎报静止）。
         RangeOwnership::SystemdScope => match scope_unit {
-            Some(unit) => SystemdScopeOwner::new(unit)
-                .map(|owner| Box::new(owner) as Box<dyn RangeOwner>)
-                .unwrap_or_else(|_| Box::new(SystemdScopeOwner::unattached())),
+            Some(unit) => Box::new(SystemdScopeOwner::new(unit).unwrap_or_else(|_| SystemdScopeOwner::unattached())),
             None => Box::new(SystemdScopeOwner::unattached()),
         },
     }
@@ -503,10 +505,10 @@ fn real_runner(bin: &str, args: &[&str]) -> std::io::Result<Output> {
 /// 判据（刻意不用 `is-system-running`：它在本机 exit 1，但 bus 也可能存在）：
 /// 1. `systemd-run --version` 可执行且 exit 0；
 /// 2. `systemctl --user show-environment` exit 0 ⇒ user manager 可用。
-/// 已知代价（诚实声明）：探测只看「命令存在 + `show-environment` 退出码」，**不覆盖**策略层拒绝
-/// （`Delegate=`/`TasksMax=`/manager 配置禁止 scope）—— 那类失败要到首次 `systemd-run --scope`
-/// 才暴露。按 B207b 的硬规矩，此时 **spawn 直接 `Err`**（fail loud），**禁止**静默改用 `Pid` 重跑：
-/// 无法证明目标没执行过，重放可能重复副作用。
+///    已知代价（诚实声明）：探测只看「命令存在 + `show-environment` 退出码」，**不覆盖**策略层拒绝
+///    （`Delegate=`/`TasksMax=`/manager 配置禁止 scope）—— 那类失败要到首次 `systemd-run --scope`
+///    才暴露。按 B207b 的硬规矩，此时 **spawn 直接 `Err`**（fail loud），**禁止**静默改用 `Pid` 重跑：
+///    无法证明目标没执行过，重放可能重复副作用。
 pub fn detect_systemd_scope_support_with(runner: &ProbeRunner<'_>) -> Result<(), String> {
     let run_bin = bin_from_env(SYSTEMD_RUN_BIN_ENV, "systemd-run");
     let ctl_bin = bin_from_env(SYSTEMCTL_BIN_ENV, "systemctl");

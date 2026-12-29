@@ -1,3 +1,7 @@
+use super::limits::*;
+use super::stream_support::*;
+use super::trace_timeline::*;
+use super::types::*;
 use crate::agent::provider::ProviderRequestObservation;
 use super::*;
 
@@ -1587,15 +1591,12 @@ mod parity {
             }
         }
         // 豁免消费：turn_duration_ms_clock_drift——毫秒级漂移容差（≤250ms）。
-        match (stored.turn_duration_ms, rebuilt.turn_duration_ms) {
-            (Some(stored_ms), Some(rebuilt_ms)) => {
-                let drift = stored_ms.abs_diff(rebuilt_ms);
-                assert!(
-                    drift <= 250,
-                    "turn_duration_ms drift {drift}ms exceeds clock tolerance"
-                );
-            }
-            _ => {}
+        if let (Some(stored_ms), Some(rebuilt_ms)) = (stored.turn_duration_ms, rebuilt.turn_duration_ms) {
+            let drift = stored_ms.abs_diff(rebuilt_ms);
+            assert!(
+                drift <= 250,
+                "turn_duration_ms drift {drift}ms exceeds clock tolerance"
+            );
         }
     }
 
@@ -1812,7 +1813,7 @@ mod parity {
                 .trace_timeline
                 .iter()
                 .filter(|entry| entry.kind == "call_model")
-                .last()
+                .next_back()
                 .map(|entry| entry.state.clone())
         };
         assert_eq!(
@@ -2862,7 +2863,6 @@ fn parallel_batch_turn_input(message: &str, session_id: &str) -> TurnInput {
 /// 存在理由：纯函数级用例即使全绿，也可能根本没被收口路径调用（假绿）；
 /// 收口入口是 `turn_control::cancel_stream_turn` 的唯一落库出口，因此这一层的断言
 /// 才能证明"用户中断后下一轮上下文里真的有过程事实"。
-
 #[path = "tests_interrupted_cleanup.rs"]
 mod tests_interrupted_cleanup;
 

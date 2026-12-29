@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 ///     println!("{frame}");
 /// }
 /// ```
+#[derive(Debug)]
 pub struct BufferingSseTurnEventSink {
     frames: Arc<Mutex<Vec<String>>>,
 }

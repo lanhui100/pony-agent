@@ -1,6 +1,6 @@
 // trace_commands: 前端 trace 落库与导出命令。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, FrontendTraceAppendCommand, FrontendTraceQuery, FrontendTraceQueryResult, FrontendStallSnapshot, FrontendTraceExportPayload};
 
 impl HostControlPlane {
     pub fn append_frontend_trace_events(

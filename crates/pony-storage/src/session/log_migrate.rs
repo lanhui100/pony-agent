@@ -161,7 +161,7 @@ impl MigrateReport {
 /// 为什么水位写进 cursor：日志格式里唯一的水位载体就是 `cursor.event_watermark`
 /// （`fold` 用它同时得出 `event_watermark` 与 `last_commit_watermark`）。
 ///
-/// 注意：本函数**只产出命令**，不决定成败——能否「忠实合成」由 [`migrate_session_state`]
+/// 注意：本函数**只产出命令**，不决定成败——能否「忠实合成」由 `migrate_session_state`
 /// 的逐字段比对判定。
 pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) -> Vec<PersistCommand> {
     let session_id = log_meta.session_id.clone();
@@ -240,7 +240,7 @@ pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) ->
 
     // 6) 光标（水位写进 cursor —— 日志格式里唯一的载体）。
     let mut cursor = state.history_cursor.clone();
-    cursor.session_id = session_id.clone();
+    cursor.session_id.clone_from(&session_id);
     cursor.event_watermark = state.event_watermark;
     commands.push(PersistCommand::UpdateCursor {
         epoch: 1,
@@ -277,6 +277,7 @@ pub fn synthesize_log_events(state: &SessionState, log_meta: &SessionLogMeta) ->
 /// 把索引里**尚无日志**的会话转正为日志真源。
 ///
 /// 逐会话：合成 → 写临时目录 → fold 回来逐字段比对 → 一致才发布。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn migrate_grandfathered_sessions(
     backend: &SqliteSessionBackend,
     options: MigrateOptions,
@@ -417,7 +418,9 @@ enum MigrationError {
 }
 
 /// 迁移一个会话：合成 → 暂存写 → fold 比对 → （非 dry-run）原子发布。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 fn migrate_one(
     state: &SessionState,
     session_id: &str,
@@ -429,7 +432,7 @@ fn migrate_one(
     options: MigrateOptions,
 ) -> Result<MigrationOutcome, MigrationError> {
     let already_present = log_root
-        .join(super::log_store::normalize_cwd_segment(&cwd))
+        .join(super::log_store::normalize_cwd_segment(cwd))
         .join(
             super::log_store::encode_session_id_segment(session_id)
                 .map_err(|error| MigrationError::Failed {
@@ -581,6 +584,7 @@ fn normalize_for_parity(state: &SessionState, session_id: &str) -> SessionState 
 /// 2. 该 id **已有日志**的分组（`SessionLogStore::find_session_meta`）——保证重跑/迁移
 ///    不会把它挪到别的分组（缺陷 2 的核心：不得按运行时进程 cwd 伪造归属）；
 /// 3. 退回进程 cwd，并把会话 id 记进 `cwd_fallback`（不静默）。
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
 fn resolve_session_cwd(
     workspace_id: &Option<String>,
     session_id: &str,
@@ -622,6 +626,7 @@ struct StagingGuard {
 }
 
 impl StagingGuard {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn new(root: PathBuf, dry_run: bool) -> Self {
         Self {
             root,

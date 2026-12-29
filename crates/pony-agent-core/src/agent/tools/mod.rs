@@ -18,6 +18,7 @@ pub use crate::agent::orchestration::{
 #[path = "../tools_orchestration_tests.rs"]
 mod orchestration_tests;
 
+#[derive(Debug)]
 pub struct ToolRouter(pub pony_tools::tools::ToolRouter);
 
 impl std::ops::Deref for ToolRouter {
@@ -65,6 +66,7 @@ impl ToolRouter {
         )
     }
 
+    #[must_use]
     pub fn with_authorize_store(
         mut self,
         authorize_store: std::sync::Arc<crate::agent::path_permission::AuthorizeStore>,
@@ -73,6 +75,7 @@ impl ToolRouter {
         self
     }
 
+    #[must_use]
     pub fn with_root_resolver<F>(mut self, resolver: F) -> Self
     where
         F: Fn(&str) -> Option<std::path::PathBuf> + Send + Sync + 'static,
@@ -81,6 +84,7 @@ impl ToolRouter {
         self
     }
 
+    #[must_use]
     pub fn with_sandbox_backend<B: crate::agent::tool_runtime::SandboxBackend + 'static>(
         mut self,
         backend: B,
@@ -89,6 +93,7 @@ impl ToolRouter {
         self
     }
 
+    #[must_use]
     pub fn with_web_resolver<R: crate::agent::tool_runtime::WebResolver + 'static>(
         mut self,
         resolver: R,

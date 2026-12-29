@@ -1304,7 +1304,7 @@ fn deepseek_multi_hop_followup_preserves_structured_reasoning_content() {
 
 #[test]
 fn governed_ask_suspends_turn_and_binds_waiting_user_without_provider_followup() {
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("ask-suspend-loop");
     let executor = build_governed_executor(Some(workspace.clone()), None);
     let mut store = GraphRunStore::new();
@@ -1408,7 +1408,7 @@ fn governed_ask_stream_suspends_turn_and_binds_waiting_user_without_provider_fol
     // like the sync path: bind the Ask wait to the graph run (→ `WaitingUser`), persist
     // the pending request against the real run/turn facts, emit the terminal
     // `turn:suspended` event, and never feed the marker back to the provider.
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("ask-stream-suspend-loop");
     let executor = build_governed_executor(Some(workspace.clone()), None);
     let mut store = GraphRunStore::new();
@@ -1539,7 +1539,7 @@ fn governed_ask_stream_suspends_turn_and_binds_waiting_user_without_provider_fol
 fn governed_stream_normal_glob_tool_turn_completes() {
     // Regression: a normal (non-Ask) workspace tool
     // turn through the app's stream path must complete, not hang.
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("repro-glob-stream");
     std::fs::write(workspace.join("a.txt"), "hello").expect("write file");
     std::fs::write(workspace.join("b.md"), "world").expect("write file");
@@ -1613,7 +1613,7 @@ fn governed_ask_stream_host_answer_resumes_injects_unique_terminal_result_with_o
     // PA-076 P1-1 end-to-end stream resume: the host answers the persisted Ask through the
     // shared dispatcher, then `resume_ask_wait` injects exactly one terminal result keyed
     // to the original assistant tool-call id.
-    let _guard = crate::agent::runtime_helper::TestRuntimeGuard::leak();
+    crate::agent::runtime_helper::TestRuntimeGuard::leak();
     let workspace = temp_workspace_dir("ask-stream-resume-loop");
     let executor = build_governed_executor(Some(workspace.clone()), None);
     let mut store = GraphRunStore::new();

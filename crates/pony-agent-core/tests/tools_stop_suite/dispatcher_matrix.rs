@@ -434,7 +434,7 @@ impl ToolPolicyEvaluator for TargetAwareEvaluator {
 // ---------------------------------------------------------------------------
 
 /// 1. PendingControlRequest CAS: a valid one-shot consumption passes, including at the expiry
-/// boundary, and a consumed request can never be replayed.
+///    boundary, and a consumed request can never be replayed.
 #[test]
 fn matrix_cas_pending_control_request_consumes_oneshot_valid_attempt() {
     let request = canonical_pending_request();
@@ -450,7 +450,7 @@ fn matrix_cas_pending_control_request_consumes_oneshot_valid_attempt() {
 }
 
 /// 1. PendingControlRequest CAS: wrong session, wrong version, wrong nonce, and a session
-/// identity mismatch (Some vs None) all fail closed (cross-session + CAS conflicts).
+///    identity mismatch (Some vs None) all fail closed (cross-session + CAS conflicts).
 #[test]
 fn matrix_cas_rejects_wrong_session_version_and_nonce() {
     let request = canonical_pending_request();
@@ -489,7 +489,7 @@ fn matrix_cas_rejects_final_states_but_not_wall_clock() {
 }
 
 /// 2. TurnToolView: `from_registry` exposes exactly the model-visible descriptors plus the
-/// deferred `tool_search` discovery entry — nothing else.
+///    deferred `tool_search` discovery entry — nothing else.
 #[test]
 fn matrix_turn_view_from_registry_exposes_only_model_visible_plus_tool_search() {
     let registry = ToolRegistrySnapshot::builtin().expect("builtin registry should build");
@@ -531,8 +531,8 @@ fn matrix_turn_view_allows_only_direct_or_elevated_ids() {
 }
 
 /// 2. TurnToolView: `elevate_from_registry` succeeds only for `Deferred` descriptors, rejects
-/// non-deferred and unknown descriptors, and projects the elevated descriptor to the provider
-/// contract view.
+///    non-deferred and unknown descriptors, and projects the elevated descriptor to the provider
+///    contract view.
 #[test]
 fn matrix_turn_view_elevates_only_deferred_descriptors_from_the_registry() {
     let registry = ToolRegistrySnapshot::builtin().expect("builtin registry should build");
@@ -561,7 +561,7 @@ fn matrix_turn_view_elevates_only_deferred_descriptors_from_the_registry() {
 }
 
 /// 2. TurnToolView: a snapshot id mismatch (stale registry) fails closed for projection and
-/// elevation alike.
+///    elevation alike.
 #[test]
 fn matrix_turn_view_rejects_stale_registry_snapshot() {
     let registry = ToolRegistrySnapshot::builtin().expect("builtin registry should build");
@@ -576,7 +576,7 @@ fn matrix_turn_view_rejects_stale_registry_snapshot() {
 }
 
 /// 3. Registry snapshot integrity: the builtin snapshot builds, has a stable snapshot id, unique
-/// descriptor ids, and resolves both descriptor ids and product aliases.
+///    descriptor ids, and resolves both descriptor ids and product aliases.
 #[test]
 fn matrix_registry_builtin_snapshot_is_consistent_truth_source() {
     let registry = ToolRegistrySnapshot::builtin().expect("builtin registry should build");
@@ -635,7 +635,7 @@ fn matrix_registry_rejects_ambiguous_aliases() {
 }
 
 /// 3. Registry snapshot integrity: composite dependency cycles and unknown children are rejected;
-/// acyclic composites that reference known children are accepted.
+///    acyclic composites that reference known children are accepted.
 #[test]
 fn matrix_registry_rejects_composite_cycles_and_accepts_acyclic_composites() {
     let mut one = test_descriptor(
@@ -701,11 +701,11 @@ fn matrix_dispatcher_fails_closed_for_unknown_descriptor() {
 }
 
 /// 4. Dispatcher: a registered primitive handler runs and echoes its result; the same descriptor
-/// without a handler fails closed. Builtin schemas require the injected `description` argument.
-/// PA-114 (B1-3): `echo_input` is no longer model-visible — the `Ask` product slot is won by
-/// `ask_user` — so a Model origin is denied the internal echo_input descriptor before handler
-/// lookup, and the handler semantics are exercised through the trusted System origin (which may
-/// reach internal descriptors).
+///    without a handler fails closed. Builtin schemas require the injected `description` argument.
+///    PA-114 (B1-3): `echo_input` is no longer model-visible — the `Ask` product slot is won by
+///    `ask_user` — so a Model origin is denied the internal echo_input descriptor before handler
+///    lookup, and the handler semantics are exercised through the trusted System origin (which may
+///    reach internal descriptors).
 #[test]
 fn matrix_dispatcher_runs_registered_handler_and_missing_handler_fails_closed() {
     let registry = Arc::new(ToolRegistrySnapshot::builtin().expect("builtin registry should build"));
@@ -782,7 +782,7 @@ fn matrix_dispatcher_maps_handler_failure_to_error_outcome() {
 }
 
 /// 4. Dispatcher: the pinned accessors (`registry`, `clock`) expose the injected truth source
-/// and clock.
+///    and clock.
 #[test]
 fn matrix_dispatcher_exposes_registry_and_clock() {
     let clock = Arc::new(FakeClock::new(42));

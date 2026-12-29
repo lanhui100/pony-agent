@@ -3,7 +3,7 @@
 //! 消费纪律：面板选中一律经 `model_panel_item_at` / `model_panel_index_of` 解释，
 //! 禁止再把 `selected_model_index` 直接当 `model_list` 下标。
 
-use super::*;
+use super::{TuiState, ModelPanelFilter, ModelItem, model_preferred_items, InteractionMode};
 use pony_agent_core::agent::model_selection::{
     ModelSelection, SessionModelSelectionRegistry,
 };

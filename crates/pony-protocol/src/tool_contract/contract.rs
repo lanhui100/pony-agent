@@ -1,6 +1,6 @@
 //! 工具契约元数据：`ToolKind`/`ToolExposure`/权限声明/描述符/注册表快照/`ToolSurface`，
 //! 以及描述符自校验。纯数据与校验，无 IO。
-use super::*;
+use super::{Serialize, Deserialize, Value, builtin_tools, tool_exposure_for_name, TOOL_WORKSPACE_PATH_INFO, tool_kind_for_name, tool_display_metadata_for_name, TOOL_TOOL_SEARCH};
 use std::collections::BTreeSet;
 use super::names::builtin_aliases_for_primitive;
 use super::names::default_permission_declaration_for_name;
@@ -164,7 +164,7 @@ pub struct ToolDefinitionContractView {
     pub permission_facts: ToolPermissionFacts,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
     pub name: &'static str,
@@ -201,6 +201,8 @@ pub struct ToolExecutionPolicy {
 }
 
 impl Default for ToolExecutionPolicy {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn default() -> Self {
         Self {
             concurrent_safe: false,
@@ -286,8 +288,7 @@ impl ToolRegistrySnapshot {
                 .or_insert(index);
             let replace = product_priorities
                 .get(&contract.name)
-                .map(|existing| priority > *existing)
-                .unwrap_or(true);
+                .is_none_or(|existing| priority > *existing);
             if replace {
                 product_priorities.insert(contract.name.clone(), priority);
                 product_winners.insert(contract.name, contract.execution_primitive);
@@ -300,8 +301,7 @@ impl ToolRegistrySnapshot {
             let primitive = contract.execution_primitive.clone();
             let model_visible = product_winners
                 .get(&contract.name)
-                .map(|winner| winner == &primitive)
-                .unwrap_or(false);
+                .is_some_and(|winner| winner == &primitive);
             let exposure = if model_visible {
                 tool_exposure_for_name(&primitive)
             } else if primitive == TOOL_WORKSPACE_PATH_INFO {
@@ -351,8 +351,7 @@ impl ToolRegistrySnapshot {
             let visible = descriptor.exposure != ToolExposure::Internal
                 && product_winners
                     .get(&descriptor.identity.model_name)
-                    .map(|winner| winner == &descriptor.identity.primitive_name)
-                    .unwrap_or(false);
+                    .is_some_and(|winner| winner == &descriptor.identity.primitive_name);
             let slot = product_first_index
                 .get(&descriptor.identity.model_name)
                 .copied()
@@ -675,6 +674,7 @@ pub fn is_reserved_builtin_alias(alias: &str) -> bool {
         )
 }
 
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 pub(super) fn validate_composite_dependencies(
     descriptors: &[ToolDescriptor],
     descriptor_ids: &std::collections::BTreeSet<String>,
@@ -793,7 +793,7 @@ impl TurnToolView {
             .descriptors
             .iter()
             .filter(|descriptor| self.allows_model_descriptor(&descriptor.identity.descriptor_id))
-            .map(|descriptor| descriptor.contract_view())
+            .map(ToolDescriptor::contract_view)
             .collect())
     }
 
@@ -807,4 +807,3 @@ impl TurnToolView {
         Ok(())
     }
 }
-

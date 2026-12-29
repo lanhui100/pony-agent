@@ -110,21 +110,22 @@ fn test_ac03_tool_pairing_integrity_across_compression_boundary() {
     // 契约验证 3：
     // Tool Call 与 Tool Result 绝不能被跨边界拆分截断（tool pairing 完整性）。
     // 切点固定在 **user 消息**上 ⇒ 一轮内的 tool call / result 必然同侧。
-    let mut history = Vec::new();
-    // Turn 0
-    history.push(make_msg("user", "turn 0"));
-    history.push(make_msg("assistant", "reply 0"));
-    // Turn 1（含 tool 往返）
-    history.push(make_msg("user", "turn 1"));
-    history.push(make_tool_call_msg("call_1", "read_file"));
-    history.push(make_tool_result_msg("call_1", "file contents"));
-    history.push(make_msg("assistant", "reply 1 after tool"));
-    // Turn 2
-    history.push(make_msg("user", "turn 2"));
-    history.push(make_msg("assistant", "reply 2"));
-    // Turn 3
-    history.push(make_msg("user", "turn 3"));
-    history.push(make_msg("assistant", "reply 3"));
+    let history = vec![
+        // Turn 0
+        make_msg("user", "turn 0"),
+        make_msg("assistant", "reply 0"),
+        // Turn 1（含 tool 往返）
+        make_msg("user", "turn 1"),
+        make_tool_call_msg("call_1", "read_file"),
+        make_tool_result_msg("call_1", "file contents"),
+        make_msg("assistant", "reply 1 after tool"),
+        // Turn 2
+        make_msg("user", "turn 2"),
+        make_msg("assistant", "reply 2"),
+        // Turn 3
+        make_msg("user", "turn 3"),
+        make_msg("assistant", "reply 3"),
+    ];
 
     // 预算只够最后一轮（"turn 3" / "reply 3" 各 7 字符 ⇒ 6 token，一轮 12）。
     let (to_compress, to_keep) = split_history_by_tokens(&history, 12);

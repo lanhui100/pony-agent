@@ -1,9 +1,13 @@
+#[cfg(test)]
+use std::io::BufRead;
+#[cfg(test)]
+use super::ProviderRequestObservation;
 // openai_sse: OpenAI SSE 流式响应累积器（OpenAiSseAccumulator）与相关类型的独立模块。
 // 由 provider/mod.rs 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, ToolCall, Value, TokenUsage, BTreeMap, ProviderStreamChunk, extract_openai_usage, provider_log, Instant, ProviderStreamGuard, preview_text, openai_original_tool_name, is_hollow_tool_arguments, ProviderRequest, ProviderResponse, extract_openai_message_text, extract_openai_tool_calls, estimate_token_usage, provider_log_token_usage, extract_openai_message_reasoning_value, normalize_openai_assistant_message, build_openai_stream_assistant_message, extract_openai_message_reasoning_content, ProviderDecision, extract_reasoning_text_from_value};
 
 #[derive(Debug, Clone)]
-pub struct OpenAiStreamMessage {
+pub(super) struct OpenAiStreamMessage {
     pub output_text: String,
     /// D3b（P1-1 / B018）：本次流式响应携带的**整批**调用（按 SSE `index` 保序）。
     /// 单值字段 `tool_call` 仍是首元素的兼容视图（D1a 不变量），批执行读本字段。
@@ -40,7 +44,7 @@ struct PartialOpenAiToolCall {
 /// 语义见 `.dev-team/contract-matrix-b060.md`：同一 index 每流至多输出 1 条诊断，
 /// 重复次数只累计不打印，流结束时至多输出 1 条汇总。
 #[derive(Debug, Default)]
-pub struct MissingNameDiagnostics {
+pub(super) struct MissingNameDiagnostics {
     seen_indexes: std::collections::BTreeSet<usize>,
     /// 至少被抑制过一次的 index 集合（汇总行口径：受抑制的不同 index 数）。
     suppressed_indexes: std::collections::BTreeSet<usize>,
@@ -51,21 +55,20 @@ pub struct MissingNameDiagnostics {
 impl MissingNameDiagnostics {
     /// B060 R2：构造本次观测的诊断行文本——首见返回 `Some(line)`（前缀与字段逐字保持），
     /// 重复返回 `None` 并累计抑制计数。
-    pub fn diagnostic_line(&mut self, index: usize, item_preview: &str) -> Option<String> {
+    pub(super) fn diagnostic_line(&mut self, index: usize, item_preview: &str) -> Option<String> {
         if !self.seen_indexes.insert(index) {
             self.suppressed_total = self.suppressed_total.saturating_add(1);
             self.suppressed_indexes.insert(index);
             return None;
         }
         Some(format!(
-            "provider:sse-tool-call-missing-name index={} item_preview={}",
-            index, item_preview
+            "provider:sse-tool-call-missing-name index={index} item_preview={item_preview}"
         ))
     }
 
     /// B060 R2：构造流结束汇总行文本——存在被抑制的重复时返回 `Some(line)` 且只返回一次；
     /// 文本前缀必须**不含** `sse-tool-call-missing-name` 子串（巡检针口径隔离，契约 C7）。
-    pub fn summary_line(&mut self) -> Option<String> {
+    pub(super) fn summary_line(&mut self) -> Option<String> {
         if self.summary_taken || self.suppressed_total() == 0 {
             return None;
         }
@@ -78,7 +81,7 @@ impl MissingNameDiagnostics {
     }
 
     /// 已抑制的累计条数（只读，供测试与汇总使用）。
-    pub fn suppressed_total(&self) -> u32 {
+    pub(super) fn suppressed_total(&self) -> u32 {
         self.suppressed_total
     }
 }
@@ -95,8 +98,7 @@ impl OpenAiSseAccumulator {
         self.saw_data = true;
         let value = serde_json::from_str::<Value>(payload).map_err(|error| {
             format!(
-                "解析 provider SSE chunk 失败: {}; 原始 chunk: {}",
-                error, payload
+                "解析 provider SSE chunk 失败: {error}; 原始 chunk: {payload}"
             )
         })?;
 
@@ -189,8 +191,7 @@ impl OpenAiSseAccumulator {
 
         if !saw_data {
             return Err(format!(
-                "provider 流式返回中未找到 SSE data 事件；响应预览: {}",
-                response_preview
+                "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
             ));
         }
 
@@ -227,8 +228,7 @@ impl OpenAiSseAccumulator {
 
         if output_text.is_empty() && tool_call.is_none() {
             return Err(format!(
-                "provider 流式返回中未提取到文本内容；响应预览: {}",
-                response_preview
+                "provider 流式返回中未提取到文本内容；响应预览: {response_preview}"
             ));
         }
 
@@ -254,7 +254,7 @@ impl OpenAiSseAccumulator {
             reasoning_content: if reasoning_content.trim().is_empty() {
                 None
             } else {
-                Some(reasoning_content.clone())
+                Some(reasoning_content)
             },
             reasoning_content_value: final_reasoning_value,
             token_usage,
@@ -293,7 +293,7 @@ where
     accumulator.finish(response_preview, on_delta)
 }
 
-pub fn collect_openai_sse_message_from_response<F>(
+pub(super) fn collect_openai_sse_message_from_response<F>(
     response: reqwest::Response,
     started_at: Instant,
     endpoint: &str,
@@ -335,20 +335,17 @@ where
             guard,
         );
 
-    match finished {
-        Some(result) => result,
-        None => {
-            read_result?;
-            let acc = accumulator.expect("accumulator still present at end of stream");
-            acc.finish(response_preview, on_delta).map_err(|error| {
-                format!(
-                    "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
-                    error,
-                    started_at.elapsed().as_millis(),
-                    endpoint,
-                )
-            })
-        }
+    if let Some(result) = finished { result } else {
+        read_result?;
+        let acc = accumulator.expect("accumulator still present at end of stream");
+        acc.finish(response_preview, on_delta).map_err(|error| {
+            format!(
+                "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
+                error,
+                started_at.elapsed().as_millis(),
+                endpoint,
+            )
+        })
     }
 }
 
@@ -469,6 +466,8 @@ where
     })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn merge_openai_stream_tool_calls(
     tool_calls: &mut BTreeMap<usize, PartialOpenAiToolCall>,
     missing_name_diagnostics: &mut MissingNameDiagnostics,
@@ -482,8 +481,7 @@ fn merge_openai_stream_tool_calls(
         let index = item
             .get("index")
             .and_then(Value::as_u64)
-            .map(|value| value as usize)
-            .unwrap_or(0);
+            .map_or(0, |value| value as usize);
         let partial = tool_calls.entry(index).or_default();
 
         if let Some(id) = item.get("id").and_then(Value::as_str) {
@@ -518,11 +516,11 @@ fn merge_openai_stream_tool_calls(
             .get("function")
             .and_then(|f| f.get("name"))
             .and_then(Value::as_str)
-            .map_or(false, |n| !n.is_empty());
+            .is_some_and(|n| !n.is_empty());
         let has_name_direct = item
             .get("name")
             .and_then(Value::as_str)
-            .map_or(false, |n| !n.is_empty());
+            .is_some_and(|n| !n.is_empty());
         if has_arguments && !has_name_via_function && !has_name_direct {
             // B060 降噪：同一 index 每流只输出 1 条诊断行，重复观测仅累计计数
             // （汇总由 `finish()` 至多输出 1 条）。前缀/字段/preview 上限保持不变。
@@ -547,9 +545,7 @@ fn partial_openai_tool_call_to_tool_call(partial: PartialOpenAiToolCall) -> Opti
     let arguments = if partial.arguments.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str::<Value>(&partial.arguments)
-            .map(|v| if v.is_null() { json!({}) } else { v })
-            .unwrap_or_else(|_| json!({}))
+        serde_json::from_str::<Value>(&partial.arguments).map_or_else(|_| json!({}), |v| if v.is_null() { json!({}) } else { v })
     };
     if name.trim().is_empty() && is_hollow_tool_arguments(&arguments) {
         return None;
@@ -714,7 +710,7 @@ pub(super) fn parse_openai_sync_decision(
 
 fn extract_openai_delta_content_text(delta: &Value) -> Option<String> {
     match delta.get("content")? {
-        Value::String(text) => Some(text.to_string()),
+        Value::String(text) => Some(text.clone()),
         Value::Array(items) => {
             let parts = items
                 .iter()
@@ -752,6 +748,7 @@ fn extract_openai_delta_reasoning_value(delta: &Value) -> Option<Value> {
 #[cfg(test)]
 mod adr0055_tests {
     use super::*;
+    use super::super::*;
 
     /// ADR 0055 P0-2：纯工具调用响应（只有 tool_calls 增量、无 text/reasoning）也必须发出
     /// 一次 `StreamStart`，否则 ttft 永久缺失、速度分母退化成整段耗时。

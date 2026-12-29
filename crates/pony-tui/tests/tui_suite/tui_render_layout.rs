@@ -112,7 +112,7 @@ fn is_absolute_path_in(token: &str, forms: PathForms) -> bool {
 
 /// 判据核心（显式形态）：折叠 cwd（`~` / `~\…`）或该形态下的绝对路径。
 fn starts_with_folded_or_absolute_path_with(text: &str, forms: PathForms) -> bool {
-    let token = text.trim_start().split_whitespace().next().unwrap_or("");
+    let token = text.split_whitespace().next().unwrap_or("");
     token.starts_with('~') || is_absolute_path_in(token, forms)
 }
 
@@ -184,7 +184,7 @@ fn glyphs(text: &str) -> String {
 ///   带内部填充空白，故按 `glyphs()` 字形序列比较。捕获范围=字形/措辞变化（「工作区」→
 ///   「工作区写入」、「权限」→「许可」）与分隔符**存在性**；`·` 两侧空白属排版差异，
 ///   本断言**有意不区分**（`权限·工作区` 与 `权限 · 工作区` 判等）。
-/// 诊断信息同时给出期望与实际。
+///   诊断信息同时给出期望与实际。
 fn assert_last_row_is_status(
     buf: &ratatui::buffer::Buffer,
     expected: &str,
@@ -518,7 +518,7 @@ fn panel_renders_inside_screen_and_keeps_footer() {
     let right = top_row.chars().position(|c| c == '╮').expect("浮层上边框必须闭合") as u16;
     let gutter = 2u16;
     assert!(
-        left >= gutter && right <= buf.area.width - gutter - 1,
+        left >= gutter && right < buf.area.width - gutter,
         "浮层越过内容列（left={left}, right={right}, width={}）",
         buf.area.width
     );

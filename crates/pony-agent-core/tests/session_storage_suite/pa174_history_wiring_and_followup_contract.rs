@@ -27,7 +27,7 @@
 //! 红相预期（本 wave 实现前）：
 //! - F4：roles == ["system","system","user","system","user"] 且 content 带前缀；
 //! - F1：OpenAI 1:1 第 2 次请求 messages 条数 3 → 5（转录重复追加）；
-//!         Anthropic 1:1 臂 script=[503,200] 只发 1 次 HTTP；
+//!   Anthropic 1:1 臂 script=[503,200] 只发 1 次 HTTP；
 //! - F2/F3：`aggregate_sync_call_budget_ms` / `upstream_policy_report` /
 //!   `UPSTREAM_AGGREGATE_DEADLINE_MS_MAX` 不存在 ⇒ 编译红（E0425/E0433，签名锚点）。
 
@@ -143,7 +143,7 @@ impl MockProvider {
                         reply.status,
                         reply.reason,
                         reply.content_type,
-                        reply.body.as_bytes().len()
+                        reply.body.len()
                     );
                     head.push_str(reply.body);
                     let _ = stream.write_all(head.as_bytes());

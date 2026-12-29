@@ -4,7 +4,7 @@
 //! 断言经 **canonical tool schema** 暴露的两条表面：
 //! 1. `pony_protocol::tool_contract::builtin_tools()`（ToolDefinition.description）
 //! 2. `pony_protocol::tool_contract::builtin_turn_tool_contract_views()`（registry 契约视图）
-//! 二者必须一致，防止只改一处导致某一表面仍散发可选措辞。
+//!    二者必须一致，防止只改一处导致某一表面仍散发可选措辞。
 //!
 //! 当前主干描述含「需要该技能的具体步骤时再按需读取」→ 应红。
 

@@ -117,7 +117,7 @@ impl MockProvider {
                     reply.status,
                     reply.reason,
                     reply.content_type,
-                    reply.body.as_bytes().len()
+                    reply.body.len()
                 );
                 if let Some(retry_after) = reply.retry_after {
                     head.push_str(&format!("Retry-After: {retry_after}\r\n"));

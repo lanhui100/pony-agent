@@ -103,9 +103,11 @@ fn spawn_otlp_sink(budget: Duration) -> (u16, JoinHandle<Vec<CapturedRequest>>) 
 }
 
 fn make_test_config(port: u16, token: Option<&str>) -> OtelConfig {
-    let mut config = OtelConfig::default();
-    config.endpoint = format!("http://127.0.0.1:{port}");
-    config.sampling_ratio = 1.0;
+    let mut config = OtelConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        sampling_ratio: 1.0,
+        ..Default::default()
+    };
     if let Some(tok) = token {
         config.headers.push(("authorization".to_string(), format!("Bearer {tok}")));
     }

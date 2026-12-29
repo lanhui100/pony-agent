@@ -63,7 +63,7 @@ pub const UPSTREAM_REQUEST_TIMEOUT_MS_DEFAULT: u64 = 45_000;
 /// 2026-11-14：由 5（首次 + 4 次重试，参考 dsh 的口径）翻倍到 10 —— 用户要求把上游重试
 /// 提到「10 次」。本配置面历来按**尝试次数（含首次）**计量（`max_retries = attempts - 1`，
 /// 见 `provider::provider_timeout_backoff_config_for`），故 10 次尝试 = 9 次重试；上界
-/// [`UPSTREAM_DECISION_MAX_ATTEMPTS_MAX`] 同为 10 ⇒ 默认值即最大值，用户仍可下调（[2,10]）。
+/// [`UPSTREAM_DECISION_MAX_ATTEMPTS_MAX`] 同为 10 ⇒ 默认值即最大值，用户仍可下调（`[2,10]`）。
 pub const UPSTREAM_DECISION_MAX_ATTEMPTS_DEFAULT: u32 = 10;
 /// 单跳短退避的 sleep 预算（毫秒）。默认 **60s**（基线为 30s）。
 ///
@@ -134,6 +134,9 @@ fn default_retry_budget_ms() -> u64 {
 /// 其它 ⇒ 回落默认值并落 warn，**绝不**让新增字段的畸形拖垮既有配置。
 /// `u64` 容错的公共实现：解析失败/类型不符 ⇒ `fallback`（**逐字段各自的默认值**，
 /// 不得串用其它字段的默认值 —— 否则 `retryBudgetMs:"30s"` 会错落成 45000）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn parse_u64_lenient(value: &serde_json::Value, field: &str, fallback: u64) -> u64 {
     let parsed = match value {
         serde_json::Value::Number(number) => number
@@ -202,6 +205,9 @@ where
     })
 }
 
+#[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn de_u32_lenient<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -301,7 +307,7 @@ fn warn_failover_candidate_ignored(provider_id: &str, reason: &str) {
     );
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderProtocolEndpoint {
     pub protocol: ProviderProtocol,
@@ -355,6 +361,12 @@ pub struct ProviderModelConfig {
     pub capabilities: ProviderModelCapabilities,
 }
 
+impl std::fmt::Debug for ProviderModelConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderModelConfig").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 struct ProviderModelCapabilityDeclaration {
     capability_preset: ProviderCapabilityPreset,
@@ -389,10 +401,37 @@ pub struct ProviderConfigView {
     pub selected_model_id: Option<String>,
 }
 
+/// 手写而非 `derive`：`api_key_value` 在写入/反序列化路径可能携带明文密钥，必须脱敏。
+impl std::fmt::Debug for ProviderConfigView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfigView")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("auth_type", &self.auth_type)
+            .field("api_key_env_var", &self.api_key_env_var)
+            .field(
+                "api_key_value",
+                &if self.api_key_value.is_empty() {
+                    ""
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("api_key_present", &self.api_key_present)
+            .field("supported_protocols", &self.supported_protocols)
+            .field("endpoints", &self.endpoints)
+            .field("models", &self.models)
+            .field("selected_model_id", &self.selected_model_id)
+            .finish()
+    }
+}
+
 /// PA-172 §2.1：上游调用策略（超时 / 决策尝试次数 / 退避预算）。
 ///
 /// 视图层命名（`providers.json` 的 `upstream_policy` 段在存储层用
-/// [`UpstreamPolicyStorage`] 的 snake_case，视图层/Tauri 命令用本类型的 camelCase）。
+/// `UpstreamPolicyStorage` 的 snake_case，视图层/Tauri 命令用本类型的 camelCase）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpstreamPolicy {
@@ -531,20 +570,21 @@ impl UpstreamPolicy {
 }
 
 /// 钳制并落 `upstream_policy_clamped`（字段级一次事件；C2-b 可见性要求，禁止静默）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn clamp_upstream_policy_logging(policy: UpstreamPolicy) -> UpstreamPolicy {
     let (clamped, fields) = policy.clone().clamped();
     if fields.is_empty() {
         return clamped;
     }
     let provided = [
-        ("request_timeout_ms", policy.request_timeout_ms as i128),
-        ("decision_max_attempts", policy.decision_max_attempts as i128),
-        ("retry_budget_ms", policy.retry_budget_ms as i128),
+        ("request_timeout_ms", i128::from(policy.request_timeout_ms)),
+        ("decision_max_attempts", i128::from(policy.decision_max_attempts)),
+        ("retry_budget_ms", i128::from(policy.retry_budget_ms)),
     ];
     let clamped_to = [
-        ("request_timeout_ms", clamped.request_timeout_ms as i128),
-        ("decision_max_attempts", clamped.decision_max_attempts as i128),
-        ("retry_budget_ms", clamped.retry_budget_ms as i128),
+        ("request_timeout_ms", i128::from(clamped.request_timeout_ms)),
+        ("decision_max_attempts", i128::from(clamped.decision_max_attempts)),
+        ("retry_budget_ms", i128::from(clamped.retry_budget_ms)),
     ];
     let bounds = [
         (
@@ -598,6 +638,8 @@ fn clamp_upstream_policy_logging(policy: UpstreamPolicy) -> UpstreamPolicy {
 /// PA-174 F2：同步决策跨 attempt 的总预算（毫秒）=
 /// `request_timeout_ms × decision_max_attempts + retry_budget_ms`，并按
 /// [`UPSTREAM_AGGREGATE_DEADLINE_MS_MAX`] 封顶（防止「次数 × 单次超时」无界放大）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn aggregate_sync_call_budget_ms(policy: &UpstreamPolicy) -> u64 {
     let attempts_and_timeout = u128::from(policy.request_timeout_ms)
         .saturating_mul(u128::from(policy.decision_max_attempts));
@@ -720,7 +762,7 @@ impl From<UpstreamPolicyStorage> for UpstreamPolicy {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRegistryView {
     #[serde(default, deserialize_with = "de_upstream_policy_lenient")]
@@ -850,6 +892,18 @@ pub struct ProviderRegistryStore {
     secret_store: Arc<dyn SecretStore>,
 }
 
+impl std::fmt::Debug for ProviderRegistryStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRegistryStore").finish_non_exhaustive()
+    }
+}
+
+impl Default for ProviderRegistryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProviderRegistryStore {
     pub fn new() -> Self {
         let mut path = config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -865,7 +919,6 @@ impl ProviderRegistryStore {
         Self { path, secret_store }
     }
 
-    #[allow(dead_code)]
     pub fn with_path_and_secret_store(
         path: impl Into<PathBuf>,
         secret_store: Arc<dyn SecretStore>,
@@ -920,8 +973,7 @@ impl ProviderRegistryStore {
                     .iter()
                     .find(|endpoint| &endpoint.protocol == protocol)
             })
-            .map(|endpoint| endpoint.auth_type.clone())
-            .unwrap_or(ProviderAuthType::Auto)
+            .map_or(ProviderAuthType::Auto, |endpoint| endpoint.auth_type.clone())
     }
 
     pub fn set_service_api_key(&self, service: &str, key: &str) -> Result<(), String> {
@@ -1071,7 +1123,7 @@ impl ProviderRegistryStore {
             model: model.model.clone(),
             temperature: model.temperature,
             max_output_tokens: model.max_output_tokens,
-            reasoning_effort: model.reasoning_effort.clone(),
+            reasoning_effort: model.reasoning_effort,
             reasoning_budget_tokens: model.reasoning_budget_tokens,
             capabilities: model.capabilities.clone(),
             thinking_param_pattern: resolve_thinking_param_pattern(
@@ -1090,14 +1142,14 @@ impl ProviderRegistryStore {
         validation::validate_registry_storage_semantics(storage)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create provider config directory failed: {}", error))?;
+                .map_err(|error| format!("create provider config directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize provider config failed: {}", error))?;
+            .map_err(|error| format!("serialize provider config failed: {error}"))?;
 
         fs::write(&self.path, json)
-            .map_err(|error| format!("write provider config failed: {}", error))
+            .map_err(|error| format!("write provider config failed: {error}"))
     }
 
     fn load_storage(&self) -> ProviderRegistryStorage {
@@ -1164,7 +1216,7 @@ impl ProviderSelectionResolver for ProviderRegistryStore {
             primary.base_url.clone(),
         )];
         for provider_id in storage.failover_provider_ids {
-            if !known_ids.iter().any(|known| *known == provider_id) {
+            if !known_ids.contains(&provider_id) {
                 warn_failover_candidate_ignored(&provider_id, "unknown");
                 continue;
             }
@@ -1796,8 +1848,6 @@ fn resolve_thinking_param_pattern(
             if !lower.contains("deepseek") {
                 if protocol.is_anthropic() {
                     ThinkingParamPattern::AnthropicThinking
-                } else if preset == &ProviderCapabilityPreset::Auto {
-                    ThinkingParamPattern::None
                 } else {
                     ThinkingParamPattern::None
                 }
@@ -1810,13 +1860,14 @@ fn resolve_thinking_param_pattern(
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn preset_model_capabilities(
     preset: &ProviderCapabilityPreset,
     protocol: &ProviderProtocol,
-    _model_name: &str,
+    model_name: &str,
 ) -> ProviderModelCapabilities {
     let inferred_preset = if matches!(preset, ProviderCapabilityPreset::Auto) {
-        infer_capability_preset(protocol, _model_name)
+        infer_capability_preset(protocol, model_name)
     } else {
         preset.clone()
     };
@@ -1938,6 +1989,7 @@ fn normalize_capability_preset(
 /// - `capabilityPreset` 是能力族的真值：布尔能力（tools / streaming / 推理 / 图片…）仍由预设
 ///   决定，预设猜不准的只有「这次部署真实允许的上下文长度」这一项，故只对窗口开例外；
 /// - 只有窗口缺席（`None`）或非法（`0`）时才用预设默认值补缺，绝不覆盖已声明值。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn normalize_model_capabilities(
     protocol: &ProviderProtocol,
     model_name: &str,
@@ -1995,7 +2047,7 @@ fn normalize_model_user_policy(
         temperature: model.temperature,
         max_output_tokens: model.max_output_tokens,
         reasoning_effort: if capabilities.supports_reasoning {
-            model.reasoning_effort.clone()
+            model.reasoning_effort
         } else {
             None
         },
@@ -2053,7 +2105,7 @@ fn derive_env_var_name(provider_name: &str) -> String {
     if env_name.is_empty() {
         "CUSTOM_PROVIDER_API_KEY".to_string()
     } else {
-        format!("{}_API_KEY", env_name)
+        format!("{env_name}_API_KEY")
     }
 }
 

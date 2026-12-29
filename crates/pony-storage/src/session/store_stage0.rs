@@ -19,7 +19,7 @@ use crate::session::{
 
 impl SessionStore {
     /// PA-088：Authoritative 会话的 trace 表写入（旧路径，已由 commit_boundary 单一事务内的 write_traces_and_metadata_tx 统一接管）。
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     pub(super) fn write_trace_tables(&self, sessions: &SessionMap) {
         if !matches!(
             self.backend.trace_storage_mode(),

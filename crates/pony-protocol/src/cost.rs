@@ -70,6 +70,7 @@ impl ProviderCostProtocol {
     /// 由 provider 协议标签映射（`"anthropic-messages"` / `"openai-completions"` / …）。
     ///
     /// 语义：大小写不敏感；无法识别 ⇒ [`ProviderCostProtocol::Unknown`]（保守按 OpenAI 口径）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn from_label(label: &str) -> Self {
         let normalized = label.trim().to_ascii_lowercase();
         match normalized.as_str() {
@@ -378,6 +379,8 @@ pub fn normalized_uncached_input_tokens(
 /// 语义：
 /// - 未缓存输入一律取自 [`normalized_uncached_input_tokens`]（C2 单一真值，不在本函数内重写分支）；
 /// - 其余校验（单价非法 / 非有限结果 ⇒ `None`）与 [`calculate_cost_with_pricing`] 完全一致。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub fn calculate_cost_with_protocol(
     pricing: &ModelPricing,
     input_tokens: u64,

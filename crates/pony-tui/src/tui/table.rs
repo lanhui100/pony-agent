@@ -1,6 +1,6 @@
 //! GFM 管道表格块级渲染（列宽拟合 / 折行 / 对齐）
 
-use super::*;
+use super::{str_width, Line, parse_inline_formatting, theme, Modifier, Span, wrap_line, Style};
 
 /// 单列宽度下限：再窄的列已无可读性，宁可整体退回原样逐行渲染。
 const MIN_COL_WIDTH: usize = 4;
@@ -153,10 +153,11 @@ fn fit_widths(mut widths: Vec<usize>, width: usize) -> Option<Vec<usize>> {
 }
 
 /// 单元格行内样式：数据行沿用 `parse_inline_formatting`，表头追加 BOLD + `INK`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn cell_line(cell: &str, header: bool) -> Line<'static> {
     let mut spans = parse_inline_formatting(cell);
     if header {
-        for span in spans.iter_mut() {
+        for span in &mut spans {
             span.style = span.style.fg(theme::INK).add_modifier(Modifier::BOLD);
         }
     }
@@ -164,6 +165,7 @@ fn cell_line(cell: &str, header: bool) -> Line<'static> {
 }
 
 /// 把一段内容按对齐补到列宽；最后一列不补尾随空格（复制出来不留脏空白）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn push_padded(
     out: &mut Vec<Span<'static>>,
     spans: Vec<Span<'static>>,
@@ -192,13 +194,14 @@ fn push_padded(
 }
 
 /// 渲染一行：逐单元格按列宽折行，再按视觉行拼接（列间 2 空格，无竖线）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn render_row(cells: &[String], widths: &[usize], aligns: &[Align], header: bool) -> Vec<Line<'static>> {
     let mut wrapped: Vec<Vec<Line<'static>>> = Vec::with_capacity(cells.len());
     for (index, cell) in cells.iter().enumerate() {
         let line = cell_line(cell, header);
         wrapped.push(wrap_line(&line, widths[index].max(1)));
     }
-    let height = wrapped.iter().map(|chunks| chunks.len()).max().unwrap_or(1).max(1);
+    let height = wrapped.iter().map(std::vec::Vec::len).max().unwrap_or(1).max(1);
     let mut out: Vec<Line<'static>> = Vec::with_capacity(height);
     for row_index in 0..height {
         let mut spans: Vec<Span<'static>> = Vec::new();
@@ -223,7 +226,7 @@ fn render_row(cells: &[String], widths: &[usize], aligns: &[Align], header: bool
 ///
 /// 返回「渲染好的行 + 吃掉的源代码行数」；形态不成立或终端太窄（收窄到底仍放不下）
 /// 时返回 `None`，调用方按现状逐行渲染，行为逐字节不变。
-pub fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'static>>, usize)> {
+pub(super) fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'static>>, usize)> {
     let table = parse_block(lines)?;
     let widths = fit_widths(natural_widths(&table), width)?;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -242,6 +245,7 @@ pub fn render_markdown_table(lines: &[&str], width: usize) -> Option<(Vec<Line<'
 #[cfg(test)]
 mod table_tests {
     use super::*;
+    use super::super::*;
 
     fn plain(lines: &[Line<'static>]) -> Vec<String> {
         lines

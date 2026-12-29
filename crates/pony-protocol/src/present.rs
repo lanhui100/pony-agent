@@ -28,17 +28,24 @@ pub struct PresentResult {
 }
 
 fn detect_mime_type(path: &str) -> String {
-    if path.ends_with(".md") {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("md") {
         "text/markdown".to_string()
-    } else if path.ends_with(".png") {
+    } else if ext.eq_ignore_ascii_case("png") {
         "image/png".to_string()
-    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
         "image/jpeg".to_string()
-    } else if path.ends_with(".json") {
+    } else if ext.eq_ignore_ascii_case("json") {
         "application/json".to_string()
-    } else if path.ends_with(".pdf") {
+    } else if ext.eq_ignore_ascii_case("pdf") {
         "application/pdf".to_string()
-    } else if path.ends_with(".rs") || path.ends_with(".ts") || path.ends_with(".js") {
+    } else if ext.eq_ignore_ascii_case("rs")
+        || ext.eq_ignore_ascii_case("ts")
+        || ext.eq_ignore_ascii_case("js")
+    {
         "text/plain".to_string()
     } else {
         "application/octet-stream".to_string()

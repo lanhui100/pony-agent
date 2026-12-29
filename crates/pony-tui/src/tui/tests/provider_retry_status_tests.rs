@@ -11,8 +11,10 @@ use super::*;
 use std::sync::mpsc::channel;
 
 fn streaming_state_with_retry(attempt: u32, max_attempts: u32) -> TuiState {
-    let mut state = TuiState::default();
-    state.is_streaming = true;
+    let mut state = TuiState {
+        is_streaming: true,
+        ..Default::default()
+    };
     state.transition_runtime_mode(RuntimeMode::Thinking);
     state.note_provider_retry(attempt, max_attempts);
     state
@@ -137,8 +139,10 @@ fn retry_observer_guard_detaches_on_drop() {
 
 #[test]
 fn retry_rolls_back_uncommitted_streaming_message() {
-    let mut state = TuiState::default();
-    state.is_streaming = true;
+    let mut state = TuiState {
+        is_streaming: true,
+        ..Default::default()
+    };
     state.append_assistant_chunk("半截未完成回复...");
     assert_eq!(state.messages.len(), 1);
     assert_eq!(state.messages[0].content, "半截未完成回复...");

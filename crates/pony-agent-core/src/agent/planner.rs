@@ -175,6 +175,7 @@ pub trait TurnPlanner: Send + Sync {
     }
 }
 
+#[derive(Debug)]
 pub struct GraphPlanningContext<'a> {
     pub run: GraphPlanningRunView<'a>,
     pub handoff: &'a GraphTurnHandoff,
@@ -182,7 +183,7 @@ pub struct GraphPlanningContext<'a> {
     pub session_id: Option<&'a str>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct GraphPlanningRunView<'a> {
     pub goal: &'a str,
     pub step_count: usize,
@@ -205,8 +206,10 @@ pub trait GraphPlanner: Send + Sync {
     fn decide_after_turn(&self, context: GraphPlanningContext<'_>) -> GraphDecision;
 }
 
+#[derive(Debug)]
 pub struct DefaultGraphPlanner;
 
+#[derive(Debug)]
 pub struct LocalTurnPlanner;
 
 fn model_tool_name(primitive_name: &str) -> String {
@@ -670,6 +673,7 @@ impl LocalTurnPlanner {
     /// 覆盖中文（这个文件 / 这个目录 / 该文件 / 该目录 / 它 / 上面 / 刚才 / 上述 等）与英文
     ///（this file / that file / the file / this directory / it 等）。英文按**独立词**匹配，
     /// 避免 `git`、`edit`、`item` 这类包含 `it` 的单词造成误判。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn has_referential_intent(user_message: &str) -> bool {
         let lowered = user_message.to_lowercase();
 
@@ -715,6 +719,7 @@ impl LocalTurnPlanner {
     ///
     /// 这类消息本身不含任何新的操作对象（“继续”“然后”“检查进展”“进展如何”），若本地
     /// 启发式在历史里捞到路径就会抢跳成一次读文件工具调用，把模型挡在门外。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn is_continuation_without_explicit_path(user_message: &str) -> bool {
         let lowered = user_message.trim().to_lowercase();
         if lowered.is_empty() {
@@ -1013,28 +1018,24 @@ fn build_next_action_summary(goal: &str, handoff: &GraphTurnHandoff) -> String {
 
     if summary_excerpt.is_empty() {
         return format!(
-            "继续围绕目标“{}”推进下一轮，并把新的发现回写到 run 状态。{}{}{}",
-            goal_excerpt, active_task_note, focus_note, memory_note
+            "继续围绕目标“{goal_excerpt}”推进下一轮，并把新的发现回写到 run 状态。{active_task_note}{focus_note}{memory_note}"
         );
     }
 
     format!(
-        "继续围绕目标“{}”推进下一轮，优先扩展当前上下文：{}。{}{}{}",
-        goal_excerpt, summary_excerpt, active_task_note, focus_note, memory_note
+        "继续围绕目标“{goal_excerpt}”推进下一轮，优先扩展当前上下文：{summary_excerpt}。{active_task_note}{focus_note}{memory_note}"
     )
 }
 
 fn truncate_text(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
 
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
 
     truncated
@@ -1077,12 +1078,11 @@ fn looks_like_path(segment: &str) -> bool {
         || segment
             .rsplit('.')
             .next()
-            .map(|ext| {
+            .is_some_and(|ext| {
                 !ext.is_empty()
                     && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
                     && segment.contains('.')
             })
-            .unwrap_or(false)
 }
 
 /// 契约 C5（W1）：根目录 / 双斜杠 / 当前目录 / 上级目录都是**退化段**，不携带任何定位信息，
@@ -1114,8 +1114,7 @@ fn contains_word_token(text: &str, word: &str) -> bool {
 }
 
 fn is_token_boundary(ch: Option<char>) -> bool {
-    ch.map(|value| !value.is_ascii_alphanumeric() && value != '_')
-        .unwrap_or(true)
+    ch.is_none_or(|value| !value.is_ascii_alphanumeric() && value != '_')
 }
 
 fn looks_like_version_number(segment: &str) -> bool {

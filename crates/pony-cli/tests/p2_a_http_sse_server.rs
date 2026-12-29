@@ -699,14 +699,15 @@ async fn p2_a_serve_cli_lazy_store_direct_turn_hydrates_only_target_session() {
 
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let guard = sessions_handle.read().expect("sessions read");
-            if guard
-                .get_session("sess-hist-b")
-                .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up B")))
-            {
+            let persisted = {
+                let guard = sessions_handle.read().expect("sessions read");
+                guard
+                    .get_session("sess-hist-b")
+                    .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up B")))
+            };
+            if persisted {
                 break;
             }
-            drop(guard);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

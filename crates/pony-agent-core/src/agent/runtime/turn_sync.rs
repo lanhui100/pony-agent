@@ -1,4 +1,4 @@
-use super::*;
+use super::{TurnInput, Instant, ProviderEventMeta, HookTraceRecord, AgentRuntime, GraphAskResumeInjection, ProviderManager, ToolDefinition, ProviderRequest, ProviderDecision, ToolCall, ProviderCallCacheRecord, DispatchContext, Value, SyncToolTurnOutcome, TurnResult, build_context_observation, SameSignatureTracker, ConsecutiveFailureTracker, ConsecutiveEmptySearchGuard, ToolResult, plan_batch_segments, build_tool_hop_limit_error, runtime_log, TurnHookPoint, ToolCallOutcome, execute_segment_in_parallel, preview_text, annotate_capability_tool_activities, ToolTurnHopRecord, tool_result_control_outcome_pending, PreSuspendHops, build_tool_execution_error, tool_failure_signal, max_consecutive_tool_failures_per_turn, build_consecutive_tool_failure_error, record_tool_execution_for_same_signature, annotate_repeat_tool_soft_reminder, max_same_signature_occurrences_per_turn, build_same_tool_consecutive_failure_error, flush_step_boundary_events, build_failed_turn_result, push_buffered_followup_call_record, merge_response_usage_into_accumulators, provider_failure_message, normalize_tool_directive, recover_tool_followup_completion, build_tool_followup_limit_error, tool_call_signature, build_duplicate_tool_call_error, merge_fallback_reason, finalize_turn_native_transcript, native_transcript_for_tool_turn, model_hop_trace_contents, RunTurnFacts, TurnTraceStep, TurnToolActivity, BuildContextObservation, TokenUsage, SUSPENDED_TURN_PHASE, provider_event_meta, emit_sync_turn_started, PlannedTurn, PreparedTurn, build_provider_call_cache_record, ProviderRequestKind, ProviderLatencyKind, native_transcript_for_completed_turn, build_failed_turn_result_with_hooks, build_persisted_trace_timeline_with_provider_calls};
 
 struct EarlySyncBoundaryFail<'a> {
     sync_turn_id: &'a str,
@@ -23,6 +23,8 @@ impl AgentRuntime {
     ///   下一 hop 重新规划）；
     /// - **批长 1**（绝大多数场景）逐字走既有 1:1 路径：同一执行入口 + 同一 `provider_followup_with_mode`。
     #[expect(clippy::too_many_arguments, reason = "sync tool turn loop carries turn input, telemetry, provider state, and governed context")]
+    #[expect(clippy::result_large_err, reason = "error variant preserves full structured outcome/command without heap boxing")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn handle_sync_tool_turn(
         &self,
         sync_turn_id: &str,
@@ -284,7 +286,7 @@ impl AgentRuntime {
             sync_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、跑 ToolCallStart hook。
-                for tool_call in current_tool_calls[segment.calls.clone()].iter() {
+                for tool_call in &current_tool_calls[segment.calls.clone()] {
                     sync_tool_call_pre!(tool_call);
                 }
                 // 1b) 执行阶段：并发段整段交 `parallel_tools` 引擎（结果保序）；其余逐调用顺序执行。
@@ -460,17 +462,14 @@ impl AgentRuntime {
                 };
                 response.tool_call = normalized.tool_call.clone();
                 response.assistant_message = normalized.assistant_message;
-                match normalized.tool_call {
-                    Some(normalized_call) => next_tool_calls[0] = normalized_call,
-                    None => {
-                        // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
-                        // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
-                        next_tool_calls.clear();
-                        if response.output_text.trim().is_empty()
-                            && !normalized.output_text.trim().is_empty()
-                        {
-                            response.output_text = normalized.output_text;
-                        }
+                if let Some(normalized_call) = normalized.tool_call { next_tool_calls[0] = normalized_call } else {
+                    // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
+                    // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
+                    next_tool_calls.clear();
+                    if response.output_text.trim().is_empty()
+                        && !normalized.output_text.trim().is_empty()
+                    {
+                        response.output_text = normalized.output_text;
                     }
                 }
             }
@@ -532,11 +531,10 @@ impl AgentRuntime {
                             executed_calls.clone(),
                             executed_results.clone(),
                         ));
-                        current_assistant_message = response.assistant_message.clone();
-                        current_assistant_output_text = response.output_text.clone();
-                        current_assistant_reasoning = response.reasoning_content.clone();
-                        current_assistant_reasoning_value =
-                            response.reasoning_content_value.clone();
+                        current_assistant_message.clone_from(&response.assistant_message);
+                        current_assistant_output_text.clone_from(&response.output_text);
+                        current_assistant_reasoning.clone_from(&response.reasoning_content);
+                        current_assistant_reasoning_value.clone_from(&response.reasoning_content_value);
                         current_tool_calls = next_tool_calls;
                         continue;
                     }
@@ -759,7 +757,10 @@ impl AgentRuntime {
     /// 无 token 字段故不触发 provider/usage，早期失败无 usage 数据可结算）。
     /// turn_id 由调用方传入（与 turn:started 同源，保证配对不变式）。
     /// 返回本次发射的信封（调用方复用为 TurnResult 终态信封，避免二次分配）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn emit_sync_turn_failed(
         &self,
         turn_id: &str,
@@ -802,6 +803,7 @@ impl AgentRuntime {
         self.with_isolation_scope(|| self.run_turn_with_facts_scoped(input, facts))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn run_turn_with_facts_scoped(&self, input: TurnInput, facts: RunTurnFacts) -> TurnResult {
         // T2-1：turn 事实在**本 turn 内部**解析并随每次工具调用下传（不再写进 executor 共享槽位）。
         let governed_context = self.resolve_governed_turn_context(&input, &facts);
@@ -829,6 +831,7 @@ impl AgentRuntime {
     }
 
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn run_turn_inner(
         &self,
         input: TurnInput,
@@ -950,7 +953,7 @@ impl AgentRuntime {
                     turn_started_at: &turn_started_at,
                     provider_meta: &provider_meta,
                     display_message: prepared.display_message,
-                    hook_trace_records: initial_model_hook_trace_records.clone(),
+                    hook_trace_records: initial_model_hook_trace_records,
                     error,
                 });
             }
@@ -996,8 +999,8 @@ impl AgentRuntime {
             &first_decision.provider_mode,
             first_decision.fallback_reason.as_deref(),
         ) {
-            let mut planning_hook_trace_records = initial_model_hook_trace_records.clone();
-            planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+            let mut planning_hook_trace_records = initial_model_hook_trace_records;
+            planning_hook_trace_records.extend(planner_hook_trace_records);
             let failed_trace = self.telemetry_builder.failed_trace_before_tool();
             self.persist_failed_sync_turn_trace_with_hooks(
                 input.session_id.as_deref(),
@@ -1044,7 +1047,7 @@ impl AgentRuntime {
             return result;
         }
         // W-B（B3）同步路径对齐：首跳响应到手后才退休；本函数无 hop 重绑（范围见 ADR）。
-        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records.clone(); planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records; planning_hook_trace_records.extend(planner_hook_trace_records);
         let (
             assistant_message,
             assistant_reasoning_content,
@@ -1063,7 +1066,7 @@ impl AgentRuntime {
             // D3a：首个 hop 的整批调用 = planner 修补后的首个调用 + 上游响应的余下调用（保序）。
             let tool_calls = sync_tool_batch(tool_call, &first_decision.tool_calls);
             match self.handle_sync_tool_turn(
-                &sync_turn_id, &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
+                &sync_turn_id, &input, ask_injection.as_ref(), user_message, display_message.clone(),
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
                 &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
@@ -1127,10 +1130,10 @@ impl AgentRuntime {
                     tool_activities.clone(),
                     provider_call_records.clone(),
                     hook_trace_records.clone(),
-                    Some(provider_source.clone()),
-                    Some(provider_mode.clone()),
-                    Some(build_context_observation.clone()),
-                    fallback_reason.clone(),
+                    Some(provider_source),
+                    Some(provider_mode),
+                    Some(build_context_observation),
+                    fallback_reason,
                     first_token_latency_ms,
                     u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
                     error.clone(),
@@ -1195,10 +1198,10 @@ impl AgentRuntime {
                 tool_activities.clone(),
                 provider_call_records.clone(),
                 hook_trace_records.clone(),
-                Some(provider_source.clone()),
-                Some(provider_mode.clone()),
-                Some(build_context_observation.clone()),
-                fallback_reason.clone(),
+                Some(provider_source),
+                Some(provider_mode),
+                Some(build_context_observation),
+                fallback_reason,
                 first_token_latency_ms,
                 turn_duration_ms,
                 error.clone(),
@@ -1245,10 +1248,10 @@ impl AgentRuntime {
                 tool_activities.clone(),
                 provider_call_records.clone(),
                 hook_trace_records.clone(),
-                Some(provider_source.clone()),
-                Some(provider_mode.clone()),
-                Some(build_context_observation.clone()),
-                fallback_reason.clone(),
+                Some(provider_source),
+                Some(provider_mode),
+                Some(build_context_observation),
+                fallback_reason,
                 first_token_latency_ms,
                 turn_duration_ms,
                 error.clone(),
@@ -1457,6 +1460,21 @@ fn sync_tool_batch(resolved_first: ToolCall, decision_calls: &[ToolCall]) -> Vec
     batch
 }
 
+impl AgentRuntime {
+    fn drain_sync_step_settlements(
+        &self,
+        session_id: Option<&str>,
+        executed_results: &mut [ToolResult],
+    ) {
+        if !self.is_turn_cancelled() {
+            let _ = super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results_sync(
+                session_id,
+                executed_results,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod b1796393376646_sync_trace_tests {
     use super::*;
@@ -1502,7 +1520,7 @@ mod b1796393376646_sync_trace_tests {
             turn_id,
             "run probe",
             Vec::new(),
-            &[activity.clone()],
+            std::slice::from_ref(&activity),
             &[],
             &[],
             &meta,
@@ -1676,20 +1694,5 @@ mod b1796393376646_sync_trace_tests {
             .find(|t| t.turn_id == turn_id)
             .expect("early boundary failure must persist failed turn trace");
         assert_eq!(found.phase, "failed");
-    }
-}
-
-impl AgentRuntime {
-    fn drain_sync_step_settlements(
-        &self,
-        session_id: Option<&str>,
-        executed_results: &mut [ToolResult],
-    ) {
-        if !self.is_turn_cancelled() {
-            let _ = super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results_sync(
-                session_id,
-                executed_results,
-            );
-        }
     }
 }

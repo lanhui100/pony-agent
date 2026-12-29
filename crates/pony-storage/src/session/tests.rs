@@ -5319,7 +5319,7 @@ fn workspace_rename_delete_survive_sqlite_restart() {
             ),
         ));
         let w1 = store.create_workspace("One", &ws_root.display().to_string()).unwrap();
-        std::fs::create_dir_all(&dir.join("two")).unwrap();
+        std::fs::create_dir_all(dir.join("two")).unwrap();
         let w2 = store.create_workspace("Two", &dir.join("two").display().to_string()).unwrap();
         store.append_turn(Some("member"), "hello", "reply", None, Vec::new());
         store.stamp_workspace_id("member", &w1.id);

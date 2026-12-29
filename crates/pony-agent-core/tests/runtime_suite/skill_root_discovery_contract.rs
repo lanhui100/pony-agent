@@ -396,7 +396,7 @@ fn oversized_multibyte_skill_document(name: &str) -> String {
         format!("---\nname: {name}\ndescription: b234 oversized multibyte skill\n---\n\n");
     // 调整前缀长度，使 `SKILL_FRONTMATTER_READ_LIMIT` 不是字符边界。
     while content.len() < SKILL_FRONTMATTER_READ_LIMIT
-        && (SKILL_FRONTMATTER_READ_LIMIT - content.len()) % 3 == 0
+        && (SKILL_FRONTMATTER_READ_LIMIT - content.len()).is_multiple_of(3)
     {
         content.push(' ');
     }

@@ -1,7 +1,7 @@
 //! 运行时数据 → TUI 视图投影（原 `tui.rs` 内联实现，机械外移）。
 //! 任务板 / 团队花名册 / Goal / Plan / 待处理控制请求的唯一投影真值源。
 
-use super::*;
+use super::{TodoItem, TuiTask, StoreTodoStatus, TuiTaskStatus, TeamTaskItem, TuiState, team_task_list, HostControlPlane, jobs_panel, hydrate_goal_state, TeammateStatus, AgentRosterState, list_agents, list_agents_for_session, TeammateMember, AgentRosterEntry, inbox_pending_len, is_driving, teammate_session_id, SubagentViewRow, list_subagent_runs_for_session, team_task_list_for_session, AcpDelegateRow, SubSessionCandidate, SubSessionStep, SubSessionContext, GoalData, TuiGoal, GoalPhase, AgentGoalActivation, GoalActivation, PendingUiRequest, AskUserQuestion, QuestionOption, PlanReviewIntent, PermissionRequest, AVAILABLE_COMMANDS};
 use pony_agent_core::agent::todo::{todo_list, TodoListArgs};
 
 /// 真实 todo 存储 → 任务看板投影。`id` 按存储顺序稳定生成，避免每帧抖动。
@@ -9,7 +9,6 @@ use pony_agent_core::agent::todo::{todo_list, TodoListArgs};
 ///
 /// 本函数保留为 todo 投影能力（todo 模块与 `todo_write`/`todo_list` 工具均未删除，
 /// 供需要按会话查看 todo 的调用方复用），因此在此显式标注 dead_code 而非删除。
-#[allow(dead_code)]
 pub fn tui_tasks_from_todos(todos: Vec<TodoItem>) -> Vec<TuiTask> {
     todos
         .into_iter()
@@ -423,7 +422,7 @@ pub fn pending_ui_request_from_value(value: &serde_json::Value) -> Option<Pendin
         // `expiresAtMs` 缺失/null 表示无 TTL；`0` 同样按无 TTL 处理（不是「立刻过期」）。
         expires_at_ms: value
             .get("expiresAtMs")
-            .and_then(|ms| ms.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .filter(|ms| *ms > 0),
         is_approval,
     })
@@ -470,7 +469,7 @@ pub fn ask_question_from_pending(value: &serde_json::Value) -> AskUserQuestion {
         .unwrap_or_default();
     let multi_select = value
         .get("multiSelect")
-        .and_then(|flag| flag.as_bool())
+        .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     // P1：严格收窄 `intent: plan_review`（二元单选 options.len() == 2 + 非空 plan +
     // approveLabel 与 keepPlanningLabel 均命中不同选项且不冲突），否则回退通用 Ask 面板。
@@ -603,7 +602,7 @@ pub fn permission_request_from_pending(
             .map(str::to_string),
         timestamp_ms: value
             .get("expiresAtMs")
-            .and_then(|ms| ms.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
     }
 }
@@ -614,7 +613,7 @@ pub fn permission_request_from_pending(
 /// 规范写法（如 `"/plan"`、`"/compact"`）。未命中返回 `None`——调用方按普通消息发送
 /// （`/etc/hosts 是什么` 之类不新增拦截）。
 pub fn match_command_token(input: &str) -> Option<&'static str> {
-    let token = input.trim().split_whitespace().next()?;
+    let token = input.split_whitespace().next()?;
     AVAILABLE_COMMANDS
         .iter()
         .map(|(cmd, _)| *cmd)
@@ -653,7 +652,7 @@ pub const HISTORIC_COMMAND_ALIASES: &[&str] = &["/exit", "/effort", "/back"];
 /// - 裸 `/`、`/ ` 这类没有命令词的输入；
 /// - 已知命令后跟参数（`/clear 这个需求怎么拆`）——首 token 命中命令表。
 pub fn unknown_slash_command(input: &str) -> Option<&str> {
-    let token = input.trim().split_whitespace().next()?;
+    let token = input.split_whitespace().next()?;
     if token.starts_with("/skill:") {
         return None;
     }

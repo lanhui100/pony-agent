@@ -17,7 +17,6 @@ use std::sync::MutexGuard;
 
 /// wave-18：`std::env` 是进程级全局状态，本文件内触碰 env 的用例统一串行化，
 /// 保证 from_env 契约断言的确定性（不依赖测试线程调度运气）。
-
 const MANAGED_ENV_KEYS: [&str; 5] = [
     "PONYSENTRY_CLIENT_TOKEN",
     "PONYSENTRY_ENABLED",

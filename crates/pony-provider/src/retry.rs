@@ -36,6 +36,7 @@ pub enum JitterKind {
 
 /// Pure delay planner: given attempt index (1-based), returns the delay before that attempt.
 /// attempt=0 (first call) returns Duration::ZERO.
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_precision_loss, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn compute_delay(attempt: u32, config: &BackoffConfig, jitter_sample: f64) -> Duration {
     if attempt == 0 {
         return Duration::ZERO;
@@ -96,7 +97,7 @@ impl StreamState {
         matches!(self, Self::NoDelta | Self::ReasoningOnly)
     }
 
-    pub fn transition(self, kind: StreamEventKind) -> Self {
+    #[must_use] pub fn transition(self, kind: StreamEventKind) -> Self {
         if self == Self::ToolCallStarted {
             return Self::ToolCallStarted;
         }
@@ -155,7 +156,7 @@ pub trait Sleeper: Send + Sync {
     ) -> Result<(), Cancelled>;
 }
 
-pub struct StdThreadSleeper;
+#[derive(Debug)] pub struct StdThreadSleeper;
 
 impl Sleeper for StdThreadSleeper {
     fn sleep(
@@ -179,8 +180,12 @@ impl Sleeper for StdThreadSleeper {
     }
 }
 
-pub struct FakeSleeper {
+#[derive(Debug)] pub struct FakeSleeper {
     pub total_slept: std::sync::atomic::AtomicU64,
+}
+
+impl Default for FakeSleeper {
+    fn default() -> Self { Self::new() }
 }
 
 impl FakeSleeper {
@@ -192,6 +197,7 @@ impl FakeSleeper {
 }
 
 impl Sleeper for FakeSleeper {
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn sleep(
         &self,
         duration: Duration,
@@ -734,6 +740,10 @@ pub struct ProviderRetryPolicy {
     pub mode: RetryMode,
 }
 
+impl std::fmt::Debug for ProviderRetryPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("ProviderRetryPolicy").finish_non_exhaustive() }
+}
+
 impl ProviderRetryPolicy {
     pub fn new(config: BackoffConfig) -> Self {
         Self {
@@ -752,8 +762,7 @@ impl ProviderRetryPolicy {
     }
 
     /// P1-4：注入重试档位（构建后链式调用；`Normal` 与 [`Self::new`] 等价）。
-    #[must_use]
-    pub fn with_mode(mut self, mode: RetryMode) -> Self {
+    #[must_use] pub fn with_mode(mut self, mode: RetryMode) -> Self {
         self.mode = mode;
         self
     }
@@ -781,10 +790,8 @@ impl ProviderRetryPolicy {
             // ⑤⑦ → NonRetryable（R1⑤⑦；401/403 同落此分支，不区分冻结）。
             // PA-171 C3：quota-only（UpstreamQuota）同样 NonRetryable ⇒ 立即 Abort，
             // 由 provider 侧按恢复窗口登记冷却（不再 5 次短退避打满）。
-            Some(ErrorCode::UpstreamAuth)
-            | Some(ErrorCode::UpstreamBadRequest)
-            | Some(ErrorCode::UpstreamQuota)
-            | None => FailureKind::NonRetryable {
+            Some(ErrorCode::UpstreamAuth | ErrorCode::UpstreamBadRequest |
+ErrorCode::UpstreamQuota) | None => FailureKind::NonRetryable {
                 details: err.to_string(),
             },
             // 码表唯一出口仅产出上述七码；兜底永不可达（穷尽即契约）。
@@ -976,7 +983,7 @@ pub fn parse_retry_after_marker(err: &str) -> Option<u64> {
     let index = head.find(RETRY_AFTER_MARKER)?;
     let digits: String = head[index + RETRY_AFTER_MARKER.len()..]
         .chars()
-        .take_while(|ch| ch.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     digits.parse::<u64>().ok()
 }
@@ -990,7 +997,7 @@ pub fn error_head_segment(error: &str) -> &str {
 /// C5 文案层 auth 判定：只看头部段 + 词边界（禁止裸 `contains` 扫全文）。
 ///
 /// L3-B BLOCKING 反例：`429 … 耗时=4031ms` / `429 … 耗时=401ms + quota` / `429 … 正文含
-/// "api key"` 均**不得**判为 auth。状态码 `401/403` 走 [`hints_match`] 词边界判据
+/// "api key"` 均**不得**判为 auth。状态码 `401/403` 走 `hints_match` 词边界判据
 /// （`4031`、`401ms` 不命中），响应正文整体不参与。
 pub fn is_auth_error(error: &str) -> bool {
     let head = error_head_segment(error).to_ascii_lowercase();
@@ -1098,7 +1105,7 @@ pub const SHORT_429_MAX_WAITS: u32 = 2;
 /// 取值冻结为 `timeout|rate_limited|quota|network|auth|bad_request|other`，判定优先级
 /// 按 C3-S1 冻结：`quota` → `rate_limited` → `timeout` → `auth` → `network` →
 /// `bad_request` → `other`。只消费本文件既有码表常量（+ 同文件措辞补充），
-/// 经 [`strip_endpoint_fragments`]/[`hints_match`] 判定（禁止裸 `contains` 与第二套表）。
+/// 经 `strip_endpoint_fragments`/`hints_match` 判定（禁止裸 `contains` 与第二套表）。
 pub fn classify_error_class(err: &str) -> &'static str {
     let lower = err.to_ascii_lowercase();
     let stripped = strip_endpoint_fragments(&lower);
@@ -1173,7 +1180,7 @@ pub fn parse_failover_exhausted_marker(err: &str) -> Option<usize> {
     let index = head.find(FAILOVER_EXHAUSTED_MARKER)?;
     let digits: String = head[index + FAILOVER_EXHAUSTED_MARKER.len()..]
         .chars()
-        .take_while(|ch| ch.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
         .collect();
     digits.parse::<usize>().ok()
 }
@@ -1187,7 +1194,7 @@ pub fn failover_attempt_timeout_ms(policy_timeout_ms: u64, remaining_ms: u64) ->
 }
 
 /// 当前 UTC 时刻（时, 分）：`rate_limit_window_ms` 的注入点（纯函数便于真值表测试）。
-pub fn utc_now_hm() -> (u8, u8) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")] pub fn utc_now_hm() -> (u8, u8) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
@@ -1209,7 +1216,7 @@ pub fn is_rate_limit_cooldown_error(err: &str) -> bool {
 /// 2. UTC 重置时刻（`not asked again before 06:01 UTC` / `resets at 06:01 UTC`），
 ///    按 `now_utc_hm` 求到该时刻的**同日**距离；**复位时刻已过（`target <= now`）不跨日回绕**，
 ///    返回 60s 软窗口（语义：窗口已过去，下一次调用正常尝试，最多再被限流一次即重新校准）。
-/// 返回 `None` = 文本无任何窗口指示（调用方使用默认窗口/既有退避）。
+///    返回 `None` = 文本无任何窗口指示（调用方使用默认窗口/既有退避）。
 pub fn rate_limit_window_ms(err: &str, now_utc_hm: (u8, u8)) -> Option<u64> {
     if let Some(secs) = parse_retry_after_marker(err) {
         return Some(secs.saturating_mul(1_000));
@@ -1246,7 +1253,7 @@ pub fn rate_limit_recovery_hint(err: &str) -> Option<String> {
 ///   `now_unix_ms` 被丢弃，文案永远只报绝对时刻、不随当前时刻收敛）。
 ///   复位时刻已过（同日 `target <= now`）与 [`rate_limit_window_ms`] 同口径：不跨日回绕，
 ///   只报 60s 软窗口。
-pub fn rate_limit_recovery_hint_at(err: &str, now_unix_ms: u64) -> Option<String> {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")] pub fn rate_limit_recovery_hint_at(err: &str, now_unix_ms: u64) -> Option<String> {
     if let Some(secs) = parse_retry_after_marker(err) {
         return Some(format!("预计 {secs}s 后恢复"));
     }
@@ -1266,6 +1273,7 @@ pub fn rate_limit_recovery_hint_at(err: &str, now_unix_ms: u64) -> Option<String
 
 /// UTC 重置时刻（`06:01 UTC` / `before 06:01 UTC` / `resets at 06:01 UTC`）→ (时, 分)。
 /// 只按字符边界回看 `utc` 前 12 个字符，禁止按字节偏移切片（入参含上游可控文本）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn utc_reset_hint(lower: &str) -> Option<(u8, u8)> {
     for (index, _) in lower.match_indices("utc") {
         let mut window: Vec<char> = lower[..index].chars().rev().take(12).collect();
@@ -1295,6 +1303,7 @@ fn utc_reset_hint(lower: &str) -> Option<(u8, u8)> {
 
 /// Convenience function: run a full retry loop with the given policy.
 /// Returns `Ok(result)` on success, or the last `RetryDecision` on exhaustion.
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn retry_with_policy<T, F>(
     label: &str,
     policy: &ProviderRetryPolicy,
@@ -1321,7 +1330,7 @@ where
         if attempt > 0 {
             if let Err(d) = policy.sleeper.sleep(delay, cancelled) {
                 return Err(RetryDecision::Abort {
-                    reason: format!("sleep cancelled: {:?}", d),
+                    reason: format!("sleep cancelled: {d:?}"),
                 });
             }
             budget.record_attempt(delay.as_millis() as u64);
@@ -1440,7 +1449,7 @@ pub struct RetryNotice {
 pub type RetryObserver = Box<dyn Fn(&RetryNotice)>;
 
 /// 观察者守卫：生命周期 = 宿主轮次线程生命周期，`drop` 即摘除（避免后续调用误投递）。
-pub struct RetryObserverGuard {
+#[derive(Debug)] pub struct RetryObserverGuard {
     installed: bool,
 }
 
@@ -1521,8 +1530,7 @@ thread_local! {
 }
 
 /// 上下文守卫：生命周期 = 本轮 turn；`drop` 恢复安装前的上下文（支持嵌套 turn）。
-#[derive(Debug)]
-pub struct RetryEventContextGuard {
+#[derive(Debug)] pub struct RetryEventContextGuard {
     previous: Option<RetryEventContext>,
 }
 
@@ -1586,7 +1594,7 @@ fn persist_provider_retry_event(notice: &RetryNotice) {
 ///
 /// 只报告**真实发生**的重试（调用点都在 `RetryDecision::Retry` 分支内、sleep 之前）；
 /// 分母 `max_attempts` = `max_retries + 1`（含首次），与分子同源，不虚构进度。
-pub struct RetryNotifier {
+#[derive(Debug)] pub struct RetryNotifier {
     label: String,
     scope: &'static str,
 }
@@ -1671,7 +1679,7 @@ pub enum ProviderPhase {
 pub type PhaseObserver = Box<dyn Fn(&ProviderPhase)>;
 
 /// 观察者守卫：生命周期 = 宿主轮次线程生命周期，`drop` 即摘除。
-pub struct PhaseObserverGuard {
+#[derive(Debug)] pub struct PhaseObserverGuard {
     installed: bool,
 }
 
@@ -1743,6 +1751,7 @@ impl PureCallWindow {
 ///
 /// `outer_started_at` 必须是 [`begin_provider_attempt_window`] 的返回值。
 /// 未开启账本 ⇒ 原样返回外层观测（不伪造纯净性，也不回填 0）。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn take_pure_call_window(
     outer_started_at: Instant,
     outer_first_token_ms: Option<u64>,
@@ -2460,7 +2469,7 @@ mod tests {
             );
         }
         // 526 Invalid SSL Certificate（源站证书无效）：保持 NonRetryable（码表不命中 → None）
-        for code in ["526"] {
+        { let code = "526";
             let probe = format!(
                 "provider 返回错误状态：{code} <unknown status code>；耗时=6097ms；响应正文："
             );

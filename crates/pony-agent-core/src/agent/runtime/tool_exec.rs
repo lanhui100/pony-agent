@@ -1,6 +1,6 @@
 // tool_exec: provider 解析与 tool / capability / resource / skill 执行。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, AgentRuntime, TurnInput, ProviderManager, ProviderReasoningEffort, runtime_log, Arc, TurnHistoryMessage, ToolCall, CapabilityToolExecutionResult, ToolExecutionContext, tool_result_failure_kind, is_out_of_scope_tool_result, CapabilityFailureKind, HookTraceRecord, Value, CapabilityMediationHookPoint, blocked_tool_result, build_blocked_skill_invocation_record, SkillInvocationRequest, default_permission_facts_for_name, build_skill_tool_result, build_blocked_capability_invocation_record, is_registry_resource_tool_name, build_observe_hook_trace_record, TurnHookPoint, is_registry_tool_search_name, SkillToolExecutionResult, SkillFailureLayer};
 
 impl AgentRuntime {
     pub(crate) fn resolve_provider(&self, input: &TurnInput) -> ProviderManager {
@@ -8,7 +8,7 @@ impl AgentRuntime {
             input.session_id.as_deref(),
             input.provider_id.as_deref(),
             input.model_id.as_deref(),
-            input.reasoning_effort.clone(),
+            input.reasoning_effort,
         )
     }
 
@@ -169,6 +169,7 @@ impl AgentRuntime {
             .with_cooldown_registry(Arc::clone(&self.cooldown_registry))
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(crate) fn resolve_tool_call(
         &self,
         user_message: &str,
@@ -196,7 +197,7 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_capability_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -204,12 +205,14 @@ impl AgentRuntime {
         self.execute_capability_tool_call_with_context(tool_call, &ToolExecutionContext::default())
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn execute_capability_tool_call_with_context(
         &self,
         tool_call: &ToolCall,
         context: &ToolExecutionContext,
     ) -> CapabilityToolExecutionResult {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let action = match registry.resolve_tool_call(tool_call) {
             Ok(action) => action,
             Err(failure_kind) => {
@@ -253,7 +256,7 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_registered_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -335,7 +338,7 @@ impl AgentRuntime {
         let skill_opt = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .match_executable_skill_tool_name(&tool_call.name);
         if let Some(skill) = skill_opt {
             let mediation_envelope = self.build_skill_mediation_envelope(tool_call, &skill);
@@ -368,7 +371,7 @@ impl AgentRuntime {
             let mut hook_trace_records = mediation.trace_records;
             hook_trace_records.push(self.build_skill_resolution_trace_record(
                 &SkillInvocationRequest {
-                    skill_id: skill.skill_id.clone(),
+                    skill_id: skill.skill_id,
                     arguments: mediation.arguments,
                 },
                 &execution,
@@ -538,10 +541,10 @@ impl AgentRuntime {
             .unwrap_or_else(|| json!({}));
         let request = crate::agent::capability_bridge::CapabilityInvocationRequest {
             capability_id: capability_id.to_string(),
-            arguments: arguments.clone(),
+            arguments,
         };
 
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let result = match registry.resolve_invocation(&request) {
             // design Decision 11 forbids echoing the request arguments back as resource content.
             // The real McpTransport-backed `McpResourceSurface` (mcp_resources.rs, which rejects
@@ -721,6 +724,7 @@ impl AgentRuntime {
         true
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(crate) fn execute_tool_search_registry_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -732,8 +736,7 @@ impl AgentRuntime {
             .arguments
             .get("query")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+            .map_or("", str::trim);
         let source_id = tool_call
             .arguments
             .get("sourceId")
@@ -744,14 +747,13 @@ impl AgentRuntime {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 20) as usize)
-            .unwrap_or(8);
+            .map_or(8, |value| value.clamp(1, 20) as usize);
 
         let normalized_query = query.to_ascii_lowercase();
         let candidates = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .list_capabilities(source_id, Some("tool"))
             .into_iter()
             .filter(|capability| self.capability_visible_in_tool_search(capability))
@@ -853,7 +855,7 @@ impl AgentRuntime {
         (tool_result, invocation_record)
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(crate) fn execute_skill_tool_call(
         &self,
         request: &SkillInvocationRequest,
@@ -866,7 +868,7 @@ impl AgentRuntime {
         request: &SkillInvocationRequest,
         context: &ToolExecutionContext,
     ) -> SkillToolExecutionResult {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (skill, actions) = match registry.resolve_skill_tool_actions(request) {
             Ok(resolved) => resolved,
             Err(failure_layer) => {
@@ -888,7 +890,7 @@ impl AgentRuntime {
             skill
                 .composed_capability_kinds
                 .iter()
-                .map(|kind| kind.as_str())
+                .map(pony_protocol::capability_types::CapabilityKind::as_str)
                 .collect::<Vec<_>>()
                 .join(",")
         ));

@@ -311,7 +311,7 @@ pub(super) fn normalize_cooldown_base_url(base_url: &str) -> String {
 /// PA-172 §5 R3：冷却键（四段各自单射转义）。
 ///
 /// 段序冻结：`requested_name|provider_name|model|base_url`——第四段含 base_url 防跨
-/// endpoint 误杀（D68-7）；`base_url` 先按 [`normalize_cooldown_base_url`] 归一。
+/// endpoint 误杀（D68-7）；`base_url` 先按 `normalize_cooldown_base_url` 归一。
 pub fn cooldown_key_for(selection: &ResolvedProviderSelection) -> String {
     format!(
         "{}|{}|{}|{}",

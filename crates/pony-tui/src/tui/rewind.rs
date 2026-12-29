@@ -15,7 +15,7 @@
 //! - 执行走控制面 `rewind_session`（会话截断复用既有 checkout 真值路径）；
 //! - 渲染只用 `ui()` 的面板原语，不碰消息区布局。
 
-use super::*;
+use super::{TuiState, HostControlPlane, InteractionMode, hydrate_state_from_session, sync_pending_control_request, Frame, Rect, panel_window, draw_panel, Line, str_width, truncate_width, list_row, Paragraph, Style, theme, Span, faint, blank};
 use pony_agent_core::agent::control_plane::rewind_commands::{
     RewindMode, RewindPointView, RewindPointsQuery, RewindSessionCommand,
 };
@@ -24,32 +24,31 @@ use pony_agent_core::agent::control_plane::rewind_commands::{
 ///
 /// 与流式「双击 Esc 停止」的 500ms 窗口相互独立：撤回只在**非流式**生效，
 /// 两个判定不会在同一状态下同时命中。
-pub const REWIND_ESC_WINDOW_MS: u64 = 700;
+pub(super) const REWIND_ESC_WINDOW_MS: u64 = 700;
 
 /// 双击 Esc 上膛状态（会话作用域 + 时间窗）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RewindEscArm {
+pub(super) struct RewindEscArm {
     session_id: Option<String>,
     armed_at_ms: Option<u64>,
 }
 
 impl RewindEscArm {
     /// 记一次 Esc：同会话且窗口内的第二次 ⇒ 返回 `true`（开撤回面板），并清膛。
-    pub fn press(&mut self, session_id: &str, now_ms: u64, window_ms: u64) -> bool {
+    pub(super) fn press(&mut self, session_id: &str, now_ms: u64, window_ms: u64) -> bool {
         let hit = self
             .armed_at_ms
-            .map(|armed| {
+            .is_some_and(|armed| {
                 self.session_id.as_deref() == Some(session_id)
                     && now_ms.saturating_sub(armed) <= window_ms
-            })
-            .unwrap_or(false);
+            });
         self.session_id = Some(session_id.to_string());
         self.armed_at_ms = if hit { None } else { Some(now_ms) };
         hit
     }
 
     /// 丢弃上膛（切会话 / 打开面板后调用）。
-    pub fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.session_id = None;
         self.armed_at_ms = None;
     }
@@ -66,7 +65,7 @@ pub enum RewindStage {
 
 /// 范围选项（顺序即面板行序，`selected_scope` 是行下标）。
 /// 安全第一：首项为「仅恢复会话」，避免未注意范围项直接回车误回退工作区文件（ISSUE-20261111-005）。
-pub const REWIND_SCOPE_ROWS: [(&str, RewindMode); 2] = [
+pub(super) const REWIND_SCOPE_ROWS: [(&str, RewindMode); 2] = [
     ("仅恢复会话", RewindMode::ConversationOnly),
     ("恢复代码与会话", RewindMode::ConversationAndFiles),
 ];
@@ -100,8 +99,7 @@ impl RewindState {
     pub fn scope(&self) -> RewindMode {
         REWIND_SCOPE_ROWS
             .get(self.selected_scope)
-            .map(|(_, mode)| *mode)
-            .unwrap_or(RewindMode::ConversationOnly)
+            .map_or(RewindMode::ConversationOnly, |(_, mode)| *mode)
     }
 
     /// ↑：新→旧列表里向上 = 更近的轮次（下标 -1）。
@@ -128,7 +126,7 @@ impl RewindState {
 
 /// 按键裁决结果（事件循环据此决定是否执行撤回）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RewindAction {
+pub(super) enum RewindAction {
     /// 面板内已消费该键。
     Consumed,
     /// 关闭面板（esc）。
@@ -138,7 +136,7 @@ pub enum RewindAction {
 }
 
 /// 打开撤回面板：拉取当前会话可撤回轮次；没有轮次时只给提示、不开面板。
-pub fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
+pub(super) fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
     let points = control_plane.list_rewind_points(RewindPointsQuery {
         session_id: Some(state.session_id.clone()),
     });
@@ -151,7 +149,7 @@ pub fn open(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 面板内按键裁决（不改会话、不落盘；执行由 [`execute`] 负责）。
-pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> RewindAction {
+pub(super) fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> RewindAction {
     use crossterm::event::KeyCode;
     let Some(overlay) = state.rewind_state.as_mut() else {
         return RewindAction::Cancel;
@@ -163,11 +161,11 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
             overlay.stage = RewindStage::Turn;
             RewindAction::Consumed
         }
-        (RewindStage::Turn, KeyCode::Up) | (RewindStage::Turn, KeyCode::Char('k')) => {
+        (RewindStage::Turn, KeyCode::Up | KeyCode::Char('k')) => {
             overlay.select_prev();
             RewindAction::Consumed
         }
-        (RewindStage::Turn, KeyCode::Down) | (RewindStage::Turn, KeyCode::Char('j')) => {
+        (RewindStage::Turn, KeyCode::Down | KeyCode::Char('j')) => {
             overlay.select_next();
             RewindAction::Consumed
         }
@@ -177,11 +175,11 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
             }
             RewindAction::Consumed
         }
-        (RewindStage::Scope, KeyCode::Up) | (RewindStage::Scope, KeyCode::Char('k')) => {
+        (RewindStage::Scope, KeyCode::Up | KeyCode::Char('k')) => {
             overlay.select_scope_prev();
             RewindAction::Consumed
         }
-        (RewindStage::Scope, KeyCode::Down) | (RewindStage::Scope, KeyCode::Char('j')) => {
+        (RewindStage::Scope, KeyCode::Down | KeyCode::Char('j')) => {
             overlay.select_scope_next();
             RewindAction::Consumed
         }
@@ -199,7 +197,7 @@ pub fn handle_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) -> Rew
 }
 
 /// 执行撤回：会话截断 + 可选文件还原，成功后回填该轮用户消息。
-pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
+pub(super) fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         state.mode = InteractionMode::Normal;
         return;
@@ -215,7 +213,7 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 
     let command = RewindSessionCommand {
         session_id: Some(state.session_id.clone()),
-        node_id: point.node_id.clone(),
+        node_id: point.node_id,
         mode,
     };
     let response = match control_plane.rewind_session(command) {
@@ -238,19 +236,22 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
         response.turn_index,
         match mode {
             RewindMode::ConversationAndFiles =>
-                format!("代码还原 {} 改 {} 删", restored, deleted),
+                format!("代码还原 {restored} 改 {deleted} 删"),
             RewindMode::ConversationOnly => "仅会话（文件保持原样）".to_string(),
         }
     );
     if response.file_restore_degraded {
-        notice.push_str(&format!(
-            " · 部分文件未还原（失败 {} / 跳过 {}）",
-            response.file_failures.len(),
-            response.files_skipped.len()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut notice,
+            format_args!(
+                " · 部分文件未还原（失败 {} / 跳过 {}）",
+                response.file_failures.len(),
+                response.files_skipped.len()
+            ),
+        );
     }
     state.set_status_notice(notice);
-    if let Some(message) = response.user_message.clone() {
+    if let Some(message) = response.user_message {
         if !message.trim().is_empty() {
             state.set_input(&message);
         }
@@ -258,7 +259,9 @@ pub fn execute(state: &mut TuiState, control_plane: &HostControlPlane) {
 }
 
 /// 渲染撤回面板（居中覆盖层，与其它选择器同一视觉语言）。
-pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState, max_rows: usize) {
     let Some(overlay) = state.rewind_state.as_ref() else {
         return;
     };
@@ -302,12 +305,12 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
         }
         RewindStage::Scope => {
             let point = overlay.current_point();
-            let turn_index = point.map(|point| point.turn_index).unwrap_or(0);
-            let title = format!("撤回 · 第 {} 轮之前", turn_index);
+            let turn_index = point.map_or(0, |point| point.turn_index);
+            let title = format!("撤回 · 第 {turn_index} 轮之前");
             let rect = panel_rect(88, REWIND_SCOPE_ROWS.len() as u16 + 5);
             let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 返回");
             let inner_w = body.width as usize;
-            let files = point.map(|point| point.files_tracked).unwrap_or(0);
+            let files = point.map_or(0, |point| point.files_tracked);
             let mut lines_out: Vec<Line<'static>> = Vec::new();
             if let Some(message) = point.map(|point| point.user_message.clone()) {
                 let preview = truncate_width(

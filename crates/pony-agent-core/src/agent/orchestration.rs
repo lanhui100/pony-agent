@@ -128,7 +128,7 @@ pub struct TeammateMember {
     pub role: String,
     pub status: TeammateStatus,
     pub description: String,
-    /// 读时快照：是否有后台驱动线程正在跑该 target（真值源是 [`TeamState::driving`] 单飞标记）。
+    /// 读时快照：是否有后台驱动线程正在跑该 target（真值源是 `TeamState::driving` 单飞标记）。
     ///
     /// 只由 `list_agents` 在返回前填充；成员表里恒为 `false`，不参与持久化语义。
     #[serde(default)]
@@ -493,6 +493,8 @@ pub struct WaitAgentResult {
 // ==========================================
 
 /// 当前 Unix 毫秒时间戳（系统时钟早于 UNIX_EPOCH 时退化为 0，不 panic）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -621,7 +623,7 @@ pub fn teammate_session_id(target: &str) -> Option<String> {
 /// D2 修复：由会话 id 反查其归属 teammate target（宿主会话 / 未登记 ⇒ `None`）。
 ///
 /// 供工具层判定 `drain_inbox` 的调用者身份：队友成功 turn 的会话 id 由
-/// [`set_teammate_session`] 登记；宿主会话从不登记 ⇒ 调用者回落 `lead`。
+/// `set_teammate_session` 登记；宿主会话从不登记 ⇒ 调用者回落 `lead`。
 pub fn teammate_target_for_session(session_id: &str) -> Option<String> {
     let session_id = session_id.trim();
     if session_id.is_empty() {
@@ -1017,7 +1019,7 @@ pub fn list_subagent_runs_for_session(parent_session_id: &str) -> Vec<SubagentRu
 /// - 同步调用：成功填 `status:"completed"` + `output:Some(final_text)`；
 /// - `run_in_background=true`：spawn 线程执行并立即返回 `status:"running"` +
 ///   `output:None`，后台结果仅记录日志后丢弃。
-/// `workflow()` 保持 wave-38 范围现状，勿动。
+///   `workflow()` 保持 wave-38 范围现状，勿动。
 pub fn subagent(args: SubagentArgs) -> Result<SubagentResult, String> {
     subagent_in_workspace(args, None)
 }
@@ -1112,7 +1114,7 @@ fn settle_background_subagent(
             }
         }
         Err(err) => {
-            eprintln!("[subagent] background turn failed ({}): {}", bg_id, err);
+            eprintln!("[subagent] background turn failed ({bg_id}): {err}");
             finish_subagent_run_with_output(
                 bg_id,
                 SubagentRunStatus::Failed,
@@ -1487,7 +1489,7 @@ pub fn spawn_teammate_in_workspace(
 ///
 /// 与 [`spawn_teammate_in_workspace`] 的唯一差别是**先解析 provider 选择**：
 /// - 解析失败 ⇒ 直接 `Err`，**不登记成员、不投递、不起后台驱动**（失败前置）；
-/// - 解析成功 ⇒ 登记成员后把选择写入 [`TeamState::teammate_providers`]，后续
+/// - 解析成功 ⇒ 登记成员后把选择写入 `TeamState::teammate_providers`，后续
 ///   [`drive_teammate_turn_in`] 驱动该队友时按同一选择建栈；
 /// - `host_selection=None` 且 `args` 无覆盖 ⇒ legacy（不写选择，引擎自行解析）。
 pub fn spawn_teammate_in_workspace_with_provider(
@@ -1859,7 +1861,7 @@ fn run_teammate_drive_loop(
                 }
             }
             Err(err) => {
-                eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
+                eprintln!("[team] teammate drive failed ({drive_target}): {err}");
                 break;
             }
         }
@@ -2082,6 +2084,7 @@ pub fn send_message_with_options_in_workspace(
 /// `loop { drain → 空则退出 → run_turn → 投递回执 }`，直到收件箱为空才结束；失败由
 /// [`drive_teammate_turn_in`] 做「放回队首 + 置 Inactive + 投递错误回执」补偿后返回 Err，
 /// 本循环随即停止（把剩下的工作留给下一次 `send_message` 触发）。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn drive_loop_in(target: &str, workspace_root: Option<&std::path::Path>) -> Result<(), String> {
     // Wave-61 C10-A2：以「收件箱为空」为**唯一**正常退出条件。
     // - 成功：处理完一批后继续 drain —— turn 在途期间新到的消息（因 `TEAM_STATE.driving` 单飞不会
@@ -2244,6 +2247,7 @@ fn apply_teammate_status_transition(member: &mut TeammateMember, next: TeammateS
 }
 
 /// 队友状态写入（独立作用域持锁，绝不与收件箱锁嵌套，避免锁序反转）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn set_teammate_status(target: &str, status: TeammateStatus) {
     let mut touch_activity = false;
     update_teammate(target, |member| {
@@ -2333,7 +2337,7 @@ pub fn interrupt_agent_as(
 /// - `caller_host` 缺失或空白 ⇒ 拒绝（绝不因为缺宿主上下文而跳过归属门）；
 /// - 命中后台 subagent ⇒ 核对 `subagent_run.parent_session_id == caller_host`（不走 `teammate_host_sessions`，
 ///   避免误拒同宿主的后台 subagent）；
-/// - 命中队友 ⇒ 走 [`ensure_target_in_caller_host`]。
+/// - 命中队友 ⇒ 走 `ensure_target_in_caller_host`。
 pub fn interrupt_agent_as_for_host(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
@@ -2637,6 +2641,7 @@ pub fn wait_agent_as(args: WaitAgentArgs, caller: &TeamCaller) -> Result<WaitAge
 }
 
 /// 按宿主会话上下文等待团队、运行中子智能体或后台作业的下一次边沿变化。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn wait_agent_for_session(
     args: WaitAgentArgs,
     caller: &TeamCaller,
@@ -2831,9 +2836,9 @@ pub fn drive_teammate_turn_in(
     set_teammate_error(target, None);
 
     // 整合收件箱内的消息内容
-    let mut combined_prompt = format!("You are teammate '{}'. Incoming messages:\n", target);
+    let mut combined_prompt = format!("You are teammate '{target}'. Incoming messages:\n");
     for msg in &result.messages {
-        combined_prompt.push_str(&format!("- {}\n", msg.content));
+        let _ = std::fmt::Write::write_fmt(&mut combined_prompt, format_args!("- {}\n", msg.content));
     }
     combined_prompt
         .push_str("\nProcess these messages and provide your response or action report.");
@@ -2845,31 +2850,28 @@ pub fn drive_teammate_turn_in(
     let selection = teammate_provider_selection(target);
     // W3 trace：派发时捕获的宿主 traceparent 在此消费；无登记 ⇒ `None`（队友 turn 自起 root）。
     let parent_traceparent = teammate_traceparent(target);
-    let final_reply = match engine {
-        Some(engine) => match execute_teammate_turn_with_engine(
-            engine.as_ref(),
-            target,
-            workspace_root,
-            &combined_prompt,
-            selection.as_ref(),
-            parent_traceparent.as_deref(),
-            &result.messages,
-        )? {
-            Some(reply) => reply,
-            None => return Ok(None),
-        },
-        None => {
-            // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
-            // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
-            // 无引擎时沿用既有 `Active` 口径，避免与冻结的 e2e 用例
-            // （`tests/teammate_e2e_communication_test.rs` 第 5 步）冲突。
-            set_teammate_status(target, TeammateStatus::Active);
-            format!(
-                "Processed {} message(s) for teammate {}",
-                result.messages.len(),
-                target
-            )
-        }
+    let final_reply = if let Some(engine) = engine { match execute_teammate_turn_with_engine(
+        engine.as_ref(),
+        target,
+        workspace_root,
+        &combined_prompt,
+        selection.as_ref(),
+        parent_traceparent.as_deref(),
+        &result.messages,
+    )? {
+        Some(reply) => reply,
+        None => return Ok(None),
+    } } else {
+        // 无引擎：保持既有降级回执与状态口径（fail-closed，不驱动真实 turn）。
+        // 注意：`Running → Inactive` 收口只适用于**引擎真正执行**的路径（C7.2）；
+        // 无引擎时沿用既有 `Active` 口径，避免与冻结的 e2e 用例
+        // （`tests/teammate_e2e_communication_test.rs` 第 5 步）冲突。
+        set_teammate_status(target, TeammateStatus::Active);
+        format!(
+            "Processed {} message(s) for teammate {}",
+            result.messages.len(),
+            target
+        )
     };
 
     // 检查点 #3（引擎执行期间收到中断）：保留 Interrupted，不得被收口覆写回 Inactive。
@@ -2894,7 +2896,7 @@ pub fn drive_teammate_turn_in(
     if target != LEAD_TARGET {
         let _ = send_message(SendMessageArgs {
             target: LEAD_TARGET.to_string(),
-            message: format!("Teammate '{}' finished turn:\n{}", target, final_reply),
+            message: format!("Teammate '{target}' finished turn:\n{final_reply}"),
             mode: Some(MessageDeliveryMode::Queue),
         });
         if engine_was_wired {

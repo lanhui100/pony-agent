@@ -309,13 +309,13 @@ fn k3_negative_or_zero_budget_is_treated_as_unset() {
     use pony_agent_core::agent::cost::is_budget_exceeded;
 
     // <= 0.0 视为未设置预算，永不触发超限
-    assert_eq!(is_budget_exceeded(100.0, Some(0.0)), false);
-    assert_eq!(is_budget_exceeded(100.0, Some(-5.0)), false);
-    assert_eq!(is_budget_exceeded(100.0, None), false);
+    assert!(!is_budget_exceeded(100.0, Some(0.0)));
+    assert!(!is_budget_exceeded(100.0, Some(-5.0)));
+    assert!(!is_budget_exceeded(100.0, None));
 
     // 正常超限
-    assert_eq!(is_budget_exceeded(0.51, Some(0.50)), true);
-    assert_eq!(is_budget_exceeded(0.49, Some(0.50)), false);
+    assert!(is_budget_exceeded(0.51, Some(0.50)));
+    assert!(!is_budget_exceeded(0.49, Some(0.50)));
 }
 
 mod test_helpers {

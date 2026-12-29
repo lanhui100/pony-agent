@@ -4,7 +4,7 @@
 //! 1. 畸形输入：单行非法跳过不崩（< 阈值）；连续非法达阈值 fail-closed（非 panic）；
 //! 2. 超时穿透：注入延迟 = baseline_timeout + margin，deadline 内必须返回 `acp_timeout`；
 //! 3. 确定性并发：固定 id 集合 + `Barrier` 同步 + 固定轮次，断言返回结果与各自 sentinel 一一对应。
-//! 另含：取消通知必须无 `id`（A2）、子进程崩溃返回错误而非 panic。
+//!    另含：取消通知必须无 `id`（A2）、子进程崩溃返回错误而非 panic。
 //!
 //! 确定性纪律：全部阈值来自 `.dev-team/nfr-baseline.json` 的 `acp` 段；
 //! 等待使用有界条件轮询 / `Barrier`，不使用「纯 sleep + 概率」作为同步手段。

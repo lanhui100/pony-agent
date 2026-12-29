@@ -31,6 +31,7 @@ pub use crate::agent::turn_flow_registry::{
 use crate::agent::turn_flow_registry::has_event_persist_channel;
 
 
+#[derive(Debug)]
 pub struct PreparedTurn {
     pub user_message: String,
     pub display_message: String,
@@ -61,6 +62,7 @@ pub struct PreparedTurn {
     pub post_user_native_tail: Vec<serde_json::Value>,
 }
 
+#[derive(Debug)]
 pub struct PlannedTurn {
     pub first_decision: ProviderDecision,
     pub resolved_tool_call: Option<ToolCall>,
@@ -71,6 +73,7 @@ pub struct PlannedTurn {
     pub planner_hook_trace_records: Vec<HookTraceRecord>,
 }
 
+#[derive(Debug)]
 pub struct PersistedTurnOutcome {
     pub session_summary: String,
     pub input_tokens: Option<u64>,
@@ -80,7 +83,7 @@ pub struct PersistedTurnOutcome {
     pub total_tokens: Option<u64>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct TurnEventEnvelope {
     pub event_id: String,
     pub event_type: String,
@@ -89,11 +92,13 @@ pub struct TurnEventEnvelope {
     pub emitted_at_ms: u64,
 }
 
+#[derive(Debug)]
 pub struct ModelHopTraceContent {
     pub text: String,
     pub reasoning_content: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct SyncToolTurnOutcome {
     pub assistant_message: String,
     pub assistant_reasoning_content: Option<String>,
@@ -243,7 +248,7 @@ fn truncate_failed_partial_text(text: &str) -> String {
 ///
 /// 缺陷面：历史实现把三字段硬编码为 `None`，失败轮在 trace 里完全不可归因（只能看到 "failed"）。
 /// 语义约束（契约矩阵 §4.2 C4-S1/S2）：**不改**失败语义（事件名 `turn:failed`、`kind="failed"`、
-/// `error` 原样、`text` 仍走 [`build_failed_turn_text`]、PonySentry 上报保留）。
+/// `error` 原样、`text` 仍走 `build_failed_turn_text`、PonySentry 上报保留）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FailedTurnAttribution {
     pub provider_source: Option<String>,
@@ -276,6 +281,7 @@ impl FailedTurnAttribution {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn emit_stream_failed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -320,7 +326,7 @@ pub fn emit_stream_failed(
 /// 两个生产调用点用它在 `fallback_reason` 里记录**触发方**（首跳 decision / 工具 followup），
 /// 使失败可归因到具体阶段；`emit_stream_failed` 用 [`FailedTurnAttribution::from_failure`]
 /// 的默认归因转调本函数。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::needless_pass_by_value, reason = "保持既有内部调用签名以维持跨模块契约；保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn emit_stream_failed_attributed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -401,7 +407,7 @@ pub fn emit_stream_failed_attributed(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn emit_stream_cancelled(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -598,7 +604,7 @@ pub fn emit_supervisor_cancelled(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub fn emit_stream_event(
     sink: &impl TurnEventSink,
     name: &str,
@@ -761,7 +767,7 @@ pub fn emit_stream_event_with_step(
             event_version: None,
             sequence: None,
             emitted_at_ms: None,
-            phase: phase.map(|value| value.to_string()),
+            phase: phase.map(std::string::ToString::to_string),
             text,
             reasoning_content,
             error: None,
@@ -857,6 +863,7 @@ fn turn_event_version() -> &'static str {
     "turn-event-v1"
 }
 
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn now_timestamp_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -881,7 +888,7 @@ pub fn build_terminal_turn_event_envelope(
 ) -> TurnEventEnvelope {
     let sequence = next_turn_event_sequence(turn_id);
     let envelope = TurnEventEnvelope {
-        event_id: format!("{}:{}", turn_id, sequence),
+        event_id: format!("{turn_id}:{sequence}"),
         event_type: resolve_canonical_event_type(
             name,
             phase,
@@ -903,6 +910,7 @@ pub fn build_terminal_turn_event_envelope(
     envelope
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn emit_turn_failed(
     sink: &impl TurnEventSink,
     turn_id: String,
@@ -979,12 +987,11 @@ pub fn emit_event(
             payload.turn_id,
             payload.sequence,
             payload.phase,
-            payload.text.as_ref().map(|text| text.len()).unwrap_or(0),
+            payload.text.as_ref().map_or(0, std::string::String::len),
             payload
                 .tool_activities
                 .as_ref()
-                .map(|tools| tools.len())
-                .unwrap_or(0)
+                .map_or(0, std::vec::Vec::len)
         ));
     }
     sink.emit(name, payload.clone());
@@ -1142,6 +1149,7 @@ fn build_step_start_event(
 /// 一条 StepEnd{step}，相邻发射；spec："step/end at settlement"）。仅
 /// turn:completed 结算（failed/cancelled 无 usage 数据可结算，TurnEnd(Error)
 /// 已承担终态；投影 settle_timeline 对未闭合 step 容忍）。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn build_step_end_events(
     name: &str,
     payload: &TurnStreamEvent,
@@ -1166,6 +1174,7 @@ fn build_step_end_events(
 /// 优先逐条发射 `payload.provider_call_records`（step 递增，per-call 粒度，
 /// request_kind/latency/prefix_mutation_reasons 保真）；无 records 时回退到
 /// 累计 token 单条（step=0，turn 级结算）。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn build_provider_usage_event(
     name: &str,
     payload: &TurnStreamEvent,
@@ -1451,6 +1460,7 @@ fn payload_usage(payload: &TurnStreamEvent) -> Option<crate::agent::provider::To
 }
 
 /// turn:tool → ToolCall（running）/ ToolResult（completed），取最后一个 activity。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn build_tool_event(payload: &TurnStreamEvent) -> Option<crate::agent::turn_event::TurnEvent> {
     use crate::agent::turn_event::TurnEvent;
     let activity = payload.tool_activities.as_deref()?.last()?;
@@ -1484,7 +1494,7 @@ fn build_tool_event(payload: &TurnStreamEvent) -> Option<crate::agent::turn_even
             step,
             call_id: activity.id.clone(),
             result: activity.result_text.clone(),
-            error: activity.error.as_ref().map(|e| e.to_string()),
+            error: activity.error.as_ref().map(std::string::ToString::to_string),
             status: Some(activity.status.clone()),
             duration_ms: activity
                 .duration_seconds
@@ -1560,6 +1570,7 @@ pub fn normalize_user_message(message: &str) -> String {
     }
 }
 
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 pub fn token_usage_parts(
     token_usage: Option<&TokenUsage>,
 ) -> (
@@ -1660,7 +1671,7 @@ pub fn flush_step_boundary_events(session_id: Option<&str>) -> usize {
 /// sessionId 过滤后，**非真流式 provider**（`supports_true_streaming_decision()==false`
 /// → `decide_sync`/`BufferedResponse`，见 `turn_stream.rs` 的 buffered 分支）本应把整段回复
 /// 通过本 helper 分块渲染，但事件被整条丢弃 ⇒ 这类 provider 在 `turn:completed` 之前完全不渲染。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn stream_delta_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1735,7 +1746,7 @@ fn stream_delta_chunks(
     first_token_latency_ms
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, reason = "保持既有内部调用签名以维持跨模块契约；保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn stream_reasoning_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1759,7 +1770,7 @@ pub fn stream_reasoning_chunks(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, reason = "保持既有内部调用签名以维持跨模块契约；保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn stream_text_chunks(
     sink: &impl TurnEventSink,
     turn_id: &str,
@@ -1783,8 +1794,9 @@ pub fn stream_text_chunks(
     )
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn runtime_log(message: String) {
-    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {}", message));
+    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {message}"));
 }
 
 #[cfg(test)]
@@ -1986,6 +1998,7 @@ mod tests {
         use crate::agent::turn_event::TurnEvent;
         use std::sync::{Arc, Mutex};
         // 注册测试持久化通道：收集 (session_id, turn_id, events, is_terminal)
+        #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
         let received: Arc<Mutex<Vec<(String, String, Vec<TurnEvent>, bool)>>> =
             Arc::new(Mutex::new(Vec::new()));
         let sink = RecordingSink::new();
@@ -2035,12 +2048,12 @@ mod tests {
         // PA-095 #4：started 额外发射 step/start（初始 call 的 StepStart{0}），
         // 通道记录 5 → 6：[turn/start, step/start, chunk, chunk, assistant/message, turn/end]。
         assert_eq!(own.len(), 6, "every emitted event reaches persist");
-        assert_eq!(own[0].3, false, "started not terminal");
-        assert_eq!(
-            own[4].3, false,
+        assert!(!own[0].3, "started not terminal");
+        assert!(
+            !own[4].3,
             "completed assistant/message not terminal (deferred)"
         );
-        assert_eq!(own[5].3, true, "completed turn/end is terminal");
+        assert!(own[5].3, "completed turn/end is terminal");
         assert_eq!(own[0].2[0].type_name(), "turn/start");
         assert_eq!(own[1].2[0].type_name(), "step/start");
         assert_eq!(own[2].2[0].type_name(), "assistant/chunk");
@@ -2747,7 +2760,7 @@ pub(crate) fn cache_reportable_input_tokens(protocol_label: &str, usage: &TokenU
 ///   再交 [`crate::agent::cost::estimate_cost_with_protocol`] 计价（C1 单一出口）；
 /// - 无 `provider_meta`（无法判定协议）/ 缺 input / 缺 output / 未收录模型 ⇒ `None`（C5 未知不伪造，
 ///   禁止以 0 顶替）；
-/// - wire（[`turn_event_cost_usd`]）与落库（`runtime::turn_persist::estimate_trace_cost`）
+/// - wire（`turn_event_cost_usd`）与落库（`runtime::turn_persist::estimate_trace_cost`）
 ///   必须都由本函数产出，保证同一 turn 两侧逐位相等（C3）。
 ///
 /// [`ProviderCostProtocol::from_label`]: crate::agent::cost::ProviderCostProtocol::from_label
@@ -2848,6 +2861,7 @@ pub fn provider_decision<P: ProviderClient>(
     provider_decision_with_mode(provider, request, tools, LlmRequestMode::Initial)
 }
 
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_decision_with_mode<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -2935,6 +2949,7 @@ where
     )
 }
 
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_decision_stream_guarded_with_mode<P, F>(
     provider: &P,
     request: &ProviderRequest,
@@ -3000,6 +3015,7 @@ pub fn provider_followup<P: ProviderClient>(
     )
 }
 
+#[expect(clippy::too_many_arguments, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_followup_with_mode<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -3050,7 +3066,7 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
 ///
 /// 只接具体类型 `ProviderManager`：D2 的批量入口是固有方法而非 `ProviderClient` 的 trait 方法，
 /// 扩 trait 会把批量语义渗透到所有测试替身；批执行只发生在生产实现上（测试用 mock HTTP）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_followup_with_calls(
     provider: &ProviderManager,
     request: &ProviderRequest,
@@ -3176,7 +3192,7 @@ where
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_followup_stream_with_calls<F>(
     provider: &ProviderManager,
     request: &ProviderRequest,
@@ -3254,6 +3270,7 @@ where
 }
 
 /// 兼容入口：等价于 [`provider_followup_stream_with_mode`] 传 [`LlmRequestMode::ToolFollowup`]。
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn provider_followup_stream<P, F>(
     provider: &P,
     request: &ProviderRequest,
@@ -3281,6 +3298,7 @@ where
     )
 }
 
+#[expect(clippy::too_many_arguments, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub fn provider_followup_stream_with_mode<P, F>(
     provider: &P,
     request: &ProviderRequest,

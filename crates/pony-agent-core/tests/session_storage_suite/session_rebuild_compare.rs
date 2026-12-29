@@ -263,7 +263,7 @@ fn explain_prints_field_level_summaries_without_full_payloads() {
     let lines = backend
         .explain_session_parity(session_id)
         .expect("explain 必须成功");
-    assert!(lines.iter().any(|line| line == "no difference") == false, "有差异时不得说 no difference");
+    assert!(!lines.iter().any(|line| line == "no difference"), "有差异时不得说 no difference");
     let history_line = lines
         .iter()
         .find(|line| line.starts_with("history.len"))

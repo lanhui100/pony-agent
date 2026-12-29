@@ -55,7 +55,7 @@
 //! `SqliteSessionBackend::fill_index_only_rows_from_index_projection` 补全，
 //! **该补全不读日志**，所以「日志 vs 索引」的双读比对仍然有意义。
 //!
-//! 启动耗时保护：折叠总耗时超预算（[`DEFAULT_READ_FOLD_BUDGET`]）⇒ 记 `session_fold_slow`
+//! 启动耗时保护：折叠总耗时超预算（`DEFAULT_READ_FOLD_BUDGET`）⇒ 记 `session_fold_slow`
 //! 并整轮降级为读索引（不阻塞启动、不读半态），下轮再补。
 //!
 //! ## 索引重建的两条安全边界
@@ -220,6 +220,7 @@ pub fn read_log_events(
     read_log_events_from_path(&path)
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
     let zstd_path = path.with_file_name(super::log_zstd::SESSION_LOG_ZSTD_FILE_NAME);
     let raw = if path.is_file() {
@@ -293,7 +294,7 @@ fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
 /// B239：日志 fold 出的一条事件记录（`turn_events` 的重建形态）。
 ///
 /// `created_at_ms` 取该事件在日志 `FlushEvents.eventTimes` 里的真实产生时刻；
-/// 旧日志缺键/缺位时回落该批的批首时间（见 [`decode_event_times`]）。
+/// 旧日志缺键/缺位时回落该批的批首时间（见 `decode_event_times`）。
 #[derive(Clone, Debug)]
 pub struct FoldedTurnEvent {
     /// 事件所属轮次（`TurnEvent::turn_id`；无归属事件为空串）。
@@ -318,7 +319,7 @@ pub struct FoldedSession {
     ///
     /// 事件日志是持久化真源：重建侧必须能从日志复原 C6.2 的「事件真实产生时刻」，
     /// 而不是整批塌缩到 flush 时刻。旧日志缺 `eventTimes` 时按批首时间回落（见
-    /// [`decode_event_times`]），保持读写双向兼容。
+    /// `decode_event_times`），保持读写双向兼容。
     pub event_records: Vec<FoldedTurnEvent>,
 }
 
@@ -327,6 +328,7 @@ pub struct FoldedSession {
 // ---------------------------------------------------------------------------
 
 /// 解码后的命令（只保留折叠需要的字段；字段名与 `log_command.rs` 的编码逐一对齐）。
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 enum FoldCommand {
     AppendMessage {
         session_id: String,
@@ -512,6 +514,8 @@ fn decode_terminal_patch(
 /// （与 `log_command.rs::session_meta_patch_to_value` 的编码一一对应）：
 /// `titleOverrideSet=false` ⇒ `None`（不改）；`true` + `null` ⇒ `Some(None)`（清空）；
 /// `true` + 字符串 ⇒ `Some(Some(v))`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn decode_meta_patch(
     value: &Value,
     seq: u64,
@@ -538,6 +542,8 @@ fn decode_meta_patch(
 }
 
 impl FoldCommand {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn decode(event: &LogEvent) -> Result<Self, FoldError> {
         let seq = event.seq;
         let kind = event.cmd.get("type").and_then(Value::as_str).ok_or({
@@ -719,7 +725,7 @@ impl Folder {
             replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
-            trace_migration_state: Default::default(),
+            trace_migration_state: pony_protocol::session_types::TraceMigrationState::default(),
             turn_trace_refs: None,
             long_term_memory_entries: Vec::new(),
             memory_write_evidence: Vec::new(),
@@ -841,7 +847,7 @@ impl Folder {
                 if let Some(row) = self.traces.iter_mut().find(|row| row.turn_id == turn_id) {
                     row.trace
                         .hook_trace_records
-                        .extend(hook_trace_records.into_iter());
+                        .extend(hook_trace_records);
                     row.trace.updated_at = updated_at;
                 }
             }
@@ -955,6 +961,7 @@ impl Folder {
         Ok(())
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
     fn finish(mut self) -> Result<FoldedSession, FoldError> {
         let session_id = self.session_id.clone().unwrap_or_default();
         let saw_append_message = self.saw_append_message;
@@ -979,7 +986,7 @@ impl Folder {
         // 节点 trace 从 trace 表按 refs materialize（与两个 loader 同一条口径）。
         let mut nodes = std::mem::take(&mut self.nodes);
         for node in &mut nodes {
-            node.session_id = session_id.clone();
+            node.session_id.clone_from(&session_id);
             if let Some(refs) = &node.turn_trace_refs {
                 if refs.is_empty() {
                     node.turn_trace_history.clear();
@@ -995,7 +1002,7 @@ impl Folder {
         }
         let mut branches = std::mem::take(&mut self.branches);
         for branch in &mut branches {
-            branch.session_id = session_id.clone();
+            branch.session_id.clone_from(&session_id);
         }
 
         // 先取走 cursor（`state()` 借 `self` 期间不能再动其它字段）再填会话级水位。
@@ -1009,7 +1016,7 @@ impl Folder {
         state.history_branches = branches;
         if let Some(mut cursor) = cursor {
             // 索引侧 cursor 行的 `session_id` 取自行键，不信任存储值；fold 同口径。
-            cursor.session_id = session_id.clone();
+            cursor.session_id = session_id;
             state.event_watermark = cursor.event_watermark;
             state.last_commit_watermark = cursor.event_watermark;
             state.history_cursor = cursor;
@@ -1114,15 +1121,15 @@ pub use super::fold_read_view::{
 /// 3. `history` 的**可见分支视图**：由光标所指节点的快照派生（见函数内注释）。
 pub fn apply_index_projection(indexed: &SessionState, mut state: SessionState) -> SessionState {
     if state.workspace_id.is_none() {
-        state.workspace_id = indexed.workspace_id.clone();
+        state.workspace_id.clone_from(&indexed.workspace_id);
     }
-    state.trace_migration_state = indexed.trace_migration_state.clone();
+    state.trace_migration_state = indexed.trace_migration_state;
     if state.turn_trace_refs.is_none() {
         // 字段继承保留（索引行是它唯一的载体）；但**不再用它过滤 trace**：ADR 0099
         // 阶段 2-D 停写 blob 后，这份 refs 可能来自陈旧整包行（或轻量行根本没有），
         // 拿它过滤会把日志这一轮新增的 trace 静默抹掉（2-A 记录过的既有缺口反过来咬到
         // 读路径）。顶层 trace 的「可见分支视图」改由**可见节点祖先链**推导（见本函数末尾）。
-        state.turn_trace_refs = indexed.turn_trace_refs.clone();
+        state.turn_trace_refs.clone_from(&indexed.turn_trace_refs);
     }
     // **可见视图投影**：`history` 的「当前分支视图」由光标所指节点的快照承载
     // （写路径在切分支 / 每轮同步时把整份可见视图写进 `UpdateHistoryNode` 的快照）。
@@ -1191,18 +1198,18 @@ pub(in crate::session) fn hydrate_session_from_node(
     session: &mut SessionState,
     node: &HistoryNode,
 ) {
-    session.title = node.title.clone();
-    session.summary = node.summary.clone();
-    session.history = node.history.clone();
+    session.title.clone_from(&node.title);
+    session.summary.clone_from(&node.summary);
+    session.history.clone_from(&node.history);
     session.display_history.clear();
     session.replace_generation = 0;
-    session.provider_native_transcript = node.provider_native_transcript.clone();
-    session.turn_trace_history = node.turn_trace_history.clone();
-    session.long_term_memory_entries = node.long_term_memory_entries.clone();
-    session.memory_write_evidence = node.memory_write_evidence.clone();
-    session.memory_write_hook_trace_records = node.memory_write_hook_trace_records.clone();
+    session.provider_native_transcript.clone_from(&node.provider_native_transcript);
+    session.turn_trace_history.clone_from(&node.turn_trace_history);
+    session.long_term_memory_entries.clone_from(&node.long_term_memory_entries);
+    session.memory_write_evidence.clone_from(&node.memory_write_evidence);
+    session.memory_write_hook_trace_records.clone_from(&node.memory_write_hook_trace_records);
     session.turn_count = node.turn_count;
-    session.last_referenced_file = node.last_referenced_file.clone();
+    session.last_referenced_file.clone_from(&node.last_referenced_file);
 }
 
 /// 可见节点的**祖先链**上出现过的 turn id 集合（含自身）。
@@ -1496,7 +1503,7 @@ pub fn session_parity_diff_for_cross_source(
 ///
 /// 摘要规则：
 /// - 数组字段（history / transcript / 节点 / 分支 / trace / 记忆 / 证据）⇒ `N 条` + 首条
-///   的前 [`PARITY_SUMMARY_PREVIEW_CHARS`] 字符；
+///   的前 `PARITY_SUMMARY_PREVIEW_CHARS` 字符；
 /// - 标量字段 ⇒ 值本身（同样截断）；
 /// - 每行形如 `字段 | fold: <摘要> | index: <摘要>`。
 pub fn session_parity_explain(folded: &SessionState, indexed: &SessionState) -> Vec<String> {
@@ -1570,9 +1577,7 @@ fn summarize_parity_value(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(serde_json::Value::Array(items)) => {
             let first = items
-                .first()
-                .map(|item| truncate_preview(&item.to_string()))
-                .unwrap_or_else(|| "-".to_string());
+                .first().map_or_else(|| "-".to_string(), |item| truncate_preview(&item.to_string()));
             format!("{} 条，首条 {}", items.len(), first)
         }
         Ok(value) => truncate_preview(&value.to_string()),
@@ -1644,6 +1649,7 @@ pub struct RebuildReport {
 
 impl RebuildReport {
     /// 汇总一行，供 CLI / 日志使用。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn summary_line(&self, dry_run: bool) -> String {
         format!(
             "mode={} scanned={} rebuilt={} skipped_no_log={} skipped_deleted={} failed={} mismatched={}",
@@ -1776,17 +1782,14 @@ pub fn rebuild_index_at_root(
     // 「索引可重建 / 可校验」这条承诺的观测面。
     // 索引现有视图：与 `--explain` 共用 `load_index_baseline`（唯一来源），避免
     // 「重建结论」与「诊断解释」各用一套基线而互相矛盾。
-    let index_view: HashMap<String, SessionState> = match load_index_baseline(backend) {
-        Some(view) => view,
-        None => {
-            // 读不出现有索引 ⇒ 比对基准缺失。重建本身仍可进行（真源不依赖索引），
-            // 但必须显式说清楚「mismatched 这一列不可信」，不许静默当成零差异。
-            eprintln!(
-                "[pony-agent][session] rebuild_index: load_index_store() 返回 None，\
-                 双读比对（mismatched）本轮不可用"
-            );
-            HashMap::new()
-        }
+    let index_view: HashMap<String, SessionState> = if let Some(view) = load_index_baseline(backend) { view } else {
+        // 读不出现有索引 ⇒ 比对基准缺失。重建本身仍可进行（真源不依赖索引），
+        // 但必须显式说清楚「mismatched 这一列不可信」，不许静默当成零差异。
+        eprintln!(
+            "[pony-agent][session] rebuild_index: load_index_store() 返回 None，\
+             双读比对（mismatched）本轮不可用"
+        );
+        HashMap::new()
     };
     let metas = store
         .list_sessions()
@@ -2084,6 +2087,7 @@ pub fn append_memory_command_if_changed(
 /// 字段、读路径又以日志为准 ⇒ 这些元数据必须同样进日志命令流，否则重命名 / 归档在重启后
 /// 会读回旧值（真用户可见的回归）。后端不支持命令流（Memory / File）时返回 `false`，
 /// 调用方仍靠整包写兜底。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn persist_session_meta_command(
     backend: &dyn SessionBackend,
     session_id: &str,

@@ -198,12 +198,14 @@ impl WebAccessPolicy {
     }
 
     /// Replace the restricted-port deny-list for this policy.
+    #[must_use]
     pub fn with_restricted_ports(mut self, ports: Vec<u16>) -> Self {
         self.restricted_ports = ports;
         self
     }
 
     /// Replace the redirect budget for this policy.
+    #[must_use]
     pub fn with_max_redirects(mut self, max_redirects: usize) -> Self {
         self.max_redirects = max_redirects;
         self
@@ -255,7 +257,7 @@ impl WebAccessPolicy {
         if host_lower == "localhost" || host_lower.ends_with(".localhost") {
             return WebAccessDecision::Deny {
                 reason: WebAccessDenyReason::HostForbidden {
-                    host: host.clone(),
+                    host,
                     detail: "localhost".to_string(),
                 },
                 hop,
@@ -330,7 +332,7 @@ impl WebAccessPolicy {
             Some(Host::Ipv4(address)) => address.to_string(),
             Some(Host::Ipv6(address)) => address.to_string(),
             Some(Host::Domain(domain)) => domain.to_string(),
-            _ => host.clone(),
+            _ => host,
         };
         let is_ipv6_literal = matches!(parsed.host(), Some(Host::Ipv6(_)));
         let host_for_authority = if is_ipv6_literal {
@@ -357,6 +359,12 @@ impl WebAccessPolicy {
 pub struct PinnedConnector<'a> {
     policy: &'a WebAccessPolicy,
     resolver: &'a dyn WebResolver,
+}
+
+impl std::fmt::Debug for PinnedConnector<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedConnector").finish_non_exhaustive()
+    }
 }
 
 impl<'a> PinnedConnector<'a> {

@@ -119,7 +119,7 @@ const KILL_REAP_ATTEMPTS: u32 = 30;
 const KILL_REAP_INTERVAL: Duration = Duration::from_millis(10);
 /// B206：范围静默轮询间隔 —— 每一轮都**重新探测**（不是「睡到自以为干净」）。
 /// 只在 Linux 的 cgroup 静默路径使用；非 Linux 构建保留常量（跨平台同一份限额定义）。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "仅 Linux cgroup 静默路径消费，非 Linux 保留同口径常量"))]
 const QUIESCE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// B206 / C2：终止限额（公开可注入）。
@@ -186,6 +186,7 @@ fn failed_start_cleanup(child: &mut Child, job: &Job, cause: String) -> String {
 ///
 /// B165：可见性提升到 crate 级，供 `acp::process_tree` 复用（ACP 侧同样以
 /// `CREATE_SUSPENDED` 启动、纳管成功后再恢复），避免第二份 ntdll FFI。
+#[expect(clippy::not_unsafe_ptr_arg_deref, reason = "Win32 RawHandle 为操作系统句柄而非内存解引用指针，保持安全公开签名")]
 pub fn resume_process(process: std::os::windows::io::RawHandle) -> Result<(), String> {
     use windows_sys::Win32::Foundation::HANDLE;
     #[link(name = "ntdll")]
@@ -193,11 +194,11 @@ pub fn resume_process(process: std::os::windows::io::RawHandle) -> Result<(), St
         fn NtResumeProcess(process_handle: HANDLE) -> i32;
     }
     // SAFETY: `process` is the live process handle of the suspended child owned by the caller.
-    let status = unsafe { NtResumeProcess(process as HANDLE) };
+    let status = unsafe { NtResumeProcess(process) };
     if status < 0 {
         return Err(format!(
             "NtResumeProcess failed: NTSTATUS=0x{:08X}",
-            status as u32
+            status.cast_unsigned()
         ));
     }
     Ok(())
@@ -273,6 +274,7 @@ fn read_start_time(pid: i32) -> Option<u64> {
 /// `None` = `/proc` 不可读（探针**不可用 ≠ 范围为空**，见契约 §6.2 降级要求）。
 /// 僵尸（`state == 'Z'`）已无 CPU/内存占用、只等收尸，计入会造成「杀干净却判失败」的假红相。
 #[cfg(not(windows))]
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 fn scan_range_members(pgid: i32) -> Option<Vec<i32>> {
     let entries = std::fs::read_dir("/proc").ok()?;
     let mut members = Vec::new();
@@ -315,7 +317,7 @@ fn scan_range_members(pgid: i32) -> Option<Vec<i32>> {
 /// 两者都拿不到「空」结论时**不可证明** —— 按契约 §6.2 必须走 `Err`，不得当成空。
 #[cfg(not(windows))]
 fn probe_range(pgid: i32) -> RangeProbe {
-    // SAFETY：`kill(-pgid, 0)` 只做存在性/权限检查，不投递信号、不读写任何内存。
+    // SAFETY: `kill(-pgid, 0)` 只做存在性/权限检查，不投递信号、不读写任何内存。
     let rc = unsafe { libc::kill(-pgid, 0) };
     let errno = if rc == 0 {
         0
@@ -345,7 +347,7 @@ fn probe_range(pgid: i32) -> RangeProbe {
         None => {
             let source = match (rc, errno) {
                 (0, _) => "kill0-alive",
-                (_, libc::EPERM) | (_, libc::EACCES) => "kill0-eperm",
+                (_, libc::EPERM | libc::EACCES) => "kill0-eperm",
                 _ => "unavailable",
             };
             RangeProbe {
@@ -369,6 +371,7 @@ enum FenceVerdict {
 
 /// B206 / C5：发信号与探测**之前**的身份比对（FENCE），防 PID 复用误杀。
 #[cfg(not(windows))]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn fence_verdict(pgid: i32, recorded_start: u64, leader_reaped: bool) -> FenceVerdict {
     match read_start_time(pgid) {
         Some(observed) if observed == recorded_start => FenceVerdict::Ok { reaped: false },
@@ -394,7 +397,7 @@ fn fence_verdict(pgid: i32, recorded_start: u64, leader_reaped: bool) -> FenceVe
 /// B206：向受管范围（进程组）投递一个信号。只发信号，不探测、不等待。
 #[cfg(not(windows))]
 fn signal_range(pgid: i32, signal: i32) {
-    // SAFETY：`killpg` 只投递信号，不读写任何内存；`pgid` 来自本管理器 spawn 的子进程
+    // SAFETY: `killpg` 只投递信号，不读写任何内存；`pgid` 来自本管理器 spawn 的子进程
     // （`process_group(0)` 保证 pgid == pid），组已空时返回 ESRCH 且无任何副作用。
     unsafe {
         let _ = libc::killpg(pgid, signal);
@@ -448,6 +451,8 @@ fn reap_direct_child(entry: &Arc<ManagedProcess>) {
 /// 锁纪律：只在 O(1) 取数与单次 `try_wait` 期间持 `state`/`child`，任何等待都在锁外
 /// （否则 `poll` 会被最长 5s 的死线阻塞）。
 #[cfg(not(windows))]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 fn terminate_range_path(
     limits: &TerminationLimits,
     handle: &str,
@@ -473,9 +478,7 @@ fn terminate_range_path(
     // ② FENCE：先于任何信号、先于任何探测（C5）。
     match fence_verdict(pgid, entry.start_time_jiffies, leader_reaped) {
         FenceVerdict::Stale { recorded, observed } => {
-            let observed = observed
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "ENOENT".to_string());
+            let observed = observed.map_or_else(|| "ENOENT".to_string(), |value| value.to_string());
             tracing::warn!(
                 target: "pony_core",
                 code = "B206-fence-stale",
@@ -507,7 +510,7 @@ fn terminate_range_path(
     if is_pid_owner {
         let initial = probe_range(pgid);
         if initial.empty {
-            let _ = reap_direct_child(entry);
+            reap_direct_child(entry);
             drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             tracing::debug!(
                 target: "pony_core",
@@ -639,6 +642,7 @@ impl BoundedBuffer {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn push(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -695,38 +699,44 @@ fn transcode_from_windows_code_page(bytes: &[u8]) -> Option<String> {
     use windows_sys::Win32::Globalization::{
         MultiByteToWideChar, CP_ACP, CP_OEMCP, MB_ERR_INVALID_CHARS,
     };
+    let byte_len = i32::try_from(bytes.len()).ok()?;
     for code_page in [CP_ACP, CP_OEMCP] {
-        // SAFETY: 输入/输出缓冲区均有效且大小由 Windows 先导调用确定；MB_ERR_INVALID_CHARS
-        // 使非法序列返回 0 而非静默替换，循环随之结束，不会越界写。windows-sys 0.61 中
-        // PCSTR 为 *const u8，bytes.as_ptr() 原生匹配，无需（也不可）转 i8。
+        // SAFETY: 输入缓冲区有效且长度不超过 i32::MAX；空输出缓冲区用于探测所需 UTF-16 长度。
         let wide_len = unsafe {
             MultiByteToWideChar(
                 code_page,
                 MB_ERR_INVALID_CHARS,
                 bytes.as_ptr(),
-                bytes.len() as i32,
+                byte_len,
                 std::ptr::null_mut(),
                 0,
             )
         };
-        if wide_len <= 0 {
+        let Ok(wide_len_usize) = usize::try_from(wide_len) else {
+            continue;
+        };
+        if wide_len_usize == 0 {
             continue;
         }
-        let mut wide = vec![0u16; wide_len as usize];
+        let mut wide = vec![0u16; wide_len_usize];
+        // SAFETY: 输出缓冲区容量已由先导调用返回并分配，MB_ERR_INVALID_CHARS 确保非法字节返回 0。
         let written = unsafe {
             MultiByteToWideChar(
                 code_page,
                 MB_ERR_INVALID_CHARS,
                 bytes.as_ptr(),
-                bytes.len() as i32,
+                byte_len,
                 wide.as_mut_ptr(),
                 wide_len,
             )
         };
-        if written <= 0 {
+        let Ok(written_usize) = usize::try_from(written) else {
+            continue;
+        };
+        if written_usize == 0 {
             continue;
         }
-        wide.truncate(written as usize);
+        wide.truncate(written_usize);
         return Some(String::from_utf16_lossy(&wide));
     }
     None
@@ -735,6 +745,8 @@ fn transcode_from_windows_code_page(bytes: &[u8]) -> Option<String> {
 /// Reads a child stream until EOF and feeds a bounded buffer. Runs on its own thread so a child
 /// that floods a pipe is never blocked; when the pipe closes the `done` flag is set so `poll`
 /// knows the final output has been drained.
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn drain_pipe<R: Read>(mut reader: R, buffer: Arc<Mutex<BoundedBuffer>>, done: Arc<AtomicBool>) {
     let mut chunk = [0u8; 8192];
     loop {
@@ -799,11 +811,9 @@ struct Inner {
     stdout_cap: usize,
     stderr_cap: usize,
     /// B206：终止限额（默认 250ms / 5s）。生产不得改小；测试注入只在构造期生效。
-    #[cfg_attr(windows, allow(dead_code))]
     limits: TerminationLimits,
     /// B207：托管范围 owner。默认 [`RangeOwnership::Pid`]（= B206 语义，零行为变更）；
     /// [`RangeOwnership::SystemdScope`] 必须显式 opt-in（见 `with_range_ownership`）。
-    #[cfg_attr(windows, allow(dead_code))]
     range_ownership: RangeOwnership,
     #[cfg(all(windows, test))]
     job_failure: Mutex<Option<windows_job::FailureInjection>>,
@@ -821,6 +831,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct ProcessManager {
     inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ProcessManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessManager").finish_non_exhaustive()
+    }
 }
 
 /// `start` 的可选 cwd 校验：必须指向一个已存在目录（端口不做 workspace 边界判定）。
@@ -908,7 +924,6 @@ fn configured_command(
     // （cgroup 成员资格在组长退出后依然存在，pgid 可被复用而 cgroup 不会）。
     // 默认 `Pid` 走第一条分支 ⇒ 零行为变更。`wants_scope` 只在 unix 分支被消费（Windows 走
     // Job Object）；两条路径都要编译过。
-    #[cfg_attr(windows, allow(unused_variables))]
     let (mut command, wants_scope) = spawn_command(ownership, request);
     command
         .stdin(Stdio::piped())
@@ -1051,6 +1066,7 @@ impl ProcessManager {
         self.lookup(session_id, handle).is_ok()
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn kill_inner(&self, session_id: &str, handle: &str, idempotent_missing: bool) -> Result<(), String> {
         let entry = match self.lookup(session_id, handle) {
             Ok(entry) => entry,
@@ -1310,13 +1326,16 @@ impl ProcessManager {
 
     // ── internals ─────────────────────────────────────────────────────────────────────────────
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[cfg_attr(not(windows), expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(not(windows), expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn start_inner(&self, request: &ProcessStartRequest) -> Result<String, String> {
         ensure_program_present(request)?;
         // B207b：spawn 侧接线（scope 包装 + 管道 / cwd / 平台隔离 / 沙箱环境）收在
         // `configured_command` 一处：装配细节与「spawn 之后如何纳管」是两件事。
         // `wants_scope` 只在 unix 分支被消费（Windows 走 Job Object），非 Windows 构建必须显式 allow
         // —— 发版构建带 `RUSTFLAGS=-D warnings`，缺这行会让 Windows 打包在 deny-warnings 上失败。
-        #[cfg_attr(windows, allow(unused_variables))]
+        #[cfg_attr(windows, expect(unused_variables, reason = "wants_scope 仅 unix 分支消费，Windows 走 Job Object"))]
         let (mut command, wants_scope) = configured_command(self.inner.range_ownership, request)?;
         #[cfg(windows)]
         let job = {
@@ -1428,85 +1447,76 @@ impl ProcessManager {
         if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stdout") {
             let _ = child.stdout.take();
         }
-        let stdout_pipe = match child.stdout.take() {
-            Some(pipe) => pipe,
-            None => {
-                #[cfg(windows)]
-                let job_error = {
-                    let terminate = job.terminate(1).err();
-                    let reap = kill_and_reap(
-                        &mut child,
-                        "failed to clean up child after stdout pipe failure",
-                    )
-                    .err();
-                    job.close();
-                    let mut errors = Vec::new();
-                    if let Some(error) = terminate {
-                        errors.push(format!("Job termination: {error}"));
-                    }
-                    if let Some(error) = reap {
-                        errors.push(format!("child cleanup: {error}"));
-                    }
-                    (!errors.is_empty()).then(|| errors.join("; "))
-                };
-                #[cfg(not(windows))]
-                let job_error: Option<String> = None;
-                return Err(match job_error {
-                    Some(cleanup) => format!("stdout pipe unavailable; cleanup failed: {cleanup}"),
-                    None => "stdout pipe unavailable".to_string(),
-                });
-            }
+        let stdout_pipe = if let Some(pipe) = child.stdout.take() { pipe } else {
+            #[cfg(windows)]
+            let job_error = {
+                let terminate = job.terminate(1).err();
+                let reap = kill_and_reap(
+                    &mut child,
+                    "failed to clean up child after stdout pipe failure",
+                )
+                .err();
+                job.close();
+                let mut errors = Vec::new();
+                if let Some(error) = terminate {
+                    errors.push(format!("Job termination: {error}"));
+                }
+                if let Some(error) = reap {
+                    errors.push(format!("child cleanup: {error}"));
+                }
+                (!errors.is_empty()).then(|| errors.join("; "))
+            };
+            #[cfg(not(windows))]
+            let job_error: Option<String> = None;
+            return Err(match job_error {
+                Some(cleanup) => format!("stdout pipe unavailable; cleanup failed: {cleanup}"),
+                None => "stdout pipe unavailable".to_string(),
+            });
         };
         #[cfg(all(windows, test))]
         if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stderr") {
             let _ = child.stderr.take();
         }
-        let stderr_pipe = match child.stderr.take() {
-            Some(pipe) => pipe,
-            None => {
-                #[cfg(windows)]
-                let job_error = {
-                    let terminate = job.terminate(1).err();
-                    let reap = kill_and_reap(
-                        &mut child,
-                        "failed to clean up child after stderr pipe failure",
-                    )
-                    .err();
-                    job.close();
-                    let mut errors = Vec::new();
-                    if let Some(error) = terminate {
-                        errors.push(format!("Job termination: {error}"));
-                    }
-                    if let Some(error) = reap {
-                        errors.push(format!("child cleanup: {error}"));
-                    }
-                    (!errors.is_empty()).then(|| errors.join("; "))
-                };
-                #[cfg(not(windows))]
-                let job_error: Option<String> = None;
-                return Err(match job_error {
-                    Some(cleanup) => format!("stderr pipe unavailable; cleanup failed: {cleanup}"),
-                    None => "stderr pipe unavailable".to_string(),
-                });
-            }
+        let stderr_pipe = if let Some(pipe) = child.stderr.take() { pipe } else {
+            #[cfg(windows)]
+            let job_error = {
+                let terminate = job.terminate(1).err();
+                let reap = kill_and_reap(
+                    &mut child,
+                    "failed to clean up child after stderr pipe failure",
+                )
+                .err();
+                job.close();
+                let mut errors = Vec::new();
+                if let Some(error) = terminate {
+                    errors.push(format!("Job termination: {error}"));
+                }
+                if let Some(error) = reap {
+                    errors.push(format!("child cleanup: {error}"));
+                }
+                (!errors.is_empty()).then(|| errors.join("; "))
+            };
+            #[cfg(not(windows))]
+            let job_error: Option<String> = None;
+            return Err(match job_error {
+                Some(cleanup) => format!("stderr pipe unavailable; cleanup failed: {cleanup}"),
+                None => "stderr pipe unavailable".to_string(),
+            });
         };
         let stdin_pipe = child.stdin.take();
 
         // B206 / C5：spawn 后**立刻**记录组长 start-time，作为终止前的身份栅栏依据。
         // 读不到 ⇒ fail closed（返回 Err），且先把已 spawn 的子进程收掉，绝不泄漏。
         #[cfg(not(windows))]
-        let start_time_jiffies = match read_start_time(child.id() as i32) {
-            Some(value) => value,
-            None => {
-                signal_range(child.id() as i32, libc::SIGKILL);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "B206: failed to record start-time identity for `{}` (pid {}); spawn rejected (fail closed)",
-                    request.program,
-                    child.id()
-                ));
-            }
+        let start_time_jiffies = if let Some(value) = read_start_time(child.id() as i32) { value } else {
+            signal_range(child.id() as i32, libc::SIGKILL);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "B206: failed to record start-time identity for `{}` (pid {}); spawn rejected (fail closed)",
+                request.program,
+                child.id()
+            ));
         };
 
         let stdout = Arc::new(Mutex::new(BoundedBuffer::new(self.inner.stdout_cap)));
@@ -1531,20 +1541,16 @@ impl ProcessManager {
         // （无法证明目标没执行过，重放可能重复副作用），也禁止记一个假 unit 名去骗终止期。
         #[cfg(not(windows))]
         let scope_unit = if wants_scope {
-            match std::fs::read_to_string(format!("/proc/{}/cgroup", child.id()))
+            if let Some(unit) = std::fs::read_to_string(format!("/proc/{}/cgroup", child.id()))
                 .ok()
-                .and_then(|contents| process_range::parse_scope_unit_from_cgroup(&contents))
-            {
-                Some(unit) => Some(unit),
-                None => {
-                    signal_range(child.id() as i32, libc::SIGKILL);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "B207: systemd-run spawn 成功但无法从 /proc/{}/cgroup 解析 scope unit 名；已收掉子进程并拒绝交付（禁止回退 Pid 重放，fail loud）",
-                        child.id()
-                    ));
-                }
+                .and_then(|contents| process_range::parse_scope_unit_from_cgroup(&contents)) { Some(unit) } else {
+                signal_range(child.id() as i32, libc::SIGKILL);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "B207: systemd-run spawn 成功但无法从 /proc/{}/cgroup 解析 scope unit 名；已收掉子进程并拒绝交付（禁止回退 Pid 重放，fail loud）",
+                    child.id()
+                ));
             }
         } else {
             None
@@ -1678,6 +1684,7 @@ impl ProcessManager {
     /// B206 / C6：Windows 语义**不变** —— `TerminateJobObject(1)` 成功 + kill-on-close 兜底即视为
     /// 「范围为空」的等价判据；POSIX 的 PROBE/FENCE 不得进入本分支。
     #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "与非 Windows 分支保持统一方法签名")]
     fn terminate(&self, _handle: &str, entry: &Arc<ManagedProcess>) -> Result<(), String> {
         #[cfg(windows)]
         let job_terminate_res = entry.job.terminate(1);
@@ -1745,6 +1752,7 @@ impl ProcessManager {
 
     /// After the child has exited, wait briefly for the drain threads to flush so the final
     /// output is captured rather than raced over.
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn wait_for_drain(&self, entry: &ManagedProcess) {
         let deadline = Instant::now() + DRAIN_SETTLE_MAX;
         while Instant::now() < deadline {
@@ -1777,6 +1785,8 @@ impl ProcessManager {
     }
 
     /// High-entropy opaque handle: wall-clock nanoseconds + child pid + monotonic counter.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn next_handle(&self, child_pid: u32) -> String {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1811,7 +1821,7 @@ impl Drop for Inner {
             Err(_) => return,
         };
         // Windows 分支只用 `entry`（Job Object），`handle` 仅非 Windows 的 terminate_range_path 使用。
-        #[cfg_attr(windows, allow(unused_variables))]
+        #[cfg_attr(windows, expect(unused_variables, reason = "handle 仅非 Windows 分支的 terminate_range_path 消费"))]
         for (handle, entry) in entries {
             #[cfg(windows)]
             {

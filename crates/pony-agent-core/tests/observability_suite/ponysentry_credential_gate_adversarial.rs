@@ -13,7 +13,6 @@ use pony_agent_core::agent::ponysentry::PonySentryConfig;
 use std::sync::{Arc, Barrier, MutexGuard};
 
 /// 同二进制内所有触碰 env 的用例串行化；并发用例内部自带 Barrier，两者叠加保证确定性。
-
 const MANAGED_ENV_KEYS: [&str; 4] = [
     "PONYSENTRY_CLIENT_TOKEN",
     "PONYSENTRY_ENABLED",

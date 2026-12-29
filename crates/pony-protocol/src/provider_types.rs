@@ -31,18 +31,15 @@ impl ProviderProtocol {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(Default)]
 pub enum ProviderAuthType {
+    #[default]
     Auto,
     Bearer,
     #[serde(rename = "x-api-key")]
     XApiKey,
 }
 
-impl Default for ProviderAuthType {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -162,6 +159,7 @@ impl ProviderRequestObservation {
     /// 记录「本轮工具面含跨 turn 可变来源」这一前缀突变原因（幂等）。
     ///
     /// 只做记账，不改变任何请求内容；由 `runtime::turn_prep` 在工具面解析后调用。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn note_dynamic_tool_surface(&mut self, dynamic: bool) {
         if dynamic
             && !self
@@ -308,7 +306,6 @@ pub struct ProviderDecision {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct AnthropicStreamMessage {
     pub output_text: String,
     pub tool_call: Option<ToolCall>,

@@ -5,7 +5,7 @@ use crate::telemetry::{ProviderCallCacheRecord, TurnToolActivity, TurnTraceStep}
 use crate::turn_event::TurnEvent;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStreamEvent {
     pub event_id: Option<String>,
@@ -70,7 +70,7 @@ pub struct TurnStreamEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<crate::metrics_snapshot::TurnMetricsSnapshot>,
     /// PA-171 C4：失败归类（wire `errorClass`；取值 `timeout|rate_limited|quota|network|auth|
-    /// bad_request|other`，唯一来源 [`crate::agent::retry::classify_error_class`]）。
+    /// bad_request|other`，唯一来源 `crate::agent::retry::classify_error_class`）。
     ///
     /// 语义：`turn:failed` 恒有值（审计机唯一判据，禁止第二套关键词表）；非失败事件 `None`
     /// ⇒ 键缺席（additive，旧消费者不读即行为不变）。
@@ -92,12 +92,12 @@ pub struct TurnStreamEvent {
 
 /// 取消回合哨兵句：字符串真源在 `session::CANCELLED_TURN_SENTINEL`（这里只是本模块别名，
 /// 避免同一条线协议出现第二个字面量）。
-
 pub trait TurnEventSink {
     fn emit(&self, name: &str, payload: TurnStreamEvent);
     fn persist(&self, _event: TurnEvent) {}
 }
 
+#[derive(Debug)]
 pub struct NoopTurnEventSink;
 
 impl TurnEventSink for NoopTurnEventSink {

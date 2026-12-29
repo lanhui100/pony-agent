@@ -5,7 +5,7 @@
 //! 没有进程组，`Child::kill()` 只终止直接子进程，agent 派生的孙进程会残留到自然结束。
 //!
 //! 收口方式：Windows 上把子进程绑定到私有、不可继承、kill-on-close 的 Job Object
-//! （复用 [`pony_tools::process::windows_job`]，不复制 Win32 调用），显式终止走
+//! （复用 `pony_tools::process::windows_job`，不复制 Win32 调用），显式终止走
 //! `TerminateJobObject`；句柄最终关闭时 kill-on-close 仍是兜底。
 //!
 //! 纪律：
@@ -38,13 +38,6 @@ impl ProcessTree {
     /// 由调用方终止（挂起中的进程同样可被 `TerminateProcess` 终止）。
     ///
     /// 非 Windows 直接返回占位（进程组已覆盖）。
-    #[cfg_attr(
-        not(windows),
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "非 Windows 侧纳管不会失败；保留 Result 是为了让 spawn 失败路径不需要 cfg 分支"
-        )
-    )]
     pub fn contain(child: &Child) -> Result<Self, String> {
         #[cfg(windows)]
         {
@@ -71,13 +64,6 @@ impl ProcessTree {
     }
 
     /// 终止整棵进程树（幂等）。非 Windows 无操作：由 `close()` 的进程组 SIGKILL 承担。
-    #[cfg_attr(
-        not(windows),
-        expect(
-            clippy::unused_self,
-            reason = "非 Windows 侧没有 Job 句柄可读；保留 &self 是为了让调用点不需要 cfg 分支"
-        )
-    )]
     pub fn terminate(&self) {
         #[cfg(windows)]
         if let Some(job) = self.job.as_ref() {
@@ -88,13 +74,6 @@ impl ProcessTree {
 
     /// 释放纳管句柄（幂等）。Windows 上关闭 Job；kill-on-close 兜底覆盖"直接子进程已退出、
     /// 孙进程仍在"的路径。
-    #[cfg_attr(
-        not(windows),
-        expect(
-            clippy::unused_self,
-            reason = "非 Windows 侧没有 Job 句柄可释放；保留 &mut self 是为了让调用点不需要 cfg 分支"
-        )
-    )]
     pub fn close(&mut self) {
         #[cfg(windows)]
         if let Some(job) = self.job.take() {

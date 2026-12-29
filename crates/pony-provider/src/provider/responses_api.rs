@@ -7,14 +7,14 @@
 // - tool_calls[].id 一律取 Responses wire 的 **call_id** 字段（禁用 output item id），
 //   sync 与 stream 同一口径，否则工具跟进 `function_call_output.call_id` 必挂 400。
 // - SSE 帧循环复用公共 `sse_data_line_reader`，拒绝第二份帧骨架。
-use super::*;
+use super::{json, Instant, ProviderStreamGuard, Duration, block_on, StreamExt, ToolCall, Value, TokenUsage, ProviderStreamChunk, openai_original_tool_name, provider_log, ProviderRequest, ProviderRole, history_assistant_reply, to_chat_role, ToolDefinition, openai_safe_tool_name, ResolvedProviderSelection, reasoning_effort_label, apply_openai_tool_capability, normalize_token_usage, USAGE_ORIGIN_PROVIDER};
 
 /// 公共 SSE 帧阅读器：字节缓冲 / 1MB 行上限 / `data:` 前缀提取 / 尾行冲刷 /
 /// 流错误与解析错误的 elapsed 包装。`on_data_line` 返回 `Ok(true)` 表示提前结束
 /// （如 `[DONE]` 或终态事件），阅读器随即停止读取。
 /// T9：带「取消 + 总时长上界」守卫的帧阅读器（生产路径入口）；
 /// wave-60 C4：**停滞读可中断**（见 [`read_sse_data_lines_with_guard_stream`]）。
-pub fn sse_data_line_reader_with_guard<F>(
+pub(super) fn sse_data_line_reader_with_guard<F>(
     response: reqwest::Response,
     started_at: Instant,
     endpoint: &str,
@@ -100,7 +100,7 @@ where
 
 /// 帧循环核心：对任意「chunk 字节序列 + 可 Display 错误」的迭代器工作，
 /// 供生产（reqwest 流）与单测（内存分片，含 CRLF/跨包/无尾换行/超限）共用。
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
 fn read_sse_data_lines<I, B, E, F>(
     chunks: I,
     started_at: Instant,
@@ -118,7 +118,6 @@ where
 
 /// 兼容入口（既有单测/`read_sse_data_lines` 使用）：无总时长上界 + 零节流 ⇒
 /// 保持"每 chunk 检查取消"的历史语义；生产路径一律走 [`read_sse_data_lines_with_guard`]。
-#[allow(dead_code)]
 fn read_sse_data_lines_with_stop_checker<I, B, E, F, S>(
     chunks: I,
     started_at: Instant,
@@ -150,7 +149,6 @@ where
 ///   错误信息含已用时长 / 上界 / 已产出字节；只在超限时触发，正常长推理流不受影响。
 /// - **取消观测**：按 `cancel_tick` 节流检查取消源（缺省 250ms 一次），命中即以
 ///   `provider_stream_cancelled` 退出；`Duration::ZERO` 等价于每 chunk 检查。
-#[allow(clippy::too_many_arguments)]
 fn read_sse_data_lines_with_bounds<I, B, E, F>(
     mut chunks: I,
     started_at: Instant,
@@ -184,7 +182,7 @@ where
 }
 
 /// 帧循环核心（T9 守卫 + C4 停滞读节拍）：唯一一份帧骨架，两种取数方式共用。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn read_sse_data_lines_core<B, E>(
     started_at: Instant,
     endpoint: &str,
@@ -240,7 +238,7 @@ where
             }
             ChunkPoll::Item(Ok(bytes)) => {
                 let chunk_len = bytes.as_ref().len();
-                for &byte in bytes.as_ref().iter() {
+                for &byte in bytes.as_ref() {
                     if byte == b'\n' {
                         if !line_buf.is_empty() {
                             let line_str = String::from_utf8_lossy(&line_buf);
@@ -275,7 +273,7 @@ where
                 ));
             }
             ChunkPoll::End => break,
-        };
+        }
     }
 
     // 尾行冲刷：流以无换行 data 行结束时也要处理。
@@ -295,7 +293,7 @@ where
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-pub struct ResponsesStreamMessage {
+pub(super) struct ResponsesStreamMessage {
     pub output_text: String,
     pub tool_call: Option<ToolCall>,
     pub reasoning_content: Option<String>,
@@ -306,7 +304,7 @@ pub struct ResponsesStreamMessage {
 }
 
 #[derive(Debug, Default)]
-pub struct ResponsesSseAccumulator {
+pub(super) struct ResponsesSseAccumulator {
     output_text: String,
     reasoning_content: String,
     function_calls: Vec<PartialResponsesToolCall>,
@@ -337,7 +335,7 @@ impl PartialResponsesToolCall {
 
 impl ResponsesSseAccumulator {
     /// 处理一条 `data:` 负载；返回 `Ok(true)` 表示流应结束。
-    pub fn push_payload<F>(
+    pub(super) fn push_payload<F>(
         &mut self,
         payload: &str,
         on_delta: &mut F,
@@ -352,8 +350,7 @@ impl ResponsesSseAccumulator {
 
         let value = serde_json::from_str::<Value>(payload).map_err(|error| {
             format!(
-                "解析 provider SSE chunk 失败: {}; 原始 chunk: {}",
-                error, payload
+                "解析 provider SSE chunk 失败: {error}; 原始 chunk: {payload}"
             )
         })?;
         self.saw_event = true;
@@ -447,7 +444,7 @@ impl ResponsesSseAccumulator {
                     match adopt_index.and_then(|index| self.function_calls.get_mut(index)) {
                         Some(partial) => {
                             if partial.item_id.is_none() && !item_id.is_empty() {
-                                partial.item_id = Some(item_id.clone());
+                                partial.item_id = Some(item_id);
                             }
                             if let Some(call_id) = call_id {
                                 partial.call_id = Some(call_id);
@@ -497,19 +494,17 @@ impl ResponsesSseAccumulator {
         Ok(false)
     }
 
-    pub fn finish(self, response_preview: &str) -> Result<ResponsesStreamMessage, String> {
+    pub(super) fn finish(self, response_preview: &str) -> Result<ResponsesStreamMessage, String> {
         if !self.saw_event {
             return Err(format!(
-                "provider 流式返回中未找到 SSE data 事件；响应预览: {}",
-                response_preview
+                "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
             ));
         }
 
         let dropped_function_calls = self.function_calls.len().saturating_sub(1);
         if dropped_function_calls > 0 {
             provider_log(format!(
-                "responses:stream multiple function calls; keeping first; dropped={}",
-                dropped_function_calls
+                "responses:stream multiple function calls; keeping first; dropped={dropped_function_calls}"
             ));
         }
         let tool_call = self
@@ -520,8 +515,7 @@ impl ResponsesSseAccumulator {
 
         if self.output_text.trim().is_empty() && tool_call.is_none() {
             return Err(format!(
-                "provider 流式返回中未提取到文本内容；响应预览: {}",
-                response_preview
+                "provider 流式返回中未提取到文本内容；响应预览: {response_preview}"
             ));
         }
 
@@ -549,9 +543,7 @@ fn partial_responses_tool_call_to_tool_call(partial: PartialResponsesToolCall) -
     let arguments = if partial.arguments.trim().is_empty() {
         json!({})
     } else {
-        serde_json::from_str::<Value>(&partial.arguments)
-            .map(|v| if v.is_null() { json!({}) } else { v })
-            .unwrap_or_else(|_| json!({}))
+        serde_json::from_str::<Value>(&partial.arguments).map_or_else(|_| json!({}), |v| if v.is_null() { json!({}) } else { v })
     };
 
     ToolCall {
@@ -584,8 +576,7 @@ where
 }
 
 /// 从 HTTP 响应流收集 Responses SSE 消息（帧循环复用 sse_data_line_reader）。
-#[allow(dead_code)]
-pub fn collect_responses_sse_message_from_response<F>(
+pub(super) fn collect_responses_sse_message_from_response<F>(
     response: reqwest::Response,
     started_at: Instant,
     endpoint: &str,
@@ -611,13 +602,10 @@ where
         Ok(false)
     }, guard);
 
-    match finished {
-        Some(result) => result,
-        None => {
-            read_result?;
-            let acc = accumulator.expect("accumulator still present at end of stream");
-            acc.finish(response_preview)
-        }
+    if let Some(result) = finished { result } else {
+        read_result?;
+        let acc = accumulator.expect("accumulator still present at end of stream");
+        acc.finish(response_preview)
     }
 }
 
@@ -648,7 +636,7 @@ fn is_foreign_native_message(message: &Value) -> bool {
 fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
     if messages
         .iter()
-        .any(|message| is_foreign_native_message(message))
+        .any(is_foreign_native_message)
     {
         return None;
     }
@@ -734,7 +722,7 @@ fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
 /// 从 ProviderRequest 构造 Responses input：
 /// native_messages 为 chat 形态时逐条转换；检测到外来形态则 skip-and-rebuild
 /// （丢弃外来项，从 request.input 重建）；为空时直接从 request.input 构建。
-pub fn responses_input_from_request(request: &ProviderRequest) -> Vec<Value> {
+pub(super) fn responses_input_from_request(request: &ProviderRequest) -> Vec<Value> {
     if !request.native_messages.is_empty() {
         if let Some(items) = chat_messages_to_responses_input(&request.native_messages) {
             return items;
@@ -836,7 +824,8 @@ pub(super) fn responses_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
 /// - reasoning 模型附加 `"reasoning":{"effort":...}` 且此时省略 temperature
 ///   （o 系/GPT-5 拒收 temperature）；
 /// - 工具能力裁剪沿用 completions 的 `apply_openai_tool_capability`。
-pub fn build_responses_request_body(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+pub(super) fn build_responses_request_body(
     request: &ProviderRequest,
     tools: &[ToolDefinition],
     config: &ResolvedProviderSelection,
@@ -874,7 +863,7 @@ pub fn build_responses_request_body(
 }
 
 #[derive(Debug, Clone)]
-pub struct ResponsesSyncOutput {
+pub(super) struct ResponsesSyncOutput {
     pub output_text: String,
     pub tool_call: Option<ToolCall>,
     pub reasoning_content: Option<String>,
@@ -887,9 +876,9 @@ pub struct ResponsesSyncOutput {
 /// reasoning_tokens?}`；若映射 `input_tokens_details.cached_tokens` 进
 /// cache_hit_input_tokens 必须同设 cache_hit_source="responses"
 /// （build_provider_call_cache_record 的 panic 契约）。
-pub fn extract_responses_usage(payload: &Value) -> Option<TokenUsage> {
+pub(super) fn extract_responses_usage(payload: &Value) -> Option<TokenUsage> {
     let usage = payload.get("usage")?;
-    provider_log(format!("usage:responses raw={}", usage));
+    provider_log(format!("usage:responses raw={usage}"));
 
     let cached_tokens = usage
         .get("input_tokens_details")
@@ -915,7 +904,7 @@ pub fn extract_responses_usage(payload: &Value) -> Option<TokenUsage> {
 /// 解析 Responses 同步响应：优先顶层 `output_text`；否则遍历 `output[]`
 /// （message.content[].output_text 拼接、function_call → ToolCall、reasoning 汇总）。
 /// 多 function_call 取首个并记丢弃数；ToolCall.call_id 一律取 wire call_id 字段。
-pub fn parse_responses_output(payload: &Value) -> Result<ResponsesSyncOutput, String> {
+pub(super) fn parse_responses_output(payload: &Value) -> Result<ResponsesSyncOutput, String> {
     let mut text_parts: Vec<String> = Vec::new();
     if let Some(top_level) = payload.get("output_text").and_then(Value::as_str) {
         if !top_level.is_empty() {
@@ -984,8 +973,7 @@ pub fn parse_responses_output(payload: &Value) -> Result<ResponsesSyncOutput, St
     let dropped_function_calls = function_calls.len().saturating_sub(1);
     if dropped_function_calls > 0 {
         provider_log(format!(
-            "responses:sync multiple function calls; keeping first; dropped={}",
-            dropped_function_calls
+            "responses:sync multiple function calls; keeping first; dropped={dropped_function_calls}"
         ));
     }
     let tool_call = function_calls
@@ -1020,6 +1008,7 @@ pub fn parse_responses_output(payload: &Value) -> Result<ResponsesSyncOutput, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     // ── T9（W56-A）守卫 seam：取消观测 / 总时长上界 ───────────────────────────────────
     //
@@ -1603,10 +1592,7 @@ mod tests {
             "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exceeded\"}}}\n\n"
         );
         let mut deltas = Vec::new();
-        let error = collect_responses_sse_message(raw, &mut |chunk| match chunk {
-            ProviderStreamChunk::Text(text) => deltas.push(text),
-            _ => {}
-        })
+        let error = collect_responses_sse_message(raw, &mut |chunk| if let ProviderStreamChunk::Text(text) = chunk { deltas.push(text) })
         .expect_err("failed terminal must surface as error");
 
         assert!(error.contains("response.failed"));

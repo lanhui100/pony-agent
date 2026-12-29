@@ -10,8 +10,10 @@ use pony_agent_core::agent::jobs::{
 
 /// 打开抽屉并切到指定页签（其余状态保持默认空）。
 fn drawer_state_on(tab: task_center::TaskCenterTab) -> TuiState {
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::new());
+    let mut state = TuiState {
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    };
     state.task_center.as_mut().expect("抽屉已打开").tab = tab;
     state
 }
@@ -2115,9 +2117,9 @@ fn unpersisted_running_subagent_with_live_buffer_enters_without_placeholder() {
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
 
-    let mut state = TuiState::default();
-    state.session_id = main_id.clone();
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        session_id: main_id.clone(),
+        subagent_runs: vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "深度分析".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
@@ -2125,7 +2127,9 @@ fn unpersisted_running_subagent_with_live_buffer_enters_without_placeholder() {
         finished_at_ms: None,
         error: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     let mut sub_live = crate::tui::SessionLiveView::default();
     sub_live.apply_background_event(&crate::tui::UiEvent::TurnStarted);
     sub_live.apply_background_event(&crate::tui::UiEvent::StreamReasoning("思考根因".into()));
@@ -2193,10 +2197,12 @@ fn list_row_marked_matches_list_row_width_and_text() {
 /// 且流式期只写单一通道（不产生 4s/5s 双 TTL 复活）。
 #[test]
 fn switch_blocked_notice_clears_on_turn_finish_and_stop_without_double_ttl() {
-    let mut state = TuiState::default();
-    state.session_id = "main-sess".to_string();
-    state.is_streaming = true;
-    state.streaming_turn_id = Some("turn-1".to_string());
+    let mut state = TuiState {
+        session_id: "main-sess".to_string(),
+        is_streaming: true,
+        streaming_turn_id: Some("turn-1".to_string()),
+        ..Default::default()
+    };
     let in_flight = TurnLoopInFlightRegistry::default();
 
     assert!(sub_session_switch_blocked(&mut state, &in_flight));
@@ -2243,9 +2249,11 @@ fn switch_blocked_notice_clears_on_turn_finish_and_stop_without_double_ttl() {
 /// 2) 跨轮间隙（`!is_streaming && in_flight`）拦截后，即使下一轮 `TurnStarted` 把 `is_streaming` 翻为 `true`，提示仍持续可见。
 #[test]
 fn switch_blocked_notice_preserves_queued_count_and_survives_inter_round_transition() {
-    let mut state = TuiState::default();
-    state.session_id = "main-sess".to_string();
-    state.is_streaming = false;
+    let mut state = TuiState {
+        session_id: "main-sess".to_string(),
+        is_streaming: false,
+        ..Default::default()
+    };
     state.set_status_notice("上一轮旧提示");
     state.queued_user_messages.push("follow-up".to_string());
     let in_flight = TurnLoopInFlightRegistry::default();
@@ -2367,9 +2375,9 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
     let control_plane = pony_agent_core::agent::control_plane::HostControlPlane::new();
     let goal_cancel = crate::GoalRoundCancelToken::new();
     let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
-    let mut state = TuiState::default();
-    state.session_id = "unpersisted-main".to_string();
-    state.subagent_runs = vec![
+    let mut state = TuiState {
+        session_id: "unpersisted-main".to_string(),
+        subagent_runs: vec![
         SubagentViewRow {
             session_id: "subagent-run-1".to_string(),
             description: "后台运行子代理".to_string(),
@@ -2388,7 +2396,9 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
             finished_at_ms: None,
             model: None,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     // 1. 进入未落盘 Running 子会话：两个运行中子代理均进入可切换候选（1/2），且禁止并发提交普通消息
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
@@ -2450,9 +2460,9 @@ fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
     let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
     let goal_cancel = crate::GoalRoundCancelToken::new();
     let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
-    let mut state = TuiState::default();
-    state.session_id = main_id.clone();
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        session_id: main_id.clone(),
+        subagent_runs: vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "异步分析子代理".to_string(),
         status: SubagentRunStatus::Running,
@@ -2460,7 +2470,9 @@ fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
         started_at_ms: 1,
         finished_at_ms: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
 
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
         &mut state,
@@ -2532,9 +2544,9 @@ fn pr252_r3_sync_detail_skips_when_turn_loop_in_flight_even_if_not_streaming() {
     let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
     let goal_cancel = crate::GoalRoundCancelToken::new();
     let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
-    let mut state = TuiState::default();
-    state.session_id = main_id;
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        session_id: main_id,
+        subagent_runs: vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "跨轮在飞子代理".to_string(),
         status: SubagentRunStatus::Running,
@@ -2542,7 +2554,9 @@ fn pr252_r3_sync_detail_skips_when_turn_loop_in_flight_even_if_not_streaming() {
         started_at_ms: 1,
         finished_at_ms: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
 
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
         &mut state,
@@ -2645,9 +2659,9 @@ fn background_only_live_view_merges_with_persisted_turn_1_without_dropping_histo
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
 
-    let mut state = TuiState::default();
-    state.session_id = main_id.clone();
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        session_id: main_id.clone(),
+        subagent_runs: vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "多轮子代理".to_string(),
         status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
@@ -2655,7 +2669,9 @@ fn background_only_live_view_merges_with_persisted_turn_1_without_dropping_histo
         started_at_ms: 1,
         finished_at_ms: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
 
     // 模拟子会话第二轮在后台仅通过流事件累积（origin == BackgroundOnly）
     let mut live_view = crate::tui::SessionLiveView::default();
@@ -2722,9 +2738,9 @@ fn switch_sub_session_ctrl_arrows_on_unpersisted_running_subagent_sets_placehold
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
 
-    let mut state = TuiState::default();
-    state.session_id = main_id;
-    state.subagent_runs = vec![
+    let mut state = TuiState {
+        session_id: main_id,
+        subagent_runs: vec![
         SubagentViewRow {
             session_id: sub1.clone(),
             description: "一号子代理".to_string(),
@@ -2743,7 +2759,9 @@ fn switch_sub_session_ctrl_arrows_on_unpersisted_running_subagent_sets_placehold
             finished_at_ms: None,
             model: None,
         },
-    ];
+    ],
+        ..Default::default()
+    };
 
     // 先进入一号，再用 Ctrl+→ 切到二号（均未落盘且无实时事件）
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
@@ -2786,9 +2804,9 @@ fn enter_sub_session_syncs_turn_in_flight_and_clears_stale_queue_notice() {
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
 
-    let mut state = TuiState::default();
-    state.session_id = main_id.clone();
-    state.subagent_runs = vec![SubagentViewRow {
+    let mut state = TuiState {
+        session_id: main_id.clone(),
+        subagent_runs: vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "清理提示测试".to_string(),
         status: pony_agent_core::agent::tools::SubagentRunStatus::Completed,
@@ -2796,12 +2814,16 @@ fn enter_sub_session_syncs_turn_in_flight_and_clears_stale_queue_notice() {
         started_at_ms: 1,
         finished_at_ms: Some(2),
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
     // 在子会话缓存中预留一条陈旧 queue_notice（但子会话当前已非流式且不在飞）
-    let mut cached = crate::tui::SessionLiveView::default();
-    cached.origin = crate::tui::LiveViewOrigin::CapturedFromViewport;
-    cached.has_live_events = true;
-    cached.queue_notice = Some(("陈旧排队提示".to_string(), std::time::Instant::now()));
+    let cached = crate::tui::SessionLiveView {
+        origin: crate::tui::LiveViewOrigin::CapturedFromViewport,
+        has_live_events: true,
+        queue_notice: Some(("陈旧排队提示".to_string(), std::time::Instant::now())),
+        ..Default::default()
+    };
     state.session_live_views.insert(sub_id.clone(), cached);
 
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
@@ -2893,17 +2915,17 @@ fn running_subagent_viewport_shows_live_readonly_composer_placeholder() {
             .collect()
     }
 
-    let mut state = TuiState::default();
-    state.session_id = "subagent-live-ph".to_string();
-    state.return_session_id = Some("main-live-ph".to_string());
-    state.sub_session = Some(SubSessionContext {
+    let mut state = TuiState {
+        session_id: "subagent-live-ph".to_string(),
+        return_session_id: Some("main-live-ph".to_string()),
+        sub_session: Some(SubSessionContext {
         target: "subagent-live-ph".to_string(),
         name: "探索代理".to_string(),
         role: "subagent".to_string(),
         position: Some((1, 1)),
         showing_placeholder: false,
-    });
-    state.subagent_runs = vec![SubagentViewRow {
+    }),
+        subagent_runs: vec![SubagentViewRow {
         session_id: "subagent-live-ph".to_string(),
         description: "探索代理".to_string(),
         status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
@@ -2911,7 +2933,9 @@ fn running_subagent_viewport_shows_live_readonly_composer_placeholder() {
         started_at_ms: 1,
         finished_at_ms: None,
         model: None,
-    }];
+    }],
+        ..Default::default()
+    };
 
     let compact = render_first_row_compact(&mut state, 80);
     assert!(

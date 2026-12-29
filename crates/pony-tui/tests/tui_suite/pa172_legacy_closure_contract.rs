@@ -94,7 +94,7 @@ impl RateLimitedMock {
                 requests_for_thread.fetch_add(1, Ordering::SeqCst);
                 let head = format!(
                     "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 3600\r\nConnection: close\r\n\r\n{}",
-                    RATE_LIMITED_BODY.as_bytes().len(),
+                    RATE_LIMITED_BODY.len(),
                     RATE_LIMITED_BODY
                 );
                 let _ = stream.write_all(head.as_bytes());

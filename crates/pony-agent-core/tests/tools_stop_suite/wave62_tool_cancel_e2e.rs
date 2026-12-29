@@ -46,9 +46,9 @@ fn temp_workspace(tag: &str) -> PathBuf {
 }
 
 /// 生产默认执行器（与 app 运行期同一条构造路径）。
-fn production_executor(workspace: &PathBuf) -> impl ToolExecutor {
+fn production_executor(workspace: &std::path::Path) -> impl ToolExecutor {
     build_governed_executor_with_sandbox_backend(
-        Some(workspace.clone()),
+        Some(workspace.to_path_buf()),
         None,
         Some(Arc::new(TestSandboxBackend::available()) as Arc<dyn SandboxBackend>),
     )
@@ -67,7 +67,7 @@ fn run_call(command: String) -> ToolCall {
     }
 }
 
-fn cancelled_side_effect_command(marker: &PathBuf) -> String {
+fn cancelled_side_effect_command(marker: &std::path::Path) -> String {
     if cfg!(windows) {
         format!(
             "ping -n 4 127.0.0.1 > nul & echo leaked > \"{}\"",

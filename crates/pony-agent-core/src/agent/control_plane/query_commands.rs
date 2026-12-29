@@ -1,8 +1,9 @@
 // query_commands: 会话 / 模型监控 / graph run 的只读查询命令。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, ExecutionCheckpointQuery, ExecutionCheckpoint, SessionOverview, TurnTraceRecord, ModelMonitorSummaryQuery, ModelMonitorSummaryView, ModelMonitorOverview, AverageAccumulator, MonitorAggregate, ToolAggregate, HookAggregate, ActivityAggregate, aggregate_session_metrics, merge_monitor_overview, trace_has_canonical_terminal_envelope, provider_dimension_key_and_label, model_dimension_key_and_label, append_tool_aggregates, append_hook_class_aggregates, append_hook_aggregates, ModelMonitorSessionRow, now_timestamp_ms, ModelMonitorSessionDrilldownQuery, ModelMonitorSessionDrilldownView, SessionRuntimeViewQuery, GraphRunQuery, GraphRun, ModelMonitorActivityRow, Ordering, ModelMonitorHookRow};
 
 impl HostControlPlane {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn load_execution_checkpoint(
         &self,
         query: ExecutionCheckpointQuery,
@@ -97,6 +98,7 @@ impl HostControlPlane {
     }
 
     /// Wave-7 G4：用量治理汇总（只读账本聚合；空库返回零值结构，绝不报错）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn usage_governance_summary(
         &self,
         session_id: Option<String>,
@@ -112,6 +114,8 @@ impl HostControlPlane {
         crate::agent::usage_governance::summary_for_store(&store, target)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn load_model_monitor_summary(
         &self,
         query: ModelMonitorSummaryQuery,
@@ -135,8 +139,7 @@ impl HostControlPlane {
             .filter(|overview| {
                 target_session_id
                     .as_deref()
-                    .map(|session_id| overview.conversation_id == session_id)
-                    .unwrap_or(true)
+                    .is_none_or(|session_id| overview.conversation_id == session_id)
             })
             .collect::<Vec<_>>();
 
@@ -252,7 +255,7 @@ impl HostControlPlane {
 
         let mut providers = providers
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::MonitorAggregate::into_row)
             .collect::<Vec<_>>();
         providers.sort_by(|left, right| {
             right
@@ -263,7 +266,7 @@ impl HostControlPlane {
 
         let mut models = models
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::MonitorAggregate::into_row)
             .collect::<Vec<_>>();
         models.sort_by(|left, right| {
             right
@@ -274,7 +277,7 @@ impl HostControlPlane {
 
         let mut tools = tools
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ToolAggregate::into_row)
             .collect::<Vec<_>>();
         tools.sort_by(|left, right| {
             right
@@ -285,49 +288,49 @@ impl HostControlPlane {
 
         let mut hook_classes = hook_classes
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::HookAggregate::into_row)
             .collect::<Vec<_>>();
         hook_classes.sort_by(hook_row_sort);
 
         let mut hooks = hooks
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::HookAggregate::into_row)
             .collect::<Vec<_>>();
         hooks.sort_by(hook_row_sort);
 
         let mut capability_sources = capability_sources
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         capability_sources.sort_by(activity_row_sort);
 
         let mut capability_invocation_modes = capability_invocation_modes
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         capability_invocation_modes.sort_by(activity_row_sort);
 
         let mut capability_failure_classes = capability_failure_classes
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         capability_failure_classes.sort_by(activity_row_sort);
 
         let mut skill_selections = skill_selections
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         skill_selections.sort_by(activity_row_sort);
 
         let mut skill_sources = skill_sources
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         skill_sources.sort_by(activity_row_sort);
 
         let mut skill_failure_layers = skill_failure_layers
             .into_values()
-            .map(|aggregate| aggregate.into_row())
+            .map(super::ActivityAggregate::into_row)
             .collect::<Vec<_>>();
         skill_failure_layers.sort_by(activity_row_sort);
 

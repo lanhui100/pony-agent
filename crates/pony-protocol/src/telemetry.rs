@@ -220,7 +220,7 @@ impl ProviderCallRetryMeta {
         }
     }
 
-    /// 由 [`crate::attempt_window::take_pure_call_window`] 的重试账本结算三键。
+    /// 由 `crate::attempt_window::take_pure_call_window` 的重试账本结算三键。
     ///
     /// `window == None` ⇒ 未开启账本（未观测到重试循环）⇒ 退化为 [`Self::single_attempt`]。
     /// 毫秒取整可能让极快的失败尝试落到 0：此时宁可让键缺席（诚实），也不伪造正数。
@@ -249,12 +249,15 @@ impl ProviderCallRetryMeta {
 pub trait TurnTelemetryBuilder: Send + Sync {
     fn start_trace_steps(&self) -> Vec<TurnTraceStep>;
     fn trace_tool_active(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn trace_return_active(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn trace_return_active_without_tool(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn completed_trace_with_tool(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn completed_trace_without_tool(&self) -> Vec<TurnTraceStep>;
     fn failed_trace_empty_input(&self) -> Vec<TurnTraceStep>;
     fn failed_trace_before_tool(&self) -> Vec<TurnTraceStep>;
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn failed_trace_after_tool(&self, tool_ok: bool) -> Vec<TurnTraceStep>;
     fn tool_activities_running(&self, active_call: &ToolCall) -> Vec<TurnToolActivity>;
     fn tool_activities_after_result(
@@ -264,6 +267,7 @@ pub trait TurnTelemetryBuilder: Send + Sync {
     ) -> Vec<TurnToolActivity>;
 }
 
+#[derive(Debug)]
 pub struct DefaultTurnTelemetryBuilder;
 
 impl TurnTelemetryBuilder for DefaultTurnTelemetryBuilder {
@@ -334,6 +338,7 @@ fn trace_tool_active() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn trace_return_active(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -356,6 +361,7 @@ fn trace_return_active_without_tool() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn completed_trace_with_tool(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -401,6 +407,7 @@ fn failed_trace_before_tool() -> Vec<TurnTraceStep> {
     ]
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn failed_trace_after_tool(tool_ok: bool) -> Vec<TurnTraceStep> {
     vec![
         trace_step("step-plan", "Receive input", "completed"),
@@ -444,6 +451,8 @@ fn tool_activities_running(active_call: &ToolCall) -> Vec<TurnToolActivity> {
     activities
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn tool_activities_after_result(
     active_call: &ToolCall,
     result: &ToolResult,
@@ -600,7 +609,7 @@ fn extract_llm_description(arguments: &Value) -> Option<String> {
     arguments
         .get("description")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -608,7 +617,7 @@ fn extract_description_from_result(parsed: &Value) -> Option<String> {
     parsed
         .get("description")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
+        .map(std::string::ToString::to_string)
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -633,7 +642,7 @@ fn completed_summary(_active_call: &ToolCall, runtime_status: &str, parsed: &Val
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or(runtime_status);
-        return format!("{} (aggregate={}).", plan_summary, aggregate_status);
+        return format!("{plan_summary} (aggregate={aggregate_status}).");
     }
 
     if let Some(summary_text) = parsed
@@ -645,10 +654,10 @@ fn completed_summary(_active_call: &ToolCall, runtime_status: &str, parsed: &Val
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or(runtime_status);
-        return format!("{} (aggregate={}).", summary_text, aggregate_status);
+        return format!("{summary_text} (aggregate={aggregate_status}).");
     }
 
-    format!("Tool call finished with status: {}.", runtime_status)
+    format!("Tool call finished with status: {runtime_status}.")
 }
 
 fn parent_result_text(parsed: &Value, fallback: &str) -> String {
@@ -670,7 +679,7 @@ fn activity_status(runtime_status: &str, aggregate_status: Option<&str>) -> Stri
     }
 
     match aggregate_status {
-        Some("error") | Some("aborted") => "error".to_string(),
+        Some("error" | "aborted") => "error".to_string(),
         _ => "done".to_string(),
     }
 }
@@ -728,6 +737,9 @@ fn nested_child_activities(active_call: &ToolCall, parsed: &Value) -> Vec<TurnTo
         .unwrap_or_default()
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn nested_result_to_activity(
     active_call: &ToolCall,
     position: usize,
@@ -847,7 +859,7 @@ fn batch_child_plan(active_call: &ToolCall) -> ToolPlan {
                     let arguments = call
                         .get("arguments")
                         .cloned()
-                        .unwrap_or_else(|| Value::Object(Default::default()));
+                        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
                     Some(ToolPlanStep {
                         name: name.to_string(),
                         summary: format!("Planned subcall #{} for `{}`.", index + 1, name),

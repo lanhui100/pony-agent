@@ -75,6 +75,7 @@ pub enum SessionBackendMutationResult {
     Failed,
 }
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum SessionTraceMutation {
     ReplaceAll {
         traces: Vec<TurnTraceRecord>,
@@ -105,6 +106,7 @@ pub enum SessionTraceMutation {
 /// 每个命令由 SqliteSessionBackend 在**统一事务**内同时写 blob（旧 sessions 表）
 /// 与 normalized_* 表。`epoch` 用于迁移 barrier——旧 epoch 命令在 materialize 后拒绝。
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum PersistCommand {
     AppendMessage {
         epoch: u64,
@@ -324,7 +326,7 @@ pub enum PersistCommandOutcome {
 ///
 /// 含 `session_id` 与 `outcome`，可直接 grep 断言。返回 `true` 表示**索引未应用**：
 /// 调用方必须提交内存 live 状态并**跳过**索引侧单行落盘（索引滞后由后续写入 / 重建补齐）。
-pub fn report_index_deferred(session_id: &str, outcome: &PersistCommandOutcome) -> bool {
+pub(super) fn report_index_deferred(session_id: &str, outcome: &PersistCommandOutcome) -> bool {
     if !matches!(outcome, PersistCommandOutcome::LogPersisted) {
         return false;
     }
@@ -344,7 +346,7 @@ pub fn report_index_deferred(session_id: &str, outcome: &PersistCommandOutcome) 
 static INDEX_DEFERRED_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 读取累计的「索引滞后」次数（进程级，只增不减）。
-pub fn index_deferred_total() -> u64 {
+pub(super) fn index_deferred_total() -> u64 {
     INDEX_DEFERRED_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -619,6 +621,7 @@ pub trait SessionBackend: Send + Sync {
     ) -> SessionBackendMutationResult {
         SessionBackendMutationResult::Unsupported
     }
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn update_turn_trace_terminal_event(
         &self,
         _session_id: &str,
@@ -657,7 +660,7 @@ pub trait SessionBackend: Send + Sync {
 /// 语义：这一行该不该出现在会话列表里。轻量索引行（`__index_only`）的内容数组全空，
 /// 但 `turn_count > 0` 时后端在 SQL 侧判为有内容——两个入口必须给出同一结论，故口径
 /// 只在这里定义一次。
-pub fn state_has_content(session: &SessionState) -> bool {
+pub(super) fn state_has_content(session: &SessionState) -> bool {
     !session.history.is_empty()
         || !session.turn_trace_history.is_empty()
         || !session.long_term_memory_entries.is_empty()
@@ -670,7 +673,7 @@ pub fn state_has_content(session: &SessionState) -> bool {
 }
 
 /// B148：`SessionState` → 轻量元数据行（trait 默认实现与内存/文件后端共用）。
-pub fn meta_entry_from_state(
+pub(super) fn meta_entry_from_state(
     session_id: &str,
     session: &SessionState,
     version: Option<u64>,

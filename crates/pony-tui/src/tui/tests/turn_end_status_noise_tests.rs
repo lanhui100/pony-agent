@@ -111,8 +111,10 @@ fn resume_silent_when_last_row_is_not_assistant() {
 /// 停止原因不得写进消息区：轮末只留 B216 那一行终态摘要。
 #[test]
 fn goal_rounds_stopped_does_not_push_message_area_row() {
-    let mut state = TuiState::default();
-    state.turn_started_at = Some(std::time::Instant::now());
+    let mut state = TuiState {
+        turn_started_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
     state.push_settled_turn_summary(SettledTurnOutcome::Completed);
     let after_summary = state.messages.len();
     assert_eq!(after_summary, 1, "轮末摘要必须落一行");
@@ -161,8 +163,10 @@ fn goal_rounds_stopped_keeps_visibility_channels() {
 /// 与摘要撞车的原因，故单独锁一条。
 #[test]
 fn failed_turn_keeps_single_row_even_for_first_round_gate() {
-    let mut state = TuiState::default();
-    state.turn_started_at = Some(std::time::Instant::now());
+    let mut state = TuiState {
+        turn_started_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
     state.push_settled_turn_summary(SettledTurnOutcome::Failed(
         UserFacingError::InvalidToolCall,
     ));
@@ -194,8 +198,10 @@ fn failed_turn_keeps_single_row_even_for_first_round_gate() {
 /// B276：取消轮同理——「本轮已停止」之后不得再跟一条停止原因。
 #[test]
 fn cancelled_turn_keeps_single_row() {
-    let mut state = TuiState::default();
-    state.turn_started_at = Some(std::time::Instant::now());
+    let mut state = TuiState {
+        turn_started_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
     state.push_settled_turn_summary(SettledTurnOutcome::Cancelled);
 
     state.apply_goal_rounds_stopped(

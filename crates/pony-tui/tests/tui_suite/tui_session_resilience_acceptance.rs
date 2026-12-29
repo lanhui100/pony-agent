@@ -116,10 +116,12 @@ fn c3_transient_errors_are_retryable_within_budget_and_permanent_errors_are_not(
             "C3/S2-A04：非瞬态错误不得重试，实际 true：{permanent:?}"
         );
     }
-    assert!(
-        NFR_RETRY_MAX_ATTEMPTS <= 5 && NFR_EXTERNAL_CALL_TIMEOUT_MS <= 3000,
-        "C3：注入参数不得超 NFR 预算上限（5 次 / 3000ms）"
-    );
+    const {
+        assert!(
+            NFR_RETRY_MAX_ATTEMPTS <= 5 && NFR_EXTERNAL_CALL_TIMEOUT_MS <= 3000,
+            "C3：注入参数不得超 NFR 预算上限（5 次 / 3000ms）"
+        );
+    }
 }
 
 /// C4 / S3-A05 + S4-A06：错误详情默认折叠；用户可见摘要不得反显响应体/URL/堆栈。
@@ -220,17 +222,19 @@ fn c7_exit_cancels_inflight_turn_restores_terminal_then_prints_resume_hint() {
     );
     let idle = exit_cleanup_plan(false, 50);
     assert!(
-        !idle.iter().any(|step| *step == "cancel"),
+        !idle.contains(&"cancel"),
         "C7：无在飞 turn 时不得伪造 cancel 步骤，实际 = {idle:?}"
     );
     assert!(
         idle.windows(2).any(|pair| pair == ["restore", "hint"]),
         "C7：无在飞 turn 时仍必须保证还原后才打印提示，实际 = {idle:?}"
     );
-    assert!(
-        NFR_EXTERNAL_CALL_TIMEOUT_MS == 3000 && 9_000 > NFR_EXTERNAL_CALL_TIMEOUT_MS,
-        "C7：注入 timeout 必须超过 NFR 上限以验证钳制输入，且计划仍受 3000ms 约束"
-    );
+    const {
+        assert!(
+            NFR_EXTERNAL_CALL_TIMEOUT_MS == 3000 && 9_000 > NFR_EXTERNAL_CALL_TIMEOUT_MS,
+            "C7：注入 timeout 必须超过 NFR 上限以验证钳制输入，且计划仍受 3000ms 约束"
+        );
+    }
 }
 
 /// C8 / S7-A10 [RED DEGRADED: STATIC-ONLY]：真实 PTY 未在本环境拉起，
@@ -264,7 +268,7 @@ fn c8_terminal_restore_bytes_and_resume_hint_order_are_statically_enforced() {
         "[RED DEGRADED: STATIC-ONLY] C8：提示必须在终端还原之后、进程退出之前，实际 = {plan:?}"
     );
     assert!(
-        !plan.iter().any(|step| *step == "detach"),
+        !plan.contains(&"detach"),
         "[RED DEGRADED: STATIC-ONLY] C8：禁止 detach 后台线程继续持有 tty，实际 = {plan:?}"
     );
 }
@@ -432,8 +436,10 @@ fn at3_concurrent_exit_signals_and_inflight_turn_race_have_one_bounded_plan() {
             "AT3#{round}：退出计划必须唯一且有界（≤3000ms），实际 = {plan:?}"
         );
     }
-    assert!(
-        NFR_EXTERNAL_CALL_TIMEOUT_MS <= 3000,
-        "AT3：注入参数不得超 NFR baseline 上限"
-    );
+    const {
+        assert!(
+            NFR_EXTERNAL_CALL_TIMEOUT_MS <= 3000,
+            "AT3：注入参数不得超 NFR baseline 上限"
+        );
+    }
 }

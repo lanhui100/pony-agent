@@ -273,6 +273,7 @@ pub enum TurnStatus {
 /// 注意 `Failed`：本函数签名不携带失败文本，无法按 C2 分档，故保守返回
 /// [`ExitCode::Internal`]（fail-closed，绝不 Success）。真实进程退出码由调用方
 /// 以 `ExitCode::classify_failure(失败原文)` 求得，二者同源（同一 i32 变量）。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn exit_code_for(status: TurnStatus) -> ExitCode {
     match status {
         TurnStatus::Completed => ExitCode::Success,
@@ -397,7 +398,7 @@ impl SinkBuffer {
 fn lock(buffer: &Mutex<SinkBuffer>) -> MutexGuard<'_, SinkBuffer> {
     buffer
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 把事件序列化成单行 JSON：`{seq, type, ...payload}`（payload 字段平铺在根级）。
@@ -590,6 +591,7 @@ impl TurnEventSink for SseSink {
 /// * runner panic ⇒ 被 `catch_unwind` 捕获 ⇒ [`HeadlessOutcome::Failed`]（绝不 0）；
 /// * 超时 ⇒ [`HeadlessOutcome::Timeout`]，**worker 线程不可抢占**：本函数返回后它可能
 ///   仍在校验/写 session/trace，资源回收由 runner 自身负责（声明式收敛，非杀线程）。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn run_with_deadline<F>(timeout: Option<Duration>, runner: F) -> HeadlessOutcome
 where
     F: FnOnce() + Send + 'static,

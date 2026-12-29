@@ -902,9 +902,11 @@ mod tests {
             DISPLAY_HISTORY_EMERGENCY_LIMIT
         );
 
-        let mut rewound = HistoryNode::default();
-        rewound.kind = crate::session::HistoryNodeKind::TurnRewound;
-        rewound.turn_id = Some("t0".to_string());
+        let rewound = HistoryNode {
+            kind: crate::session::HistoryNodeKind::TurnRewound,
+            turn_id: Some("t0".to_string()),
+            ..Default::default()
+        };
         let timeline = vec![
             TurnHistoryMessage {
                 role: "user".to_string(),

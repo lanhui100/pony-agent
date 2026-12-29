@@ -233,6 +233,8 @@ export function parseCargoJsonStream(streamText, { allowedLints, repoRoot = REPO
   };
   const unanchored = [];
   let messageCount = 0;
+  let artifactCount = 0;
+  let buildFinished = false;
 
   for (const line of String(streamText).split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -245,6 +247,14 @@ export function parseCargoJsonStream(streamText, { allowedLints, repoRoot = REPO
       record = JSON.parse(trimmed);
     } catch {
       skipped.unparsedLines += 1;
+      continue;
+    }
+    if (record.reason === "compiler-artifact") {
+      artifactCount += 1;
+      continue;
+    }
+    if (record.reason === "build-finished") {
+      if (record.success === true) buildFinished = true;
       continue;
     }
     if (record.reason !== "compiler-message") continue;
@@ -297,7 +307,7 @@ export function parseCargoJsonStream(streamText, { allowedLints, repoRoot = REPO
     perLint.set(code, (perLint.get(code) || 0) + 1);
     messageCount += 1;
   }
-  return { violations, perLint, anomalies, unanchored, skipped, messageCount };
+  return { violations, perLint, anomalies, unanchored, skipped, messageCount, artifactCount, buildFinished };
 }
 
 // ────────────────────────────── 棘轮比对 ──────────────────────────────
@@ -917,7 +927,7 @@ function main(argv) {
     streamText = run.stdout;
   }
 
-  const { violations, perLint, anomalies, unanchored, skipped, messageCount } = parseCargoJsonStream(streamText, {
+  const { violations, perLint, anomalies, unanchored, skipped, messageCount, artifactCount, buildFinished } = parseCargoJsonStream(streamText, {
     allowedLints: exempt,
     repoRoot
   });
@@ -936,9 +946,10 @@ function main(argv) {
         `门拒绝静默丢弃（那会漏账）；确认属外部/宏来源后，可在 lints.toml 里显式 allow 该 lint`
     );
   }
-  if (messageCount === 0) {
+  const cargoScanVerified = artifactCount > 0 && buildFinished;
+  if (messageCount === 0 && !cargoScanVerified) {
     throw new ConfigError(
-      `扫描面失效：0 条可计数诊断（表内 allow 之外没有 warning/error）。` +
+      `扫描面失效：0 条可计数诊断（表内 allow 之外没有 warning/error）且未观测到 cargo 编译产物/完成记录。` +
         `门拒绝据此判绿——检查 cargo clippy 是否真的在跑、--message-format json 是否被吞`
     );
   }

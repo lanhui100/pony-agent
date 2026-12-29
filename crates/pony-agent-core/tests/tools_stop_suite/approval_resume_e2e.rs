@@ -161,7 +161,6 @@ impl TurnEventSink for RecordingSink {
 
 /// 用例串行闸门（防 Flaky，非断言）：同进程用例共享同一沙箱 `sessions.db`，并行跑时会互相
 /// 触发 `database is locked`。这里只串行**夹具**（不含任何判定），断言强度不变。
-
 fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }
@@ -343,7 +342,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> String {
 fn write_http_json(stream: &mut TcpStream, body: &str) {
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
+        body.len(),
         body
     );
     let _ = stream.write_all(payload.as_bytes());

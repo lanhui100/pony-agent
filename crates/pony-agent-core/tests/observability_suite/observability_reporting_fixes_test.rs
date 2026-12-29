@@ -1566,6 +1566,7 @@ fn drain_incoming(stream: &mut TcpStream) {
 ///
 /// 请求被**完整**消费后才回写，回写后 `shutdown(Write)` 并排空入站残余（[`drain_incoming`]），
 /// 给客户端干净的 EOF 而不是带未读数据的 close。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn spawn_request_keyed_http_server(
     responses: Vec<(usize, String)>,
 ) -> (u16, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>, JoinHandle<()>) {

@@ -18,7 +18,6 @@ use pony_agent_core::agent::sandbox::{
 use std::path::{Path, PathBuf};
 
 /// PATH 是进程级全局状态：本文件内串行化，避免并发用例互相污染。
-
 struct TempDir {
     path: PathBuf,
 }

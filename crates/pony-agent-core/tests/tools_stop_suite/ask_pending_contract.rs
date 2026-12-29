@@ -483,11 +483,9 @@ fn c1_6_host_control_plane_projection_excludes_terminal_requests() {
     let legacy = plane.answer_ask(&waiting_ask.request_id, waiting_ask.version, json!("是"));
     let legacy_error = match legacy {
         Ok(value) => {
-            assert!(
-                false,
-                "契约 §4：无会话作用域的三参 answer_ask 必须 fail-closed（ask_scope_required），                 实际返回 Ok({value})"
+            panic!(
+                "契约 §4：无会话作用域的三参 answer_ask 必须 fail-closed（ask_scope_required），实际返回 Ok({value})"
             );
-            unreachable!("assert above always fails on Ok")
         }
         Err(error) => error,
     };

@@ -1955,6 +1955,18 @@ fn resolve_streaming_enter_pre(state: &TuiState) -> StreamingEnterPre {
     }
 }
 
+fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyEvent) -> bool {
+    if !key.modifiers.contains(KeyModifiers::ALT)
+        || key.modifiers.contains(KeyModifiers::CONTROL)
+        || !matches!(key.code, KeyCode::Char('a' | 'A'))
+    {
+        return false;
+    }
+    crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
+    ctx.dirty = true;
+    true
+}
+
 #[cfg(test)]
 mod subagent_settlement_gate_tests {
     use super::*;
@@ -1981,16 +1993,4 @@ mod subagent_settlement_gate_tests {
         assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
         assert_eq!(state.input_buffer, "我正在写草稿");
     }
-}
-
-fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyEvent) -> bool {
-    if !key.modifiers.contains(KeyModifiers::ALT)
-        || key.modifiers.contains(KeyModifiers::CONTROL)
-        || !matches!(key.code, KeyCode::Char('a' | 'A'))
-    {
-        return false;
-    }
-    crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
-    ctx.dirty = true;
-    true
 }

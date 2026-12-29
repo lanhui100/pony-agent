@@ -1,4 +1,4 @@
-use super::*;
+use super::{json, ToolTurnSuspension, PendingControlRequestKind, ExecutionControlRegistry, AgentRuntime, TurnEventSink, TurnInputImage, ProviderEventMeta, TurnTraceStep, TurnToolActivity, BuildContextObservation, Value, emit_stream_cancelled, build_persisted_trace_timeline, ToolCall, ToolResult, match_pending_control_request, PendingControlRequest, GraphAskWaitBinding, runtime_now_ms, GraphRunner, runtime_log, SUSPENDED_TURN_PHASE, HookTraceRecord, TurnResult};
 
 /// wave-64 R2：流式轮次的**错误归类**（取消 vs 失败）——唯一判据，纯函数、无副作用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,7 @@ pub(crate) enum StreamErrorClass {
 ///   （wire 码 `provider_stream_cancelled`）开头 ⇒ [`StreamErrorClass::Cancelled`]；
 /// - 其余情况（含"有停止请求但错误不是取消码"、"取消码但无停止请求"）⇒
 ///   [`StreamErrorClass::Failed`]，即真实失败路径的行为完全不变 —— 绝不把真实错误吞成取消。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(crate) fn classify_stream_error(cancel_requested: bool, error: &str) -> StreamErrorClass {
     if cancel_requested
         && error.starts_with(crate::agent::provider::ProviderStreamGuard::CANCELLED_ERROR_CODE)
@@ -91,6 +92,7 @@ pub(super) fn suspension_error_code(message: &str) -> &str {
 ///   放开只会制造「批准 → 续轮 → 再审批」死循环；真正的恢复需要 dispatcher 级豁免（backlog F-1）。
 /// - `Some(Interaction)`：Ask 可经宿主应答恢复，保持 suspended —— **除非**该请求没有 run 身份
 ///   （见 [`ASK_RESUME_UNAVAILABLE_CODE`]）：没有 run 就没有 ask-wait 可绑定，作答后必然死等。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn suspension_is_unrecoverable(
     suspension: &ToolTurnSuspension,
     host_approval_resume: bool,
@@ -209,6 +211,7 @@ pub(crate) fn log_stop_short_circuit(turn_id: &str, error: &str, scope: &str) {
 }
 
 impl AgentRuntime {
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn should_cancel_turn(&self, control: &ExecutionControlRegistry, turn_id: &str) -> bool {
         control.is_stop_requested(turn_id)
     }
@@ -222,8 +225,8 @@ impl AgentRuntime {
     /// 为什么**不能**再用 trace 腿（本轮已删除）：先 claim 方可能是
     /// 1. C5 宽限监督者（`stop_escalation::escalate_now` → `turn_flow::emit_supervisor_cancelled`），或
     /// 2. watchdog 兜底（`persist_watchdog_failed_turn` → `record_turn_trace_in_memory`）；
-    /// 二者都**不写历史**，其中 watchdog 会留下 trace 行 ⇒ trace 腿会让本闸门恒真，
-    /// 0 步取消轮的用户消息便再也补不回来。
+    ///    二者都**不写历史**，其中 watchdog 会留下 trace 行 ⇒ trace 腿会让本闸门恒真，
+    ///    0 步取消轮的用户消息便再也补不回来。
     ///
     /// 于是「已有终态 + 无历史消息」= 真正的持久化缺口 ⇒ 返回 `false`，
     /// 调用方（`cancel_stream_turn` 的 claim 失败分支）据此补齐历史而不产生重复；
@@ -389,7 +392,7 @@ impl AgentRuntime {
             error,
             // PA-095 #3：cancelled 终态事件必须携带 session_id——否则进入空会话
             // 缓冲，flush 被 skip，事件流丢失 turn:cancelled 终态（对拍/重建缺终态）。
-            session_id.map(|id| id.to_string()),
+            session_id.map(std::string::ToString::to_string),
             // wave-60 C3：终态携带该轮 checkpoint 记录的停止原因（无记录 ⇒ 下游落 legacy）。
             control
                 .load_checkpoint(Some(turn_id), None)
@@ -511,17 +514,14 @@ impl AgentRuntime {
     pub(super) fn suspended_turn_texts(suspension: &ToolTurnSuspension) -> (String, String) {
         let assistant_message = suspension
             .pending_request
-            .as_ref()
-            .map(|request| format!("Ask `{}` awaits a host answer before the run resumes.", request.request_id))
-            .unwrap_or_else(|| "工具调用进入控制请求状态，等待宿主应答后继续。".to_string());
+            .as_ref().map_or_else(|| "工具调用进入控制请求状态，等待宿主应答后继续。".to_string(), |request| format!("Ask `{}` awaits a host answer before the run resumes.", request.request_id));
         let session_summary = suspension
             .pending_request
-            .as_ref()
-            .map(|request| request.request_id.clone())
-            .unwrap_or_else(|| SUSPENDED_TURN_PHASE.to_string());
+            .as_ref().map_or_else(|| SUSPENDED_TURN_PHASE.to_string(), |request| request.request_id.clone());
         (assistant_message, session_summary)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn build_suspended_turn_result(
         &self,
         provider_meta: Option<&ProviderEventMeta>,

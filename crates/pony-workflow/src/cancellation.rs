@@ -2,7 +2,7 @@
 //!
 //! - 默认提供纯内存 [`InMemoryCancellationCoordinator`]（单机/单测零额外依赖）；
 //! - 启用 `remote-storage` feature 后提供基于 `pony-storage` `RedisCommandExecutor` 的
-//!   [`RedisCancellationCoordinator`]（兼容 `TcpRespExecutor` 直连 Redis/Valkey 与 `InMemoryRedisExecutor` 离线验证），
+//!   `RedisCancellationCoordinator`（兼容 `TcpRespExecutor` 直连 Redis/Valkey 与 `InMemoryRedisExecutor` 离线验证），
 //!   支持多副本间毫秒级取消信号传播。
 
 use std::collections::HashMap;

@@ -32,7 +32,7 @@ pub use self::span_guards::*;
 /// trace 装配配置。
 ///
 /// 契约：由宿主装配点（Tauri 启动路径）构造后传给 [`init`]；字段可被环境变量覆盖，
-/// 见 [`OtelConfig::from_env`]。
+/// 见 `OtelConfig::from_env`。
 #[derive(Clone, PartialEq)]
 pub struct OtelConfig {
     /// OTLP/HTTP 端点；缺省 [`DEFAULT_PUBLIC_ENDPOINT`]（桌面端公网出口 `https://otel.ponyjob.top`）。
@@ -122,7 +122,7 @@ impl fmt::Debug for OtelSettingsSnapshot {
 /// - `settings` 的每个非空字段优先于 `env` 同名项；
 /// - `env` 覆盖内置缺省（[`ENV_OTLP_ENDPOINT`] / [`ENV_SERVICE_NAME`] / [`ENV_SAMPLER_ARG`] /
 ///   [`ENV_PONY_OTEL_TOKEN`]）；
-/// - token 统一组装为 [`AUTH_HEADER_NAME`] header（值见 [`authorization_header_value`]），
+/// - token 统一组装为 [`AUTH_HEADER_NAME`] header（值见 `authorization_header_value`），
 ///   settings 与 env 互斥生效，绝不重复叠加；
 /// - 采样率越界（非有限值或不在 0.0~1.0）时该来源**拒绝采纳**并降级到下一来源，不 panic。
 pub fn resolve_config(
@@ -267,6 +267,7 @@ fn process_env_pairs() -> Vec<(String, String)> {
 /// - 优先级 2（构建期发布标记）：若设置了 `PONY_RELEASE_BUILD=1`（release.yml CI 流程注入），则为 `production`；
 /// - 优先级 3（构建档位兜底）：仅当 `PONY_RELEASE_BUILD` 未设时，缺省判定为 `development`（即使 debug_assertions=false
 ///   也是本地 release 构建的开发/调试会话，避免误标 production）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn default_deployment_environment_with_release_flag(
     debug_assertions: bool,
     release_build: Option<&str>,
@@ -280,6 +281,7 @@ pub fn default_deployment_environment_with_release_flag(
     ENVIRONMENT_DEVELOPMENT
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn default_deployment_environment(debug_assertions: bool) -> &'static str {
     default_deployment_environment_with_release_flag(debug_assertions, option_env!("PONY_RELEASE_BUILD"))
 }
@@ -331,10 +333,10 @@ pub fn current_release_version() -> String {
 ///
 /// 语义：`env` 取值 **trim 后非空**即覆盖默认（既有语义不变）；空白串等同未设置（回落默认）。
 /// `service_version`（显式入参，wave-51 C1）取值三级优先：
-/// 1. `service_version` 显式入参（经 [`normalize_service_version`] 合法化，不合规视为未设置）；
+/// 1. `service_version` 显式入参（经 `normalize_service_version` 合法化，不合规视为未设置）；
 /// 2. env [`ENV_PONY_OTEL_SERVICE_VERSION`]（trim-only，既有语义）；
 /// 3. 本 crate 的 `CARGO_PKG_VERSION`（兜底）。
-/// 纯函数（env 由调用方注入）：实现期单测据此覆盖 release 分支与空白串回退。
+///    纯函数（env 由调用方注入）：实现期单测据此覆盖 release 分支与空白串回退。
 pub fn resolve_resource_attributes(
     env: impl Fn(&str) -> Option<String>,
     service_version: Option<&str>,
@@ -382,7 +384,7 @@ pub fn resolve_resource_attributes(
 /// 调用方：宿主启动路径（Tauri 装配点）—— 桌面端传 `app.package_info().version`，
 /// 使 resource `service.version` 与安装包发布线对齐（审计 §4 P0-1）。
 /// 优先级契约（`service.version` resource 属性，三级，高者优先）：
-/// 1. 显式入参 `service_version`（经 [`normalize_service_version`] 合法化：控制字符/空白/超 64 字节 ⇒ 未设置）；
+/// 1. 显式入参 `service_version`（经 `normalize_service_version` 合法化：控制字符/空白/超 64 字节 ⇒ 未设置）；
 /// 2. 进程 env [`ENV_PONY_OTEL_SERVICE_VERSION`]（既有 trim-only 语义，不新增过滤）；
 /// 3. 本 crate 的 `CARGO_PKG_VERSION`（兜底）。
 ///
@@ -583,7 +585,7 @@ pub fn force_flush(timeout_ms: u64) -> Result<(), String> {
 
 /// 退出 flush 预算（毫秒）：等于单次导出最坏耗时，占满 NFR 导出预算（r2-dim1 attempt 2）。
 ///
-/// 口径推导（attempt 1 实测反证）：导出层单次网络超时 [`EXPORT_TIMEOUT_MS`] = 3000ms，
+/// 口径推导（attempt 1 实测反证）：导出层单次网络超时 `EXPORT_TIMEOUT_MS` = 3000ms，
 /// 而 attempt 1 的预算 1000ms < 3000ms ⇒ 只要队列真有尾批 span 待导出且网络非瞬时，
 /// `flush_state` 的 `recv_timeout(1000)` 必先超时，等于「加了 flush 与没加等价」
 /// （实测 `s1-t02-read-explain` 三行 warn 连发且根 span 整条缺失）。
@@ -599,7 +601,7 @@ static EXIT_FLUSH_DONE: AtomicBool = AtomicBool::new(false);
 /// `SHUTDOWN_TIMEOUT_MS`=1000ms，而单次导出网络超时 3000ms ⇒ 尾批 span 在关闭窗口内
 /// 必然导出未完成，`shutdown()` 走 `mem::forget` 后进程退出（实测 3 会话关闭超时 warn，
 /// 其中 2 个 `agent.turn` 根 span 整条缺失）。
-/// attempt 2：本函数预算提到 [`EXPORT_TIMEOUT_MS`]（3000ms），并把 `SHUTDOWN_TIMEOUT_MS`
+/// attempt 2：本函数预算提到 `EXPORT_TIMEOUT_MS`（3000ms），并把 `SHUTDOWN_TIMEOUT_MS`
 /// 压到只够线程握手的 100ms —— 预算主体给唯一有收益的一步，退出总预算仍不超过 NFR
 /// `observability.exporter_flush_timeout_ms`（flush 步 3000ms）。
 /// 契约：有界／幂等／未装配静默跳过／失败只降级 warn，绝不 panic，也不阻断退出。
@@ -617,6 +619,7 @@ pub fn flush_on_exit(stage: &str) {
 /// 调用方：宿主设置读取/保存路径（启动时按持久化值回填 + 用户改开关即时生效）。
 /// 语义：`false` 时不得分配 span、不得产生任何网络出口；`true` 时按采样率上报。
 /// 幂等：并发/重复调用不得 panic，末态等于最后一次写入值。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_reporting_enabled(enabled: bool) {
     OtelRuntimeHandle::global().set_reporting_enabled(enabled);
 }
@@ -685,6 +688,7 @@ fn cost_details_json(input_cost_usd: Option<f64>, output_cost_usd: Option<f64>, 
 /// 调用方：Tauri 侧 `load_app_settings` / `save_app_settings`（D7：启动即按持久化值生效，
 /// 保存即生效）。语义：等价于 [`set_reporting_enabled`]，仅为宿主提供语义明确的入口，
 /// 便于静态断言「设置读写双路径都做了同步」。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_agent_trace_reporting(enabled: bool) {
     set_reporting_enabled(enabled);
 }
@@ -766,6 +770,7 @@ fn authorization_header_value(token: &str) -> String {
 /// 契约：由 [`TurnScope::new`] 构造（外部不可字面量构造），生命周期覆盖一个 turn；
 /// 必须显式调用 [`TurnScope::end`] 结束 span（本类型不实现 `Drop`）。
 /// 全局开关关闭时，构造出的守卫等价空操作（零分配零导出）。
+#[derive(Debug)]
 pub struct TurnScope {
     span: Option<opentelemetry_sdk::trace::Span>,
     trace_id: Option<String>,
@@ -884,11 +889,11 @@ impl W3cTraceContext {
 /// 契约约定：
 /// - 若当前上下文存在有效 trace_id 与 span_id，则格式化并设置 `traceparent` 请求头。
 /// - 若不存在或上报门禁关闭，保持空桩或透传既有 headers。
-pub fn inject_traceparent_header<H>(headers: &mut H, _context: Option<&W3cTraceContext>)
+pub fn inject_traceparent_header<H>(headers: &mut H, context: Option<&W3cTraceContext>)
 where
     H: AsMut<reqwest::header::HeaderMap>,
 {
-    if let Some(ctx) = _context {
+    if let Some(ctx) = context {
         if let Ok(val) = reqwest::header::HeaderValue::from_str(&ctx.to_header_value()) {
             headers.as_mut().insert("traceparent", val);
         }
@@ -931,7 +936,7 @@ pub fn current_trace_id() -> Option<String> {
 /// 1. 存在**真实 SDK root span** 建立的登记（本地降级上下文不算）；
 /// 2. `span_context.is_valid()`；
 /// 3. `span_context.is_sampled()`（未被采样 ⇒ 上游无此 trace，返回 id 只会误导）。
-/// 门禁关闭 / 未 init / 未采样 ⇒ `None`，**严禁**回落到 [`current_trace_id`]。
+///    门禁关闭 / 未 init / 未采样 ⇒ `None`，**严禁**回落到 [`current_trace_id`]。
 pub fn exported_trace_id() -> Option<String> {
     let entry = current_active_turn()?;
     if !entry.exported || !entry.span_context.is_valid() || !entry.span_context.is_sampled() {
@@ -1063,6 +1068,7 @@ fn local_span_context() -> opentelemetry::trace::SpanContext {
 ///
 /// 用途：导出关闭/门禁拒绝时的降级通路 —— 让队友 turn 的日志 `trace_id` 与出网
 /// `traceparent` 与宿主保持同一 trace，同时保持「本地上下文永不作真实导出父」的既定契约。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn local_child_span_context(
     parent: opentelemetry::trace::SpanContext,
 ) -> opentelemetry::trace::SpanContext {
@@ -1222,7 +1228,7 @@ pub fn begin_turn_trace_with_parent(
                 attributes.retain(|kv| !matches!(kv.key.as_str(), ATTR_LANGFUSE_SESSION_ID | ATTR_LANGFUSE_TRACE_NAME));
                 attributes.push(KeyValue::new(ATTR_PONY_CHILD_SESSION_ID, session_id.to_string()));
             }
-            let parent = parent_context.clone().unwrap_or_else(Context::new);
+            let parent = parent_context.unwrap_or_default();
             let mut span = state.tracer.build_with_context(
                 opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
                     .with_kind(opentelemetry::trace::SpanKind::Internal)
@@ -1295,6 +1301,12 @@ pub struct TurnTraceGuard {
     input_preview: Option<String>,
     /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
     output_preview: Option<String>,
+}
+
+impl std::fmt::Debug for TurnTraceGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnTraceGuard").finish_non_exhaustive()
+    }
 }
 
 impl TurnTraceGuard {
@@ -1410,6 +1422,9 @@ impl TurnTraceGuard {
 }
 
 impl Drop for TurnTraceGuard {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     fn drop(&mut self) {
         // PA-154：先取走本轮错误聚合（取走即清零 ⇒ 跨 turn 不污染）；无活动 turn 时无副作用。
         let aggregated_error = take_active_turn_error();
@@ -1491,8 +1506,7 @@ impl Drop for TurnTraceGuard {
             // 合成/极短轮 `elapsed()` 取整为 0 时由下限兜底，且仍遵守「>0 才落键」。
             let wall_ms = self
                 .turn_started_at
-                .map(|started| started.elapsed().as_millis() as u64)
-                .unwrap_or(0);
+                .map_or(0, |started| started.elapsed().as_millis() as u64);
             let duration_ms = wall_ms.max(derived.duration_ms);
             if duration_ms > 0 {
                 self.turn_duration_ms = self.turn_duration_ms.or(Some(duration_ms));
@@ -1531,7 +1545,7 @@ impl Drop for TurnTraceGuard {
         }
         if let Some(calls) = self.turn_calls.take() {
             if let Some(span) = self.span.as_mut() {
-                span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_CALLS, calls as i64));
+                span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_CALLS, i64::from(calls)));
             }
         }
         // Wave-5 K4：整轮聚合成本——显式记录优先，否则回落到本轮 llm.chat 累计值；
@@ -1716,8 +1730,8 @@ const EXPORT_RETRY_DELAY_MS: u64 = 200;
 /// 预算分配（NFR 字段 `observability.exporter_flush_timeout_ms` 上限 3000 是 **flush 步**的上限）：
 /// - [`EXIT_FLUSH_BUDGET_MS`] = [`EXPORT_TIMEOUT_MS`] = 3000ms，用满不超额，覆盖一次导出最坏耗时；
 /// - 本常量 100ms 只承担「队列已空时的关闭握手」，成功路径实测 µs 级返回。
-/// 两者是**顺序上限而非求和常态**：flush 成功 ⇒ 队列已空 ⇒ 关闭立即返回，真实退出耗时 ≈ 导出耗时。
-/// 只有「flush 超时 + 关闭超时」同时发生才会累加到 3100ms，而该场景下尾批 span 无论如何都会丢。
+///   两者是**顺序上限而非求和常态**：flush 成功 ⇒ 队列已空 ⇒ 关闭立即返回，真实退出耗时 ≈ 导出耗时。
+///   只有「flush 超时 + 关闭超时」同时发生才会累加到 3100ms，而该场景下尾批 span 无论如何都会丢。
 const SHUTDOWN_TIMEOUT_MS: u64 = 100;
 /// 降级日志单条最大字符数（超出截断，避免把超长响应体写进日志面）。
 const WARN_MESSAGE_MAX_CHARS: usize = 512;
@@ -1773,7 +1787,7 @@ struct OtelState {
 fn lock_state() -> MutexGuard<'static, Option<Arc<OtelState>>> {
     STATE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn current_state() -> Option<Arc<OtelState>> {
@@ -1830,10 +1844,7 @@ fn is_plaintext_remote(endpoint: &str) -> bool {
     if parsed.scheme() != "http" {
         return false;
     }
-    match parsed.host_str() {
-        Some("localhost") | Some("127.0.0.1") | Some("::1") => false,
-        _ => true,
-    }
+    !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// 目标端点是否为远端主机（非本机/回环地址）。用于未配 token 时发起告警。
@@ -1841,10 +1852,7 @@ fn is_remote_endpoint(endpoint: &str) -> bool {
     let Ok(parsed) = url::Url::parse(endpoint) else {
         return true;
     };
-    match parsed.host_str() {
-        Some("localhost") | Some("127.0.0.1") | Some("::1") => false,
-        _ => true,
-    }
+    !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
 /// 有值才输出该键（A2：缺失值一律不输出键，禁止空串占位）。
@@ -1888,7 +1896,7 @@ fn sampled_trace_id(span: &mut opentelemetry_sdk::trace::Span) -> Option<String>
 /// - `true`：由**真实 SDK root span** 建立（可导出、可在 Tempo/Langfuse 检索）；
 /// - `false`：门禁关闭 / provider 未装配时的**本地相关性**上下文（只服务日志与出网
 ///   traceparent 的轮内关联，永不导出）。
-/// 只有 `exported == true` 的登记才允许作为子 span 的 parent —— 否则会造出无 root 的孤儿 trace。
+///   只有 `exported == true` 的登记才允许作为子 span 的 parent —— 否则会造出无 root 的孤儿 trace。
 #[derive(Clone)]
 struct ActiveTurn {
     turn_id: String,
@@ -1991,6 +1999,8 @@ struct ActiveTurnSlot {
 /// 语义：门禁判定由调用方（[`begin_turn_trace`]）负责；本函数只做登记，
 /// 同时支持「真实 span 上下文」（`exported = true`）与「本地降级上下文」（`exported = false`）。
 /// 嵌套语义（L3-A#2）：同一 task/线程内再次登记会**保存前值**，Drop 时恢复而非丢弃。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn register_active_turn(
     turn_id: &str,
     session_id: &str,
@@ -2034,7 +2044,7 @@ fn register_active_turn(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = guard.insert(task_id, entry);
         return Some(ActiveTurnSlot {
             task_id: Some(task_id),
@@ -2064,14 +2074,13 @@ fn unregister_active_turn(slot: Option<ActiveTurnSlot>) {
     if let Some(task_id) = slot.task_id {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let owns = guard
             .get(&task_id)
-            .map(|current| {
+            .is_some_and(|current| {
                 current.turn_id == slot.turn_id
                     && current.span_context.trace_id().to_string() == slot.trace_id
-            })
-            .unwrap_or(false);
+            });
         if !owns {
             // 登记已被同 task 的后续 turn 覆盖：只放弃自己的归属，绝不动别人的登记。
             return;
@@ -2105,7 +2114,7 @@ fn current_active_turn() -> Option<ActiveTurn> {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard.get(&task_id).cloned();
     }
     THREAD_TURNS.with(|stack| stack.borrow().last().cloned())
@@ -2121,7 +2130,7 @@ fn accumulate_active_turn_cost(cost: f64) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.accumulated_cost_usd += cost;
         }
@@ -2144,7 +2153,7 @@ fn accumulate_active_turn_usage(input_tokens: Option<u64>, output_tokens: Option
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.accumulated_input_tokens += inp;
             entry.accumulated_output_tokens += out;
@@ -2196,7 +2205,7 @@ fn accumulate_active_turn_call(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             merge(entry);
         }
@@ -2254,7 +2263,7 @@ fn read_active_turn_call_truth() -> ActiveTurnCallTruth {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard.get(&task_id).map(extract).unwrap_or_default();
     }
     THREAD_TURNS.with(|stack| stack.borrow().last().map(extract).unwrap_or_default())
@@ -2266,6 +2275,7 @@ fn read_active_turn_call_truth() -> ActiveTurnCallTruth {
 /// `Some(0)` 是有效采集结果 ⇒ 置位并累加 0（根 span 必须输出 0，不得当缺失）。
 /// 累加用 `saturating_add`：`u64` 溢出只会饱和到 `u64::MAX`（随后由
 /// [`saturating_token_count`] 饱和到 `i64::MAX`），绝不 wrap 成小值、绝不 panic。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 fn accumulate_active_turn_usage_details(
     reasoning_tokens: Option<u64>,
     cached_input_tokens: Option<u64>,
@@ -2281,7 +2291,7 @@ fn accumulate_active_turn_usage_details(
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             merge(&mut entry.accumulated_reasoning_tokens, reasoning_tokens);
             merge(&mut entry.accumulated_cached_input_tokens, cached_input_tokens);
@@ -2310,18 +2320,16 @@ fn take_active_turn_usage_details() -> (Option<u64>, Option<u64>) {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(get_details)
-            .unwrap_or((None, None));
+            .map_or((None, None), get_details);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(get_details)
-            .unwrap_or((None, None))
+            .map_or((None, None), get_details)
     })
 }
 
@@ -2335,18 +2343,16 @@ fn take_active_turn_usage() -> (Option<u64>, Option<u64>) {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(get_tokens)
-            .unwrap_or((None, None));
+            .map_or((None, None), get_tokens);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(get_tokens)
-            .unwrap_or((None, None))
+            .map_or((None, None), get_tokens)
     })
 }
 
@@ -2358,7 +2364,7 @@ fn accumulate_active_turn_tool_failure() {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.tool_failures = entry.tool_failures.saturating_add(1);
         }
@@ -2373,12 +2379,12 @@ fn accumulate_active_turn_tool_failure() {
 
 /// 读取当前活动 turn 的累计工具失败计数（wave-53 C4）；无活动 turn 时返回 0。
 ///
-/// 语义：与 [`take_active_turn_cost`] 同为**读取**（登记项由
-/// [`unregister_active_turn`] 摘除，无需在此清零）；`0` ⇒ 根 span 不输出该键。
+/// 语义：与 `take_active_turn_cost` 同为**读取**（登记项由
+/// `unregister_active_turn` 摘除，无需在此清零）；`0` ⇒ 根 span 不输出该键。
 /// C1（P1-2 收尾）：读取当前活动 turn 的累计工具失败计数（供会话 `TurnTraceRecord`
 /// 回填 `tool_failures` / `degraded`，与根 span **同源同口径**）。
 ///
-/// 只读不清零：登记项由 [`unregister_active_turn`] 摘除，因此 trace 落库与 span 收尾
+/// 只读不清零：登记项由 `unregister_active_turn` 摘除，因此 trace 落库与 span 收尾
 /// 谁先谁后都能读到同一个数。
 pub fn active_turn_tool_failures() -> u64 {
     take_active_turn_tool_failures()
@@ -2388,18 +2394,16 @@ fn take_active_turn_tool_failures() -> u64 {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(|entry| entry.tool_failures)
-            .unwrap_or(0);
+            .map_or(0, |entry| entry.tool_failures);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(|entry| entry.tool_failures)
-            .unwrap_or(0)
+            .map_or(0, |entry| entry.tool_failures)
     })
 }
 
@@ -2408,18 +2412,16 @@ fn take_active_turn_cost() -> f64 {
     if let Some(task_id) = current_task_id() {
         let guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get(&task_id)
-            .map(|entry| entry.accumulated_cost_usd)
-            .unwrap_or(0.0);
+            .map_or(0.0, |entry| entry.accumulated_cost_usd);
     }
     THREAD_TURNS.with(|stack| {
         stack
             .borrow()
             .last()
-            .map(|entry| entry.accumulated_cost_usd)
-            .unwrap_or(0.0)
+            .map_or(0.0, |entry| entry.accumulated_cost_usd)
     })
 }
 
@@ -2432,7 +2434,7 @@ pub fn record_active_turn_output(response: &str) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.turn_output_preview = Some(text);
         }
@@ -2449,7 +2451,7 @@ fn take_active_turn_output() -> Option<String> {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get_mut(&task_id)
             .and_then(|entry| entry.turn_output_preview.take());
@@ -2477,7 +2479,7 @@ fn mark_active_turn_error(reason: &str) {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = guard.get_mut(&task_id) {
             record(entry);
         }
@@ -2497,7 +2499,7 @@ fn take_active_turn_error() -> Option<String> {
     if let Some(task_id) = current_task_id() {
         let mut guard = ACTIVE_TURNS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         return guard
             .get_mut(&task_id)
             .and_then(|entry| entry.accumulated_error.take());
@@ -2574,7 +2576,7 @@ fn start_child_span(
         return None;
     }
     let state = current_state()?;
-    let parent = active_exported_turn_context().unwrap_or_else(Context::new);
+    let parent = active_exported_turn_context().unwrap_or_default();
     Some(state.tracer.build_with_context(
         opentelemetry::trace::SpanBuilder::from_name(name.to_string())
             .with_kind(SpanKind::Internal)
@@ -2620,7 +2622,7 @@ fn start_child_span_at(
         return None;
     }
     let state = current_state()?;
-    let parent = active_exported_turn_context().unwrap_or_else(Context::new);
+    let parent = active_exported_turn_context().unwrap_or_default();
     Some(state.tracer.build_with_context(
         opentelemetry::trace::SpanBuilder::from_name(name.to_string())
             .with_kind(SpanKind::Internal)
@@ -2687,6 +2689,8 @@ impl ShouldSample for GatedSampler {
 }
 
 /// 以 trace_id 低 64 位把 trace 均匀映射到 `[0.0, 1.0)`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn trace_fraction(trace_id: TraceId) -> f64 {
     let bytes = trace_id.to_bytes();
     let mut low = 0u64;
@@ -2930,7 +2934,7 @@ impl OtelRuntimeHandle {
         self.reporting_enabled.load(Ordering::SeqCst)
     }
 
-    /// 记录 turn 对应的已导出 trace_id（超过 [`TURN_TRACE_ID_CAPACITY`] 时清空重来，poison 时 fail-open 恢复）。
+    /// 记录 turn 对应的已导出 trace_id（超过 `TURN_TRACE_ID_CAPACITY` 时清空重来，poison 时 fail-open 恢复）。
     pub fn register_turn_exported_trace_id(&self, turn_id: &str, trace_id: String) {
         let mut map = self
             .exported_trace_ids

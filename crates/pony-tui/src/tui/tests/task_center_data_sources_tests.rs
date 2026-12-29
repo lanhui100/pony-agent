@@ -34,9 +34,11 @@ fn drawer_tasks_tab_reads_session_todos_not_team_board() {
         ],
     );
 
-    let mut state = TuiState::default();
-    state.session_id = session.to_string();
-    state.task_center = Some(task_center::TaskCenterState::new());
+    let mut state = TuiState {
+        session_id: session.to_string(),
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    };
     state.task_center.as_mut().unwrap().tab = task_center::TaskCenterTab::Tasks;
 
     sync_todos_from_store(&mut state);
@@ -49,8 +51,10 @@ fn drawer_tasks_tab_reads_session_todos_not_team_board() {
     );
 
     // 反例：别的会话没有 todo ⇒ 抽屉回到一行空态（会话隔离，不串话）。
-    let mut other = TuiState::default();
-    other.session_id = "b268-session-todos-other".to_string();
+    let mut other = TuiState {
+        session_id: "b268-session-todos-other".to_string(),
+        ..Default::default()
+    };
     sync_todos_from_store(&mut other);
     assert!(other.todos_state.is_none(), "空会话不得有 todo 快照");
 }
@@ -59,8 +63,10 @@ fn drawer_tasks_tab_reads_session_todos_not_team_board() {
 fn tasks_tab_merges_session_todos_and_team_tasks() {
     // 需求：Tasks 页签同时承载主 Agent 会话 Todo 与 Agent Team 团队 Tasks，
     // 两者皆有值时分成两段（各自带进度），只有一方时直接列表（不加冗余分组头）。
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::new());
+    let mut state = TuiState {
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    };
     state.task_center.as_mut().unwrap().tab = task_center::TaskCenterTab::Tasks;
     state.todos_state = Some(vec![TuiTask {
         id: "todo-1".to_string(),
@@ -90,8 +96,10 @@ fn tasks_tab_merges_session_todos_and_team_tasks() {
     assert!(joined.contains("团队任务"), "{joined}");
 
     // 只有团队任务时：单段直接列表，不出现「本会话待办」空标题。
-    let mut team_only = TuiState::default();
-    team_only.task_center = Some(task_center::TaskCenterState::new());
+    let mut team_only = TuiState {
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    };
     team_only.task_center.as_mut().unwrap().tab = task_center::TaskCenterTab::Tasks;
     team_only.update_task_board(vec![TuiTask {
         id: "team-2".to_string(),
@@ -163,8 +171,10 @@ fn plan_mode_projection_maps_mode_state_and_plan_body() {
 
 #[test]
 fn drawer_goal_tab_renders_current_goal() {
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::new());
+    let mut state = TuiState {
+        task_center: Some(task_center::TaskCenterState::new()),
+        ..Default::default()
+    };
     // 抽屉默认页签就是 Goal；设置真实目标快照后必须显示目标正文与轮次。
     state.set_goal(TuiGoal {
         id: "goal-b268".to_string(),

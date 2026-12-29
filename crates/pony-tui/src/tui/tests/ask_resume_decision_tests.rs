@@ -121,17 +121,19 @@ fn dispatch_ask(
 }
 
 fn state_with_pending(session_id: &str, request_id: &str, version: u64, run_id: &str) -> TuiState {
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
-    state.pending_request = Some(PendingUiRequest {
+
+    TuiState {
+        session_id: session_id.to_string(),
+        pending_request: Some(PendingUiRequest {
         request_id: request_id.to_string(),
         version,
         run_id: Some(run_id.to_string()),
         expires_at_ms: None,
         is_approval: false,
-    });
-    state.mode = InteractionMode::AskUserQuestion;
-    state
+    }),
+        mode: InteractionMode::AskUserQuestion,
+        ..Default::default()
+    }
 }
 
 /// 建一个 `Running` 态的 run（真实 resume 需要它作为落点）。
@@ -414,17 +416,19 @@ fn session_injection_without_run_id_triggers_idle_resume_instead_of_unavailable_
     );
     let (request_id, version) = dispatch_ask(&dispatcher, session_id, None, "call-t3e");
 
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
-    state.is_streaming = false;
-    state.pending_request = Some(PendingUiRequest {
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        is_streaming: false,
+        pending_request: Some(PendingUiRequest {
         request_id: request_id.clone(),
         version,
         run_id: None,
         expires_at_ms: None,
         is_approval: false,
-    });
-    state.mode = InteractionMode::AskUserQuestion;
+    }),
+        mode: InteractionMode::AskUserQuestion,
+        ..Default::default()
+    };
     let (tx, _rx) = std::sync::mpsc::channel();
 
     let resume_target = submit_ask_answer_json(

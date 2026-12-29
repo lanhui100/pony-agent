@@ -319,7 +319,6 @@ impl CapabilityRegistry {
             .cloned()
     }
 
-    #[allow(dead_code)]
     pub fn inspect_skill_source(&self, source_id: &str) -> Option<SkillSourceView> {
         self.skill_sources.get(source_id).cloned()
     }
@@ -424,7 +423,6 @@ impl CapabilityRegistry {
         }
     }
 
-    #[allow(dead_code)]
     pub fn capability_not_found_result(
         &self,
         tool_call: &ToolCall,
@@ -624,6 +622,7 @@ impl CapabilityRegistry {
     /// MCP 来源的资源在 v1 结构性 fail-closed：`SourceUnavailable` 提升为可读的
     /// `mcp_resources_not_wired`，不再是含糊的"来源不可用"。非 MCP 来源返回 `None`
     /// （沿用既有 `CapabilityFailureKind` 语义，不改旧行为）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn resource_failure_code(
         &self,
         request: &CapabilityInvocationRequest,
@@ -815,6 +814,8 @@ impl CapabilityRegistry {
         Ok(skill)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_tool_capability(
         &mut self,
         source_id: &str,
@@ -843,6 +844,8 @@ impl CapabilityRegistry {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_resource_capability(
         &mut self,
         source_id: &str,
@@ -871,6 +874,8 @@ impl CapabilityRegistry {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub fn register_mcp_prompt_template_capability(
         &mut self,
         source_id: &str,
@@ -976,6 +981,8 @@ impl CapabilityRegistry {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn map_capability_failure_to_skill_failure(failure: CapabilityFailureKind) -> SkillFailureLayer {
     match failure {
         CapabilityFailureKind::SourceUnavailable => SkillFailureLayer::SourceUnavailable,
@@ -1014,7 +1021,7 @@ fn capability_from_tool_descriptor(source_id: &str, descriptor: &ToolDescriptor)
         host_mediated: permission.host_mediated.unwrap_or(true),
         permission_scope: permission
             .permission_scope
-            .clone()
+
             .unwrap_or_else(|| "none".to_string()),
     }
 }
@@ -1090,6 +1097,8 @@ fn summarize_input_schema(value: &Value) -> String {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_timestamp_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

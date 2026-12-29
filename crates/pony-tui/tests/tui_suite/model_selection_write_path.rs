@@ -116,8 +116,8 @@ fn seeded_view(provider_id: &str) -> ProviderRegistryView {
 }
 
 /// 读出落盘后的 provider 选中模型（**重开 store 读**，不看内存缓存）。
-fn persisted_selected_model_id(registry_path: &PathBuf, provider_id: &str) -> Option<String> {
-    ProviderRegistryStore::with_path(registry_path.clone())
+fn persisted_selected_model_id(registry_path: &std::path::Path, provider_id: &str) -> Option<String> {
+    ProviderRegistryStore::with_path(registry_path)
         .load_view()
         .providers
         .iter()
@@ -127,13 +127,13 @@ fn persisted_selected_model_id(registry_path: &PathBuf, provider_id: &str) -> Op
 
 /// 带注入点构造 TuiState：临时 `providers.json` + 已接线的 registry 句柄。
 fn state_with_registry(
-    registry_path: &PathBuf,
+    registry_path: &std::path::Path,
     provider_id: &str,
     session_id: &str,
     registry: Arc<SessionModelSelectionRegistry>,
 ) -> tui::TuiState {
     let mut state = tui::TuiState::default();
-    state.provider_registry_path = Some(registry_path.clone());
+    state.provider_registry_path = Some(registry_path.to_path_buf());
     state.current_provider_id = provider_id.to_string();
     state.session_id = session_id.to_string();
     state.model = "m-first".to_string();

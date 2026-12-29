@@ -86,7 +86,6 @@ const FAILED_ATTEMPT_MS: u64 = 300;
 static AGENTS_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// 全局 env / 配置目录初始化锁（`set_var` 是进程级副作用，串行化写入窗口）。
-
 fn fixture_script() -> String {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -836,7 +835,7 @@ impl ScriptedProvider {
                     reply.status,
                     reply.reason,
                     reply.content_type,
-                    reply.body.as_bytes().len()
+                    reply.body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(reply.body.as_bytes());
@@ -1514,7 +1513,7 @@ fn t_acp_05_model_visible_description_declares_final_text_contract() {
     // 又不得把截断列进「不返回 `finalText`」的归约集合（严格断言，无逃逸/OR 分支）：
     // 描述若一边说截断轮回传正文、一边说截断轮不返回，模型只会得到互相矛盾的契约。
     let truncation_clause = description
-        .split(|symbol| symbol == '；' || symbol == '。')
+        .split(['；', '。'])
         .find(|clause| clause.contains("截断"))
         .unwrap_or_else(|| {
             panic!(

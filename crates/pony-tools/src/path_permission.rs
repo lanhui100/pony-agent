@@ -35,7 +35,7 @@ fn existing_ancestor_path(path: &Path) -> Option<PathBuf> {
         if candidate.exists() {
             return Some(candidate);
         }
-        current = candidate.parent().map(|parent| parent.to_path_buf());
+        current = candidate.parent().map(std::path::Path::to_path_buf);
     }
     None
 }
@@ -77,6 +77,12 @@ pub fn default_canonicalizer(path: &Path) -> io::Result<PathBuf> {
 pub struct PathPermissionChecker {
     canonicalize: Arc<Canonicalizer>,
     allow_global_skill_symlink_escape: bool,
+}
+
+impl std::fmt::Debug for PathPermissionChecker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathPermissionChecker").finish_non_exhaustive()
+    }
 }
 
 impl PathPermissionChecker {
@@ -167,12 +173,8 @@ impl PathPermissionChecker {
         // 归一化 root / tmp_dir：先尝试 canonical 化（解析 junction/symlink/8.3 短名），
         // 失败则仅去 `\\?\` 前缀。确保与 canonical（canonicalize 输出）的形式一致，
         // 否则 prefix 组件不匹配（RUNNER~1 vs runneradmin、\\?\ 前缀差异）导致误判。
-        let root_normalized = (self.canonicalize)(root)
-            .map(|p| normalize_win_prefix(&p))
-            .unwrap_or_else(|_| normalize_win_prefix(root));
-        let tmp_dir_normalized = (self.canonicalize)(tmp_dir)
-            .map(|p| normalize_win_prefix(&p))
-            .unwrap_or_else(|_| normalize_win_prefix(tmp_dir));
+        let root_normalized = (self.canonicalize)(root).map_or_else(|_| normalize_win_prefix(root), |p| normalize_win_prefix(&p));
+        let tmp_dir_normalized = (self.canonicalize)(tmp_dir).map_or_else(|_| normalize_win_prefix(tmp_dir), |p| normalize_win_prefix(&p));
 
         // 组件级前缀判定（绝不整体字符串前缀比较）。
         if components_within(&root_normalized, &canonical) {
@@ -594,10 +596,9 @@ fn read_within_skill_roots(
         let canonical_hit = root
             .canonical_root
             .as_deref()
-            .map(|canonical_root| {
+            .is_some_and(|canonical_root| {
                 components_within(&normalize_win_prefix(canonical_root), canonical)
-            })
-            .unwrap_or(false);
+            });
         if root.allow_symlink_escape {
             components_within(&normalize_win_prefix(&root.root), lexical) || canonical_hit
         } else {
@@ -771,7 +772,12 @@ mod tests {
             // （反斜杠不是分隔符）⇒ 必须以 root 为基座解析、不得被归一化成 `C:\WS\file`，
             // 更不得逃逸 root。
             assert_eq!(permission.zone, PermissionZone::WorkspaceRoot);
-            assert_eq!(permission.canonical, root.join(r"\\?\C:\WS\file"));
+            #[expect(
+                clippy::join_absolute_paths,
+                reason = "POSIX branch verifies Windows verbatim literal is treated as a relative path segment"
+            )]
+            let expected = root.join(r"\\?\C:\WS\file");
+            assert_eq!(permission.canonical, expected);
             assert_ne!(permission.canonical, PathBuf::from(r"C:\WS\file"));
             assert!(
                 permission.canonical.starts_with(&root),

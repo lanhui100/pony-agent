@@ -93,18 +93,18 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
+const CODING_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding.
 
 - Trace root causes from error output and call sites before proposing fixes.
 - Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
-- Preserve public signatures, serialization formats, and error contracts unless asked to change them."#;
-const WORK_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: work.
+- Preserve public signatures, serialization formats, and error contracts unless asked to change them.";
+const WORK_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: work.
 
 - Focus on writing, analysis, planning, research, and operations.
 - Gather evidence first; separate facts, inferences, and recommendations.
 - Prefer structured, action-oriented outputs over technical over-detail.
 - Cite or name sources when claims depend on external material.
-- Keep plans phased, concrete, and easy to scan."#;
+- Keep plans phased, concrete, and easy to scan.";
 const MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS: u32 = 8_192;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -210,6 +210,7 @@ impl RetrievedContextState {
     }
 }
 
+#[derive(Debug)]
 pub struct ContextStateQuery<'a> {
     pub user_message: &'a str,
     pub images: &'a [TurnInputImage],
@@ -223,6 +224,7 @@ pub trait ContextStateRetriever: Send {
     fn retrieve(&self, query: ContextStateQuery<'_>) -> RetrievedContextState;
 }
 
+#[derive(Debug)]
 pub struct DefaultContextStateRetriever;
 
 pub trait TurnContextBuilder: Send + Sync {
@@ -266,6 +268,7 @@ pub trait TurnContextBuilder: Send + Sync {
     ) -> String;
 }
 
+#[derive(Debug)]
 pub struct DefaultTurnContextBuilder;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -426,9 +429,7 @@ fn format_text_only_image_placeholder(image: &TurnInputImage, index: usize) -> S
     let name = image
         .name
         .as_deref()
-        .filter(|n| !n.trim().is_empty())
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| format!("image_{}", index + 1));
+        .filter(|n| !n.trim().is_empty()).map_or_else(|| format!("image_{}", index + 1), std::string::ToString::to_string);
     format!(
         "[图片附件 `{}` ({}): 当前模型未启用直接视觉通道。若需检查文件请使用 view_image 等工作区工具]",
         name, image.mime_type
@@ -451,7 +452,7 @@ fn format_user_message_with_image_placeholders(
     if user_message.trim().is_empty() {
         placeholders
     } else {
-        format!("{}\n\n{}", user_message, placeholders)
+        format!("{user_message}\n\n{placeholders}")
     }
 }
 
@@ -474,6 +475,9 @@ fn native_user_input(
     json!({ "role": "user", "content": content })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub(crate) fn build_layered_turn_context_with_snapshot(
     graph_name: &str,
     provider: &ProviderManager,
@@ -538,8 +542,8 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         "提示层序被破坏：动态层不得排在稳定层之前"
     );
     let exceed_eighty_percent = |reserved_tokens: usize, history_tokens: usize| {
-        provider.context_window_tokens().map_or(true, |cw| {
-            reserved_tokens + history_tokens > (cw as f64 * 0.8) as usize
+        provider.context_window_tokens().is_none_or(|cw| {
+            reserved_tokens + history_tokens > (f64::from(cw) * 0.8) as usize
         })
     };
     let should_truncate = exceed_eighty_percent(
@@ -587,7 +591,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let conversation_carry_mode = if native_tool_flow(provider, retrieved) {
         let reserved_native_messages = content.native_prefix(
             None,
-            json!({ "role": "user", "content": effective_user_message_text.clone() }),
+            json!({ "role": "user", "content": effective_user_message_text }),
         );
         let should_truncate = exceed_eighty_percent(
             reserved_native_messages
@@ -832,6 +836,7 @@ pub(crate) fn resolve_session_instruction_root(retrieved: &RetrievedContextState
 ///   （预算 `new(0, 0)`：连标题都放不下，宪法照旧注入）；
 /// - `window >= ` 下限 → `max_bytes = min(16 KiB, window * 4 / 20)`（约 5% 窗口字节，
 ///   硬顶 16 KiB）、`max_entries = `[`SKILL_CATALOG_MAX_ENTRIES`]。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn skill_catalog_budget(
     provider: &ProviderManager,
 ) -> crate::agent::workspace_hotloader::SkillCatalogBudget {
@@ -906,7 +911,7 @@ fn provider_semistable_context_note(
     capability_snapshot: Option<&TurnCapabilitySnapshot>,
 ) -> SemistableContextSection {
     // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
-    let mut note = format!("Session label: graph={}", graph_name);
+    let mut note = format!("Session label: graph={graph_name}");
 
     // PA-148 / Wave-58 F1-1：以会话工作区根为指令与技能发现根。
     let workspace_root = resolve_session_instruction_root(retrieved);
@@ -1046,7 +1051,7 @@ fn volatile_context_notes(
     }
 
     if let Some(path) = retrieved.session_context.last_referenced_file.as_deref() {
-        body.push(format!("Focus file: {}.", path));
+        body.push(format!("Focus file: {path}."));
     }
 
     if let Some(active_goal) =
@@ -1083,8 +1088,7 @@ fn volatile_context_notes(
                 in_progress.join(", ")
             };
             body.push(format!(
-                "Todos: {}/{} completed; in_progress: {}.",
-                completed, total, in_progress_str
+                "Todos: {completed}/{total} completed; in_progress: {in_progress_str}."
             ));
         }
     }
@@ -1100,7 +1104,7 @@ fn volatile_context_notes(
         body.push(note.to_string());
     }
     if let Some(goal) = retrieved.run_state.goal.as_deref() {
-        body.push(format!("Run goal: {}.", goal));
+        body.push(format!("Run goal: {goal}."));
     }
     if !planner_skills.is_empty() {
         body.push(render_planner_skills_note(planner_skills));
@@ -1184,6 +1188,7 @@ fn dedupe_instruction_sources(sources: Vec<String>) -> Vec<String> {
     deduped
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn collect_prefix_mutation_reasons(
     retrieved: &RetrievedContextState,
     planner_skills: &[SkillDescriptor],
@@ -1240,7 +1245,7 @@ fn render_planner_skills_note(planner_skills: &[SkillDescriptor]) -> String {
                 skill
                     .composed_capability_kinds
                     .iter()
-                    .map(|kind| kind.as_str())
+                    .map(pony_protocol::capability_types::CapabilityKind::as_str)
                     .collect::<Vec<_>>()
                     .join("+")
             )
@@ -1254,7 +1259,7 @@ fn render_planner_skills_note(planner_skills: &[SkillDescriptor]) -> String {
             preview
         )
     } else {
-        format!("Available executable skills: {}.", preview)
+        format!("Available executable skills: {preview}.")
     }
 }
 
@@ -1268,6 +1273,7 @@ fn dedupe_prefix_mutation_reasons(reasons: Vec<PrefixMutationReason>) -> Vec<Pre
     deduped
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn image_capability_note(
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
@@ -1347,7 +1353,7 @@ pub(crate) fn render_native_messages_for_observation(messages: &[Value]) -> Stri
                 }
                 None => message.to_string(),
             };
-            format!("[{}] {}\n{}", index, role, content)
+            format!("[{index}] {role}\n{content}")
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -1406,8 +1412,7 @@ fn references_image_in_context(
             .take(4)
             .any(|message| !message.attachments.is_empty())
         || last_referenced_file
-            .map(path_looks_like_image)
-            .unwrap_or(false)
+            .is_some_and(path_looks_like_image)
         || history
             .iter()
             .rev()
@@ -1419,7 +1424,7 @@ fn build_run_state(run: Option<&GraphRun>, checkpoint: Option<&ExecutionCheckpoi
     RunState {
         run_id: run.map(|item| item.id.clone()),
         goal: run.map(|item| item.goal.clone()),
-        phase: run.map(|item| graph_run_phase_label(item)),
+        phase: run.map(graph_run_phase_label),
         active_turn_id: run.and_then(|item| item.active_turn_id.clone()),
         last_completed_turn_id: run.and_then(|item| item.last_completed_turn_id.clone()),
         resume_count: run.map(|item| item.resume_count),
@@ -1514,6 +1519,8 @@ fn path_looks_like_image(path: &str) -> bool {
         .any(|suffix| lower.ends_with(suffix))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub(crate) fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
     // 窗口未声明 ⇒ 保守兜底预算（`compression::FALLBACK_INPUT_BUDGET_TOKENS`）：
     // 旧实现返回 `None`，等于完全没有上界（那时靠 24 条条数滑窗兜着）。
@@ -1572,8 +1579,7 @@ fn truncation_note(truncated_count: usize, label: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "Older context was truncated to fit the provider window; {} earlier {} were omitted. Ask for a recap instead of assuming missing details.",
-            truncated_count, label
+            "Older context was truncated to fit the provider window; {truncated_count} earlier {label} were omitted. Ask for a recap instead of assuming missing details."
         ))
     }
 }
@@ -1595,7 +1601,7 @@ fn to_provider_history_message(message: &TurnHistoryMessage) -> Option<ProviderM
         "user" => Some(ProviderMessage::user(content.to_string())),
         "assistant" => Some(ProviderMessage {
             role: ProviderRole::Developer,
-            content: format!("Previous assistant reply: {}", content),
+            content: format!("Previous assistant reply: {content}"),
         }),
         // B235：宿主续轮（Ask/审批/goal）不再占 user 槽；模型面仍须看到指令 ⇒ 投影成
         // developer 消息（协议无关，与上面 assistant 回放同层），不伪造用户发言。

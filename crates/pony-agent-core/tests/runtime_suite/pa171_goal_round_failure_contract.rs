@@ -55,7 +55,6 @@ use pony_agent_core::agent::goal::{
 /// goal store 是**进程级全局单例**（`SESSION_GOALS` + sidecar 文件），
 /// 与 `tests/pa109_goal_acceptance.rs` / `tests/wave_plan_goal_acceptance.rs` 同一处理：
 /// 本文件用例串行化，避免并行覆盖同一 store。
-
 fn goal_store_guard() -> std::sync::MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

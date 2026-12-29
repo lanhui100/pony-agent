@@ -105,7 +105,7 @@ pub fn split_head_tail(content: &str, budget: PruneBudget) -> Option<(String, St
 /// 1. 字符数 <= 阈值时，直接返回 `Cow::Borrowed`，零分配；
 /// 2. 超阈值时安全按 UTF-8 字符切片，精确保留前 `head` 字符与后 `tail` 字符；
 /// 3. 绝不会在多字节字符（中文、emoji 等）的内部切断造成 UTF-8 panic。
-pub fn prune_tool_result_with_budget<'a>(content: &'a str, budget: PruneBudget) -> Cow<'a, str> {
+pub fn prune_tool_result_with_budget(content: &str, budget: PruneBudget) -> Cow<'_, str> {
     let Some((head_str, tail_str, _)) = split_head_tail(content, budget) else {
         return Cow::Borrowed(content);
     };
@@ -118,12 +118,12 @@ pub fn prune_tool_result_with_budget<'a>(content: &'a str, budget: PruneBudget) 
 }
 
 /// 纯函数：对工具结果文本进行确定性首尾修剪（显式阈值入口，保留既有契约）。
-pub fn prune_tool_result_content<'a>(
-    content: &'a str,
+pub fn prune_tool_result_content(
+    content: &str,
     threshold: usize,
     head: usize,
     tail: usize,
-) -> Cow<'a, str> {
+) -> Cow<'_, str> {
     prune_tool_result_with_budget(
         content,
         PruneBudget {
@@ -135,7 +135,7 @@ pub fn prune_tool_result_content<'a>(
 }
 
 /// 使用默认参数修剪工具结果字符串
-pub fn prune_tool_result_default<'a>(content: &'a str) -> Cow<'a, str> {
+pub fn prune_tool_result_default(content: &str) -> Cow<'_, str> {
     prune_tool_result_with_budget(content, PruneBudget::TRANSCRIPT)
 }
 
@@ -686,7 +686,7 @@ impl RoundtripScan {
                 }
             }
             // user / system / developer 都是对话边界：跨边界不允许悬挂工具调用。
-            Some("user") | Some("system") | Some("developer") => {
+            Some("user" | "system" | "developer") => {
                 if !self.pending_tool_call_ids.is_empty() {
                     self.needs_repair = true;
                     self.pending_tool_call_ids.clear();
@@ -729,6 +729,7 @@ fn interrupted_turn_checkpoint() -> Value {
     })
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn flush_pending_tool_calls(
     result: &mut Vec<Value>,
     pending: &mut Vec<String>,
@@ -748,7 +749,7 @@ fn flush_pending_tool_calls(
 /// 单遍严格双向配对状态机（借鉴 DSH ToolCallRecovery 与 OpenAI Chat 协议契约）：
 /// 1. 过滤并丢弃孤儿 tool 消息（无对应的先行 assistant tool_calls）；
 /// 2. 连续 assistant 时，若前一个 assistant 仍有未闭合的 tool_calls，立即在其之前就地补齐 synthetic tool 占位，恢复严格紧邻性；
-/// 3. user / system / developer 边界或序列末尾时，补齐未闭合的 synthetic tool 结果与 [中断轮次检查点] assistant 消息；
+/// 3. user / system / developer 边界或序列末尾时，补齐未闭合的 synthetic tool 结果与 `[中断轮次检查点]` assistant 消息；
 /// 4. 返回修补后的消息列表以及是否发生过修改的布尔标志。
 pub fn repair_and_filter_tool_roundtrips(transcript: &[Value]) -> (Vec<Value>, bool) {
     if !needs_tool_roundtrip_repair(transcript) {
@@ -783,7 +784,7 @@ pub fn repair_and_filter_tool_roundtrips(transcript: &[Value]) -> (Vec<Value>, b
                     _ => {}
                 }
             }
-            Some("user") | Some("system") | Some("developer") => {
+            Some("user" | "system" | "developer") => {
                 flush_pending_tool_calls(&mut result, &mut pending_tool_call_ids, true);
                 result.push(msg.clone());
             }

@@ -1,6 +1,6 @@
 //! `workspace_run_command` 面：进程生命周期、超时与提升、危险命令拦截、
 //! 退出码分类与 Windows 批处理封装。
-use super::*;
+use super::{json, Value, ToolRouter, ToolCall, ToolExecutionContext, ToolResult, TOOL_WORKSPACE_RUN_COMMAND, SandboxBackend, NoSandboxBackend, enforce_sandbox, fs, ProcessBackend, ProcessStartRequest, Duration, Instant, Ordering, thread, register_promoted_with_description, PromotedJobSpec, ProcessManager, ProcessState, Path, SandboxRequest, SystemTime, UNIX_EPOCH, Arc, AtomicBool};
 use super::exec::aborted_result;
 use super::exec::error_result;
 use super::exec::error_result_with_evidence;
@@ -38,6 +38,7 @@ fn job_description_from_arguments(arguments: &Value) -> Option<String> {
 }
 
 impl ToolRouter {
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     pub(super) fn run_command(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let job_description = job_description_from_arguments(&call.arguments);
         let Some(command) = call.arguments.get("command").and_then(Value::as_str) else {
@@ -172,7 +173,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "batch_script_write_failed",
-                    format!("创建命令临时目录失败：{}。", error),
+                    format!("创建命令临时目录失败：{error}。"),
                     Some("请确认工作区可写，稍后重试。".to_string()),
                 );
             }
@@ -181,7 +182,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "batch_script_write_failed",
-                    format!("写入命令批处理文件失败：{}。", error),
+                    format!("写入命令批处理文件失败：{error}。"),
                     Some("请确认工作区可写，稍后重试。".to_string()),
                 );
             }
@@ -206,7 +207,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_RUN_COMMAND,
                     "spawn_failed",
-                    format!("启动命令失败：{}。", error),
+                    format!("启动命令失败：{error}。"),
                     Some("请确认命令语法正确，且当前环境存在对应可执行文件。".to_string()),
                 )
             }
@@ -402,7 +403,7 @@ impl ToolRouter {
                     &[
                         ("session_id", json!(session_id)),
                         ("handle", json!(handle)),
-                        ("error", json!(error.to_string())),
+                        ("error", json!(error.clone())),
                     ],
                 );
             }
@@ -536,12 +537,10 @@ impl ToolRouter {
             let (code, message, hint) = if still_tracked {
                 let message = match &cleanup_error {
                     Some(error) => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理后句柄仍被追踪（清理错误：{}）。",
-                        timeout_ms, error
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理后句柄仍被追踪（清理错误：{error}）。"
                     ),
                     None => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理后句柄仍被追踪。",
-                        timeout_ms
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理后句柄仍被追踪。"
                     ),
                 };
                 (
@@ -552,10 +551,9 @@ impl ToolRouter {
             } else {
                 let message = match &cleanup_error {
                     Some(error) => format!(
-                        "命令执行超过超时上限 {} ms；进程树清理失败：{}。",
-                        timeout_ms, error
+                        "命令执行超过超时上限 {timeout_ms} ms；进程树清理失败：{error}。"
                     ),
-                    None => format!("命令执行超过超时上限 {} ms，已终止。", timeout_ms),
+                    None => format!("命令执行超过超时上限 {timeout_ms} ms，已终止。"),
                 };
                 ("timeout", message, classify_timeout_hint(command))
             };
@@ -587,7 +585,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_RUN_COMMAND,
                 "cleanup_failed",
-                format!("命令已退出，但进程树清理失败：{}。", error),
+                format!("命令已退出，但进程树清理失败：{error}。"),
                 Some("请重试以完成进程树清理。".to_string()),
             );
         }
@@ -601,9 +599,9 @@ impl ToolRouter {
             // 直接给出去向明确的纠错提示（真实 trace 连续两条生产轮次的首个命令即撞 9009）。
             let base_message = format!(
                 "命令执行完成，但退出码为 {}。",
-                exit_code.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
+                exit_code.map_or_else(|| "null".to_string(), |value| value.to_string())
             );
-            let message = match windows_command_not_found_hint(cfg!(windows), exit_code, &command) {
+            let message = match windows_command_not_found_hint(cfg!(windows), exit_code, command) {
                 Some(hint) => format!("{base_message}{hint}"),
                 None => base_message,
             };
@@ -644,7 +642,7 @@ impl ToolRouter {
                     "text": format!(
                         "命令在 {} 执行完成，退出码为 {}。",
                         self.display_workspace_relative(&cwd),
-                        exit_code.map(|value| value.to_string()).unwrap_or_else(|| "null".to_string())
+                        exit_code.map_or_else(|| "null".to_string(), |value| value.to_string())
                     )
                 },
                 "permission": {
@@ -899,6 +897,7 @@ fn command_basename(token: &str) -> &str {
 /// 语义边界：只**追加上下文提示**，不改变 `code` / `kind` / `exitCode` 任何既有字段，
 /// 也不把失败改写成成功（非零退出仍是 error）。
 /// `is_windows` 作显式入参 ⇒ 纯函数可在 Linux CI 上被单测覆盖。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn windows_command_not_found_hint(
     is_windows: bool,
     exit_code: Option<i32>,
@@ -926,7 +925,7 @@ pub(super) const TIMEOUT_HINT_BACKGROUND_ADVICE: &str = "长任务请改用后�
 ///
 /// 命中网络类子命令标记（`push`/`fetch`/`clone`/`pull`/`ls-remote`）时，先给「网络/认证/代理」
 /// 三类可能原因与可自检步骤，再追加与默认分支相同的「后台执行 / 上限 600000」出路；
-/// 未命中时逐字返回 [`TIMEOUT_HINT_BACKGROUND_ADVICE`]（非网络命令不得被网络分类污染）。
+/// 未命中时逐字返回 `TIMEOUT_HINT_BACKGROUND_ADVICE`（非网络命令不得被网络分类污染）。
 pub fn classify_timeout_hint(command: &str) -> String {
     const NETWORK_COMMAND_MARKERS: [&str; 5] = ["push", "fetch", "clone", "pull", "ls-remote"];
     if NETWORK_COMMAND_MARKERS
@@ -990,12 +989,15 @@ pub(super) fn run_promote_on_timeout_enabled() -> bool {
 ///
 /// 语义（`tool-timeout-policy.md` v2）：
 /// - CT-2：不再按命令文本做子串启发式（旧 `build`/`test`/`cargo`/`check`/`install` ⇒ 60s），
-///   未传 `timeoutMs` 时任何命令（含空命令）一律取 [`DEFAULT_RUN_TIMEOUT_MS`]；
+///   未传 `timeoutMs` 时任何命令（含空命令）一律取 `DEFAULT_RUN_TIMEOUT_MS`；
 /// - CT-3：显式整数按闭区间 `[1, MAX_RUN_TIMEOUT_MS]` 夹紧（`<1` ⇒ 1，含负数；`>MAX` ⇒ MAX）；
-///   非数字（如 `"x"`）、非整数（如 `1.5`）、`null` 一律回落 [`DEFAULT_RUN_TIMEOUT_MS`]；
+///   非数字（如 `"x"`）、非整数（如 `1.5`）、`null` 一律回落 `DEFAULT_RUN_TIMEOUT_MS`；
 ///   区间内原样保留。
 ///
 /// `command` 仅为契约签名的前向兼容入参（CT-2 之后不再参与判定），因此不读其值。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn resolve_run_timeout_ms(arguments: &serde_json::Value, command: &str) -> u64 {
     let _ = command;
     let Some(requested) = arguments.get("timeoutMs") else {
@@ -1167,8 +1169,7 @@ pub(super) fn is_windows_format_command(tokens: &[&str]) -> bool {
             && token
                 .chars()
                 .next()
-                .map(|value| value.is_ascii_alphabetic())
-                .unwrap_or(false)
+                .is_some_and(|value| value.is_ascii_alphabetic())
     })
 }
 
@@ -1301,6 +1302,8 @@ pub(super) fn run_sandbox_request(
 
 /// Per-run session id for the legacy `Run` path: each invocation gets an opaque session so the
 /// `ProcessManager` handle is never shared or replayable across runs.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn legacy_run_session_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

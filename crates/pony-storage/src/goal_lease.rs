@@ -25,6 +25,7 @@ pub fn new_goal_round_loop_lease_registry() -> GoalRoundLoopLeaseRegistry {
 }
 
 /// 单循环租约（RAII 释放）。
+#[derive(Debug)]
 pub struct GoalRoundLoopLease {
     registry: GoalRoundLoopLeaseRegistry,
     session_id: String,
@@ -39,7 +40,7 @@ impl GoalRoundLoopLease {
         let acquired = {
             let mut held = registry
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             held.insert(session_id.to_string())
         };
         if acquired {
@@ -68,7 +69,7 @@ impl Drop for GoalRoundLoopLease {
         let mut held = self
             .registry
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         held.remove(&self.session_id);
     }
 }

@@ -13,7 +13,7 @@
 //! ```
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,10 +38,6 @@ impl TempWorkspace {
         let path = std::env::temp_dir().join(format!("pony_alias_{prefix}_{nanos}_{seq}"));
         fs::create_dir_all(&path).expect("create temp workspace");
         Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
     }
 
     /// 写入技能并返回 `SKILL.md` 全文。

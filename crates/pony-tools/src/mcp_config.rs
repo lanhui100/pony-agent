@@ -181,6 +181,7 @@ pub fn trusts_read_only_hint(server_id: &str) -> bool {
 }
 
 /// 登记本地信任决策（由配置加载器在读取 `trustReadOnlyHint` 时调用）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_trust_read_only_hint(server_id: &str, trust: bool) {
     if let Ok(mut policy) = trust_policy().lock() {
         policy.insert(server_id.to_string(), trust);
@@ -919,7 +920,7 @@ impl std::fmt::Debug for McpToolProvider {
             .field("source_id", &self.source_id)
             .field("server_id", &self.server_id)
             .field("tools", &self.tools.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -1041,7 +1042,7 @@ pub fn redact_secrets(text: &str) -> String {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// 一组 MCP server 的受治理通道。
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct McpToolChannel {
     providers: Vec<Arc<McpToolProvider>>,
     /// 连接失败的 server（fail-soft：不影响其它 server 与会话启动）。
@@ -1124,7 +1125,7 @@ impl McpToolChannel {
     ) -> Vec<McpServerHealth> {
         let mut remaining = Vec::new();
         for provider in self.providers.drain(..) {
-            match dispatcher.register_tool_provider(provider.clone()) {
+            match dispatcher.register_tool_provider(Arc::<McpToolProvider>::clone(&provider)) {
                 Ok(()) => remaining.push(provider),
                 Err(error) => {
                     let health = McpServerHealth {
@@ -1216,8 +1217,7 @@ pub fn install_mcp_tool_channel(channel: Arc<McpToolChannel>) {
 /// 也是 `PrefixMutationReason::ToolSurfaceDynamic` 的判定。
 pub fn tool_surface_is_dynamic() -> bool {
     installed_mcp_tool_channel()
-        .map(|channel| !channel.tool_definitions().is_empty())
-        .unwrap_or(false)
+        .is_some_and(|channel| !channel.tool_definitions().is_empty())
 }
 
 pub fn installed_mcp_tool_channel() -> Option<Arc<McpToolChannel>> {

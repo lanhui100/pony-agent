@@ -303,7 +303,7 @@ impl ToolActivity {
         let label = self.running.as_deref().or(self.last.as_deref());
         let count = self
             .call_count
-            .max(if label.is_some() { 1 } else { 0 });
+            .max(u64::from(label.is_some()));
         if count == 0 {
             return None;
         }
@@ -409,6 +409,8 @@ pub fn settled_turn_summary(
 /// 进程内单调毫秒时钟（TUI 唯一时间源）。
 ///
 /// 只有渲染/事件层调用；纯逻辑模块（`StatusDwell`）一律由调用方注入时间。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn now_ms() -> u64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     let origin = ORIGIN.get_or_init(Instant::now);

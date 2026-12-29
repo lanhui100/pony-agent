@@ -90,7 +90,7 @@ fn reject_stale_cursor_version(
 ///
 /// **唯一真源**：事件投影（`agent::projection`）与 TUI 一律经本函数格式化，不得自留副本
 /// 与自有阈值（同一事实一个家）。
-pub const CHECKPOINT_TOOL_LINE_LIMIT: usize = 20;
+pub(super) const CHECKPOINT_TOOL_LINE_LIMIT: usize = 20;
 
 /// wave-tui-session-resilience C5：中断轮次检查点的唯一持久化投影纯函数。
 /// 旧会话无检查点内容（空正文/空工具活动）⇒ `None`，读取方逐字回放既有历史。
@@ -128,10 +128,10 @@ pub fn interrupted_turn_checkpoint_text(
             checkpoint.push_str(tool);
         }
         if tools.len() > CHECKPOINT_TOOL_LINE_LIMIT {
-            checkpoint.push_str(&format!(
-                "\n- （其余 {} 步已省略）",
-                tools.len() - CHECKPOINT_TOOL_LINE_LIMIT
-            ));
+            let _ = std::fmt::Write::write_fmt(
+                &mut checkpoint,
+                format_args!("\n- （其余 {} 步已省略）", tools.len() - CHECKPOINT_TOOL_LINE_LIMIT),
+            );
         }
     }
     Some(checkpoint)
@@ -271,6 +271,12 @@ pub struct SessionStore {
     pub(super) event_flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
 }
 
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedStore {
@@ -302,6 +308,12 @@ pub struct PersistedStore {
     pub authoritative_traces: HashMap<String, Vec<TurnTraceRecord>>,
 }
 
+impl std::fmt::Debug for PersistedStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistedStore").finish_non_exhaustive()
+    }
+}
+
 impl PersistedStore {
     /// ADR 0099 阶段 1-B：**索引侧只读视图**（`session_id -> SessionState`）。
     ///
@@ -314,6 +326,12 @@ impl PersistedStore {
 /// PA-095 #2：从事件流物化"最近一个 turn"的消息文本（委托 `turn_commit`）。
 #[cfg_attr(not(test), expect(unused_imports, reason = "re-exported for session tests"))]
 pub(in crate::session) use turn_commit::{materialize_last_turn_messages, materialize_turn_messages};
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SessionStore {
     pub fn new() -> Self {
         Self::open_sqlite_at(&crate::sqlite_session::default_sqlite_path())
@@ -495,7 +513,6 @@ impl SessionStore {
         store
     }
 
-    #[allow(dead_code)]
     pub fn snapshot(
         &mut self,
         session_id: Option<&str>,
@@ -621,6 +638,7 @@ impl SessionStore {
     ///   能以「历史里有本轮消息」作为**唯一**持久化真值源（watchdog/监督者只写 trace，
     ///   不写历史，故 trace 不能当判据）；
     /// - `None` 仅用于直连 store 的老用法/老会话，读取侧逐字回放不变。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn append_turn_fallible_with_kind(
         &mut self,
         session_id: Option<&str>,
@@ -666,6 +684,7 @@ impl SessionStore {
     /// 同 [`SessionStore::append_turn`]，但显式声明 assistant 行是否为**运行时合成的
     /// 中断记录**（[`HistoryMessageKind`]）与本轮 `turn_id`。成功轮传 `None`；
     /// 取消/失败轮由运行时传入，展示层据此渲染一行状态条而不是把过程清单当模型正文直出。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn append_turn_with_kind(
         &mut self,
         session_id: Option<&str>,
@@ -784,6 +803,7 @@ impl SessionStore {
     }
 
     /// 仅做内存更新并返回待持久化的 trace 变更（供异步落库使用）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event_in_memory(
         &mut self,
         session_id: Option<&str>,
@@ -841,6 +861,7 @@ impl SessionStore {
         ))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event(
         &mut self,
         session_id: Option<&str>,
@@ -1028,7 +1049,6 @@ impl SessionStore {
         self.history_state_hook_executor = executor.into();
     }
 
-    #[allow(dead_code)]
     pub fn replace_long_term_memory(
         &mut self,
         session_id: Option<&str>,
@@ -1051,7 +1071,6 @@ impl SessionStore {
         snapshot
     }
 
-    #[allow(dead_code)]
     pub fn checkout_history_node(
         &mut self,
         session_id: Option<&str>,
@@ -1079,8 +1098,8 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
-            let requested_mode = mode.clone();
+            reject_stale_cursor_version(session, expected_cursor_version)?;
+            let requested_mode = mode;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::HistoryCheckoutStart,
@@ -1165,7 +1184,7 @@ impl SessionStore {
                     None => hydrate_session_from_node(session, &node),
                 }
                 session.history_cursor.visible_node_id = Some(node.node_id.clone());
-                session.history_cursor.active_branch_id = Some(branch_id.clone());
+                session.history_cursor.active_branch_id = Some(branch_id);
                 session.history_cursor.branch_head_node_id = Some(node.node_id.clone());
                 session.history_cursor.workspace_node_id = Some(node.node_id.clone());
                 // Target node is now the branch head, so mode is always Live.
@@ -1300,7 +1319,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             let target_branch_id = branch_id
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -1437,7 +1456,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::BranchForkStart,
@@ -1576,7 +1595,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::BranchSwitchStart,
@@ -1873,7 +1892,6 @@ impl SessionStore {
             .unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     pub fn list_attachment_assets(&self, session_id: Option<&str>) -> Vec<AttachmentAsset> {
         self.query_attachment_assets(&AttachmentAssetQuery {
             session_id: session_id.map(str::to_string),
@@ -1881,7 +1899,6 @@ impl SessionStore {
         })
     }
 
-    #[allow(dead_code)]
     pub fn query_attachment_assets(&self, query: &AttachmentAssetQuery) -> Vec<AttachmentAsset> {
         let mut assets = attachment_assets_for_query(
             &self.sessions,
@@ -1897,7 +1914,6 @@ impl SessionStore {
         assets
     }
 
-    #[allow(dead_code)]
     pub fn cleanup_attachment_assets(
         &mut self,
         request: &AttachmentCleanupRequest,
@@ -1931,11 +1947,10 @@ impl SessionStore {
                 AttachmentLifecycleStatus::Reclaimable => request.include_reclaimable,
                 AttachmentLifecycleStatus::Expired => {
                     request.include_expired
-                        && request.expire_before_ms.map_or(true, |cutoff| {
+                        && request.expire_before_ms.is_none_or(|cutoff| {
                             asset
                                 .expires_at_ms
-                                .map(|expires_at_ms| expires_at_ms <= cutoff)
-                                .unwrap_or(asset.created_at_ms <= cutoff)
+                                .map_or(asset.created_at_ms <= cutoff, |expires_at_ms| expires_at_ms <= cutoff)
                         })
                 }
                 AttachmentLifecycleStatus::Active | AttachmentLifecycleStatus::MissingPayload => {
@@ -2329,7 +2344,7 @@ impl SessionStore {
             Err(error) => {
                 self.event_stream_degraded
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(session_id.to_string());
                 Err(error)
             }
@@ -2341,7 +2356,7 @@ impl SessionStore {
     pub fn is_event_stream_degraded(&self, session_id: &str) -> bool {
         self.event_stream_degraded
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(session_id)
     }
 
@@ -2360,7 +2375,7 @@ impl SessionStore {
     /// （commit 先于 flush 的时序下，节点先以 legacy 快照提交，事件落盘后
     /// 清空快照并记录事件区间——flush 失败则节点保持 legacy，数据不丢）。
     /// 幂等：水位未增长或无新节点时无操作。
-    pub fn finalize_event_watermark(&mut self, session_id: &str, _turn_id: &str) {
+    pub fn finalize_event_watermark(&mut self, session_id: &str, turn_id: &str) {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
@@ -2383,13 +2398,13 @@ impl SessionStore {
                 // 不推进分支头后，终态 flush 时的 head 是**上一轮 `turn_committed`** 节点，
                 // 覆盖即把上一轮错标成本轮（事故 node-5 的同类错标）。
                 // 归属口径统一走 `history_node_turn_id`（本轮优先、缺失回退），且只在缺失时填充。
-                if !_turn_id.is_empty()
+                if !turn_id.is_empty()
                     && node.turn_id.is_none()
                     && !matches!(node.kind, HistoryNodeKind::TurnCancelled)
                 {
                     node.turn_id = crate::session::interrupted_turn::history_node_turn_id(
                         None,
-                        Some(_turn_id),
+                        Some(turn_id),
                     );
                 }
                 if node.event_seq_range.is_none() && new_watermark > session.last_commit_watermark {
@@ -2502,6 +2517,7 @@ impl SessionStore {
     /// PA-095 #7（实施后审核 P2）：把该 turn 已外置的 observation 引用附加到
     /// 内存 trace 缓存行——异步 trace worker 整行 REPLACE 时会带上引用，
     /// 避免覆盖掉 flush 同事务回填的 ref。幂等（已有 ref 不覆盖）。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn attach_observation_refs_to_turn_trace(&mut self, session_id: &str, turn_id: &str) {
         if !self.backend.supports_turn_events() {
             return;
@@ -2592,13 +2608,12 @@ impl SessionStore {
             TracePersistenceAction::ReplaceAll => self
                 .sessions
                 .get(session_id)
-                .map(|session| {
+                .map_or(SessionBackendMutationResult::Unsupported, |session| {
                     // PA-088：ReplaceAll 用全量 Union（顶层 ∪ 节点 trace），
                     // 避免用内存顶层（24 行截断）替换表导致节点 refs 解析不到。
                     let union = collect_trace_union(session);
                     self.backend.replace_session_traces(session_id, &union)
-                })
-                .unwrap_or(SessionBackendMutationResult::Unsupported),
+                }),
             TracePersistenceAction::UpsertOne { trace, trace_order } => self
                 .backend
                 .upsert_turn_trace(session_id, &trace, trace_order),
@@ -2637,8 +2652,7 @@ impl SessionStore {
             SessionBackendMutationResult::Failed | SessionBackendMutationResult::NotFound
         ) {
             eprintln!(
-                "[pony-agent][session] trace-level persistence {:?} for session {}",
-                result, session_id
+                "[pony-agent][session] trace-level persistence {result:?} for session {session_id}"
             );
         }
     }
@@ -2669,8 +2683,7 @@ impl SessionStore {
         // 当前内存态；legacy 节点走 snapshot_from_state 内嵌快照路径）。
         if let Some(nid) = node_id {
             let is_referenced = history_node(session, nid)
-                .map(|node| node.event_seq_range.is_some())
-                .unwrap_or(false);
+                .is_some_and(|node| node.event_seq_range.is_some());
             if is_referenced {
                 let mut view = session.clone();
                 let node = history_node(&view, nid)
@@ -2694,7 +2707,7 @@ impl SessionStore {
                     .and_then(|b| b.head_node_id.clone());
                 view.history_cursor.visible_node_id = Some(node.node_id.clone());
                 view.history_cursor.active_branch_id = Some(node.branch_id.clone());
-                view.history_cursor.branch_head_node_id = branch_head_node_id.clone();
+                view.history_cursor.branch_head_node_id.clone_from(&branch_head_node_id);
                 view.history_cursor.workspace_node_id = Some(node.node_id.clone());
                 view.history_cursor.mode =
                     if branch_head_node_id.as_deref() == Some(node.node_id.as_str()) {
@@ -2704,7 +2717,7 @@ impl SessionStore {
                     };
                 view.history_cursor.checkout_mode = HistoryCheckoutMode::TranscriptOnly;
                 view.history_cursor.checkout_status = HistoryCheckoutStatus::NotRequested;
-                return snapshot_from_state(&view, attachment_assets, None, workspace_cwd.clone());
+                return snapshot_from_state(&view, attachment_assets, None, workspace_cwd);
             }
         }
         snapshot_from_state(session, attachment_assets, node_id, workspace_cwd)
@@ -2741,6 +2754,7 @@ pub(in crate::session) use self::store_history_view::enrich_history_from_traces;
 use self::store_history_view::{default_snapshot_for_session, enriched_display_history, snapshot_env_info};
 
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn snapshot_from_state(
     session: &SessionState,
     attachment_assets: Vec<AttachmentAsset>,
@@ -2755,8 +2769,7 @@ fn snapshot_from_state(
                 .history_cursor
                 .active_branch_id
                 .as_deref()
-                .map(|active| active == branch.branch_id)
-                .unwrap_or(branch.branch_id == DEFAULT_HISTORY_BRANCH_ID)
+                .map_or(branch.branch_id == DEFAULT_HISTORY_BRANCH_ID, |active| active == branch.branch_id)
         })
         .and_then(|branch| branch.head_node_id.clone())
         .or_else(|| {
@@ -2954,6 +2967,7 @@ pub fn build_missing_run_control_audit_summary() -> RunControlAuditSummary {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn ensure_history_graph(session: &mut SessionState) -> bool {
     let mut changed = false;
     if session.history_cursor.session_id.is_empty() {
@@ -3086,13 +3100,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
             let parent_is_root_or_none = session.history_nodes[first_index]
                 .parent_node_id
                 .as_ref()
-                .map(|p| p == &root_node_id)
-                .unwrap_or(true);
+                .is_none_or(|p| p == &root_node_id);
             let should_insert_root = parent_is_root_or_none
                 && main_branch_base_node_id
                     .as_deref()
-                    .map(|base| base == first_node_id || base == root_node_id.as_str())
-                    .unwrap_or(true);
+                    .is_none_or(|base| base == first_node_id || base == root_node_id.as_str());
             if should_insert_root {
                 let created_at_ms = session.history_nodes[first_index]
                     .created_at_ms
@@ -3152,11 +3164,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
         if main_branch.base_node_id.as_deref() != Some(root_node_id.as_str())
             && has_legacy_root_node
         {
-            main_branch.base_node_id = Some(root_node_id.clone());
+            main_branch.base_node_id = Some(root_node_id);
             changed = true;
         }
         if main_branch.head_node_id != main_branch_head_node_id {
-            main_branch.head_node_id = main_branch_head_node_id.clone();
+            main_branch.head_node_id = main_branch_head_node_id;
             main_branch.updated_at_ms = updated_at_ms;
             changed = true;
         }
@@ -3179,11 +3191,11 @@ pub fn ensure_history_graph(session: &mut SessionState) -> bool {
                     .and_then(|branch| branch.head_node_id.clone())
             });
     if session.history_cursor.branch_head_node_id != active_branch_head_node_id {
-        session.history_cursor.branch_head_node_id = active_branch_head_node_id.clone();
+        session.history_cursor.branch_head_node_id.clone_from(&active_branch_head_node_id);
         changed = true;
     }
     if session.history_cursor.visible_node_id.is_none() {
-        session.history_cursor.visible_node_id = active_branch_head_node_id.clone();
+        session.history_cursor.visible_node_id.clone_from(&active_branch_head_node_id);
         changed = true;
     }
     // (removed: head 口径已包含 TurnCancelled，无需归一化 visible)
@@ -3233,7 +3245,7 @@ fn prepare_session_for_new_turn(session: &mut SessionState) {
         updated_at_ms: created_at_ms,
     });
     session.history_cursor.visible_node_id = Some(visible_node_id.clone());
-    session.history_cursor.active_branch_id = Some(new_branch_id.clone());
+    session.history_cursor.active_branch_id = Some(new_branch_id);
     session.history_cursor.branch_head_node_id = Some(visible_node_id.clone());
     session.history_cursor.workspace_node_id = Some(visible_node_id);
     session.history_cursor.mode = HistoryCursorMode::HistoricalDirty;
@@ -3448,17 +3460,17 @@ pub(in crate::session) fn hydrate_session_from_projection(
     history: Vec<TurnHistoryMessage>,
     trace: Vec<TurnTraceRecord>,
 ) {
-    session.title = node.title.clone();
-    session.summary = node.summary.clone();
+    session.title.clone_from(&node.title);
+    session.summary.clone_from(&node.summary);
     session.history = history;
     session.display_history.clear(); session.replace_generation = 0;
-    session.provider_native_transcript = node.provider_native_transcript.clone();
+    session.provider_native_transcript.clone_from(&node.provider_native_transcript);
     session.turn_trace_history = trace;
-    session.long_term_memory_entries = node.long_term_memory_entries.clone();
-    session.memory_write_evidence = node.memory_write_evidence.clone();
-    session.memory_write_hook_trace_records = node.memory_write_hook_trace_records.clone();
+    session.long_term_memory_entries.clone_from(&node.long_term_memory_entries);
+    session.memory_write_evidence.clone_from(&node.memory_write_evidence);
+    session.memory_write_hook_trace_records.clone_from(&node.memory_write_hook_trace_records);
     session.turn_count = node.turn_count;
-    session.last_referenced_file = node.last_referenced_file.clone();
+    session.last_referenced_file.clone_from(&node.last_referenced_file);
 }
 
 /// PA-096 Phase 2：事件流 → 会话视图（history/trace 双投影，按 Ancestor DAG 路径过滤）。
@@ -3595,6 +3607,7 @@ fn project_lightweight_nodes(nodes: &[HistoryNode]) -> Vec<HistoryNode> {
         .collect()
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn session_state_for_backend(
     session: &SessionState,
     trace_mode: SeparateTraceTableMode,
@@ -3605,8 +3618,8 @@ pub(super) fn session_state_for_backend(
         (SeparateTraceTableMode::DualWrite, TraceMigrationState::LegacyBlob) => {
             prepared.trace_migration_state = TraceMigrationState::DualWrite;
         }
-        (SeparateTraceTableMode::DualWrite, TraceMigrationState::DualWrite)
-        | (SeparateTraceTableMode::DualWrite, TraceMigrationState::TraceTableAuthoritative) => {}
+        (SeparateTraceTableMode::DualWrite,
+TraceMigrationState::DualWrite | TraceMigrationState::TraceTableAuthoritative) => {}
         (SeparateTraceTableMode::WriteSeparate, TraceMigrationState::TraceTableAuthoritative) => {
             prepared.trace_migration_state = TraceMigrationState::TraceTableAuthoritative;
         }
@@ -3668,6 +3681,7 @@ pub(super) fn session_state_for_backend(
     prepared
 }
 
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 enum TracePersistenceAction {
     ReplaceAll,
     UpsertOne {
@@ -3761,6 +3775,7 @@ fn history_checkout_status_label(status: &HistoryCheckoutStatus) -> &'static str
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn history_state_boundary_label(hook_point: &HistoryStateHookPoint) -> Option<&'static str> {
     match hook_point {
         HistoryStateHookPoint::HistoryCheckoutStart => Some("history.checkout.start"),
@@ -3774,6 +3789,9 @@ fn history_state_boundary_label(hook_point: &HistoryStateHookPoint) -> Option<&'
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn build_history_state_hook_envelope(
     session: &SessionState,
     hook_point: HistoryStateHookPoint,
@@ -3794,17 +3812,17 @@ fn build_history_state_hook_envelope(
         hook_point: hook_point.clone(),
         command_kind,
         source_boundary: history_state_boundary_label(&hook_point)?.to_string(),
-        requested_node_id: requested_node_id.map(|value| value.to_string()),
-        requested_branch_id: requested_branch_id.map(|value| value.to_string()),
+        requested_node_id: requested_node_id.map(std::string::ToString::to_string),
+        requested_branch_id: requested_branch_id.map(std::string::ToString::to_string),
         requested_checkout_mode: requested_mode
             .map(|value| history_checkout_mode_label(value).to_string()),
-        resolved_node_id: resolved_node_id.map(|value| value.to_string()),
-        resolved_branch_id: resolved_branch_id.map(|value| value.to_string()),
+        resolved_node_id: resolved_node_id.map(std::string::ToString::to_string),
+        resolved_branch_id: resolved_branch_id.map(std::string::ToString::to_string),
         transcript_restore_applied,
         workspace_rollback_capable,
         workspace_rollback_applied,
         degraded,
-        degradation_reason: degradation_reason.map(|value| value.to_string()),
+        degradation_reason: degradation_reason.map(std::string::ToString::to_string),
         cursor_summary: build_history_state_cursor_summary(&session.history_cursor),
     })
 }
@@ -3950,6 +3968,7 @@ fn new_history_branch_id(session: &SessionState, ordinal: usize) -> String {
 
 /// 会话投影元数据刷新（标题/摘要/计数等）。pub(in session) 仅为让兄弟测试模块
 /// 直接驱动两个派生分支；生产调用方均在 store 内部。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(in crate::session) fn refresh_session_metadata(session: &mut SessionState, touch_updated_at: bool) {
     normalize_trace_timeline_entries(&mut session.turn_trace_history);
     // 宿主续轮提示（Ask 恢复/审批恢复/goal 轮次）以 host 角色（旧日志为 user）落库，但
@@ -3975,24 +3994,21 @@ pub(in crate::session) fn refresh_session_metadata(session: &mut SessionState, t
             .iter()
             .rev()
             .find(|trace| !is_host_continuation_prompt(&trace.title));
-        match trace {
-            Some(trace) => {
-                if !title_overridden {
-                    session.title = trace.title.clone();
-                }
-                session.summary = trace
-                    .session_summary
-                    .clone()
-                    .or(trace.error.clone())
-                    .or(trace.fallback_reason.clone())
-                    .unwrap_or_else(|| DEFAULT_SESSION_SUMMARY.to_string());
+        if let Some(trace) = trace {
+            if !title_overridden {
+                session.title = trace.title.clone();
             }
-            None => {
-                if !title_overridden {
-                    session.title = DEFAULT_SESSION_TITLE.to_string();
-                }
-                session.summary = DEFAULT_SESSION_SUMMARY.to_string();
+            session.summary = trace
+                .session_summary
+                .clone()
+                .or(trace.error.clone())
+                .or(trace.fallback_reason.clone())
+                .unwrap_or_else(|| DEFAULT_SESSION_SUMMARY.to_string());
+        } else {
+            if !title_overridden {
+                session.title = DEFAULT_SESSION_TITLE.to_string();
             }
+            session.summary = DEFAULT_SESSION_SUMMARY.to_string();
         }
     } else {
         if !title_overridden {
@@ -4154,6 +4170,7 @@ fn recalculate_planned_memory_write_operations(
     }
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn apply_memory_write_hook_results(
     existing_entries: &[LongTermMemoryRecord],
     planned_writes: &mut [PlannedMemoryWrite],
@@ -4767,7 +4784,7 @@ fn contains_any_phrase(text: &str, phrases: &[&str]) -> bool {
 
 // transcript 装载期自愈在 `transcript_sanitize`（本模块保留同名 re-export，
 // 既有消费者 `store::sanitize_provider_native_transcript` 无需改路径）。
-pub use super::transcript_sanitize::sanitize_provider_native_transcript;
+pub(super) use super::transcript_sanitize::sanitize_provider_native_transcript;
 
 /// 会话「有内容」判据（列表可见性）。B148 起口径只在 `backend::state_has_content`
 /// 定义一次——懒装载的元数据索引（SQL 侧）与内存投影必须给出同一结论。
@@ -4852,7 +4869,7 @@ pub fn session_is_continuation_fragment(session: &SessionState) -> bool {
 
 fn build_summary(_turn_count: usize, last_referenced_file: Option<&str>) -> String {
     match last_referenced_file {
-        Some(path) => format!("{} / 当前关注 {}", DEFAULT_SESSION_SUMMARY, path),
+        Some(path) => format!("{DEFAULT_SESSION_SUMMARY} / 当前关注 {path}"),
         None => DEFAULT_SESSION_SUMMARY.to_string(),
     }
 }
@@ -4878,14 +4895,12 @@ fn normalize_title_candidate(text: &str) -> Option<String> {
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
     truncated
 }
@@ -4925,8 +4940,7 @@ fn extract_explicit_file_name(text: &str) -> Option<String> {
                 && segment
                     .rsplit('.')
                     .next()
-                    .map(|ext| !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric()))
-                    .unwrap_or(false)
+                    .is_some_and(|ext| !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric()))
         })
 }
 
@@ -4956,9 +4970,7 @@ fn default_storage_path() -> PathBuf {
 
 fn default_attachment_root() -> PathBuf {
     default_storage_path()
-        .parent()
-        .map(|parent| parent.join("attachments"))
-        .unwrap_or_else(|| PathBuf::from("attachments"))
+        .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"))
 }
 
 #[doc(hidden)]
@@ -4972,6 +4984,8 @@ fn unique_test_session_dir(prefix: &str) -> PathBuf {
         .join("sessions")
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5073,10 +5087,10 @@ fn merge_session_attachment_assets(sessions: &SessionMap, assets: &mut Attachmen
                     expires_at_ms: None,
                 });
             asset.id = asset_id;
-            asset.session_id = session.conversation_id.clone();
+            asset.session_id.clone_from(&session.conversation_id);
             asset.name = attachment.name.clone().or(asset.name.clone());
             if !attachment.mime_type.trim().is_empty() {
-                asset.mime_type = attachment.mime_type.clone();
+                asset.mime_type.clone_from(&attachment.mime_type);
             }
             asset.relative_path = attachment.relative_path.replace('\\', "/");
             if attachment.size_bytes > 0 {
@@ -5120,7 +5134,7 @@ fn attachment_assets_for_query(
             query
                 .session_id
                 .as_ref()
-                .map_or(true, |session_id| asset.session_id == *session_id)
+                .is_none_or(|session_id| asset.session_id == *session_id)
         })
         .map(|asset| {
             decorate_attachment_asset(
@@ -5131,29 +5145,28 @@ fn attachment_assets_for_query(
             )
         })
         .filter(|asset| {
-            requested_mime.as_ref().map_or(true, |mime| {
+            requested_mime.as_ref().is_none_or(|mime| {
                 asset.mime_type.to_ascii_lowercase().contains(mime)
             })
         })
         .filter(|asset| {
-            requested_name.as_ref().map_or(true, |name| {
+            requested_name.as_ref().is_none_or(|name| {
                 asset
                     .name
                     .as_deref()
-                    .map(|value| value.to_ascii_lowercase().contains(name))
-                    .unwrap_or(false)
+                    .is_some_and(|value| value.to_ascii_lowercase().contains(name))
                     || asset.relative_path.to_ascii_lowercase().contains(name)
             })
         })
         .filter(|asset| {
             query
                 .created_after_ms
-                .map_or(true, |after_ms| asset.created_at_ms >= after_ms)
+                .is_none_or(|after_ms| asset.created_at_ms >= after_ms)
         })
         .filter(|asset| {
             query
                 .created_before_ms
-                .map_or(true, |before_ms| asset.created_at_ms <= before_ms)
+                .is_none_or(|before_ms| asset.created_at_ms <= before_ms)
         })
         .filter(|asset| requested_statuses.is_empty() || requested_statuses.contains(&asset.status))
         .collect::<Vec<_>>();
@@ -5205,7 +5218,7 @@ fn decorate_attachment_asset(
     now_ms: u64,
 ) -> AttachmentAsset {
     let mut asset = asset.clone();
-    let reference_count = reference_stat.map(|stat| stat.reference_count).unwrap_or(0);
+    let reference_count = reference_stat.map_or(0, |stat| stat.reference_count);
     let payload_exists = attachment_root.join(&asset.relative_path).is_file();
     let expires_at_ms = if reference_count == 0 && asset.created_at_ms > 0 {
         Some(
@@ -5226,7 +5239,7 @@ fn decorate_attachment_asset(
         } else {
             AttachmentLifecycleStatus::MissingPayload
         }
-    } else if expires_at_ms.map_or(false, |deadline| now_ms >= deadline) {
+    } else if expires_at_ms.is_some_and(|deadline| now_ms >= deadline) {
         AttachmentLifecycleStatus::Expired
     } else {
         AttachmentLifecycleStatus::Reclaimable
@@ -5234,6 +5247,8 @@ fn decorate_attachment_asset(
     asset
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn scan_attachment_assets(
     attachment_root: &Path,
     existing_assets: &AttachmentAssetMap,
@@ -5272,12 +5287,11 @@ fn scan_attachment_assets(
                     name: Some(infer_attachment_name(file_name)),
                     mime_type: infer_attachment_mime_type(&path),
                     relative_path: relative_path.clone(),
-                    size_bytes: metadata.as_ref().map_or(0, |value| value.len()),
+                    size_bytes: metadata.as_ref().map_or(0, std::fs::Metadata::len),
                     created_at_ms: metadata
                         .and_then(|value| value.modified().ok())
                         .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|value| value.as_millis() as u64)
-                        .unwrap_or(0),
+                        .map_or(0, |value| value.as_millis() as u64),
                     status: AttachmentLifecycleStatus::Reclaimable,
                     reference_count: 0,
                     last_referenced_at_ms: None,
@@ -5297,7 +5311,7 @@ fn delete_session_attachment_dir(attachment_root: &Path, session_id: &str) {
     let _ = fs::remove_dir_all(attachment_root.join(session_id));
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
 fn delete_attachment_file(attachment_root: &Path, attachment: &SessionAttachment) {
     let path = attachment_file_path(attachment_root, attachment);
     let _ = fs::remove_file(&path);
@@ -5341,9 +5355,7 @@ fn load_attachment_image(
     attachment: &SessionAttachment,
 ) -> Option<TurnInputImage> {
     let path = attachment_assets
-        .get(&attachment.asset_id)
-        .map(|asset| attachment_root.join(&asset.relative_path))
-        .unwrap_or_else(|| attachment_file_path(attachment_root, attachment));
+        .get(&attachment.asset_id).map_or_else(|| attachment_file_path(attachment_root, attachment), |asset| attachment_root.join(&asset.relative_path));
     let data_url = fs::read_to_string(path).ok()?;
     Some(TurnInputImage {
         data_url,

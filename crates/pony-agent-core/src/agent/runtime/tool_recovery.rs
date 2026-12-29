@@ -1,4 +1,4 @@
-use super::*;
+use super::{json, ProviderRequest, Value, ToolTurnHopRecord, ToolCall, BuildContextObservation, RecoveredToolFollowup, provider_followup_with_mode, ProviderLatencyKind, provider_native_assistant_message_with_reasoning_value, provider_native_assistant_message_with_reasoning, build_provider_call_cache_record, ProviderRequestKind, ProviderCallRetryMeta, ExecutionControlRegistry, TurnEventSink, Rc, Cell, Instant, RefCell, StreamReasoningBatcher, provider_followup_stream_with_mode, ProviderStreamChunk, emit_lightweight_delta, preview_text, ProviderResponse, TokenUsage, provider_native_user_message, ProviderEventMeta, TurnToolActivity, AgentRuntime, ProviderManager, runtime_log, provider_native_tool_results_messages_for_protocol, provider_native_assistant_tool_calls_message_for_protocol};
 // F3：读线程侧的 delta 时间窗聚合器（定义在 `runtime::turn_stream`，两条流式路径共用
 // 同一实现，避免节流口径二次演化）。
 use super::stream_support::StreamDeltaCoalescer;
@@ -6,6 +6,7 @@ use super::stream_support::StreamDeltaCoalescer;
 // 与 `is_interrupt_placeholder_text` 的整句判据共用同一字面量，本模块不再保留私有副本。
 use crate::agent::session::{UPSTREAM_INTERRUPTED_NOTE, USER_CANCELLED_NOTE};
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub(super) fn recover_tool_followup_completion<P: crate::agent::provider::ProviderClient>(
     provider: &P,
     planning_request: &ProviderRequest,
@@ -107,7 +108,9 @@ fn is_recovery_stream_cancelled(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider::ProviderClient>(
     sink: &impl TurnEventSink, control: &ExecutionControlRegistry, provider: &P,
     planning_request: &ProviderRequest, accumulated_messages: &mut Vec<Value>,
@@ -293,7 +296,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
                 .map(str::to_string)
         };
         if let Some(text) = missing_text {
-            emit_lightweight_delta(sink, turn_id, Some(text), None, None, session_id.clone());
+            emit_lightweight_delta(sink, turn_id, Some(text), None, None, session_id);
         }
     }
 
@@ -374,7 +377,7 @@ pub(super) fn build_tool_followup_recovery_request(
 ) -> ProviderRequest {
     let mut request = planning_request.clone();
     let cache_key = planning_request.observation.prompt_cache_key.clone();
-    request.observation = Default::default();
+    request.observation = pony_protocol::provider_types::ProviderRequestObservation::default();
     request.observation.prompt_cache_key = cache_key;
     request
 }
@@ -544,6 +547,7 @@ pub(super) fn local_tool_result_summary(tool_result: &crate::agent::tools::ToolR
 }
 
 
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 pub(super) fn native_transcript_for_tool_turn(
     protocol: &crate::agent::provider::ProviderProtocol,
     user_message: &str,
@@ -876,7 +880,7 @@ pub(super) fn text_if_present(text: &str) -> Option<&str> {
 pub(super) fn merge_fallback_reason(existing: Option<String>, next: Option<String>) -> Option<String> {
     match (existing, next) {
         (Some(existing), Some(next)) if !next.trim().is_empty() && existing != next => {
-            Some(format!("{} | {}", existing, next))
+            Some(format!("{existing} | {next}"))
         }
         (Some(existing), _) => Some(existing),
         (None, Some(next)) if !next.trim().is_empty() => Some(next),

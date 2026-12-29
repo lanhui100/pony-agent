@@ -27,7 +27,6 @@ use serde_json::{json, Value};
 const PROMOTE_ENV: &str = "PONY_AGENT_RUN_PROMOTE_ON_TIMEOUT";
 
 /// 串行锁：保护进程级 env（只有 `promoted_run_result_guides_to_job_output` 会写它）。
-
 fn gate_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

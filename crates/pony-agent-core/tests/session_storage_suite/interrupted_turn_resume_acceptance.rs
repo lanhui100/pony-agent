@@ -272,7 +272,7 @@ struct PreloadedBackendGuard {
 }
 
 impl PreloadedBackendGuard {
-    fn from_state(sandbox: &PathBuf, label: &str, state: &SessionState) -> (SessionStore, Self) {
+    fn from_state(sandbox: &std::path::Path, label: &str, state: &SessionState) -> (SessionStore, Self) {
         let root = sandbox.join(format!("preloaded-{label}"));
         std::fs::create_dir_all(&root).expect("create preloaded root");
         let sessions = json!({ state.conversation_id.clone(): serde_json::to_value(state).expect("session state 必须可序列化") });

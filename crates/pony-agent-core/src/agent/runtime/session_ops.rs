@@ -1,9 +1,8 @@
 // session_ops: 会话 / 历史 / graph 状态查询与变更。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{AgentRuntime, GraphRun, SessionOverview, TurnTraceRecord, TurnHistoryMessage, SessionSnapshot, ExecutionCheckpoint, RetrievedContextState, TurnResult, GraphTurnHandoff, GraphDecision, GraphPlanner, PlannerGraphDecisionDispatchOutcome, HistoryNode, HistoryBranch, HistoryCursor, HistoryCheckoutMode};
 
 impl AgentRuntime {
-    #[allow(dead_code)]
     pub fn start_graph_run(
         &self,
         run_id: impl Into<String>,
@@ -112,8 +111,7 @@ impl AgentRuntime {
             .iter()
             .rev()
             .find(|message| message.role == "user")
-            .map(|message| message.content.as_str())
-            .unwrap_or("");
+            .map_or("", |message| message.content.as_str());
         self.context_builder.retrieve_context_state(
             inspection_user_message,
             &[],
@@ -124,7 +122,6 @@ impl AgentRuntime {
         )
     }
 
-    #[allow(dead_code)]
     pub fn build_graph_turn_handoff(
         &self,
         run: Option<&GraphRun>,
@@ -147,7 +144,6 @@ impl AgentRuntime {
             .build_turn_handoff(turn_id, session_id, result, &retrieved)
     }
 
-    #[allow(dead_code)]
     pub fn decide_graph_after_turn(
         &mut self,
         turn_id: Option<&str>,
@@ -167,7 +163,7 @@ impl AgentRuntime {
         self.graph.decide_after_turn(&handoff)
     }
 
-    #[allow(dead_code)]
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn decide_graph_after_turn_with_planner(
         &self,
         run: &GraphRun,

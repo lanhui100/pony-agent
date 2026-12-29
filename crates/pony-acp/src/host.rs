@@ -8,9 +8,9 @@
 //! 边界纪律：
 //! - 本模块是唯一宿主编排点：解析清单 → 建会话 → 跑一轮 → 归约结果；
 //! - Tauri 层只做参数透传 + `TurnEventSink` 实现（事件出口），不碰 JSON-RPC 与状态机；
-//! - 结果的 JSON 形状与 `acp_delegate` 工具面**同一份**（[`ToolResult`] + [`error_result`]），
+//! - 结果的 JSON 形状与 `acp_delegate` 工具面**同一份**（`ToolResult` + `error_result`），
 //!   前端不需要第二套错误码，也不会出现"工具面 ok / 宿主面 ok"两套判定；
-//! - 取消是一个**进程内登记表**里的 [`CancellationToken`]：`cancel_delegation` 只翻标志，
+//! - 取消是一个**进程内登记表**里的 `CancellationToken`：`cancel_delegation` 只翻标志，
 //!   由 `prompt` 的取消轮询（≤`turn_cancel_poll_ms`）向 agent 发 `session/cancel`。
 //!   终态口径见 ADR `2026-11-23-acp-cancel-race-ok-precedence`（**Ok 优先**）：agent 已同步
 //!   回 `Ok` 终态时保留该终态，只有取消命中且 agent 未产出终态才归约 `aborted` /

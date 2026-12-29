@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 
 /// 一条待落库的 trace 变更。
+#[derive(Debug)]
 pub struct TracePersistenceCommand {
     pub session_id: String,
     pub mutation: SessionTraceMutation,
@@ -19,6 +20,7 @@ pub struct TracePersistenceCommand {
 const TRACE_PERSISTENCE_QUEUE_CAPACITY: usize = 1024;
 
 /// 主对话侧持有的发送端；Drop 时断开 channel，worker 自动退出。
+#[derive(Debug)]
 pub struct TracePersistenceHandle {
     sender: SyncSender<TracePersistenceCommand>,
     _worker: Option<JoinHandle<()>>,
@@ -27,13 +29,14 @@ pub struct TracePersistenceHandle {
 impl TracePersistenceHandle {
     /// 尽力入队；队列已满或 channel 已断开时返回 Err(原命令)，
     /// 由调用方决定回退同步落库或丢弃。
+    #[expect(clippy::result_large_err, reason = "error variant preserves full structured outcome/command without heap boxing")]
     pub fn try_enqueue(
         &self,
         command: TracePersistenceCommand,
     ) -> Result<(), TracePersistenceCommand> {
         match self.sender.try_send(command) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(command)) | Err(TrySendError::Disconnected(command)) => {
+            Err(TrySendError::Full(command) | TrySendError::Disconnected(command)) => {
                 Err(command)
             }
         }
@@ -55,11 +58,12 @@ pub fn spawn_trace_persistence_worker(
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn trace_persistence_worker_loop(
     sessions: Arc<RwLock<SessionStore>>,
     receiver: Receiver<TracePersistenceCommand>,
 ) {
-    for command in receiver.iter() {
+    for command in &receiver {
         let mut store = sessions.write().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent][trace-persist] sessions rwlock poisoned");
             e.into_inner()

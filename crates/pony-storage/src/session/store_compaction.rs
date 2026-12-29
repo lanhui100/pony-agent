@@ -53,7 +53,7 @@ impl SessionStore {
             }
         }
         staged.history = compacted_history;
-        staged.provider_native_transcript = compacted_transcript.clone();
+        staged.provider_native_transcript.clone_from(&compacted_transcript);
         staged.last_compacted_trace_turn_id = staged
             .turn_trace_history
             .last()

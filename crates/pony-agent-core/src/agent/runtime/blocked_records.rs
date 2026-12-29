@@ -1,4 +1,4 @@
-use super::*;
+use super::{json, ToolCall, default_permission_facts_for_name, TurnToolActivity, SkillToolExecutionResult, preview_text};
 
 pub(super) fn blocked_tool_result(tool_call: &ToolCall, error: &str) -> crate::agent::tools::ToolResult {
     crate::agent::tools::ToolResult {
@@ -113,8 +113,7 @@ pub(super) fn build_skill_tool_result(
     let skill_label = execution
         .skill
         .as_ref()
-        .map(|descriptor| descriptor.label.as_str())
-        .unwrap_or(tool_call.name.as_str());
+        .map_or(tool_call.name.as_str(), |descriptor| descriptor.label.as_str());
     let mut lines = vec![format!("skill `{skill_label}` execution summary:")];
     for result in &execution.capability_executions {
         lines.push(format!(

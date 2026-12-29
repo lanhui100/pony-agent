@@ -369,7 +369,7 @@ fn tar_bundle_round_trip_is_field_by_field_identical() {
     assert_eq!(report.exit_code(), 0);
     assert_eq!(report.format_label, "tar");
     let bytes = std::fs::read(&bundle).expect("read tar");
-    assert!(bytes.len() >= 1024 && bytes.len() % 512 == 0, "tar 必须是 512 对齐");
+    assert!(bytes.len() >= 1024 && bytes.len().is_multiple_of(512), "tar 必须是 512 对齐");
     assert_eq!(
         &bytes[257..262],
         b"ustar",
@@ -689,7 +689,7 @@ fn dry_run_writes_nothing() {
         .expect("dry-run 校验必须通过");
     let after = fixture.tree_fingerprint(&log_root);
     assert!(report.dry_run, "报告必须标注 dry-run");
-    assert_eq!(report.event_count > 0, true, "预演也要报告事件条数");
+    assert!(report.event_count > 0, "预演也要报告事件条数");
     assert_eq!(
         before, after,
         "dry-run 必须零写入：日志根的文件清单 / 大小 / mtime 前后必须完全一致"

@@ -27,8 +27,8 @@
 //!    - 通用事件 [`SessionLogEvent`]：`{"seq","type","ts","payload"}`；
 //!    - 持久化命令信封 **`{"seq","ts","cmd"}`**（[`LogWriter::append_commands`] 写，
 //!      `cmd` 是序列化后的 `PersistCommand`）——写入真源实际用的是这一种。
-//!    判「已提交」只看行内 `seq`（[`SeqProbe`]），两种形态因此可以共存且 `seq`
-//!    严格连续、单调追加。
+//!      判「已提交」只看行内 `seq`（[`SeqProbe`]），两种形态因此可以共存且 `seq`
+//!      严格连续、单调追加。
 //!
 //! 本期不做（阶段后续）：`manifest.json`、附件、zstd 帧、远程 HTTP 实现、fold 投影。
 
@@ -456,12 +456,14 @@ impl SessionLogMeta {
     }
 
     /// 附上「从 blob 迁移」来源标记（header 会写 `source` 字段）。
+    #[must_use]
     pub fn with_source(mut self, source: SessionLogSource) -> Self {
         self.source = Some(source);
         self
     }
 
     /// 指定 `created_at`（迁移时用会话自身的 `updated_at_ms` 作近似）。
+    #[must_use]
     pub fn with_created_at(mut self, created_at: i64) -> Self {
         self.created_at = created_at;
         self
@@ -477,7 +479,9 @@ impl SessionLogMeta {
     }
 }
 
-pub fn now_ms() -> i64 {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -498,8 +502,8 @@ fn is_literal_byte(byte: u8) -> bool {
 
 fn push_escape(out: &mut String, byte: u8) {
     out.push(ESCAPE_PREFIX);
-    out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
-    out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
+    out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+    out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
 }
 
 /// 拒绝明显不安全的 session id（**拒绝，不是转义后放行**）。
@@ -539,6 +543,7 @@ fn validate_session_id(session_id: &str) -> Result<(), LogStoreError> {
 /// 字面量集合 = `a-z 0-9 - _`，以及非首位的 `.`；其余字节（大写、`~`、空格、
 /// 非 ASCII 等）转义为 `~hh`（小写十六进制，逐字节）。因为 `~` 本身不在字面量集合，
 /// 且转义长度固定 3 字节，映射可逆 ⇒ 单射 ⇒ 不同 id 永不共享目录。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn encode_session_id_segment(session_id: &str) -> Result<String, LogStoreError> {
     validate_session_id(session_id)?;
     let mut out = String::with_capacity(session_id.len());
@@ -565,6 +570,7 @@ pub fn encode_session_id_segment(session_id: &str) -> Result<String, LogStoreErr
 /// `-`，大写原样保留（`/Users/dm/Code` 要看得懂）。它**不承担唯一性**——唯一性由单射的
 /// session id 段保证：即便大小写不敏感文件系统上两个仅大小写不同的 cwd 共用同一个分组
 /// 目录，它们的会话 id 路径段也不同，不会混写。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn normalize_cwd_segment(cwd: &str) -> String {
     let trimmed = cwd.trim_matches(['/', '\\']);
     let mut out = String::with_capacity(trimmed.len() + 2);
@@ -630,6 +636,7 @@ struct SeqProbe {
 ///
 /// 用于 `open_write` 的崩溃恢复：撕裂尾行（不完整 / 解析失败）被识别为不可提交后缀，
 /// 由调用方 `set_len` 截断，保证后续 append 从行边界继续，且 `seq` 接着已提交前缀。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn scan_committed_tail(
     file: &mut File,
     expect_session_id: &str,
@@ -746,7 +753,7 @@ impl SessionLogStore {
     pub fn find_log_path(&self, session_id: &str) -> Option<PathBuf> {
         let encoded = encode_session_id_segment(session_id).ok()?;
         // 快路径：进程 cwd 分组（写路径的常态）。
-        if let Some(cwd) = std::env::current_dir().ok() {
+        if let Ok(cwd) = std::env::current_dir() {
             let candidate = self
                 .root
                 .join(normalize_cwd_segment(&cwd.to_string_lossy()))
@@ -868,6 +875,7 @@ impl SessionLogStore {
     ///
     /// 非 current 的 header（迁移中 / 更高版本 / 损坏）不在列表中出现：列表是派生视图，
     /// 它们的正文仍留在磁盘上，由显式 `read_session_header` 暴露分类。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn list_sessions(&self) -> Result<Vec<SessionLogMeta>, LogStoreError> {
         let mut metas = Vec::new();
         for group in self.cwd_groups()? {
@@ -1045,7 +1053,7 @@ fn finish_writer(path: &Path, session_id: &str, mut file: File) -> Result<LogWri
         file,
         session_id: session_id.to_string(),
         committed_len: committed,
-        next_seq: last_seq.map(|seq| seq + 1).unwrap_or(0),
+        next_seq: last_seq.map_or(0, |seq| seq + 1),
     })
 }
 
@@ -1095,6 +1103,7 @@ impl LogWriter {
     }
 
     /// 追加一条事件，返回分配的 `seq`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn append_one(&mut self, event: NewSessionLogEvent) -> Result<u64, LogStoreError> {
         let mut seqs = self.append(std::slice::from_ref(&event))?;
         seqs.pop().ok_or_else(|| LogStoreError::Serialize {
@@ -1140,13 +1149,14 @@ impl LogWriter {
             .map_err(|e| io_err(format!("fsync rollback truncation of `{}`", self.path.display()), e))?;
         let (committed, last_seq) = scan_committed_tail(&mut self.file, &self.session_id)?;
         self.committed_len = committed;
-        self.next_seq = last_seq.map(|seq| seq + 1).unwrap_or(0);
+        self.next_seq = last_seq.map_or(0, |seq| seq + 1);
         Ok(())
     }
 
     /// 追加一批事件（一次 `write_all` + 一次 `fsync`），返回分配的 `seq` 列表。
     ///
     /// 失败时把文件回滚到先前字节长度：不留下半批事件，也不动已提交前缀。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn append(&mut self, events: &[NewSessionLogEvent]) -> Result<Vec<u64>, LogStoreError> {
         if events.is_empty() {
             return Ok(Vec::new());
@@ -1178,6 +1188,7 @@ impl LogWriter {
     /// 每行是一个自描述信封 `{"seq":N,"ts":ms,"cmd":{…PersistCommand…}}`：`cmd` 无损
     /// 承载命令本身，故日志可据此重建状态。与 [`Self::append`] 共用同一提交原语
     /// （一次 `write_all` + 一次 `fsync`，失败回滚到先前长度）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn append_commands(
         &mut self,
         ts: i64,
@@ -1206,6 +1217,7 @@ impl LogWriter {
 
     /// 单一提交原语：写入 + `fsync`，成功则推进 `committed_len` / `next_seq`，
     /// 失败回滚到先前字节长度。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn commit(&mut self, buf: &[u8], count: usize) -> Result<(), LogStoreError> {
         let previous_len = self.committed_len;
         match self.write_batch(buf, previous_len) {
@@ -1221,6 +1233,7 @@ impl LogWriter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn write_batch(&mut self, buf: &[u8], previous_len: u64) -> Result<u64, LogStoreError> {
         let context = format!("append to `{}`", self.path.display());
         self.file
@@ -1284,6 +1297,7 @@ impl LogReader {
     /// 下一条事件；流结束（含撕裂尾行）返回 `Ok(None)`。
     ///
     /// 撕裂尾行不是错误：`open_write` 下次打开会把它截断，读侧只需保留前缀。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn next_event(&mut self) -> Result<Option<SessionLogEvent>, LogStoreError> {
         let mut line = String::new();
         loop {
@@ -1308,13 +1322,10 @@ impl LogReader {
             if trimmed.is_empty() {
                 continue;
             }
-            let event = match serde_json::from_str::<SessionLogEvent>(trimmed) {
-                Ok(event) => event,
-                Err(_) => {
-                    // 解析失败的最后一行：同样按撕裂尾行丢弃（不 panic、不报错）。
-                    self.done = true;
-                    return Ok(None);
-                }
+            let event = if let Ok(event) = serde_json::from_str::<SessionLogEvent>(trimmed) { event } else {
+                // 解析失败的最后一行：同样按撕裂尾行丢弃（不 panic、不报错）。
+                self.done = true;
+                return Ok(None);
             };
             if let Some(floor) = self.after_seq {
                 if event.seq <= floor {

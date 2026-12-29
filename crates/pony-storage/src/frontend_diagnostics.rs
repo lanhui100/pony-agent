@@ -78,6 +78,7 @@ pub struct FrontendTraceAppendCommand {
     pub stall_snapshots: Vec<FrontendStallSnapshot>,
 }
 
+#[derive(Debug)]
 pub struct FrontendDiagnosticsStore {
     db_path: PathBuf,
     connection: Mutex<Option<Connection>>,
@@ -110,6 +111,7 @@ impl FrontendDiagnosticsStore {
         Ok(slot)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn ensure_schema(&self, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS frontend_trace_event (
@@ -155,6 +157,8 @@ impl FrontendDiagnosticsStore {
         Ok(())
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
     pub fn append(&self, command: FrontendTraceAppendCommand) -> Result<(), String> {
         let mut slot = self.connection()?;
         let conn = slot.as_mut().expect("connection initialized");
@@ -187,11 +191,7 @@ impl FrontendDiagnosticsStore {
                     event.stall_level,
                     event.trigger_kind,
                     data_json,
-                    if event.truncated.unwrap_or(false) {
-                        1
-                    } else {
-                        0
-                    }
+                    i32::from(event.truncated.unwrap_or(false))
                 ])
                 .map_err(|e| format!("insert trace event: {e}"))?;
             }
@@ -214,11 +214,7 @@ impl FrontendDiagnosticsStore {
                     snapshot.trigger_kind,
                     snapshot.stall_gap_ms,
                     serde_json::to_string(&snapshot.snapshot).unwrap_or_else(|_| "{}".to_string()),
-                    if snapshot.truncated.unwrap_or(false) {
-                        1
-                    } else {
-                        0
-                    }
+                    i32::from(snapshot.truncated.unwrap_or(false))
                 ])
                 .map_err(|e| format!("insert stall snapshot: {e}"))?;
             }
@@ -247,6 +243,10 @@ impl FrontendDiagnosticsStore {
         self.clear_before(ts_wall_ms)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     pub fn query_window(
         &self,
         query: FrontendTraceQuery,
@@ -320,6 +320,7 @@ impl FrontendDiagnosticsStore {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn query_stall_snapshots(
         &self,
         query: FrontendTraceQuery,
@@ -368,6 +369,7 @@ impl FrontendDiagnosticsStore {
         Ok(rows.filter_map(Result::ok).collect())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn export_json(
         &self,
         query: FrontendTraceQuery,
@@ -395,6 +397,9 @@ impl FrontendDiagnosticsStore {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn export_chrome_trace(
         &self,
         query: FrontendTraceQuery,
@@ -407,8 +412,7 @@ impl FrontendDiagnosticsStore {
         let trace_origin_wall_ms = events
             .events
             .first()
-            .map(|event| event.ts_wall_ms)
-            .unwrap_or(0);
+            .map_or(0, |event| event.ts_wall_ms);
         let trace_events: Vec<Value> = events
             .events
             .iter()
@@ -422,7 +426,7 @@ impl FrontendDiagnosticsStore {
                     "name": event.name,
                     "cat": event.category,
                     "ph": phase,
-                    "ts": ((event.ts_wall_ms - trace_origin_wall_ms) * 1000) as i64,
+                    "ts": (event.ts_wall_ms - trace_origin_wall_ms) * 1000,
                     "dur": event.duration_ms.map(|value| (value * 1000.0).round() as i64),
                     "pid": 1,
                     "tid": event.turn_id.clone().unwrap_or_else(|| "frontend".to_string()),
@@ -517,12 +521,13 @@ pub fn default_frontend_diagnostics_sqlite_path() -> PathBuf {
     }
 }
 
+#[expect(clippy::ref_option, reason = "保持既有 Option 引用参数签名以维持调用点一致")]
 fn build_export_file_name(format: &str, session_id: &Option<String>) -> String {
     let safe_session_id = session_id
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("global");
-    format!("frontend-trace-{}-{}.json", safe_session_id, format)
+    format!("frontend-trace-{safe_session_id}-{format}.json")
 }
 
 fn retention_window_ms() -> i64 {
@@ -533,6 +538,8 @@ fn retention_cleanup_interval_ms() -> i64 {
     1000 * 60 * 60
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

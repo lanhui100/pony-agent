@@ -12,6 +12,7 @@ use super::workspace_hotloader::ancestor_chain;
 use super::workspace_hotloader::INSTRUCTION_CANDIDATES;
 
 /// 一条待注入的子目录指令。
+#[derive(Debug)]
 pub struct TouchedInstruction {
     pub display_path: String,
     pub content: String,
@@ -34,7 +35,7 @@ const TOUCH_TRUNCATION_MARKER: &str = "\n[truncated]";
 ///
 /// L3-B F1（安全）：每个候选指令文件都必须通过「canonical 后仍在 canonical(workspace_root) 内
 /// + 元数据类型为普通文件」校验，否则跳过该级。这样 `sub/AGENTS.md -> /etc/passwd` 之类的
-/// 符号链接逃逸、FIFO/设备文件都不会被读入注入结果；不满足只是跳过，不报错、不阻断工具。
+///   符号链接逃逸、FIFO/设备文件都不会被读入注入结果；不满足只是跳过，不报错、不阻断工具。
 pub fn instructions_for_touched_path(
     workspace_root: &Path,
     touched_path: &Path,
@@ -49,9 +50,7 @@ pub fn instructions_for_touched_path(
     }
 
     let touched_parent = lexical_touched
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| lexical_root.clone());
+        .parent().map_or_else(|| lexical_root.clone(), Path::to_path_buf);
 
     // 安全基准：canonical(workspace_root)。取不到（不存在/不可解析）→ 宁可一级都不注入。
     let Ok(canonical_root) = workspace_root.canonicalize() else {
@@ -92,6 +91,7 @@ pub fn instructions_for_touched_path(
 /// `CLAUDE.local.md`），本模块不得再自带第二份字面量，否则根层与触达层会漂移。
 ///
 /// 安全 = canonical 目标仍在 canonical root 内 + 目标是普通文件（跟随符号链接后判定）。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 fn first_trusted_instruction(directory: &Path, canonical_root: &Path) -> Option<PathBuf> {
     for candidate in INSTRUCTION_CANDIDATES {
         let path = directory.join(candidate);
@@ -116,6 +116,7 @@ fn first_trusted_instruction(directory: &Path, canonical_root: &Path) -> Option<
 /// 先 `metadata` 预检（普通文件 + 大小），再 `File::open` + `Read::take(MAX+1)` 最多读
 /// `MAX_TOUCH_STEP_BYTES + 1` 字节；UTF-8 非法尾部回退到最近合法边界，最后按单步预算截断。
 /// 512MiB 的 `AGENTS.md` 不会产生 ~1GiB 峰值。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn read_instruction_bounded(path: &Path) -> Option<String> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.file_type().is_file() {
@@ -156,7 +157,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => match normalized.components().next_back() {
                 // 卷根/前缀之上的 `..` 钳制在根上。
-                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                Some(Component::RootDir | Component::Prefix(_)) => {}
                 Some(Component::Normal(_)) => {
                     normalized.pop();
                 }

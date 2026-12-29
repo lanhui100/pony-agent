@@ -31,7 +31,6 @@ use std::sync::MutexGuard;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `$PONY_AGENT_HOME` 是进程级全局状态：本二进制内所有涉事用例必须串行。
-
 fn env_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }
@@ -270,7 +269,7 @@ fn c1_rejects_oversize_skill_body_with_size_and_limit() {
             );
             assert_eq!(
                 size,
-                content.as_bytes().len(),
+                content.len(),
                 "C1-3：错误必须携带真实文件字节数 size"
             );
             assert!(

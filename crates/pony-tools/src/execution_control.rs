@@ -89,6 +89,18 @@ pub struct ExecutionControlRegistry {
     state: std::sync::Arc<Mutex<RegistryState>>,
 }
 
+impl std::fmt::Debug for ExecutionControlRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutionControlRegistry").finish_non_exhaustive()
+    }
+}
+
+impl Default for ExecutionControlRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ExecutionControlRegistry {
     pub fn new() -> Self {
         Self {
@@ -492,9 +504,7 @@ fn projected_submission_command_for(checkpoint: &ExecutionCheckpoint) -> Option<
         return Some("start_graph_run_stream".to_string());
     }
 
-    if checkpoint.run_id.is_none() {
-        return None;
-    }
+    checkpoint.run_id.as_ref()?;
 
     let normalized_phase = normalize_phase_token(&checkpoint.phase);
     let normalized_status = normalize_phase_token(&checkpoint.status);
@@ -592,6 +602,8 @@ fn normalize_phase_token(value: &str) -> String {
     value.trim().to_lowercase().replace('-', "_")
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

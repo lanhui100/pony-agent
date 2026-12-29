@@ -414,12 +414,12 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 if !matches!(reason, TurnEndReason::Completed) {
                     // 合成记录的结构化身份：终态决定 kind。在结构体字面量**之外**求值，
                     // 避免把展示语义的 match 埋到嵌套深处（也是 file-size 门禁要的形状）。
-                    let checkpoint_kind = checkpoint_kind_for(&reason);
+                    let checkpoint_kind = checkpoint_kind_for(reason);
                     if let Some(mut pending) = state.pending.take() {
                         if pending.turn_id == *turn_id {
                             // 失败原因随 turn/end 事件到达（写路径同源载体）；仅本轮采纳。
                             // 旧日志无该字段 ⇒ None ⇒ 文本逐字退化为既有中断形态。
-                            pending.failure_reason = error.clone();
+                            pending.failure_reason.clone_from(error);
                         }
                         // B219：无 assistant 正文 ⇒ 合成检查点；已有正文 ⇒ 就地升级（不新增第二条）。
                         if pending.turn_id == *turn_id {
@@ -539,9 +539,7 @@ impl TraceProjectionState {
         }
         // 按 turn 起始 seq 排序（插入序近似；turn_id 字典序会错乱 turn-10 < turn-2）。
         let mut order: Vec<(u64, String)> = self
-            .by_turn
-            .iter()
-            .map(|(turn_id, _)| {
+            .by_turn.keys().map(|turn_id| {
                 let start = self.watermark.get(turn_id).copied().unwrap_or(u64::MAX);
                 (start, turn_id.clone())
             })
@@ -561,7 +559,7 @@ impl TraceProjectionState {
         let mut trace = self.by_turn.get(turn_id)?.clone();
         if trace.trace_timeline.is_empty() {
             if let Some(timeline) = self.timeline.get(turn_id) {
-                trace.trace_timeline = timeline.clone();
+                trace.trace_timeline.clone_from(timeline);
             }
         }
         Some(trace)
@@ -618,13 +616,11 @@ fn settle_timeline(state: &mut TraceProjectionState, turn_id: &str, turn_duratio
     let has_call_model = state
         .timeline
         .get(turn_id)
-        .map(|t| t.iter().any(|e| e.kind == "call_model"))
-        .unwrap_or(false);
+        .is_some_and(|t| t.iter().any(|e| e.kind == "call_model"));
     let has_model_activity = state
         .chunk_text
         .get(turn_id)
-        .map(|text| !text.is_empty())
-        .unwrap_or(false)
+        .is_some_and(|text| !text.is_empty())
         || state.token_metrics.contains_key(turn_id);
     if !has_call_model && has_model_activity {
         let sequence = next_timeline_seq(state, turn_id);
@@ -654,6 +650,10 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
         Self::default()
     }
 
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
     fn apply(state: &mut Self, seq: u64, event: &TurnEvent) {
         let Some(turn_id) = event.turn_id().map(str::to_string) else {
             return;
@@ -683,7 +683,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                 // chunk 文本聚合（design.md:35）：聚合到对应 step 的 call_model 条目。
                 let index = ensure_call_model_entry(state, &turn_id, *step, seq);
                 let entry = &mut state.timeline.get_mut(&turn_id).expect("timeline")[index];
-                entry.text = Some(entry.text.clone().unwrap_or_default() + text);
+                entry.text.get_or_insert_with(String::new).push_str(text);
                 state
                     .chunk_text
                     .entry(turn_id.clone())
@@ -702,7 +702,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 // 同 call_id 去重：已存在的 running activity 不重复 push。
@@ -729,13 +729,12 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                 let tool_hop = state
                     .timeline
                     .get(&turn_id)
-                    .map(|timeline| {
+                    .map_or(0, |timeline| {
                         timeline
                             .iter()
                             .filter(|entry| entry.kind == "call_model")
                             .count()
-                    })
-                    .unwrap_or(0);
+                    });
                 let sequence = next_timeline_seq(state, &turn_id);
                 let timeline = state.timeline.entry(turn_id.clone()).or_default();
                 let index = timeline.len();
@@ -743,7 +742,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                     id: format!("tool-{sequence}"),
                     kind: "call_tool".to_string(),
                     // PA-095 #3：与运行时产物同构（hop 序号前缀）。
-                    label: format!("CALL TOOL #{} · {}", tool_hop, name),
+                    label: format!("CALL TOOL #{tool_hop} · {name}"),
                     state: "running".to_string(),
                     sequence,
                     tool_activities: vec![TurnToolActivity {
@@ -784,7 +783,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 // 更新对应 activity 的终态字段（按 call_id 匹配）。
@@ -797,10 +796,10 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                             "done".to_string()
                         }
                     });
-                    activity.result_text = result.clone();
+                    activity.result_text.clone_from(result);
                     activity.duration_seconds = duration_ms.map(|ms| ms as f64 / 1000.0);
-                    activity.artifacts = artifacts.clone();
-                    activity.capability_invocation = capability_invocation.clone();
+                    activity.artifacts.clone_from(artifacts);
+                    activity.capability_invocation.clone_from(capability_invocation);
                     activity.error = error.clone().map(serde_json::Value::String);
                     if parent_activity_id.is_some() { activity.parent_activity_id.clone_from(parent_activity_id); }
                 } else {
@@ -852,10 +851,10 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                             entry.tool_activities.iter_mut().find(|a| a.id == *call_id)
                         {
                             activity.status = status.clone().unwrap_or_else(|| "done".to_string());
-                            activity.result_text = result.clone();
+                            activity.result_text.clone_from(result);
                             activity.duration_seconds = duration_ms.map(|ms| ms as f64 / 1000.0);
-                            activity.artifacts = artifacts.clone();
-                            activity.capability_invocation = capability_invocation.clone();
+                            activity.artifacts.clone_from(artifacts);
+                            activity.capability_invocation.clone_from(capability_invocation);
                             activity.error = error.clone().map(serde_json::Value::String);
                         }
                         entry.state = normalized_status;
@@ -918,7 +917,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 if let Some(ref_value) = observation_ref {
@@ -983,7 +982,7 @@ impl Projection<TraceProjectionState> for TraceProjectionState {
                         title: String::new(),
                         ..Default::default()
                     };
-                    trace.turn_id = turn_id.clone();
+                    trace.turn_id.clone_from(&turn_id);
                     trace
                 });
                 trace.turn_duration_ms = *turn_duration_ms;
@@ -1057,6 +1056,7 @@ fn checkpoint_kind_for(reason: &TurnEndReason) -> HistoryMessageKind {
 /// `Degraded` 归入 **completed** 信封：`CanonicalTurnPhase` 的 phase 词表只有
 /// completed/failed/cancelled，降级事实改由 [`degraded_fallback_flag`] 承载
 /// （不让读端遇到未登记 phase）。
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn terminal_envelope(reason: &TurnEndReason) -> (&'static str, &'static str) {
     match reason {
         TurnEndReason::Completed | TurnEndReason::Degraded => ("turn.completed", "completed"),
@@ -1244,7 +1244,7 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     let turn_agg = state
                         .by_turn
                         .entry(turn_id.clone())
-                        .or_insert_with(TurnUsageAggregate::default);
+                        .or_default();
                     turn_agg.input_tokens = turn_agg
                         .input_tokens
                         .saturating_sub(previous.aggregate.input_tokens)
@@ -1277,7 +1277,7 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     let turn_agg = state
                         .by_turn
                         .entry(turn_id.clone())
-                        .or_insert_with(TurnUsageAggregate::default);
+                        .or_default();
                     turn_agg.input_tokens =
                         turn_agg.input_tokens.saturating_add(aggregate.input_tokens);
                     turn_agg.cache_hit_input_tokens = turn_agg
@@ -1442,8 +1442,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
 
     let target_branch = node_map
         .get(target_node_id)
-        .map(|n| n.branch_id.as_str())
-        .unwrap_or(target_node_id);
+        .map_or(target_node_id, |n| n.branch_id.as_str());
     let mut allowed_branches = branch_lineage(target_branch, branches);
     allowed_branches.insert(target_branch.to_string());
     for b in &ancestor_branches {
@@ -1458,7 +1457,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
     {
         allowed_branches.insert("main".to_string());
         allowed_branches.insert("branch-main".to_string());
-        allowed_branches.insert("".to_string());
+        allowed_branches.insert(String::new());
     }
 
     // 3. 构建明确被排除/撤回的 turn_id 与 node_id 集合
@@ -1520,6 +1519,7 @@ pub fn fold_all_with_dag<S, P: Projection<S>>(
 /// 每次把可见集合替换为目标节点分支的血缘链（历史切换序列正确重放）；
 /// 其余事件 branch_id ∉ 可见集合则跳过（被撤回分支的事件不复活）。
 /// checkout 事件本身无条件处理（它驱动可见集合，且投影 apply 对其无操作）。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn fold_all_with_branches<S, P: Projection<S>>(
     events: &[(u64, String, TurnEvent)],
     initial_branch: &str,

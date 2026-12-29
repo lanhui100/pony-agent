@@ -1,6 +1,6 @@
 //! 执行面公共类型与结果构造器：`ToolCall`/`ToolResult`/`ToolOutcome`/`ToolExecutionContext`、
 //! `ToolExecutor` 契约与 `error_result` 系列。
-use super::*;
+use super::PathBuf;
 
 pub use pony_protocol::tool_types::{
     aborted_result, error_result, error_result_with_evidence, json_string, parse_tool_output,
@@ -37,7 +37,7 @@ pub trait ToolExecutor: Send + Sync {
 pub struct ToolExecutionContext {
     /// 会话级 workspace root（`None` = 无会话上下文，回退构造时默认 root）。
     pub workspace_root: Option<PathBuf>,
-    /// 会话级 workspace id（显式透传或由 call.arguments["workspaceId"] 提供）。
+    /// 会话级 workspace id（显式透传或由 `call.arguments["workspaceId"]` 提供）。
     pub workspace_id: Option<String>,
     /// 当前会话 id（wave-1 C5）：`TodoWrite` / `TodoList` / goal 工具参数缺省 session 时回退用它。
     /// 由 runtime / governed dispatch 注入；模型显式给出的 session 参数优先，不被覆盖。
@@ -111,8 +111,7 @@ pub fn capability_unavailable_result(tool_name: &str) -> ToolResult {
         tool_name,
         "capability_unavailable",
         format!(
-            "工具 `{}` 所属的子代理/团队运行时尚未接线，该能力当前不可用；请勿据此假设已派生子代理或已产生子任务。",
-            tool_name
+            "工具 `{tool_name}` 所属的子代理/团队运行时尚未接线，该能力当前不可用；请勿据此假设已派生子代理或已产生子任务。"
         ),
         Some(
             "见 docs/audit/agent-core-improvement-plan.md（计划 W29 落地真实子代理与 workflow 引擎）；\

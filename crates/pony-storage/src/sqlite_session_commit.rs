@@ -100,7 +100,7 @@ pub fn version_column_state(conn: &Connection) -> Result<bool, String> {
 
 /// E1：读取版本侧表（`sessions.version`）——`load_store` / `load_store_normalized` 用它
 /// 填充 `PersistedStore.versions`，`commit_boundary` 用它作**期望版本**。
-pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     let mut versions = SessionVersionMap::new();
     let mut stmt = match conn.prepare("SELECT conversation_id, version FROM sessions") {
         Ok(stmt) => stmt,
@@ -128,7 +128,7 @@ pub fn load_session_versions(conn: &Connection) -> SessionVersionMap {
     versions
 }
 
-pub fn read_session_version(
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn read_session_version(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<u64>, String> {
@@ -204,7 +204,7 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: Vec::new(),
-        trace_migration_state: session.trace_migration_state.clone(),
+        trace_migration_state: session.trace_migration_state,
         turn_trace_refs: None,
         long_term_memory_entries: Vec::new(),
         memory_write_evidence: Vec::new(),
@@ -215,7 +215,7 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         updated_at_ms: session.updated_at_ms,
         history_nodes: Vec::new(),
         history_branches: Vec::new(),
-        history_cursor: Default::default(),
+        history_cursor: pony_protocol::session_types::HistoryCursor::default(),
         event_watermark: 0,
         last_commit_watermark: 0,
         workspace_id: session.workspace_id.clone(),
@@ -264,7 +264,7 @@ impl SqliteSessionBackend {
     /// （grandfather，行为与停写前逐字节一致）。
     ///
     /// `sessions` 无 `version` 列（PA-089 6a 视图形态）时退化为既有 4 列 `INSERT OR REPLACE`。
-    pub fn upsert_session_row_bump_with_log_check(
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn upsert_session_row_bump_with_log_check(
         &self,
         conn: &Connection,
         session_id: &str,
@@ -311,6 +311,7 @@ impl SqliteSessionBackend {
     }
 
     /// 行写入本体（`version` CAS 前进点 + 4 列退化路径）。payload 由调用方决定。
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn write_session_row(
         &self,
         conn: &Connection,
@@ -344,7 +345,6 @@ impl SqliteSessionBackend {
     }
 
     /// 与 [`Self::upsert_session_row_bump`] 同义（行写入本体见 `write_session_row`）。
-
     /// 把索引侧的 **observation 投影**补到日志 fold 出的 trace 行上（PA-095 #7 / 阶段 2-D）。
     ///
     /// 背景：`buildContextObservation` 的外置是「flush 与回填同事务」写在**索引行**上的
@@ -493,7 +493,6 @@ impl SqliteSessionBackend {
     /// 语义：自愈（索引投影补全 / observation 投影 / 事件重建）是**维护动作**——跳过它的代价
     /// 只是「本轮列表里个别会话内容为空」，下一轮启动会再补；而无预算的整库补全会把 TUI 启动
     /// 卡在「读完整库」上（生产库 1.2GB 时是真实事故面）。
-
     /// 解析自愈预算为**绝对截止时刻**（进程内首次调用冻结）；`None` = 不设上限。
     pub fn startup_self_heal_deadline() -> Option<std::time::Instant> {
         crate::session::startup_repair::startup_budget_deadline()
@@ -810,8 +809,7 @@ impl std::fmt::Display for MaintenanceBusy {
 impl std::error::Error for MaintenanceBusy {}
 
 /// 维护锁 guard：Drop 即释放（持有期间独占 `<db>.lock`）。
-#[derive(Debug)]
-pub struct MaintenanceGuard {
+#[derive(Debug)] pub struct MaintenanceGuard {
     _file: Arc<std::fs::File>,
 }
 
@@ -841,6 +839,7 @@ pub fn acquire_maintenance_lock(db_path: &Path) -> Result<MaintenanceGuard, Main
 #[cfg(unix)]
 fn try_lock_exclusive(file: &std::fs::File) -> bool {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if result == 0 {
         return true;
@@ -862,16 +861,18 @@ fn try_lock_exclusive(file: &std::fs::File) -> bool {
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
-    let handle = file.as_raw_handle() as HANDLE;
+    let handle: HANDLE = file.as_raw_handle();
+    // SAFETY: `OVERLAPPED` is a plain Win32 C struct where an all-zero bit pattern is valid.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
     let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
     // 锁住全部字节区间（0xFFFFFFFF/0xFFFFFFFF = 整个文件）。
-    let locked = unsafe { LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, &mut overlapped) };
+    // SAFETY: `handle` is a valid open file handle and `overlapped` is a valid initialized `OVERLAPPED`.
+    let locked = unsafe { LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, std::ptr::from_mut(&mut overlapped)) };
     if locked != 0 {
         return true;
     }
     let error = std::io::Error::last_os_error();
-    if error.raw_os_error() != Some(ERROR_LOCK_VIOLATION as i32) {
+    if error.raw_os_error() != Some(ERROR_LOCK_VIOLATION.cast_signed()) {
         eprintln!(
             "[pony-agent][session] maintenance_lock_error：LockFileEx 异常，按抢不到处理并拒绝维护：{error}"
         );
@@ -1000,7 +1001,7 @@ impl StoreFootprint {
 }
 
 /// 只读读取库体占用（`--dry-run` 用）。库不存在 ⇒ `Err`（与「空库」区分开）。
-pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
     }
@@ -1080,7 +1081,7 @@ impl VacuumReport {
 /// ## 失败面
 ///
 /// 任何一步失败都**不改数据**（SQLite 保证 VACUUM 原子）：返回 `Err` 并由调用方给非零退出码。
-pub fn reclaim_session_store_space(db_path: &Path) -> Result<VacuumReport, String> {
+#[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")] pub fn reclaim_session_store_space(db_path: &Path) -> Result<VacuumReport, String> {
     if !db_path.exists() {
         return Err(format!("库文件不存在：{}", db_path.display()));
     }
@@ -1152,8 +1153,9 @@ fn pragma_i64(conn: &Connection, name: &str) -> Result<i64, String> {
 /// - **维护句柄**（`new_read_only`：`--dry-run` / 诊断 / 测试夹具，E8 零写入）⇒ `Ok(false)`
 ///   且连日志都不写（R4）；
 /// - ADR 0107 §5 P1：**不存在**「锁降级实例」这一状态（日常实例恒可写），故这里只保留
-///   长命 writer 缓存（[`SessionLogSink::append_commands`]）；「按批释放 flock」的
+///   长命 writer 缓存（`SessionLogSink::append_commands`）；「按批释放 flock」的
 ///   `append_commands_releasing` 退化为仅测试用的原语。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 pub fn append_session_log_to_file(
     backend: &super::SqliteSessionBackend,
     commands: &[crate::session::PersistCommand],
@@ -1169,7 +1171,7 @@ pub fn append_session_log_to_file(
 /// ADR 0107 P0.3：事务拒 stale-epoch 时**回滚本批已写日志**（预检与事务之间的竞态窗口兜底）。
 ///
 /// 只回滚 `StaleEpoch`：`Failed` 时日志本来就没写成；`LogPersisted`（索引滞后）必须保留日志。
-pub fn rollback_stale_batch_log(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn rollback_stale_batch_log(
     backend: &super::SqliteSessionBackend,
     written: bool,
     restored: &[(String, u64)],
@@ -1187,7 +1189,7 @@ pub fn rollback_stale_batch_log(
 }
 
 /// 写日志前 epoch 预检的**拒绝原因**（ADR 0107 P0.3：fail-closed）。
-pub enum EpochRejection {
+#[derive(Debug)] pub enum EpochRejection {
     /// 明确过期：`(本批 epoch, 库内 barrier)`。
     Stale { epoch: u64, current: u64 },
     /// 预检自身不可用（连接 / 查询 / parse 失败）⇒ **不写日志**、整批 `Failed`（fail-loud）。
@@ -1208,6 +1210,7 @@ pub enum EpochRejection {
 /// 与事务内校验的关系：两者是**双保险**——预检挡掉绝大多数过期批次；事务内校验在竞态窗口
 /// （另一进程在预检与写入之间推进 barrier）里仍可能拒收，此时批次日志由
 /// [`rollback_stale_batch_log`] 回滚，真源不留被拒命令。
+#[expect(clippy::redundant_closure_for_method_calls, reason = "目标类型所在模块私有，需经闭包调用方法以通过可见性检查")]
 pub fn precheck_stale_epoch(
     backend: &super::SqliteSessionBackend,
     commands: &[crate::session::PersistCommand],
@@ -1271,7 +1274,7 @@ pub fn refuse_epoch_precheck(
 }
 
 /// 日志（真源）写入失败：统一打印并整批判 `Failed`（SQLite 一行都不改）。
-pub fn log_write_failure(error: String) -> crate::session::PersistCommandOutcome {
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] pub fn log_write_failure(error: String) -> crate::session::PersistCommandOutcome {
     use crate::session::PersistCommandOutcome;
     // ADR 0107 §5 P1 / D4：会话日志 flock 冲突 ≠ 数据损坏 ≠ 索引故障。
     // 这是「同一会话正被另一个进程写」的正常拒绝，必须可被上层识别并提示用户。
@@ -1298,7 +1301,7 @@ pub fn is_session_writer_busy(error: &str) -> bool {
 ///
 /// `Succeeded` / `Unsupported` / `StaleEpoch` 原样透传（语义不变，R1：命令被拒 ≠ 索引故障）；
 /// 只有 `Failed` **且日志确实写入了字节**（`log_written`，R5）时才等价于「索引滞后」。
-pub fn index_failure_after_log(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")] pub fn index_failure_after_log(
     outcome: crate::session::PersistCommandOutcome,
     log_written: bool,
 ) -> crate::session::PersistCommandOutcome {
@@ -1345,7 +1348,7 @@ pub fn delete_session_log_dir(backend: &super::SqliteSessionBackend, session_id:
 // ---------------------------------------------------------------------------
 
 /// 单次 `persist_commands_batch` 尝试的结果：区分「锁冲突（busy，可退避）」与终态。
-pub enum BatchAttempt {
+#[derive(Debug)] pub enum BatchAttempt {
     Done(crate::session::PersistCommandOutcome),
     Busy(String),
 }
@@ -1356,7 +1359,7 @@ pub enum BatchAttempt {
 /// 不可当「索引滞后」）与 `Other`（约束/注入/IO 等真实应用错误，日志已落盘时即
 /// `LogPersisted`）。把两者混成 `String` 会让 stale-epoch 被吞成 `LogPersisted`
 /// ⇒ 调用方误认为「日志已落盘、可前进内存」。
-pub enum ApplyFailure {
+#[derive(Debug)] pub enum ApplyFailure {
     /// 旧 epoch 命令被拒绝（materialize barrier 之后）。
     StaleEpoch(String),
     /// 其它应用错误（约束失败 / 注入失败 / IO）。
@@ -1644,7 +1647,7 @@ impl SqliteSessionBackend {
         self.write_store_metadata_tx(tx, store)
     }
 
-    fn write_store_metadata_tx(
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")] fn write_store_metadata_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         store: &PersistedStore,
@@ -1700,8 +1703,7 @@ fn prepare_session_for_row(session_id: &str, session: &SessionState) -> SessionS
 }
 
 /// `sessions` 是否已有该会话行（墓碑判定的唯一依据）。
-#[allow(dead_code)]
-fn session_row_exists(conn: &Connection, session_id: &str) -> Result<bool, String> {
+#[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")] fn session_row_exists(conn: &Connection, session_id: &str) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE conversation_id = ?1)",
         params![session_id],
@@ -1727,6 +1729,7 @@ fn load_existing_session_ids(conn: &Connection) -> Result<HashSet<String>, Strin
 }
 
 /// 已耗时（毫秒），用于把 busy 重试收敛到 NFR 总预算。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn elapsed_ms(started: &std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
@@ -1817,8 +1820,7 @@ impl SqliteSessionBackend {
                     .or_default()
                     .push(self.hydrate_trace_observation(conn, &session_id, trace)),
                 Err(error) => eprintln!(
-                    "[pony-agent][session] malformed normalized trace row for session {}: {}",
-                    session_id, error
+                    "[pony-agent][session] malformed normalized trace row for session {session_id}: {error}"
                 ),
             }
         }
@@ -1846,6 +1848,7 @@ impl SqliteSessionBackend {
         self.backfill_orphans(true)
     }
 
+    #[expect(clippy::fn_params_excessive_bools, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn backfill_orphans(&self, dry_run: bool) -> Result<BackfillReport, String> {
         // ADR 0107 §5 P1：全库回填属于破坏性维护，非 dry-run 必须独占 `<db>.lock`。
         let _maintenance_guard = if dry_run {
@@ -1907,7 +1910,7 @@ impl SqliteSessionBackend {
                 .map_err(|e| format!("begin tx: {e}"))?;
             for (session_id, session) in &rebuilt {
                 let mut session = session.clone();
-                session.conversation_id = session_id.clone();
+                session.conversation_id.clone_from(session_id);
                 // 走统一单行写：新行 version 从 0 起，且绝不让既有行版本回退。
                 self.upsert_session_row_bump_with_full_blob(&tx, session_id, &session)?;
             }
@@ -2054,9 +2057,10 @@ impl SqliteSessionBackend {
     /// （只剩最后一批）。裁决以日志为准 ⇒ 索引侧改成追加，`session_parsed` 的
     /// 「hook 口径一致性」用例才可能真绿。
     ///
-    /// 行缺失时与 [`Self::sync_legacy_trace_update_tx`] 同口径：从
+    /// 行缺失时与 `Self::sync_legacy_trace_update_tx` 同口径：从
     /// `normalized_turn_traces.raw_json` 修起；两边都没有 ⇒ no-op（不凭空造 trace 行，
     /// 与 fold「找不到 trace 行则跳过」一致）。
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     pub fn append_legacy_hook_records_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2073,24 +2077,21 @@ impl SqliteSessionBackend {
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .ok();
-        let (raw, trace_order) = match legacy {
-            Some(row) => row,
-            None => {
-                let repaired: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT raw_json, trace_order FROM normalized_turn_traces
-                         WHERE session_id = ?1 AND turn_id = ?2",
-                        params![session_id, turn_id],
-                        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .ok()
-                    .and_then(|(raw, order)| raw.map(|raw| (raw, order)));
-                // 两边都没有 trace 行 ⇒ 无可追加（fold 侧同样是 no-op）。
-                let Some(row) = repaired else {
-                    return Ok(());
-                };
-                row
-            }
+        let (raw, trace_order) = if let Some(row) = legacy { row } else {
+            let repaired: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT raw_json, trace_order FROM normalized_turn_traces
+                     WHERE session_id = ?1 AND turn_id = ?2",
+                    params![session_id, turn_id],
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .ok()
+                .and_then(|(raw, order)| raw.map(|raw| (raw, order)));
+            // 两边都没有 trace 行 ⇒ 无可追加（fold 侧同样是 no-op）。
+            let Some(row) = repaired else {
+                return Ok(());
+            };
+            row
         };
         let mut trace: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("parse legacy trace: {e}"))?;
@@ -2444,19 +2445,19 @@ pub fn inherit_index_metadata(indexed: &SessionState, state: &mut SessionState) 
         state.turn_count = indexed.turn_count;
     }
     if state.title.trim().is_empty() && !indexed.title.trim().is_empty() {
-        state.title = indexed.title.clone();
+        state.title.clone_from(&indexed.title);
     }
     if state.summary.trim().is_empty() {
-        state.summary = indexed.summary.clone();
+        state.summary.clone_from(&indexed.summary);
     }
     if state.last_referenced_file.is_none() {
-        state.last_referenced_file = indexed.last_referenced_file.clone();
+        state.last_referenced_file.clone_from(&indexed.last_referenced_file);
     }
     if state.workspace_id.is_none() {
-        state.workspace_id = indexed.workspace_id.clone();
+        state.workspace_id.clone_from(&indexed.workspace_id);
     }
     if state.title_override.is_none() {
-        state.title_override = indexed.title_override.clone();
+        state.title_override.clone_from(&indexed.title_override);
     }
     if indexed.archived {
         state.archived = true;

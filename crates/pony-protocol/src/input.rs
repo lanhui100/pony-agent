@@ -13,7 +13,8 @@ impl TurnInputImage {
         self.data_url.split_once(',').map(|(_, payload)| payload)
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn payload_size_bytes(&self) -> u64 {
-        self.data_url.as_bytes().len() as u64
+        self.data_url.len() as u64
     }
 }

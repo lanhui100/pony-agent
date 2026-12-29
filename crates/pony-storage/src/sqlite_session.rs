@@ -63,6 +63,7 @@ fn patch_trace_json_observation_ref(json: &str, reference: &str) -> Option<Strin
 /// - assistant 消息携带 `chunk_missing: true`（过程 chunk 不可恢复）；
 /// - tool_activities → ToolCall/ToolResult（缺 started_at/duration 的字段为 None）；
 /// - provider_call_records → ProviderUsage（usage 缺失时以 turn 级 token 字段反推）。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
 fn derive_events_from_session(
     session: &crate::session::SessionState,
 ) -> Vec<pony_protocol::turn_event::TurnEvent> {
@@ -160,7 +161,7 @@ fn derive_events_from_session(
                     step: 0,
                     call_id: activity.id.clone(),
                     result: activity.result_text.clone(),
-                    error: activity.error.as_ref().map(|e| e.to_string()),
+                    error: activity.error.as_ref().map(std::string::ToString::to_string),
                     status: Some(activity.status.clone()),
                     duration_ms: activity.duration_seconds.map(|s| (s * 1000.0) as u64),
                     artifacts: activity.artifacts.clone(),
@@ -226,6 +227,7 @@ fn derive_events_from_session(
 /// `CREATE TABLE IF NOT EXISTS`, fsync-ing the WAL header — on every save made
 /// each save cost tens of milliseconds and churned the WAL. Reusing one
 /// connection turns those repeated saves into cheap in-process transactions.
+#[derive(Debug)]
 pub struct SqliteSessionBackend {
     db_path: PathBuf,
     attachment_root: PathBuf,
@@ -271,15 +273,14 @@ impl SqliteSessionBackend {
         Self::build(db_path, trace_mode, false)
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn build(
         db_path: PathBuf,
         trace_mode: SeparateTraceTableMode,
         storage_read_only: bool,
     ) -> Self {
         let attachment_root = db_path
-            .parent()
-            .map(|parent| parent.join("attachments"))
-            .unwrap_or_else(|| PathBuf::from("attachments"));
+            .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"));
 
         // Detect legacy JSON file for migration
         let legacy_json_path = db_path
@@ -425,6 +426,7 @@ impl SqliteSessionBackend {
     /// 新增 normalized_* 表，阶段 6b 再改名/删除旧表）。
     /// v6：复合主键 + raw_json 逃生舱 + history_state_evidence 独立列（与 spec 3.6 定稿一致）。
     /// 本阶段只建表，不改变任何旧读写路径；回填（阶段 2）前这些表为空。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn ensure_normalized_schema(&self, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS normalized_sessions (
@@ -633,6 +635,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn replace_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -672,6 +675,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::fn_params_excessive_bools, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn upsert_turn_trace_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -700,6 +704,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn prune_session_traces_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -761,7 +766,8 @@ impl SqliteSessionBackend {
     /// `protected_turn_ids` = 顶层 refs ∪ 全部节点 refs 指向的 turn_id。
     /// fail closed：protected 集合为空但表非空时（refs 缺失/损坏）零删除。
     /// 预留：PA-089 阶段 6b（规范化权威后）由运行时按 refs 保护调用；当前未接线。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn prune_session_traces_protected_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -848,6 +854,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn update_turn_trace_row_tx<F>(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -893,6 +900,7 @@ impl SqliteSessionBackend {
     /// PA-095 #7（实施后审核 P1）：读侧水合——ref-only 行按引用还原 observation
     /// （"读路径优先 ref、缺失回退内嵌"承诺的落实）；已有内嵌 payload 的 legacy 行
     /// 原样返回；ref 缺失/未命中 contained（日志 + 保持 None）。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn hydrate_trace_observation(
         &self,
         conn: &Connection,
@@ -948,12 +956,11 @@ impl SqliteSessionBackend {
             let raw = row.map_err(|e| format!("read trace row: {e}"))?;
             match serde_json::from_str::<TurnTraceRecord>(&raw) {
                 Ok(trace) => {
-                    traces.push(self.hydrate_trace_observation(conn, session_id, trace))
+                    traces.push(self.hydrate_trace_observation(conn, session_id, trace));
                 }
                 Err(error) => {
                     eprintln!(
-                        "[pony-agent][session] malformed trace row for session {}: {}",
-                        session_id, error
+                        "[pony-agent][session] malformed trace row for session {session_id}: {error}"
                     );
                 }
             }
@@ -961,6 +968,7 @@ impl SqliteSessionBackend {
         Ok(traces)
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn merge_trace_history(
         &self,
         session: &SessionState,
@@ -1021,6 +1029,7 @@ impl SqliteSessionBackend {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn read_metadata<T: serde::de::DeserializeOwned + Default>(
         &self,
         conn: &Connection,
@@ -1101,6 +1110,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn apply_update_branch_tx(
         tx: &rusqlite::Transaction<'_>,
         session_id: &str,
@@ -1126,6 +1136,7 @@ impl SqliteSessionBackend {
         Ok(())
     }
 
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn apply_persist_command_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1389,7 +1400,7 @@ impl SqliteSessionBackend {
                         meta_patch.updated_at_ms.map(|v| v as i64),
                         has_title_override,
                         title_override_val,
-                        meta_patch.archived.map(|b| if b { 1i64 } else { 0i64 }),
+                        meta_patch.archived.map(i64::from),
                     ],
                 )
                 .map_err(|e| format!("update session meta: {e}"))?;
@@ -1428,6 +1439,7 @@ impl SqliteSessionBackend {
     ///
     /// wave-acp-delegate C6.2：`created_at_ms` 逐事件取 `event_times_ms[i]`（事件真实产生
     /// 时刻）；缺失/为 0 ⇒ 回落批首时间（legacy 兼容，绝不写 0 冒充真值）。
+    #[expect(clippy::map_unwrap_or, clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn flush_events_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1551,6 +1563,7 @@ impl SqliteSessionBackend {
     /// （buildContextObservation 置空 + buildContextObservationRef 写入）。
     /// 命中可打补丁行返回 Patched；slim 模式下 normalized_turn_traces.raw_json 为 NULL 属预期静默跳过；
     /// 两表均无该 turn 行时记日志跳过（live 行尚未落库）。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn backfill_trace_observation_ref_tx(&self, tx: &rusqlite::Transaction<'_>, session_id: &str, turn_id: &str, reference: &str) -> BackfillOutcome {
         let mut patched_any = false;
         let mut slim_raw_json_absent = false;
@@ -1609,6 +1622,7 @@ impl SqliteSessionBackend {
     /// `build_context_observations` 表（ref = `bco:<turn_id>:<seq>`，seq 为事件日志
     /// seq），并返回只含引用的落盘形态 JSON；否则原样序列化。
     /// 与事件行同事务（外置失败 → 事件行回滚，无孤儿引用）。
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn serialize_event_with_observation_externalization(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1619,36 +1633,34 @@ impl SqliteSessionBackend {
         if let pony_protocol::turn_event::TurnEvent::ContextObservation {
             turn_id,
             step,
-            observation,
+            observation: Some(payload),
             observation_ref,
         } = event
         {
-            if let Some(payload) = observation {
-                let resolved_ref = observation_ref
-                    .clone()
-                    .unwrap_or_else(|| format!("bco:{turn_id}:{seq}"));
-                let payload_json = serde_json::to_string(payload)
-                    .map_err(|e| format!("serialize context observation: {e}"))?;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                tx.execute(
-                    "INSERT OR REPLACE INTO build_context_observations
-                     (session_id, observation_ref, payload_json, created_at_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![session_id, resolved_ref, payload_json, now],
-                )
-                .map_err(|e| format!("store context observation: {e}"))?;
-                let ref_event = pony_protocol::turn_event::TurnEvent::ContextObservation {
-                    turn_id: turn_id.clone(),
-                    step: *step,
-                    observation: None,
-                    observation_ref: Some(resolved_ref),
-                };
-                return serde_json::to_string(&ref_event)
-                    .map_err(|e| format!("serialize context observation ref: {e}"));
-            }
+            let resolved_ref = observation_ref
+                .clone()
+                .unwrap_or_else(|| format!("bco:{turn_id}:{seq}"));
+            let payload_json = serde_json::to_string(payload)
+                .map_err(|e| format!("serialize context observation: {e}"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            tx.execute(
+                "INSERT OR REPLACE INTO build_context_observations
+                 (session_id, observation_ref, payload_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, resolved_ref, payload_json, now],
+            )
+            .map_err(|e| format!("store context observation: {e}"))?;
+            let ref_event = pony_protocol::turn_event::TurnEvent::ContextObservation {
+                turn_id: turn_id.clone(),
+                step: *step,
+                observation: None,
+                observation_ref: Some(resolved_ref),
+            };
+            return serde_json::to_string(&ref_event)
+                .map_err(|e| format!("serialize context observation ref: {e}"));
         }
         serde_json::to_string(event).map_err(|e| format!("serialize event: {e}"))
     }
@@ -1735,6 +1747,7 @@ impl SqliteSessionBackend {
         }
         Ok(backfilled)
     }
+    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn sync_blob_trace_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1796,6 +1809,7 @@ impl SqliteSessionBackend {
         .map_err(|e| format!("update blob ts: {e}"))?;
         Ok(())
     }
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     pub fn load_store_normalized(&self, conn: &Connection, filter: Option<&str>) -> Option<PersistedStore> {
         let filter_suffix = if filter.is_some() { " WHERE session_id = ?1" } else { "" }; let session_rows = conn
             .prepare(&format!("SELECT session_id, title, summary, turn_count, last_referenced_file, created_at_ms, updated_at_ms, state_version, trace_migration_state, turn_trace_refs_json, provider_native_transcript_json, history_state_evidence_json, memory_json, workspace_id, title_override, archived FROM normalized_sessions{filter_suffix}"))
@@ -2012,7 +2026,7 @@ impl SqliteSessionBackend {
                             reasoning_content.clone(),
                             status.clone(),
                             model_name.clone(),
-                            token_count.clone(),
+                            *token_count,
                             attachments_json.clone(),
                         )
                     },
@@ -2048,7 +2062,7 @@ impl SqliteSessionBackend {
 
             // traces → turn_trace_history（批量预取）
             let table_traces = all_traces.get(&session_id).cloned().unwrap_or_default();
-            session.turn_trace_history = table_traces.clone();
+            session.turn_trace_history.clone_from(&table_traces);
 
             // history_nodes（批量预取）
             let node_rows = all_nodes
@@ -2164,7 +2178,7 @@ impl SqliteSessionBackend {
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
                             .unwrap_or_default();
                         node.turn_count =
-                            snap.get("turnCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            snap.get("turnCount").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         node.last_referenced_file = snap
                             .get("lastReferencedFile")
                             .and_then(|v| v.as_str())
@@ -2271,6 +2285,7 @@ impl SqliteSessionBackend {
             ..self.persisted_store_tail(conn)
         })
     }
+    #[expect(clippy::unused_self, clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn sync_legacy_trace_update_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -2351,6 +2366,7 @@ impl SqliteSessionBackend {
 
     /// PA-095：事件 schema 版本校验（四分支：匹配 / 缺失 key 视为 v1 并回填 /
     /// 不匹配 Err / 读取异常 Err）。缺失 key 的回填保证存量库首次访问后补齐契约。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn validate_event_schema_conn(&self, conn: &rusqlite::Connection) -> Result<u64, String> {
         let recorded = conn
             .query_row(
@@ -2359,35 +2375,33 @@ impl SqliteSessionBackend {
                 |row| row.get::<_, String>(0),
             )
             .ok();
-        match recorded {
-            Some(raw) => {
-                let version: u64 = raw
-                    .parse()
-                    .map_err(|_| format!("events.schema_version unparsable: {raw}"))?;
-                if version == pony_protocol::turn_event::EVENT_SCHEMA_VERSION {
-                    Ok(version)
-                } else {
-                    Err(format!(
-                        "event schema version mismatch: store={} current={}",
-                        version,
-                        pony_protocol::turn_event::EVENT_SCHEMA_VERSION
-                    ))
-                }
+        if let Some(raw) = recorded {
+            let version: u64 = raw
+                .parse()
+                .map_err(|_| format!("events.schema_version unparsable: {raw}"))?;
+            if version == pony_protocol::turn_event::EVENT_SCHEMA_VERSION {
+                Ok(version)
+            } else {
+                Err(format!(
+                    "event schema version mismatch: store={} current={}",
+                    version,
+                    pony_protocol::turn_event::EVENT_SCHEMA_VERSION
+                ))
             }
-            None => {
-                // 缺失 key（本 change 之前的存量库）：视为 v1 并回填。
-                conn.execute(
-                    "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('events.schema_version', ?1)",
-                    params![pony_protocol::turn_event::EVENT_SCHEMA_VERSION.to_string()],
-                )
-                .map_err(|e| format!("schema version backfill: {e}"))?;
-                Ok(pony_protocol::turn_event::EVENT_SCHEMA_VERSION)
-            }
+        } else {
+            // 缺失 key（本 change 之前的存量库）：视为 v1 并回填。
+            conn.execute(
+                "INSERT OR REPLACE INTO store_metadata (key, value) VALUES ('events.schema_version', ?1)",
+                params![pony_protocol::turn_event::EVENT_SCHEMA_VERSION.to_string()],
+            )
+            .map_err(|e| format!("schema version backfill: {e}"))?;
+            Ok(pony_protocol::turn_event::EVENT_SCHEMA_VERSION)
         }
     }
 
     /// PA-095：带契约校验的事件加载——版本不匹配或 payload 解析失败即 fail loud
     /// （Err 上抛，调用方标记会话 degraded），不再静默跳过坏行。
+    #[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_turn_events_checked_impl(
         &self,
         session_id: &str,
@@ -2497,7 +2511,7 @@ impl SqliteSessionBackend {
                 let (id, data) = result.ok()?;
                 let mut session: SessionState = serde_json::from_str(&data).ok()?;
                 if session.conversation_id != id {
-                    session.conversation_id = id.clone();
+                    session.conversation_id.clone_from(&id);
                 }
                 // 轻量行不读 legacy trace 表：真源是日志/规范化投影（逐会话扫 205MB 表是启动主项）。
                 if commit::is_index_only_row(&data) {
@@ -2525,12 +2539,9 @@ impl SqliteSessionBackend {
                             node.turn_trace_history = refs
                                 .iter()
                                 .filter_map(|reference| {
-                                    match full_table_by_id.get(reference.turn_id.as_str()) {
-                                        Some(trace) => Some((*trace).clone()),
-                                        None => {
-                                            missing += 1;
-                                            None
-                                        }
+                                    if let Some(trace) = full_table_by_id.get(reference.turn_id.as_str()) { Some((*trace).clone()) } else {
+                                        missing += 1;
+                                        None
                                     }
                                 })
                                 .collect();
@@ -2635,7 +2646,7 @@ impl SessionBackend for SqliteSessionBackend {
         else {
             return Vec::new();
         };
-        rows.filter_map(|row| row.ok()).collect()
+        rows.filter_map(std::result::Result::ok).collect()
     }
 
     /// PA-089 阶段 3：规范化双写命令（单事务写 blob + normalized_*；stale-epoch 由预检/事务双拒）。
@@ -2646,6 +2657,7 @@ impl SessionBackend for SqliteSessionBackend {
     /// 批量规范化持久化命令（单个 `BEGIN IMMEDIATE` 事务原子提交，附带 busy 退避重试）。
     /// 必须 IMMEDIATE：DEFERRED 会在「读→写升级」点对撞成 `SQLITE_BUSY`（SQLite 不做死锁回退），
     /// 冲突因此收敛到事务入口、由 busy 退避吸收。
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn persist_commands_batch(&self, commands: Vec<PersistCommand>) -> PersistCommandOutcome {
         if commands.is_empty() {
             return PersistCommandOutcome::Succeeded;
@@ -2996,6 +3008,7 @@ impl SessionBackend for SqliteSessionBackend {
     }
 
     /// PA-093：读取会话事件流 `(seq, branch_id, event)`（seq 升序，可截断）。
+    #[expect(clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_turn_events(
         &self,
         session_id: &str,
@@ -3071,6 +3084,7 @@ impl SessionBackend for SqliteSessionBackend {
     }
 
     /// PA-093：当前事件水位（turn_event_seq:{session_id} 计数器；缺失 → MAX(seq)+1）。
+    #[expect(clippy::map_unwrap_or, clippy::as_conversions, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn load_event_watermark(&self, session_id: &str) -> u64 {
         let slot = match self.connection() {
             Ok(slot) => slot,
@@ -3295,7 +3309,7 @@ impl SessionBackend for SqliteSessionBackend {
         let mutation_result = match mutation {
             SessionTraceMutation::ReplaceAll { traces } => self
                 .replace_session_traces_tx(&tx, session_id, &traces)
-                .map(|_| SessionBackendMutationResult::Succeeded),
+                .map(|()| SessionBackendMutationResult::Succeeded),
             SessionTraceMutation::UpsertOne { trace, trace_order } => self
                 .upsert_turn_trace_tx(
                     &tx,
@@ -3307,7 +3321,7 @@ impl SessionBackend for SqliteSessionBackend {
                     // refs 保护 prune 归 PA-090 迁移阶段实现。
                     false,
                 )
-                .map(|_| SessionBackendMutationResult::Succeeded),
+                .map(|()| SessionBackendMutationResult::Succeeded),
             SessionTraceMutation::UpdateTerminalEvent {
                 turn_id,
                 event_id,
@@ -3319,9 +3333,9 @@ impl SessionBackend for SqliteSessionBackend {
                 event_watermark: _,
             } => match self.update_turn_trace_row_tx(&tx, session_id, &turn_id, |trace| {
                 trace.session_id = Some(session_id.to_string());
-                trace.event_id = event_id.clone();
-                trace.event_type = event_type.clone();
-                trace.event_version = event_version.clone();
+                trace.event_id.clone_from(&event_id);
+                trace.event_type.clone_from(&event_type);
+                trace.event_version.clone_from(&event_version);
                 trace.sequence = sequence;
                 trace.emitted_at_ms = emitted_at_ms;
                 trace.updated_at = updated_at;
@@ -3929,7 +3943,7 @@ mod tests {
         };
 
         assert!(matches!(
-            backend.append_turn_trace_hook_records("s1", "turn-1", &[hook.clone()], 101),
+            backend.append_turn_trace_hook_records("s1", "turn-1", std::slice::from_ref(&hook), 101),
             SessionBackendMutationResult::Succeeded
         ));
 

@@ -22,8 +22,10 @@ const SESSION: &str = "session-goal-round";
 
 /// host-mediated 的 Ask 描述符（与生产 `ask_user` 同形：Interactive + host_mediated）。
 fn host_mediated_ask_descriptor() -> ToolDescriptor {
-    let mut declaration = ToolPermissionDeclaration::default();
-    declaration.host_mediated = true;
+    let declaration = ToolPermissionDeclaration {
+        host_mediated: true,
+        ..Default::default()
+    };
     ToolDescriptor {
         identity: ToolIdentity {
             descriptor_id: "builtin:ask".to_string(),

@@ -1,6 +1,6 @@
 //! `web_fetch_url` / `web_search_query` 面：web 访问策略、pin 到已验证地址的 HTTP 连接、
 //! 正文解码与超时重试。
-use super::*;
+use super::{json, ToolRouter, ToolCall, ToolResult, Value, TOOL_WEB_FETCH_URL, WebAccessPolicy, PinnedConnector, TOOL_WEB_SEARCH_QUERY, block_on, Client, Duration, IpAddr, WebAccessDecision, SocketAddr, Instant, WebAccessDenyReason, Url, Error, thread, Encoding, GBK, WebResolver};
 use super::exec::error_result;
 use super::exec::json_string;
 use super::paths::preview_text;
@@ -38,8 +38,7 @@ impl ToolRouter {
             .arguments
             .get("timeoutMs")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 60_000))
-            .unwrap_or(DEFAULT_WEB_TIMEOUT_MS);
+            .map_or(DEFAULT_WEB_TIMEOUT_MS, |value| value.clamp(1, 60_000));
 
         // Fail-closed web access policy + pinned connector (design Decision 8, PA-076 item 2):
         // every URL — the initial one and each of up to `max_redirects` redirect hops — is
@@ -135,6 +134,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn web_search(&self, call: &ToolCall) -> ToolResult {
         let Some(query) = call.arguments.get("query").and_then(Value::as_str) else {
             return error_result(
@@ -175,8 +175,7 @@ impl ToolRouter {
             .arguments
             .get("timeoutMs")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 60_000))
-            .unwrap_or(DEFAULT_WEB_TIMEOUT_MS);
+            .map_or(DEFAULT_WEB_TIMEOUT_MS, |value| value.clamp(1, 60_000));
 
         let api_key = match pony_provider::config::ProviderRegistryStore::new().get_service_api_key("exa") {
             Some(key) => key,
@@ -218,9 +217,9 @@ impl ToolRouter {
                 block_on(async move { request.body(body_text).send().await })
                 .map_err(|error| {
                     if is_reqwest_timeout_error(&error) {
-                        format!("timeout: Exa 搜索请求超时：{}。", error)
+                        format!("timeout: Exa 搜索请求超时：{error}。")
                     } else {
-                        format!("Exa 搜索请求失败：{}。", error)
+                        format!("Exa 搜索请求失败：{error}。")
                     }
                 })
             },
@@ -248,7 +247,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WEB_SEARCH_QUERY,
                     "read_body_failed",
-                    format!("读取 Exa 响应失败：{}。", error),
+                    format!("读取 Exa 响应失败：{error}。"),
                     None,
                 )
             }
@@ -319,12 +318,11 @@ pub(super) fn exa_search_request_body(query: &str, objective: &str) -> Value {
 /// 同时保留每条结果天然携带的 `title` / `url` / `publishedDate`（时效与可用性判断依据）。
 /// 传入完整响应体（`{results:[...]}`）或单条结果数组均可表达；缺字段一律降级为空值而非 panic。
 pub(super) fn exa_search_result_items(parsed: &Value) -> Vec<Value> {
-    let items = parsed
+    let items: &[Value] = parsed
         .get("results")
         .and_then(Value::as_array)
         .or_else(|| parsed.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+        .map_or(&[], Vec::as_slice);
 
     items
         .iter()
@@ -374,7 +372,7 @@ pub(super) fn build_web_client(timeout_ms: u64) -> Result<Client, String> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{}。", error))
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}。"))
 }
 
 /// One validated HTTP hop in the pinned fetch pipeline: the requested URL, the response status
@@ -389,7 +387,7 @@ pub(super) struct PinnedHttpExchange {
     pub(super) body: Vec<u8>,
     pub(super) body_truncated: bool,
     /// The actual peer IP of the successful connection; validated against resolved_addrs.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义"))]
     pub(super) peer_ip: Option<IpAddr>,
 }
 
@@ -480,7 +478,7 @@ pub(super) fn build_pinned_web_client(
     }
     builder
         .build()
-        .map_err(|error| format!("创建 HTTP 客户端失败：{}。", error))
+        .map_err(|error| format!("创建 HTTP 客户端失败：{error}。"))
 }
 
 /// Verify that the actual peer of a completed connection belongs to the decision's validated
@@ -520,6 +518,8 @@ pub(super) struct ReqwestPinnedSender;
 /// `min(timeout_ms, remaining chain budget)`; once the budget is exhausted the fetch fails
 /// structurally with [`WebFetchTransportError::DeadlineExceeded`] instead of letting per-hop
 /// timeouts accumulate.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn pinned_web_fetch(
     connector: &PinnedConnector<'_>,
     url: &str,
@@ -614,9 +614,9 @@ impl PinnedSender for ReqwestPinnedSender {
         let request = pony_observability::otel::with_current_traceparent(client.get(parsed));
         let response = block_on(async move { request.send().await }).map_err(|error| {
             if is_reqwest_timeout_error(&error) {
-                WebFetchTransportError::Request(format!("timeout: 抓取 URL 超时：{}。", error))
+                WebFetchTransportError::Request(format!("timeout: 抓取 URL 超时：{error}。"))
             } else {
-                WebFetchTransportError::Request(format!("抓取 URL 失败：{}。", error))
+                WebFetchTransportError::Request(format!("抓取 URL 失败：{error}。"))
             }
         })?;
 
@@ -678,6 +678,7 @@ pub(super) fn pinned_fetch_error_message(error: &PinnedFetchError) -> String {
 }
 
 /// Human-readable message for a [`WebFetchTransportError`].
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn web_fetch_transport_message(error: &WebFetchTransportError) -> String {
     match error {
         WebFetchTransportError::ClientBuild(message) => message.clone(),
@@ -699,13 +700,12 @@ pub(super) fn is_reqwest_timeout_error(error: &reqwest::Error) -> bool {
     error.is_timeout()
         || error
             .source()
-            .map(|source| {
+            .is_some_and(|source| {
                 source
                     .to_string()
                     .to_ascii_lowercase()
                     .contains("timed out")
             })
-            .unwrap_or(false)
 }
 
 pub(super) fn is_tool_timeout_message(message: &str) -> bool {

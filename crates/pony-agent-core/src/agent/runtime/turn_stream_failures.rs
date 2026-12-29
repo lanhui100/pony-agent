@@ -6,7 +6,7 @@
 //!
 //! 模块身份：仍是 `impl AgentRuntime` 的固有方法，`pub(crate)` 供同 crate 调用点使用。
 
-use super::*;
+use super::{AgentRuntime, TurnEventSink, ExecutionControlRegistry, ProviderEventMeta, BuildContextObservation, TurnTraceStep, TurnToolActivity, ProviderCallCacheRecord, HookTraceRecord, TurnInput, Instant};
 use super::turn_control::claim_failed_terminal;
 
 impl AgentRuntime {
@@ -15,7 +15,7 @@ impl AgentRuntime {
     ///
     /// 未抢到 `running → failed` 的调用者静默返回（结构化 debug 留痕），
     /// 从而杜绝 C5 已派发 `turn:cancelled` 之后再冒出一条 `turn:failed`。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn fail_stream_turn_gated_dispatch(
         &self,
         sink: &impl TurnEventSink,
@@ -66,7 +66,7 @@ impl AgentRuntime {
     ///
     /// 唯一调用点：批内「工具被中止 + 用户已请求停止」分支——那一刻同一响应里被跳过的
     /// 调用必须一起收口，否则续跑上下文里它们彻底消失。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn fail_stream_turn_gated_dispatch_pending(
         &self,
         sink: &impl TurnEventSink,
@@ -117,7 +117,7 @@ impl AgentRuntime {
     ///
     /// 与 [`Self::fail_stream_turn_gated_dispatch`] 逐字等价，只多一个 `trigger`
     /// （写入 `fallback_reason`，使失败可归因到「首跳 decision」还是「工具 followup」）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn fail_stream_turn_gated_dispatch_tagged(
         &self,
         sink: &impl TurnEventSink,
@@ -169,7 +169,9 @@ impl AgentRuntime {
     ///
     /// 只做参数装配，语义完全复用 [`AgentRuntime::cancel_stream_turn`]
     /// （`turn:cancelled` + `stopReason` 取该轮 checkpoint 记录的原因 + checkpoint 置 cancelled）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn cancel_stream_turn_for_stop<S: TurnEventSink>(
         &self,
         sink: &S,

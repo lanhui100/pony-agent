@@ -1,7 +1,7 @@
 //! 鼠标文本选择与复制（原 `tui.rs` 内联实现，机械外移）。
 //! 坐标换算、跨行提取、OSC52 复制——全部纯函数，无渲染副作用。
 
-use super::*;
+use super::{TuiState, INPUT_LINE_BASE, char_width, Line, Style, Modifier, Span, snap_col_to_glyph_start, chat_line_plain_text};
 
 /// 视觉行与上一行的逻辑衔接方式：硬换行（独立逻辑行）或软折行（同一逻辑行的续行）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,7 @@ pub struct MouseSelectionState {
 /// 鼠标命中 → 选区坐标（`None` = 不在任何可选择区域内）。
 ///
 /// 坐标空间统一：正文用 0 起始的绝对渲染行号；输入框用 `INPUT_LINE_BASE + 逻辑行号`。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn selection_point_at(state: &TuiState, x: u16, y: u16) -> Option<TextCoord> {
     if let Some(rect) = state.last_input_rect {
         if x >= rect.x
@@ -103,6 +104,7 @@ pub fn selection_point_at(state: &TuiState, x: u16, y: u16) -> Option<TextCoord>
 }
 
 /// 拖拽时的命中：越出正文矩形后吸附到可视区首/末行与左右边界，保证连续扩选不中断。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn selection_drag_point(state: &TuiState, x: u16, y: u16) -> Option<TextCoord> {
     if let Some(coord) = selection_point_at(state, x, y) {
         return Some(coord);
@@ -237,7 +239,7 @@ pub fn extract_selection_across_with_meta(
 pub fn encode_osc52_copy(text: &str) -> String {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    format!("\x1b]52;c;{}\x07", b64)
+    format!("\x1b]52;c;{b64}\x07")
 }
 
 /// 判断给定坐标是否落在由 anchor 和 head 围成的选区内
@@ -285,8 +287,7 @@ pub fn extract_selected_text(lines: &[String], anchor: TextCoord, head: TextCoor
         chars[start.col..=end_col].iter().collect()
     } else {
         let mut result = Vec::new();
-        for line_idx in start.line..=end_line {
-            let line = &lines[line_idx];
+        for (line_idx, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
             let chars: Vec<char> = line.chars().collect();
             if line_idx == start.line {
                 if !chars.is_empty() && start.col < chars.len() {
@@ -295,11 +296,11 @@ pub fn extract_selected_text(lines: &[String], anchor: TextCoord, head: TextCoor
                     result.push(String::new());
                 }
             } else if line_idx == end_line {
-                if !chars.is_empty() {
+                if chars.is_empty() {
+                    result.push(String::new());
+                } else {
                     let end_col = end.col.min(chars.len().saturating_sub(1));
                     result.push(chars[..=end_col].iter().collect::<String>());
-                } else {
-                    result.push(String::new());
                 }
             } else {
                 result.push(line.clone());
@@ -343,8 +344,7 @@ pub fn extract_selected_by_display_cols(
     }
     let end_line = end.line.min(lines.len() - 1);
     let mut out: Vec<String> = Vec::new();
-    for line_idx in start.line..=end_line {
-        let line = &lines[line_idx];
+    for (line_idx, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
         let col_from = if line_idx == start.line { start.col } else { 0 };
         let col_to = if line_idx == end.line {
             end.col
@@ -463,6 +463,7 @@ pub fn apply_selection_highlight(
 }
 
 /// 带水平列偏移的选区高亮（输入框行首含 2 列提示符 `› `，而 `TextCoord.col` 从正文第 0 列起算）。
+#[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
 pub fn apply_selection_highlight_with_col_offset(
     lines: &mut [Line<'static>],
     first_line: usize,
@@ -539,12 +540,10 @@ pub fn snap_hit_col(state: &TuiState, line: usize, raw_col: usize) -> usize {
         state
             .last_input_lines
             .get(line - INPUT_LINE_BASE)
-            .map(|text| snap_col_to_glyph_start(text, raw_col))
-            .unwrap_or(raw_col)
+            .map_or(raw_col, |text| snap_col_to_glyph_start(text, raw_col))
     } else {
         chat_line_plain_text(state, line)
-            .map(|text| snap_col_to_glyph_start(&text, raw_col))
-            .unwrap_or(raw_col)
+            .map_or(raw_col, |text| snap_col_to_glyph_start(&text, raw_col))
     }
 }
 

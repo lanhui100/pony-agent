@@ -219,6 +219,7 @@ fn compaction_prefix_context_uses_runtime_graph_name_and_active_tools() {
 }
 
 struct RecordingResolver {
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     recorded: Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>,
 }
 
@@ -489,6 +490,7 @@ fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
 fn compaction_provider_scans_backwards_past_empty_traces_and_preserves_reasoning_effort() {
     let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
     struct ReasoningResolver {
+        #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
         recorded: Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>,
     }
     impl crate::agent::config::ProviderSelectionResolver for ReasoningResolver {

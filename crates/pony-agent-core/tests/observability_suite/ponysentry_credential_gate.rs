@@ -26,7 +26,6 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 /// 同二进制内 env 用例的串行锁（跨二进制由 cargo 顺序执行测试目标保证）。
-
 /// 本契约涉及的 env 键全集；每个用例前后都必须清空，避免宿主环境泄漏进断言。
 const MANAGED_ENV_KEYS: [&str; 5] = [
     "PONYSENTRY_CLIENT_TOKEN",
@@ -254,8 +253,10 @@ fn default_config_yields_zero_egress_and_never_blocks() {
         .expect("egress probe must be non-blocking");
     let port = listener.local_addr().expect("probe local_addr").port();
 
-    let mut config = PonySentryConfig::default();
-    config.endpoint = format!("http://127.0.0.1:{port}");
+    let config = PonySentryConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        ..Default::default()
+    };
     let client = PonySentryClient::new(config);
 
     // Act：fire-and-forget 语义下调用方不得被阻塞

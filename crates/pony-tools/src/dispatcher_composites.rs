@@ -67,6 +67,7 @@ const SUMMARY_ITEM_LIMIT: usize = 3;
 /// T2-1：本适配器**不持有**任何 turn 级状态。session/run/turn/workspace/授权模式等事实随每次
 /// 调用经 `ToolExecutionContext.dispatch_context` 传入；此前的共享 `Mutex<DispatchContext>`
 /// 会在并发 turn 之间互相覆盖（A 会话的调用带着 B 会话的授权模式进入治理链），已删除。
+#[derive(Debug)]
 pub struct GovernedToolExecutor {
     dispatcher: GovernedDispatcher,
 }
@@ -81,6 +82,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[derive(Debug)]
 pub struct ProviderSelectionScope {
     previous: Option<pony_provider::config::ResolvedProviderSelection>,
 }
@@ -122,6 +124,8 @@ impl ToolExecutor for GovernedToolExecutor {
         self.execute_with_context(call, &ToolExecutionContext::default())
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute_with_context(&self, call: &ToolCall, exec_context: &ToolExecutionContext) -> ToolResult {
         let started_at = std::time::Instant::now();
         // T2-1：turn 事实只来自本次调用携带的 `dispatch_context`。
@@ -129,7 +133,7 @@ impl ToolExecutor for GovernedToolExecutor {
         // 这里刻意不读任何全局或线程局部状态，避免把"隐式默认值"变成新的串扰源。
         let mut context = exec_context.dispatch_context.clone().unwrap_or_default();
         if context.session_id.is_none() {
-            context.session_id = exec_context.session_id.clone();
+            context.session_id.clone_from(&exec_context.session_id);
         }
         if context.turn_id.is_none() {
             context.turn_id.clone_from(&exec_context.turn_id);
@@ -285,7 +289,7 @@ impl CompositeToolHandler for BatchExecuteComposite {
             // 子调用同样要求 `description`（with_description 必填）；模型遗漏时注入默认值，
             // 避免内部子调用被 schema 预检拦截（与 gather 内部子调用同一约束）。
             if let Some(object) = child_arguments.as_object_mut() {
-                if object.get("description").map_or(true, Value::is_null) {
+                if object.get("description").is_none_or(Value::is_null) {
                     object.insert(
                         "description".to_string(),
                         Value::String(format!("批量执行子调用：{resolved_name}")),
@@ -369,6 +373,8 @@ impl CompositeToolHandler for BatchExecuteComposite {
 pub struct GatherContextComposite;
 
 impl CompositeToolHandler for GatherContextComposite {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute(
         &self,
         request: &CompositeToolHandlerRequest,
@@ -384,13 +390,11 @@ impl CompositeToolHandler for GatherContextComposite {
         let limit = arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 100) as usize);
         let line_count = arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(DEFAULT_SEGMENT_LINES);
+            .map_or(DEFAULT_SEGMENT_LINES, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
         // PA-100：显式 startLine 全模式生效；未提供时文件模式=1、搜索模式自动定位。
         // T2-A 三态契约：`explicit_start_line` 供现有 `unwrap_or(1)` 链不动（零行为漂移），
         // `start_line_arg` 另行承载 Missing/Valid/Invalid 可观测回显（与 tools.rs 镜像同步）。
@@ -534,6 +538,7 @@ impl GatherContextComposite {
     /// single-path `gather_context` would return: an aggregate payload on success, or a legacy
     /// structured error on path-resolution/metadata failure. The mode is derived from the
     /// `workspace_path_info` child outcome so no filesystem access happens inside the handler.
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn gather_single_path(
         &self,
         path: &str,
@@ -604,7 +609,7 @@ impl GatherContextComposite {
                         index: 1,
                         tool: segment_call.descriptor_id.clone(),
                         arguments: with_requested_start_line(
-                            segment_call.arguments.clone(),
+                            segment_call.arguments,
                             start_line_arg,
                         ),
                         outcome: segment_outcome,
@@ -718,7 +723,7 @@ impl GatherContextComposite {
                         index: 2,
                         tool: segment_call.descriptor_id.clone(),
                         arguments: with_requested_start_line(
-                            segment_call.arguments.clone(),
+                            segment_call.arguments,
                             start_line_arg,
                         ),
                         outcome: segment_outcome,
@@ -844,6 +849,7 @@ fn nested_from_many(result: ChildDispatchResult) -> NestedEntry {
 /// Aggregate child outcomes into the exact legacy `aggregate_nested_results` output payload.
 /// `permissionSummary` is the only additive field; it carries the conservative composite scope
 /// union plus per-child decision evidence reconstructed from the observed outcomes.
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn aggregate_nested_entries(
     tool_name: &str,
     meta: Value,
@@ -889,14 +895,12 @@ fn aggregate_nested_entries(
             json!({
                 "index": entry.index,
                 "tool": entry.tool,
-                "canonicalTool": canonical_tool_name(&entry.tool)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| entry.tool.clone()),
+                "canonicalTool": canonical_tool_name(&entry.tool).map_or_else(|| entry.tool.clone(), str::to_string),
                 "arguments": entry.arguments,
                 "status": status,
                 "aggregateStatus": aggregate_status,
                 "ok": aggregate_status == "ok",
-                "durationMs": entry.outcome.result.as_ref().map(|result| result.duration_ms).unwrap_or(0),
+                "durationMs": entry.outcome.result.as_ref().map_or(0, |result| result.duration_ms),
                 "error": output.get("error").cloned(),
                 "output": output,
             })
@@ -1017,14 +1021,13 @@ fn infer_decision(outcome: &ToolOutcome) -> PermissionDecision {
     let denied = outcome
         .result
         .as_ref()
-        .map(|result| {
+        .is_some_and(|result| {
             parse_tool_output(&result.output)
                 .get("error")
                 .and_then(|error| error.get("code"))
                 .and_then(Value::as_str)
                 == Some("permission_denied")
-        })
-        .unwrap_or(false);
+        });
     PermissionDecision {
         verdict: if denied {
             PermissionVerdict::Deny
@@ -1173,9 +1176,7 @@ fn build_batch_tool_plan(
             .iter()
             .enumerate()
             .map(|(index, request)| ToolPlanStep {
-                name: canonical_tool_name(&request.descriptor_id)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| request.descriptor_id.clone()),
+                name: canonical_tool_name(&request.descriptor_id).map_or_else(|| request.descriptor_id.clone(), str::to_string),
                 arguments: request.arguments.clone(),
                 summary: format!("第 {} 个子调用：`{}`。", index + 1, request.descriptor_id),
             })
@@ -1239,9 +1240,7 @@ fn build_nested_gather_plan(
         .iter()
         .enumerate()
         .map(|(index, entry)| ToolPlanStep {
-            name: canonical_tool_name(&entry.tool)
-                .map(str::to_string)
-                .unwrap_or_else(|| entry.tool.clone()),
+            name: canonical_tool_name(&entry.tool).map_or_else(|| entry.tool.clone(), str::to_string),
             arguments: entry.arguments.clone(),
             summary: format!("第 {} 个子调用：`{}`。", index + 1, entry.tool),
         })
@@ -1249,8 +1248,8 @@ fn build_nested_gather_plan(
     ToolPlan {
         kind: TOOL_WORKSPACE_GATHER_CONTEXT.to_string(),
         summary: match mode {
-            "file" => format!("围绕文件 `{}` 聚合元信息与代码片段。", display_path),
-            "directory" => format!("围绕目录 `{}` 聚合元信息与目录列表。", display_path),
+            "file" => format!("围绕文件 `{display_path}` 聚合元信息与代码片段。"),
+            "directory" => format!("围绕目录 `{display_path}` 聚合元信息与目录列表。"),
             "search" => format!(
                 "围绕 `{}` 聚合搜索上下文{}。",
                 display_path,
@@ -1260,7 +1259,7 @@ fn build_nested_gather_plan(
                     "，并补充命中附近片段"
                 }
             ),
-            _ => format!("围绕 `{}` 聚合上下文。", display_path),
+            _ => format!("围绕 `{display_path}` 聚合上下文。"),
         },
         parallel: matches!(mode, "file" | "directory"),
         continue_on_error: true,
@@ -1307,6 +1306,7 @@ fn run_serial_batch(
     Ok(entries)
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn aborted_outcome(tool_name: &str, code: &str, message: String) -> ToolOutcome {
     ToolOutcome::from_legacy_result(ToolResult {
         tool_name: tool_name.to_string(),
@@ -1326,6 +1326,7 @@ fn aborted_outcome(tool_name: &str, code: &str, message: String) -> ToolOutcome 
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn error_result(tool_name: &str, code: &str, message: String) -> ToolResult {
     ToolResult {
         tool_name: tool_name.to_string(),
@@ -1382,6 +1383,8 @@ fn unique_paths(paths: Vec<String>) -> Vec<String> {
 }
 
 /// First search-match line for `target_path`, mirroring the legacy helper.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn first_search_match_line(output: &Value, target_path: &str) -> Option<usize> {
     output
         .get("matches")
@@ -1399,6 +1402,8 @@ fn first_search_match_line(output: &Value, target_path: &str) -> Option<usize> {
         })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn search_match_count(output: &Value) -> usize {
     output
         .get("matchCount")
@@ -1430,6 +1435,7 @@ fn parse_tool_output(output: &str) -> Value {
     serde_json::from_str::<Value>(output).unwrap_or_else(|_| Value::String(output.to_string()))
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn json_string(value: Value) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
 }
@@ -1869,8 +1875,10 @@ mod tests {
 
     #[test]
     fn batch_approval_child_enters_pending_and_unstarted_siblings_are_aborted() {
-        let mut approval = ToolPermissionDeclaration::default();
-        approval.requires_approval = true;
+        let approval = ToolPermissionDeclaration {
+            requires_approval: true,
+            ..Default::default()
+        };
         let mut approve_me = dynamic_descriptor(
             "dynamic:approve_me",
             ToolKind::Write,

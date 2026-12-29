@@ -530,7 +530,7 @@ pub fn handler_failure(message: String) -> DispatchError {
 
 /// Concrete governed dispatcher. Owns the registry truth source, an injected clock, registered
 /// handlers/hooks/observers, the current turn tool view, and the in-memory control-request store.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct GovernedDispatcher {
     inner: Arc<Inner>,
 }
@@ -546,6 +546,12 @@ pub struct ToolSurfaceGeneration {
     registry: Arc<ToolRegistrySnapshot>,
     handlers: BTreeMap<String, Arc<dyn PrimitiveToolHandler>>,
     turn_view: TurnToolView,
+}
+
+impl std::fmt::Debug for ToolSurfaceGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolSurfaceGeneration").finish_non_exhaustive()
+    }
 }
 
 pub struct Inner {
@@ -567,6 +573,12 @@ pub struct Inner {
     default_context: RwLock<DispatchContext>,
     config: Mutex<DispatchBudgetConfig>,
     nonce_seq: AtomicU64,
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inner").finish_non_exhaustive()
+    }
 }
 
 impl Inner {
@@ -595,6 +607,7 @@ impl Inner {
 }
 
 impl GovernedDispatcher {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn new(registry: Arc<ToolRegistrySnapshot>, clock: Arc<dyn RuntimeClock>) -> Self {
         let turn_view = registry.default_turn_tool_view();
         let inner = Arc::new(Inner {
@@ -758,7 +771,7 @@ impl GovernedDispatcher {
         Ok(())
     }
 
-    /// ADR 0065 decision 6: adopt an external [`ToolProvider`] as a governed tool source.
+    /// ADR 0065 decision 6: adopt an external `ToolProvider` as a governed tool source.
     ///
     /// The provider's descriptors join the registry snapshot atomically together with their
     /// `ExternalToolHandler` bindings (one `ToolSurfaceGeneration` publish), so the external
@@ -772,6 +785,7 @@ impl GovernedDispatcher {
     /// can never leave a stale `Arc<dyn ToolProvider>` (and, for MCP, a live child process) bound
     /// to a descriptor the new snapshot no longer owns. The pruned bindings are dropped as part of
     /// the publish; `McpToolProvider`/`McpClient` release their child process in `Drop`.
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn register_tool_provider(
         &self,
         provider: Arc<dyn crate::tools::ToolProvider>,
@@ -816,7 +830,7 @@ impl GovernedDispatcher {
         // ids/aliases) happens here — an invalid external descriptor never becomes visible.
         let next_registry = current
             .registry
-            .replace_source(&source_id, next_snapshot_id.clone(), descriptors.clone())?;
+            .replace_source(&source_id, next_snapshot_id, descriptors.clone())?;
 
         // L3-B3：同一 `source_id` 重注册 = **该来源整代替换**，不是叠加。
         // 先剪除该来源的旧 descriptor binding（handler 表），再装入新 binding；被剪除的
@@ -989,6 +1003,8 @@ impl GovernedDispatcher {
     }
 
     /// Full governed dispatch with explicit context facts.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn dispatch_governed(&self, request: ToolDispatchRequest, context: &DispatchContext) -> ToolOutcome {
         let started = Instant::now();
         let pipeline = self.inner.top_level_dispatch(&request, context);
@@ -996,7 +1012,7 @@ impl GovernedDispatcher {
             request.descriptor_id.clone(),
             request.call_id.clone(),
             None,
-            request.origin.clone(),
+            request.origin,
             0,
             &pipeline.outcome,
             pipeline.decision.as_ref(),
@@ -1206,6 +1222,7 @@ struct PipelineOutcome {
 }
 
 impl Inner {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn top_level_dispatch(
         self: &Arc<Self>,
         request: &ToolDispatchRequest,
@@ -1325,10 +1342,11 @@ impl Inner {
         PipelineOutcome {
             outcome,
             decision: Some(ready.decision.clone()),
-            final_args_digest: ready.final_args_digest.clone(),
+            final_args_digest: ready.final_args_digest,
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn authorize_origin(
         &self,
         origin: &InvocationOrigin,
@@ -1465,36 +1483,32 @@ impl Inner {
                     ),
                 )
             })?;
-            match backend.availability() {
-                SandboxAvailability::Unavailable => {
-                    return Err(DispatchError::new(
-                        "sandbox_unavailable",
-                        format!(
-                            "descriptor `{}` requires a sandbox that is unavailable",
-                            descriptor.identity.descriptor_id
-                        ),
-                    ));
-                }
-                _ => {
-                    let sandbox_request = SandboxRequest {
-                        workspace_root: context
-                            .workspace_root
-                            .clone()
-                            .unwrap_or_else(|| ".".to_string()),
-                        allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
-                        environment_allowlist: Vec::new(),
-                        isolate_environment: true,
-                    };
-                    if let Err(message) = backend.validate(&sandbox_request) {
-                        return Err(DispatchError::new(
-                            "sandbox_denied",
-                            format!(
-                                "sandbox rejected `{}`: {message}",
-                                descriptor.identity.descriptor_id
-                            ),
-                        ));
-                    }
-                }
+            if backend.availability() == SandboxAvailability::Unavailable {
+                return Err(DispatchError::new(
+                    "sandbox_unavailable",
+                    format!(
+                        "descriptor `{}` requires a sandbox that is unavailable",
+                        descriptor.identity.descriptor_id
+                    ),
+                ));
+            }
+            let sandbox_request = SandboxRequest {
+                workspace_root: context
+                    .workspace_root
+                    .clone()
+                    .unwrap_or_else(|| ".".to_string()),
+                allow_network: self.sandbox_allow_network.load(Ordering::Relaxed),
+                environment_allowlist: Vec::new(),
+                isolate_environment: true,
+            };
+            if let Err(message) = backend.validate(&sandbox_request) {
+                return Err(DispatchError::new(
+                    "sandbox_denied",
+                    format!(
+                        "sandbox rejected `{}`: {message}",
+                        descriptor.identity.descriptor_id
+                    ),
+                ));
             }
         }
 
@@ -1509,6 +1523,7 @@ impl Inner {
         })
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn requires_sandbox(&self, descriptor: &ToolDescriptor) -> bool {
         descriptor.kind == ToolKind::Execute
             || descriptor
@@ -1519,6 +1534,7 @@ impl Inner {
 
     /// Step 6: run the registered primitive handler or the composite handler with a restricted
     /// `ChildDispatch`.
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn run_handler(
         self: &Arc<Self>,
         request: &ToolDispatchRequest,
@@ -1582,6 +1598,7 @@ impl Inner {
         ))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn composite_child_context(
         &self,
         request: &ToolDispatchRequest,
@@ -1606,6 +1623,10 @@ impl Inner {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn finalize_execution(
         &self,
         descriptor: &ToolDescriptor,
@@ -2140,6 +2161,7 @@ impl Inner {
 /// runner therefore owns the pinned `Arc` of the generation it was created for, so children
 /// resolve descriptors and handlers from **the same** generation — never a mix of old registry and
 /// new handlers.
+#[derive(Debug)]
 pub struct PinnedSurfaceRunner {
     inner: Arc<Inner>,
     surface: Arc<ToolSurfaceGeneration>,
@@ -2231,6 +2253,8 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
         )
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn execute_primitive(
         &self,
         ctx: &ChildDispatchContext,
@@ -2357,6 +2381,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
 // Shared helpers
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn build_lifecycle_record(
     descriptor_id: String,
     call_id: String,
@@ -2505,6 +2530,7 @@ fn approval_kind_from_decision_source(decision_source: &str) -> &'static str {
 /// `{"approvalKind":<成因>,"tool":<model 名>,"path":<原始 path>,"scope":"read"}`；
 /// 非路径授权类成因（`approvalKind == "approval"`）**不带 `path` 键**（R3：避免 TUI 把规则类
 /// 审批的 path 实参当成待授权路径），故为 `{"approvalKind":"approval","tool":<model 名>}`。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn approval_options_from_arguments(
     decision_source: &str,
     tool_name: &str,
@@ -2556,7 +2582,7 @@ fn stable_digest(value: &Value) -> String {
     let canonical = serde_json::to_string(value).unwrap_or_default();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in canonical.bytes() {
-        hash ^= byte as u64;
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
@@ -2682,14 +2708,14 @@ fn validate_object_arguments(
             let name = entry
                 .as_str()
                 .ok_or_else(|| format!("schema `required` entry at `{path}` must be a string"))?;
-            if object.get(name).map_or(true, Value::is_null) {
+            if object.get(name).is_none_or(Value::is_null) {
                 return Err(format!("missing required argument `{name}` at `{path}`"));
             }
         }
     }
     let properties = schema.get("properties").and_then(Value::as_object);
     if let Some(properties) = properties {
-        for (name, property_value) in object.iter() {
+        for (name, property_value) in object {
             if let Some(property_schema) = properties.get(name) {
                 validate_against_schema(
                     property_value,
@@ -2775,6 +2801,8 @@ fn persisted_ask_options(options: Option<&Value>) -> Vec<String> {
 /// tests sharing one `sessions.db`), which would let one session's answer CAS land on another
 /// session's Ask. The seed mixes the wall clock with the pid; the global counter keeps ids unique
 /// within the process. Shape stays `control-<digits>` (opaque to hosts).
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn next_control_request_seq() -> u64 {
     static GLOBAL_SEQ: AtomicU64 = AtomicU64::new(0);
     static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -2784,7 +2812,7 @@ fn next_control_request_seq() -> u64 {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos() as u64)
             .unwrap_or(0);
-        (nanos ^ ((std::process::id() as u64).rotate_left(32))) % MODULUS
+        (nanos ^ (u64::from(std::process::id()).rotate_left(32))) % MODULUS
     });
     (seed + GLOBAL_SEQ.fetch_add(1, Ordering::Relaxed)) % MODULUS
 }
@@ -2794,7 +2822,6 @@ fn next_control_request_seq() -> u64 {
 /// 复现的缺陷：旧实现按「实参里有没有 path 键」判定 ⇒ `tool_rule_ask` /
 /// `external_requires_approval` 只要实参带 path 就被误标成 `path_authorization`，
 /// 于是被 runtime 判为可恢复（批准→续轮→再审批死循环），或 `authorize_path` 必败使 approve 永不执行。
-
 #[cfg(test)]
 #[path = "dispatcher_tests.rs"]
 mod tests;

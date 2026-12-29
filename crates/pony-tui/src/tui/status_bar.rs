@@ -14,9 +14,9 @@
 
 use std::collections::HashSet;
 
-use super::*;
+use super::{AgentRosterEntry, TuiState, HostControlPlane, effective_host_session_id, team_task_list_for_session, tui_task_status_from_team_status, TuiTaskStatus, projection, agent_roster_state_for_session, InteractionMode, jobs_panel, acp_delegates_from_runtime, subagent_runs_from_runtime, task_center, Span, Style, theme, Modifier, SubSessionContext, str_width, ellipsize_width, faint, GoalPhase, GLYPH_PAUSED, GLYPH_BLOCKED, GLYPH_CHECK, char_width, should_render_status_notice, STATUS_NOTICE_TTL_MS, severity_style, system_message_severity, muted, truncate_width, queue_indicator_line, QUEUE_NOTICE_TTL_MS, RuntimeMode, queued_status_label, PermissionMode, Line, RAIL};
 
-/// 常驻任务摘要的计数快照（由 [`sync_task_glance`] 刷新）。
+/// 常驻任务摘要的计数快照（由 `sync_task_glance` 刷新）。
 ///
 /// 为什么不直接读 `task_board_state` / `agent_roster_state`：那两个字段是**面板生命周期**
 /// 的状态（关闭面板时按既有契约清空），而摘要必须常驻；混用会让「关闭面板 ⇒ 摘要段消失」。
@@ -106,7 +106,7 @@ pub(crate) fn count_teammate_running_and_total(entries: &[AgentRosterEntry]) -> 
 /// 不让既有快照瞬间归零。节流口径见 [`GLANCE_REFRESH_MS`]：作业起止最多延迟一个周期可见。
 pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControlPlane) -> bool {
     if let Some(last) = state.last_glance_sync {
-        if last.elapsed().as_millis() < GLANCE_REFRESH_MS as u128 {
+        if last.elapsed().as_millis() < u128::from(GLANCE_REFRESH_MS) {
             return false;
         }
     }
@@ -712,6 +712,8 @@ pub(crate) fn minimized_pending_ask_badge(state: &TuiState) -> Option<String> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn middle_segment(state: &TuiState, max_width: usize) -> Option<(String, Style)> {
     let notice = state
         .status_notice
@@ -805,6 +807,7 @@ fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
 /// 让位顺序（宽度从紧到宽）：
 /// - 主会话：**右槽权限 → 中槽 → 左槽摘要 → 压缩模型**；
 /// - 子会话：**右槽权限 → 渐进压缩静态快捷键提醒（保留中槽瞬时提示/队列）→ 按剩余宽度仅截断名称保留状态与 `Ctrl+↑` → 丢弃中槽并重算快捷键 → 极窄屏优先保留完整胶囊让位模型**。
+#[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
 pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     if width == 0 {
         return Line::default();

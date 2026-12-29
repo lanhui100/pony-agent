@@ -145,8 +145,12 @@ extern "C" fn handle_sigcont_signal(_sig: libc::c_int) {
 #[cfg(unix)]
 extern "C" fn handle_sigtstp_signal(_sig: libc::c_int) {
     restore_terminal_for_signal();
+    // SAFETY: `signal(SIGTSTP, SIG_DFL)` is async-signal-safe and restores default stop disposition.
     unsafe {
         libc::signal(libc::SIGTSTP, libc::SIG_DFL);
+    }
+    // SAFETY: `raise(SIGSTOP)` is async-signal-safe and suspends the current process.
+    unsafe {
         libc::raise(libc::SIGSTOP);
     }
 }
@@ -245,11 +249,8 @@ mod permission_panel;
 // 这些再导出服务于「测试以 `#[path] mod tui;` 内联本文件」的多个测试二进制：
 // 每个测试只用到其中一部分，故在各测试 crate 里必然出现 unused_imports ——
 // 用 allow 收口，避免 CI 的 deny-warnings 被测试选择集差异打穿。
-#[allow(unused_imports)]
 pub use self::jobs_panel::{JobDetailState, JobStatus, JobWrapMode, JobsViewState};
-#[allow(unused_imports)]
 pub use self::status_bar::{status_line as status_bar_line, task_summary, TaskGlance};
-#[allow(unused_imports)]
 pub use self::task_center::{
     agent_picks, content_lines as task_center_lines, height as task_center_height,
     move_selection, scroll_by as task_center_scroll, selectable_count, selection_line_offset,
@@ -336,11 +337,11 @@ pub fn format_update_feedback(outcome: &UpdateCheckOutcome) -> String {
         if let Some(notes) = &outcome.release_notes {
             let trimmed = notes.trim();
             if !trimmed.is_empty() {
-                msg.push_str(&format!("\n📝 更新说明：\n{}\n", trimmed));
+                let _ = std::fmt::Write::write_fmt(&mut msg, format_args!("\n📝 更新说明：\n{trimmed}\n"));
             }
         }
         if let Some(url) = &outcome.release_url {
-            msg.push_str(&format!("\n🔗 发布页面：{}", url));
+            let _ = std::fmt::Write::write_fmt(&mut msg, format_args!("\n🔗 发布页面：{url}"));
         }
         msg.push_str(
             "\n\n💡 升级指引：\n- 源码开发环境：git pull && npm run cli:build\n- 桌面端：在设置中点击「检查更新」并一键升级\n- 本机升级（CLI 二进制）：pony update",
@@ -365,6 +366,12 @@ pub struct TerminalGuard {
     restore: Option<Box<dyn FnMut()>>,
 }
 
+impl std::fmt::Debug for TerminalGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalGuard").finish_non_exhaustive()
+    }
+}
+
 impl TerminalGuard {
     /// 接受任意 `FnMut() + 'static` 恢复闭包。
     ///
@@ -383,8 +390,8 @@ impl TerminalGuard {
     /// abort 进程并把终端留在 raw 态，这比丢一条诊断更糟。故这里捕获并写 stderr
     /// （stderr 已被 dup2 到 `~/.pony-agent/tui-logs/tui-runtime.log`）。
     pub fn restore(&mut self) {
-        if let Some(mut restore) = self.restore.take() {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| restore()));
+        if let Some(restore) = self.restore.take() {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(restore));
             if outcome.is_err() {
                 eprintln!(
                     "[pony-tui] terminal restore closure panicked; swallowed to keep Drop panic-free"
@@ -433,7 +440,7 @@ impl GoalRoundCancelToken {
         }
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session.to_string());
     }
 
@@ -441,7 +448,7 @@ impl GoalRoundCancelToken {
     pub fn reset_for(&self, session_id: &str) {
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session_id.trim());
     }
 
@@ -454,7 +461,7 @@ impl GoalRoundCancelToken {
         }
         self.cancelled
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(session)
     }
 }
@@ -462,6 +469,7 @@ impl GoalRoundCancelToken {
 /// 契约 F-G：goal 自动续轮的轮次边界判定（纯函数，可单测）。
 ///
 /// `cancelled`（用户已按 Esc）或已用满预算（`consecutive >= max`）都必须中止下一轮。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_abort_goal_rounds(cancelled: bool, consecutive: u32, max: u32) -> bool {
     cancelled || consecutive >= max
 }
@@ -550,6 +558,7 @@ pub fn next_stop_identity(
 /// 契约 P-5：状态提示是否应当渲染（纯函数）。
 ///
 /// 流式期让位给进度短语（思考中/生成中/执行中），非流式期在 TTL 内显示一次性提示。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_render_status_notice(is_streaming: bool, age_ms: u64, ttl_ms: u64) -> bool {
     !is_streaming && age_ms < ttl_ms
 }
@@ -557,6 +566,7 @@ pub fn should_render_status_notice(is_streaming: bool, age_ms: u64, ttl_ms: u64)
 /// 契约 F-N：计划模式横幅（诚实措辞）。
 ///
 /// `/plan` 只是界面提示，**不限制工具执行**；旧文案容易让人误以为进入只读模式。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn plan_mode_banner(active: bool) -> Option<&'static str> {
     if active {
         Some("计划模式 · 仅界面提示，不限制工具执行")
@@ -577,6 +587,7 @@ pub enum AskSubmitVerdict {
 /// 自由输入非空白 ⇒ 直接可提交（无选项的问题只有这一条路）；
 /// 否则必须有选项且已选中一项才可提交 —— 任何「空白提交」都必须被拒绝并给出可读理由，
 /// 而不是靠伪造的「确认/取消」两项让一次 Enter 蒙混过关。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn ask_submit_verdict(
     has_options: bool,
     selected: Option<usize>,
@@ -711,35 +722,32 @@ pub fn gateway_display(url: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let sanitized = match url::Url::parse(trimmed) {
-        Ok(parsed) => {
-            let host = parsed.host_str().unwrap_or("");
-            if host.is_empty() {
-                // 非分层 URL（如 `mailto:`）：无可展示的 host，直接不给。
-                return String::new();
-            }
-            let mut out = format!("{}://{}", parsed.scheme(), host);
-            if let Some(port) = parsed.port() {
-                out.push(':');
-                out.push_str(&port.to_string());
-            }
-            let path = parsed.path();
-            if !path.is_empty() && path != "/" {
-                out.push_str(path);
-            }
-            out
+    let sanitized = if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or("");
+        if host.is_empty() {
+            // 非分层 URL（如 `mailto:`）：无可展示的 host，直接不给。
+            return String::new();
         }
-        Err(_) => {
-            // 无 scheme / 不可解析：保守清洗 —— 丢弃 query 与 fragment，再剥凭据前缀。
-            let without_query = trimmed
-                .split(['?', '#'])
-                .next()
-                .unwrap_or("")
-                .trim();
-            match without_query.rsplit_once('@') {
-                Some((_, host_and_path)) => host_and_path.to_string(),
-                None => without_query.to_string(),
-            }
+        let mut out = format!("{}://{}", parsed.scheme(), host);
+        if let Some(port) = parsed.port() {
+            out.push(':');
+            out.push_str(&port.to_string());
+        }
+        let path = parsed.path();
+        if !path.is_empty() && path != "/" {
+            out.push_str(path);
+        }
+        out
+    } else {
+        // 无 scheme / 不可解析：保守清洗 —— 丢弃 query 与 fragment，再剥凭据前缀。
+        let without_query = trimmed
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        match without_query.rsplit_once('@') {
+            Some((_, host_and_path)) => host_and_path.to_string(),
+            None => without_query.to_string(),
         }
     };
     gateway_display_ellipsize(&sanitized, 48)

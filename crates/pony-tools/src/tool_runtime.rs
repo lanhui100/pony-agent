@@ -135,6 +135,12 @@ pub struct ExternalToolHandler {
     provider: Arc<dyn ToolProvider>,
 }
 
+impl std::fmt::Debug for ExternalToolHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalToolHandler").finish_non_exhaustive()
+    }
+}
+
 thread_local! {
     /// 当前 provider 调用的取消令牌（作用域线程局部）。
     ///
@@ -182,7 +188,7 @@ impl PrimitiveToolHandler for ExternalToolHandler {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeClock {
     now_ms: Mutex<u64>,
 }
@@ -210,6 +216,8 @@ impl RuntimeClock for FakeClock {
 pub struct SystemClock;
 
 impl RuntimeClock for SystemClock {
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -388,7 +396,7 @@ pub trait WebResolver: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, String>;
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeResolver {
     records: Mutex<BTreeMap<String, Result<Vec<IpAddr>, String>>>,
 }
@@ -449,12 +457,13 @@ pub trait McpTransport: Send + Sync {
     fn execute(&self, request: &McpTransportRequest) -> Result<McpTransportResponse, String>;
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FakeMcpTransport {
     responses: Mutex<BTreeMap<(String, String), Result<McpTransportResponse, String>>>,
 }
 
 impl FakeMcpTransport {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn set_response(
         &self,
         source_id: impl Into<String>,
@@ -486,6 +495,7 @@ impl McpTransport for FakeMcpTransport {
 }
 
 /// Standard I/O Process-based MCP Transport
+#[derive(Debug)]
 pub struct StdioMcpTransport {
     pub command: String,
     pub args: Vec<String>,

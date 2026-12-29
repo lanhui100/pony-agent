@@ -322,13 +322,15 @@ fn p2_plan_panel_wraps_and_scrolls_full_plan_without_12_line_truncation() {
 
 #[test]
 fn p2_plan_panel_handles_extreme_viewports_and_resets_scroll_on_update_or_session_reset() {
-    let mut state = TuiState::default();
-    state.plan_state = Some(PlanModeState {
+    let mut state = TuiState {
+        plan_state: Some(PlanModeState {
         active: true,
         plan: Some("# 极窄测试\n- 第一步\n- 第二步\n- 第三步".to_string()),
         plan_approved: false,
         revision: 1,
-    });
+    }),
+        ..Default::default()
+    };
     state.toggle_plan_mode();
 
     for (w, h) in [(0, 0), (10, 4), (16, 6), (24, 10), (80, 8)] {

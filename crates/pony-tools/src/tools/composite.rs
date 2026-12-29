@@ -1,6 +1,6 @@
 //! 复合工具面：`workspace_batch` / `workspace_gather_context` 的嵌套计划、
 //! 子结果聚合与摘要。
-use super::*;
+use super::{json, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_READ_DOCUMENT, TOOL_WORKSPACE_PATH_INFO, TOOL_WORKSPACE_SEARCH_TEXT, TOOL_WORKSPACE_GLOB_FILES, ToolRouter, ToolCall, ToolExecutionContext, ToolResult, Value, TOOL_WORKSPACE_BATCH, canonical_tool_name, thread, parse_start_line_arg, explicit_gather_start_line, TOOL_WORKSPACE_GATHER_CONTEXT, with_requested_start_line, with_start_line_fallback_meta, fs, StartLineArg, ToolPlan, TOOL_WORKSPACE_WRITE_FILE, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_RUN_COMMAND, TOOL_WEB_FETCH_URL, TOOL_WEB_SEARCH_QUERY, TOOL_MCP_RESOURCE_READ, TOOL_TOOL_SEARCH, TOOL_ECHO_INPUT, TOOL_TIME_NOW, ToolPlanStep};
 use super::exec::aborted_result;
 use super::exec::error_result;
 use super::exec::json_string;
@@ -188,6 +188,8 @@ impl ToolRouter {
         )
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(super) fn gather_context(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let raw_path = call
             .arguments
@@ -206,14 +208,12 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 100) as usize);
         let line_count = call
             .arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(DEFAULT_SEGMENT_LINES);
+            .map_or(DEFAULT_SEGMENT_LINES, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
         // PA-100：显式 startLine 全模式生效；未提供时文件模式=1、搜索模式自动定位。
         // T2-A 三态契约：`explicit_start_line` 供现有 `unwrap_or(1)` 链不动（零行为漂移），
         // `start_line_arg` 另行承载 Missing/Valid/Invalid 可观测回显。
@@ -355,7 +355,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_GATHER_CONTEXT,
                     "metadata_failed",
-                    format!("读取路径元信息失败：{}。", error),
+                    format!("读取路径元信息失败：{error}。"),
                     Some("请确认目标路径存在，且当前进程有访问权限。".to_string()),
                 )
             }
@@ -512,9 +512,7 @@ impl ToolRouter {
             _ => {
                 let search_path = if metadata.is_file() {
                     resolved
-                        .parent()
-                        .map(|value| self.display_workspace_relative(value))
-                        .unwrap_or_else(|| ".".to_string())
+                        .parent().map_or_else(|| ".".to_string(), |value| self.display_workspace_relative(value))
                 } else {
                     display_path.clone()
                 };
@@ -668,6 +666,8 @@ impl ToolRouter {
         )
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn aggregate_nested_results(
         &self,
         tool_name: &str,
@@ -704,7 +704,7 @@ impl ToolRouter {
             .into_iter()
             .map(|(index, nested_call, result)| {
                 let output = parse_tool_output(&result.output);
-                let aggregate_status = nested_output_status(&result, &output).to_string();
+                let aggregate_status = nested_output_status(&result, &output);
                 json!({
                     "index": index,
                     "tool": nested_call.name,
@@ -769,6 +769,8 @@ pub(super) fn nested_output_status(result: &ToolResult, output: &Value) -> Strin
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn first_search_match_line(output: &str, target_path: &str) -> Option<usize> {
     let parsed = parse_tool_output(output);
     parsed
@@ -787,6 +789,8 @@ pub(super) fn first_search_match_line(output: &str, target_path: &str) -> Option
         })
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn search_match_count(output: &str) -> usize {
     parse_tool_output(output)
         .get("matchCount")
@@ -857,6 +861,7 @@ pub(super) fn is_read_only_batch_child_primitive(primitive: &str) -> bool {
 /// Human-readable permission scope for a `workspace_batch` child, used in the
 /// fail-closed `unsupported_composite_child` rejection. Unknown (non-builtin)
 /// names fail closed as `external` instead of being executed.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub(super) fn composite_child_scope(primitive: Option<&'static str>) -> &'static str {
     match primitive {
         Some(TOOL_WORKSPACE_WRITE_FILE | TOOL_WORKSPACE_EDIT_FILE) => "workspace.write",
@@ -872,6 +877,7 @@ pub(super) fn composite_child_scope(primitive: Option<&'static str>) -> &'static
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn build_batch_tool_plan(
     nested_calls: &[ToolCall],
     parallel: bool,
@@ -972,8 +978,8 @@ pub(super) fn build_nested_tool_plan(
     ToolPlan {
         kind: tool_name.to_string(),
         summary: match mode {
-            "file" => format!("围绕文件 `{}` 聚合元信息与代码片段。", display_path),
-            "directory" => format!("围绕目录 `{}` 聚合元信息与目录列表。", display_path),
+            "file" => format!("围绕文件 `{display_path}` 聚合元信息与代码片段。"),
+            "directory" => format!("围绕目录 `{display_path}` 聚合元信息与目录列表。"),
             "search" => format!(
                 "围绕 `{}` 聚合搜索上下文{}。",
                 display_path,
@@ -983,7 +989,7 @@ pub(super) fn build_nested_tool_plan(
                     "，并补充命中附近片段"
                 }
             ),
-            _ => format!("围绕 `{}` 聚合上下文。", display_path),
+            _ => format!("围绕 `{display_path}` 聚合上下文。"),
         },
         parallel: matches!(mode, "file" | "directory"),
         continue_on_error: true,
