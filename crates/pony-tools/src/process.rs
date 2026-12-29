@@ -119,7 +119,7 @@ const KILL_REAP_ATTEMPTS: u32 = 30;
 const KILL_REAP_INTERVAL: Duration = Duration::from_millis(10);
 /// B206：范围静默轮询间隔 —— 每一轮都**重新探测**（不是「睡到自以为干净」）。
 /// 只在 Linux 的 cgroup 静默路径使用；非 Linux 构建保留常量（跨平台同一份限额定义）。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "仅 Linux cgroup 静默路径消费，非 Linux 保留同口径常量"))]
 const QUIESCE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// B206 / C2：终止限额（公开可注入）。
@@ -193,11 +193,11 @@ pub fn resume_process(process: std::os::windows::io::RawHandle) -> Result<(), St
         fn NtResumeProcess(process_handle: HANDLE) -> i32;
     }
     // SAFETY: `process` is the live process handle of the suspended child owned by the caller.
-    let status = unsafe { NtResumeProcess(process as HANDLE) };
+    let status = unsafe { NtResumeProcess(process) };
     if status < 0 {
         return Err(format!(
             "NtResumeProcess failed: NTSTATUS=0x{:08X}",
-            status as u32
+            status.cast_unsigned()
         ));
     }
     Ok(())
@@ -698,38 +698,44 @@ fn transcode_from_windows_code_page(bytes: &[u8]) -> Option<String> {
     use windows_sys::Win32::Globalization::{
         MultiByteToWideChar, CP_ACP, CP_OEMCP, MB_ERR_INVALID_CHARS,
     };
+    let byte_len = i32::try_from(bytes.len()).ok()?;
     for code_page in [CP_ACP, CP_OEMCP] {
-        // SAFETY: 输入/输出缓冲区均有效且大小由 Windows 先导调用确定；MB_ERR_INVALID_CHARS
-        // 使非法序列返回 0 而非静默替换，循环随之结束，不会越界写。windows-sys 0.61 中
-        // PCSTR 为 *const u8，bytes.as_ptr() 原生匹配，无需（也不可）转 i8。
+        // SAFETY: 输入缓冲区有效且长度不超过 i32::MAX；空输出缓冲区用于探测所需 UTF-16 长度。
         let wide_len = unsafe {
             MultiByteToWideChar(
                 code_page,
                 MB_ERR_INVALID_CHARS,
                 bytes.as_ptr(),
-                bytes.len() as i32,
+                byte_len,
                 std::ptr::null_mut(),
                 0,
             )
         };
-        if wide_len <= 0 {
+        let Ok(wide_len_usize) = usize::try_from(wide_len) else {
+            continue;
+        };
+        if wide_len_usize == 0 {
             continue;
         }
-        let mut wide = vec![0u16; wide_len as usize];
+        let mut wide = vec![0u16; wide_len_usize];
+        // SAFETY: 输出缓冲区容量已由先导调用返回并分配，MB_ERR_INVALID_CHARS 确保非法字节返回 0。
         let written = unsafe {
             MultiByteToWideChar(
                 code_page,
                 MB_ERR_INVALID_CHARS,
                 bytes.as_ptr(),
-                bytes.len() as i32,
+                byte_len,
                 wide.as_mut_ptr(),
                 wide_len,
             )
         };
-        if written <= 0 {
+        let Ok(written_usize) = usize::try_from(written) else {
+            continue;
+        };
+        if written_usize == 0 {
             continue;
         }
-        wide.truncate(written as usize);
+        wide.truncate(written_usize);
         return Some(String::from_utf16_lossy(&wide));
     }
     None
@@ -804,11 +810,11 @@ struct Inner {
     stdout_cap: usize,
     stderr_cap: usize,
     /// B206：终止限额（默认 250ms / 5s）。生产不得改小；测试注入只在构造期生效。
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(windows, expect(dead_code, reason = "仅 POSIX 终止路径消费，Windows 走 Job Object"))]
     limits: TerminationLimits,
     /// B207：托管范围 owner。默认 [`RangeOwnership::Pid`]（= B206 语义，零行为变更）；
     /// [`RangeOwnership::SystemdScope`] 必须显式 opt-in（见 `with_range_ownership`）。
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(windows, expect(dead_code, reason = "仅 POSIX 终止路径消费，Windows 走 Job Object"))]
     range_ownership: RangeOwnership,
     #[cfg(all(windows, test))]
     job_failure: Mutex<Option<windows_job::FailureInjection>>,
@@ -919,7 +925,7 @@ fn configured_command(
     // （cgroup 成员资格在组长退出后依然存在，pgid 可被复用而 cgroup 不会）。
     // 默认 `Pid` 走第一条分支 ⇒ 零行为变更。`wants_scope` 只在 unix 分支被消费（Windows 走
     // Job Object）；两条路径都要编译过。
-    #[cfg_attr(windows, allow(unused_variables))]
+    #[cfg_attr(windows, expect(unused_variables, reason = "wants_scope 仅 unix 分支消费，Windows 走 Job Object"))]
     let (mut command, wants_scope) = spawn_command(ownership, request);
     command
         .stdin(Stdio::piped())
@@ -1331,7 +1337,7 @@ impl ProcessManager {
         // `configured_command` 一处：装配细节与「spawn 之后如何纳管」是两件事。
         // `wants_scope` 只在 unix 分支被消费（Windows 走 Job Object），非 Windows 构建必须显式 allow
         // —— 发版构建带 `RUSTFLAGS=-D warnings`，缺这行会让 Windows 打包在 deny-warnings 上失败。
-        #[cfg_attr(windows, allow(unused_variables))]
+        #[cfg_attr(windows, expect(unused_variables, reason = "wants_scope 仅 unix 分支消费，Windows 走 Job Object"))]
         let (mut command, wants_scope) = configured_command(self.inner.range_ownership, request)?;
         #[cfg(windows)]
         let job = {
@@ -1680,6 +1686,7 @@ impl ProcessManager {
     /// B206 / C6：Windows 语义**不变** —— `TerminateJobObject(1)` 成功 + kill-on-close 兜底即视为
     /// 「范围为空」的等价判据；POSIX 的 PROBE/FENCE 不得进入本分支。
     #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "与非 Windows 分支保持统一方法签名")]
     fn terminate(&self, _handle: &str, entry: &Arc<ManagedProcess>) -> Result<(), String> {
         #[cfg(windows)]
         let job_terminate_res = entry.job.terminate(1);
@@ -1816,7 +1823,7 @@ impl Drop for Inner {
             Err(_) => return,
         };
         // Windows 分支只用 `entry`（Job Object），`handle` 仅非 Windows 的 terminate_range_path 使用。
-        #[cfg_attr(windows, allow(unused_variables))]
+        #[cfg_attr(windows, expect(unused_variables, reason = "handle 仅非 Windows 分支的 terminate_range_path 消费"))]
         for (handle, entry) in entries {
             #[cfg(windows)]
             {

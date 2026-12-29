@@ -644,6 +644,7 @@ fn lock_file(file: &fs::File) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "与 unix 分支保持统一 Result<(), String> 返回签名")]
 fn lock_file(_file: &fs::File) -> Result<(), String> {
     Ok(())
 }

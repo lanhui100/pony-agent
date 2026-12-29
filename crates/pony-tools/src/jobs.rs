@@ -713,7 +713,7 @@ impl JobSession {
         true
     }
 
-    #[expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全")]
+    #[cfg_attr(unix, expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全"))]
     fn terminate_owned_child_unlocked(&self, child: Option<Child>, grace: Duration) -> Option<i32> {
         #[cfg(unix)]
         {
@@ -966,12 +966,14 @@ fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
     // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
+    let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+        .expect("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size fits in u32");
     let configured = unsafe {
         SetInformationJobObject(
             handle.as_raw_handle(),
             JobObjectExtendedLimitInformation,
-            &info as *const _ as *const _,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::from_ref(&info).cast(),
+            info_len,
         )
     };
     if configured == 0 {

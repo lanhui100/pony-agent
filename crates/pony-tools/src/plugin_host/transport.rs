@@ -488,8 +488,8 @@ impl PluginTransport {
     ///
     /// 顺序：关 stdin（EOF 让规范插件自行退出）→ 宽限 200ms → Unix 对进程组 SIGKILL
     /// → `kill()` + `wait()` 回收僵尸进程。**必须**同步回收：验收要求"超时后无残留子进程"。
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     pub fn terminate(&mut self) {
         if let Ok(mut terminated) = self.terminated.lock() {
             if *terminated {

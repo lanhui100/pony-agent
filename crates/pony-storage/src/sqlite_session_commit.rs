@@ -861,16 +861,18 @@ fn try_lock_exclusive(file: &std::fs::File) -> bool {
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
-    let handle = file.as_raw_handle() as HANDLE;
+    let handle: HANDLE = file.as_raw_handle();
+    // SAFETY: `OVERLAPPED` is a plain Win32 C struct where an all-zero bit pattern is valid.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
     let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
     // 锁住全部字节区间（0xFFFFFFFF/0xFFFFFFFF = 整个文件）。
+    // SAFETY: `handle` is a valid open file handle and `overlapped` is a valid initialized `OVERLAPPED`.
     let locked = unsafe { LockFileEx(handle, flags, 0, u32::MAX, u32::MAX, &mut overlapped) };
     if locked != 0 {
         return true;
     }
     let error = std::io::Error::last_os_error();
-    if error.raw_os_error() != Some(ERROR_LOCK_VIOLATION as i32) {
+    if error.raw_os_error() != Some(ERROR_LOCK_VIOLATION.cast_signed()) {
         eprintln!(
             "[pony-agent][session] maintenance_lock_error：LockFileEx 异常，按抢不到处理并拒绝维护：{error}"
         );

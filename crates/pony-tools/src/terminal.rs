@@ -194,9 +194,9 @@ impl TerminalSession {
         }
     }
 
-    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[cfg_attr(unix, expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性"))]
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn send_signal(&self, signal: TerminalSignal) -> Result<(), String> {
         let alive = self.check_alive();
         if !alive {
@@ -234,7 +234,8 @@ impl TerminalSession {
             match signal {
                 TerminalSignal::Sigint | TerminalSignal::Break => {
                     use windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent;
-                    let event = if signal == TerminalSignal::Sigint { 0 } else { 1 };
+                    let event = u32::from(signal != TerminalSignal::Sigint);
+                    // SAFETY: `GenerateConsoleCtrlEvent` sends a Win32 console control event to `self.pid` with no memory preconditions.
                     let ret = unsafe { GenerateConsoleCtrlEvent(event, self.pid) };
                     if ret == 0 {
                         // fallback to terminate if event fails
@@ -257,8 +258,8 @@ impl TerminalSession {
 
     #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-    #[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn close(&self, force: bool) -> Result<Option<i32>, String> {
         let _ = force;
         // CONC-01: First send kill/term signal to process so any pending blocked stdin writes abort/unblock
@@ -525,6 +526,7 @@ pub fn terminal_open_with_workspace_root(
             CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
+        // SAFETY: Passing null pointers creates an anonymous Job Object with default security attributes.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() || raw == INVALID_HANDLE_VALUE {
             return Err(format!(
@@ -532,15 +534,20 @@ pub fn terminal_open_with_workspace_root(
                 std::io::Error::last_os_error()
             ));
         }
+        // SAFETY: `raw` is a newly created, non-null, exclusively owned Job handle.
         let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct where zeroing is valid.
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .expect("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size fits in u32");
+        // SAFETY: `raw` is a valid Job handle and `info` is an initialized POD struct matching the info class.
         let ok = unsafe {
             SetInformationJobObject(
                 raw,
                 JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::from_ref(&info).cast(),
+                info_len,
             )
         };
         if ok == 0 {
@@ -558,6 +565,7 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     if let Some(job_handle) = &job {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: `job_handle` and `child` are both valid live handles owned in this scope.
         let assigned = unsafe {
             AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle())
         };

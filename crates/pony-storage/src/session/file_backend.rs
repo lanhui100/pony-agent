@@ -147,6 +147,7 @@ impl SessionBackend for FileSessionBackend {
 ///
 /// Windows 上无法以文件方式打开目录，此处按平台降级为 no-op（NTFS 的元数据顺序由
 /// USN/日志保证，与 POSIX 的"必须 fsync 目录"不同）。
+#[cfg_attr(not(unix), expect(clippy::unnecessary_wraps, reason = "与 unix 分支保持统一 Result<(), String> 返回签名"))]
 fn sync_parent_directory(parent: &std::path::Path) -> Result<(), String> {
     #[cfg(unix)]
     {
