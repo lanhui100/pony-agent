@@ -1143,3 +1143,128 @@
             "`--json` 收据必须带 content_mismatch 字段，实际={receipt}"
         );
     }
+
+    /// MinIO 镜像首选：镜像可用时直接从镜像读取 `pony-cli-latest.json` 与制品并安装，不触发 GitHub 兜底。
+    #[test]
+    fn minio_mirror_is_used_first_without_hitting_github() {
+        let dir = TempDir::new("mirror-first");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let sha = sha256_hex(&payload);
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha, payload.len() as u64);
+
+        let mirror = MockServer::start(vec![
+            ("/pony-agent/pony-cli-latest.json".to_string(), Route::Json(manifest)),
+            (format!("/pony-agent/{asset}"), Route::Bytes(payload.clone())),
+        ]);
+        let github = MockServer::start(vec![]);
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+        ]);
+
+        let outcome = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect("MinIO 镜像可用时应直接完成更新");
+
+        assert!(outcome.updated);
+        assert_eq!(outcome.latest_version, version);
+        assert_eq!(std::fs::read(&target).expect("读新二进制"), payload);
+        assert!(
+            github.requests_snapshot().is_empty(),
+            "MinIO 命中后不得再去请求 GitHub 兜底，实际={:?}",
+            github.requests_snapshot()
+        );
+        assert!(dir.leftover_artifacts().is_empty());
+    }
+
+    /// MinIO 镜像不可用时自动回退 GitHub Releases API 兜底并完成更新。
+    #[test]
+    fn minio_mirror_failure_falls_back_to_github_releases() {
+        let dir = TempDir::new("mirror-fallback");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let sha = sha256_hex(&payload);
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha, payload.len() as u64);
+
+        // MinIO 返回 404（无匹配路由）以触发自动降级
+        let mirror = MockServer::start(vec![]);
+
+        let (gh_listener, gh_base) = MockServer::bind();
+        let releases_payload = json!([
+            {
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-29T12:00:00Z",
+                "assets": [
+                    {
+                        "name": "pony-cli-latest.json",
+                        "browser_download_url": format!("{gh_base}/download/pony-cli-latest.json")
+                    },
+                    {
+                        "name": asset,
+                        "browser_download_url": format!("{gh_base}/download/{asset}")
+                    }
+                ]
+            }
+        ])
+        .to_string();
+        let github = MockServer::serve(
+            gh_listener,
+            gh_base,
+            vec![
+                (
+                    "/repos/lanhui100/pony-agent/releases?per_page=20".to_string(),
+                    Route::Json(releases_payload),
+                ),
+                (
+                    "/download/pony-cli-latest.json".to_string(),
+                    Route::Json(manifest),
+                ),
+                (format!("/download/{asset}"), Route::Bytes(payload.clone())),
+            ],
+        );
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+        ]);
+
+        let outcome = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect("MinIO 失败时必须自动回退 GitHub 完成更新");
+
+        assert!(outcome.updated);
+        assert_eq!(outcome.latest_version, version);
+        assert_eq!(std::fs::read(&target).expect("读新二进制"), payload);
+        assert!(
+            mirror
+                .requests_snapshot()
+                .iter()
+                .any(|p| p == "/pony-agent/pony-cli-latest.json"),
+            "应先尝试 MinIO 镜像，实际={:?}",
+            mirror.requests_snapshot()
+        );
+        assert!(
+            github
+                .requests_snapshot()
+                .iter()
+                .any(|p| p == "/repos/lanhui100/pony-agent/releases?per_page=20"),
+            "镜像失败后应回退 GitHub，实际={:?}",
+            github.requests_snapshot()
+        );
+        assert!(dir.leftover_artifacts().is_empty());
+    }

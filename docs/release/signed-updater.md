@@ -4,8 +4,9 @@
 
 ## 1. 信任锚（固定，运行时不接受环境覆盖）
 
-- endpoint（固定）：
-  `https://github.com/lanhui100/pony-agent/releases/latest/download/latest.json`
+- endpoints（按优先级顺序：MinIO 镜像首选，GitHub Releases 兜底）：
+  1. `https://s3.ponyjob.top/pony-agent/latest.json`
+  2. `https://github.com/lanhui100/pony-agent/releases/latest/download/latest.json`
 - 公钥：由发布方生成（见 §2），`pubkey` 值写入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`，随启用提交进入仓库。
 - 私钥：**永不入库、不入 bundle、不入日志**。仅存在于生成者的安全存储与 CI secrets。
 
@@ -23,7 +24,8 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 - CI secrets（GitHub 仓库 Settings → Secrets and variables → Actions）：
   - `TAURI_SIGNING_PRIVATE_KEY`：私钥内容
   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥口令
-  - secrets 缺失时 release workflow 必须 **hard fail**（不允许无签名产物）。
+  - `MINIO_S3_ACCESS_KEY` / `MINIO_S3_SECRET_KEY`：MinIO `pony-agent` 桶最小权限读写凭据
+  - secrets 缺失时 release workflow 必须 **hard fail**（不允许无签名产物或跳过 MinIO 镜像同步）。
 
 ## 3. 启用改动（拿到公钥后由开发侧落地，一次提交）
 
@@ -42,7 +44,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
    - 校验：tag == 四处版本、version:check、typecheck、vitest、cargo check。
    - 构建：Windows x64 NSIS bundle + updater artifacts（setup.exe + .sig）。
    - 上传：draft release → 先上传安装器 + .sig + CLI 二进制。
-   - 组装 latest.json：**上传后**用 `gh api` 查询 release 上真实存在的资产名（GitHub 会上传时规范化文件名：空格 → 点，本地名 `Pony Agent_...` 在 release 上实际为 `Pony.Agent_...`），manifest 的 `url` 只引用真实资产名 → **最后上传 latest.json** → publish → HEAD 校验 manifest URL 可达。
+   - 组装 latest.json：**上传后**用 `gh api` 查询 release 上真实存在的资产名（GitHub 会上传时规范化文件名：空格 → 点，本地名 `Pony Agent_...` 在 release 上实际为 `Pony.Agent_...`），manifest 的 `url` 只引用真实资产名 → 上传 GitHub 版 `latest.json` → 在 `publish-release` 公开前同步全部桌面/CLI 制品到 MinIO `https://s3.ponyjob.top/pony-agent/`（桌面端 `latest.json` URL 改写为 MinIO 前缀，另传 `pony-cli-latest.json` 与 `manifests/pony-cli-<ver>.json`），公网 `curl` 校验版本与 URL 前缀一致后再原子公开 GitHub Release。
    - 任一步失败 → 删除 draft release、job fail；不产生半成品 manifest。
 4. 失败重放（tag 已推送但流水线未完成）：tag 不可变（`git-guard` 拦删除/改写），
    因此**只能**用 dispatch 重跑，不要「删 tag 再推」：

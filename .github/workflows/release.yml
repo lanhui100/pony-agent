@@ -65,6 +65,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           PONYSENTRY_CLIENT_TOKEN: ${{ secrets.PONYSENTRY_CLIENT_TOKEN }}
+          MINIO_S3_ACCESS_KEY: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          MINIO_S3_SECRET_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
           PONY_OTEL_TOKEN: ${{ secrets.PONY_OTEL_TOKEN }}
           VITE_PONYSENTRY_INGEST_URL: ${{ secrets.VITE_PONYSENTRY_INGEST_URL }}
         run: |
@@ -72,6 +74,8 @@ jobs:
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is required"; exit 1; }
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is required"; exit 1; }
           [ -n "$PONYSENTRY_CLIENT_TOKEN" ] || { echo "::error::PONYSENTRY_CLIENT_TOKEN is required (burned into desktop build)"; exit 1; }
+          [ -n "$MINIO_S3_ACCESS_KEY" ] || { echo "::error::MINIO_S3_ACCESS_KEY is required to mirror updates to MinIO"; exit 1; }
+          [ -n "$MINIO_S3_SECRET_KEY" ] || { echo "::error::MINIO_S3_SECRET_KEY is required to mirror updates to MinIO"; exit 1; }
           # ADR 0049 允许 PONY_OTEL_TOKEN 缺失时运行时 fail-closed 降级，这里给告警而不硬阻断发版
           if [ -z "$PONY_OTEL_TOKEN" ]; then
             echo "::warning::PONY_OTEL_TOKEN is not set in secrets; OTel build-time token will be empty"
@@ -582,17 +586,147 @@ jobs:
           done <<< "$manifest_platforms"
 
   # 原子公开门：仅当桌面端（build-and-release）与 CLI（publish-cli）全部上传校验通过后，
-  # 才将 draft release 转为正式发布并设为 latest，消除「桌面端已公开、CLI 缺失」的半发布窗口。
+  # 先将全部产物与清单镜像同步到 MinIO 首选存储，校验公网可读后再将 draft release 转为正式发布并设为 latest。
   publish-release:
     needs: [build-and-release, publish-cli]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: Mirror release assets and manifests to MinIO
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          MIRROR_ENDPOINT: https://s3.ponyjob.top
+          MIRROR_BUCKET: pony-agent
+          MIRROR_URL_PREFIX: https://s3.ponyjob.top/pony-agent/
+        run: |
+          set -euo pipefail
+          tag="$PONY_RELEASE_TAG"
+          repo="$GITHUB_REPOSITORY"
+          pkg_ver="${tag#v}"
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          rel_id="$(gh release view "$tag" --repo "$repo" --json databaseId --jq '.databaseId')"
+          if [ -z "$rel_id" ]; then
+            echo "::error::cannot resolve draft release databaseId for ${tag}"
+            exit 1
+          fi
+          rows="$(gh api "repos/${repo}/releases/${rel_id}/assets?per_page=100" --paginate \
+            --jq '.[] | [.name, (.id | tostring)] | @tsv')"
+          if [ -z "$rows" ]; then
+            echo "::error::no assets found on draft release ${tag}"
+            exit 1
+          fi
+          while IFS=$'\t' read -r name id; do
+            [ -n "$name" ] || continue
+            gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/${id}" > "${workdir}/${name}"
+          done <<< "$rows"
+
+          if [ ! -s "${workdir}/latest.json" ] || [ ! -s "${workdir}/pony-cli-latest.json" ]; then
+            echo "::error::draft release ${tag} missing latest.json or pony-cli-latest.json"
+            exit 1
+          fi
+
+          # 桌面端 latest.json 的镜像版：将平台下载 URL 改写到 MinIO 公网前缀（GitHub 保留原版作兜底）。
+          node -e '
+            const fs = require("fs");
+            const [src, dst, base] = process.argv.slice(1);
+            const raw = fs.readFileSync(src, "utf8").replace(/^\uFEFF/, "");
+            const m = JSON.parse(raw);
+            for (const plat of Object.values(m.platforms ?? {})) {
+              if (plat && plat.url) {
+                const fname = decodeURIComponent(plat.url.split("/").pop());
+                plat.url = base + encodeURIComponent(fname);
+              }
+            }
+            fs.writeFileSync(dst, JSON.stringify(m, null, 2) + "\n", "utf8");
+          ' "${workdir}/latest.json" "${workdir}/latest.mirror.json" "$MIRROR_URL_PREFIX"
+
+          cli_ver="$(jq -r '.version // empty' "${workdir}/pony-cli-latest.json")"
+          if [ -z "$cli_ver" ]; then
+            echo "::error::pony-cli-latest.json missing version field"
+            exit 1
+          fi
+
+          # 对齐 pony-speak（#34）：规避 AWS CLI v2 CRT 客户端跨区上传触发
+          # AWS_ERROR_HTTP_CHANNEL_THROUGHPUT_FAILURE，统一用 classic s3transfer + 有界重试。
+          cat > "${workdir}/aws-config" <<'EOF'
+          [default]
+          retry_mode = standard
+          max_attempts = 5
+          s3 =
+            preferred_transfer_client = classic
+            max_concurrent_requests = 2
+            multipart_chunksize = 5MB
+          EOF
+          export AWS_CONFIG_FILE="${workdir}/aws-config"
+
+          upload() {
+            local src="$1" key="$2" ctype="$3" cache="$4"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if aws --endpoint-url "$MIRROR_ENDPOINT" \
+                --cli-connect-timeout 30 --cli-read-timeout 300 \
+                s3 cp "$src" "s3://${MIRROR_BUCKET}/${key}" \
+                --only-show-errors --content-type "$ctype" --cache-control "$cache"; then
+                return 0
+              fi
+              echo "::warning::upload of ${key} failed on attempt ${attempt}/5; retrying..."
+              sleep $((attempt * 5))
+            done
+            echo "::error::failed to upload ${key} to MinIO after 5 attempts"
+            return 1
+          }
+
+          # 1) 先上传全部不可变制品（桌面安装器 + .sig + CLI 二进制 + .sha256）
+          while IFS=$'\t' read -r name _id; do
+            [ -n "$name" ] || continue
+            if [ "$name" = "latest.json" ] || [ "$name" = "pony-cli-latest.json" ]; then
+              continue
+            fi
+            upload "${workdir}/${name}" "$name" application/octet-stream "public, max-age=31536000, immutable"
+          done <<< "$rows"
+
+          # 2) 上传不可变的按版本归档 CLI 清单（供 `pony update --pin <ver>` 优先直连 MinIO）
+          upload "${workdir}/pony-cli-latest.json" "manifests/pony-cli-${cli_ver}.json" application/json "public, max-age=31536000, immutable"
+
+          # 3) 最后原子翻新两个可变 latest 清单
+          upload "${workdir}/latest.mirror.json" latest.json application/json "public, max-age=0, must-revalidate"
+          upload "${workdir}/pony-cli-latest.json" pony-cli-latest.json application/json "public, max-age=0, must-revalidate"
+
+          # 4) 公网回验两个清单均已生效且版本/前缀一致
+          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json"
+          mirror_ver="$(jq -r '.version // empty' "${workdir}/mirror-latest.json")"
+          mirror_win_url="$(jq -r '.platforms["windows-x86_64"].url // empty' "${workdir}/mirror-latest.json")"
+          if [ "$mirror_ver" != "$pkg_ver" ]; then
+            echo "::error::mirror latest.json version mismatch (got=${mirror_ver}, expected=${pkg_ver})"
+            exit 1
+          fi
+          case "$mirror_win_url" in
+            "${MIRROR_URL_PREFIX}"*) ;;
+            *)
+              echo "::error::mirror latest.json windows-x86_64 url '${mirror_win_url}' does not point to ${MIRROR_URL_PREFIX}"
+              exit 1
+              ;;
+          esac
+
+          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}pony-cli-latest.json" -o "${workdir}/mirror-cli-latest.json"
+          mirror_cli_ver="$(jq -r '.version // empty' "${workdir}/mirror-cli-latest.json")"
+          if [ "$mirror_cli_ver" != "$cli_ver" ]; then
+            echo "::error::mirror pony-cli-latest.json version mismatch (got=${mirror_cli_ver}, expected=${cli_ver})"
+            exit 1
+          fi
+          echo "mirror synced: ${MIRROR_URL_PREFIX}latest.json (${pkg_ver}) & pony-cli-latest.json (${cli_ver})"
+
       - name: Promote draft release to published & latest (atomic)
         run: |
           set -euo pipefail

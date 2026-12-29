@@ -10,40 +10,101 @@
  */
 
 import type { AppReleaseInfo, UpdateCacheFile, UpdatePrefs } from "@/types/update";
+import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isWebBackendAvailable } from "@/lib/webTransport";
 
 export const GITHUB_OWNER = "lanhui100";
 export const GITHUB_REPO = "pony-agent";
-/** GitHub REST v3 latest release（语义上排除 draft/prerelease），无鉴权。 */
+/** 首选 MinIO 镜像更新清单（对齐 pony-speak：公网可直连、发布流水线同步更新）。 */
+export const MIRROR_RELEASE_LATEST_URL = "https://s3.ponyjob.top/pony-agent/latest.json";
+/** GitHub REST v3 latest release 兜底（语义上排除 draft/prerelease），无鉴权。 */
 export const RELEASES_LATEST_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 
-/** MinIO / S3 fallback endpoint for release latest metadata. */
-export const FALLBACK_RELEASE_LATEST_URL = "https://s3.local.ponyjob.top/pony-agent-releases/latest.json";
-/** Fallback probe timeout (NFR: <= 3000ms). */
-export const FALLBACK_PROBE_TIMEOUT_MS = 3_000;
+/** @deprecated 兼容别名，指向 MinIO 首选镜像地址。 */
+export const FALLBACK_RELEASE_LATEST_URL = MIRROR_RELEASE_LATEST_URL;
+/** MinIO 首选探测超时（3s 快速切兜底，避免镜像异常拖慢检查）。 */
+export const MIRROR_PROBE_TIMEOUT_MS = 3_000;
+/** @deprecated 兼容别名，与 MIRROR_PROBE_TIMEOUT_MS 相同。 */
+export const FALLBACK_PROBE_TIMEOUT_MS = MIRROR_PROBE_TIMEOUT_MS;
 
-/** MinIO / S3 fallback release metadata JSON payload schema. */
-export interface FallbackReleasePayload {
-  tag_name: string;
-  name?: string | null;
-  published_at?: string | null;
+/** 更新清单载荷（同时兼容 MinIO Tauri `latest.json` 与 GitHub Releases API 形状）。 */
+export interface ReleasePayload {
+  version?: unknown;
+  pub_date?: unknown;
+  tag_name?: unknown;
+  name?: unknown;
+  published_at?: unknown;
+}
+
+/** @deprecated 兼容类型别名。 */
+export type FallbackReleasePayload = ReleasePayload;
+
+function normalizeTagName(raw: string): string {
+  const trimmed = raw.trim();
+  return /^[vV]/.test(trimmed) ? trimmed : `v${trimmed}`;
+}
+
+/** 校验并归一化不可信更新载荷（兼容 `version`/`pub_date` 与 `tag_name`/`published_at`）。 */
+export function parseReleasePayload(payload: unknown): AppReleaseInfo {
+  if (payload === null || typeof payload !== "object") {
+    throw new UpdateCheckError("malformed", `release payload is not an object: ${String(payload)}`);
+  }
+  const record = payload as ReleasePayload;
+  const rawVersion =
+    typeof record.version === "string"
+      ? record.version
+      : typeof record.tag_name === "string"
+        ? record.tag_name
+        : null;
+  if (!rawVersion || parseVersionTag(rawVersion) === null) {
+    throw new UpdateCheckError(
+      "malformed",
+      `release version/tag is missing or malformed: ${String(record.version ?? record.tag_name)}`
+    );
+  }
+  const publishedRaw = record.pub_date ?? record.published_at;
+  return {
+    tagName: normalizeTagName(rawVersion),
+    name: typeof record.name === "string" && record.name.trim().length > 0 ? record.name : null,
+    publishedAtMs: toFiniteMs(publishedRaw)
+  };
+}
+
+function mapRustManifestError(error: unknown): UpdateCheckError {
+  const message = error instanceof Error ? error.message : String(error);
+  const colonIdx = message.indexOf(":");
+  if (colonIdx > 0) {
+    const code = message.slice(0, colonIdx).trim();
+    if (
+      code === "unpublished" ||
+      code === "rate-limited" ||
+      code === "http-error" ||
+      code === "malformed" ||
+      code === "timeout" ||
+      code === "network"
+    ) {
+      return new UpdateCheckError(code, `update manifest fetch failed: ${message}`);
+    }
+  }
+  return new UpdateCheckError("network", `update manifest fetch failed: ${message}`);
 }
 
 /**
- * MinIO / S3 fallback 拉取与校验。
+ * MinIO 首选拉取与校验。
  * 防御性契约：强制运行时校验 URL scheme 恒为 https，防止非安全协议降级。
  */
-export async function fetchFallbackRelease(): Promise<AppReleaseInfo> {
-  if (!FALLBACK_RELEASE_LATEST_URL.startsWith("https://")) {
-    throw new UpdateCheckError("network", "fallback endpoint must use HTTPS");
+export async function fetchMirrorRelease(): Promise<AppReleaseInfo> {
+  if (!MIRROR_RELEASE_LATEST_URL.startsWith("https://")) {
+    throw new UpdateCheckError("network", "mirror endpoint must use HTTPS");
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FALLBACK_PROBE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), MIRROR_PROBE_TIMEOUT_MS);
 
   try {
     let response: Response;
     try {
-      response = await fetch(FALLBACK_RELEASE_LATEST_URL, {
+      response = await fetch(MIRROR_RELEASE_LATEST_URL, {
         method: "GET",
         headers: { Accept: "application/json" },
         credentials: "omit",
@@ -52,49 +113,42 @@ export async function fetchFallbackRelease(): Promise<AppReleaseInfo> {
       });
     } catch (error) {
       if (controller.signal.aborted) {
-        throw new UpdateCheckError("timeout", "fallback update check aborted by timeout");
+        throw new UpdateCheckError("timeout", "mirror update check aborted by timeout");
       }
-      throw new UpdateCheckError("network", `fallback update check fetch failed: ${String(error)}`);
+      throw new UpdateCheckError("network", `mirror update check fetch failed: ${String(error)}`);
     }
 
     if (response.status === 404) {
-      throw new UpdateCheckError("unpublished", "fallback storage has no releases");
+      throw new UpdateCheckError("unpublished", "mirror storage has no releases");
+    }
+    if (response.status === 403 || response.status === 429) {
+      throw new UpdateCheckError("rate-limited", `mirror rate limited (${response.status})`);
     }
     if (!response.ok) {
-      throw new UpdateCheckError("http-error", `fallback unexpected status ${response.status}`);
+      throw new UpdateCheckError("http-error", `mirror unexpected status ${response.status}`);
     }
 
-    let payload: FallbackReleasePayload;
+    let payload: unknown;
     try {
-      payload = (await response.json()) as FallbackReleasePayload;
+      payload = await response.json();
     } catch (error) {
       if (controller.signal.aborted) {
-        throw new UpdateCheckError("timeout", "fallback release body read aborted by timeout");
+        throw new UpdateCheckError("timeout", "mirror release body read aborted by timeout");
       }
       if (error instanceof TypeError) {
-        throw new UpdateCheckError("network", `fallback release body read failed: ${String(error)}`);
+        throw new UpdateCheckError("network", `mirror release body read failed: ${String(error)}`);
       }
-      throw new UpdateCheckError("malformed", `fallback release payload is not json: ${String(error)}`);
+      throw new UpdateCheckError("malformed", `mirror release payload is not json: ${String(error)}`);
     }
 
-    if (payload === null || typeof payload !== "object") {
-      throw new UpdateCheckError("malformed", `fallback release payload is not an object: ${String(payload)}`);
-    }
-
-    const tagName = typeof payload.tag_name === "string" ? payload.tag_name : null;
-    if (!tagName || parseVersionTag(tagName) === null) {
-      throw new UpdateCheckError("malformed", `fallback release tag is missing or malformed: ${String(payload.tag_name)}`);
-    }
-
-    return {
-      tagName,
-      name: typeof payload.name === "string" && payload.name.trim().length > 0 ? payload.name : null,
-      publishedAtMs: toFiniteMs(payload.published_at)
-    };
+    return parseReleasePayload(payload);
   } finally {
     clearTimeout(timer);
   }
 }
+
+/** @deprecated 兼容别名，指向 fetchMirrorRelease。 */
+export const fetchFallbackRelease = fetchMirrorRelease;
 
 /** 自动检查最小间隔；手动检查恒绕过该节流。 */
 export const UPDATE_CHECK_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -189,12 +243,6 @@ export function buildReleasePageUrl(tagName: unknown): string | null {
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${encodedTag}`;
 }
 
-interface GitHubLatestReleasePayload {
-  tag_name?: unknown;
-  name?: unknown;
-  published_at?: unknown;
-}
-
 function toFiniteMs(value: unknown): number | null {
   if (typeof value !== "string") {
     return null;
@@ -205,29 +253,36 @@ function toFiniteMs(value: unknown): number | null {
 }
 
 /**
- * 拉取并校验 latest release。请求不带凭据、不走缓存、8s 超时。
- * 失败以 UpdateCheckError 分类抛出，调用方决定 UI 呈现路径。
+ * 拉取并校验 latest release（MinIO 首选、GitHub 兜底）。
+ *
+ * - Tauri 原生桌面环境：经 Rust 命令 `fetch_latest_release_manifest` 按 `tauri.conf.json` 的
+ *   `plugins.updater.endpoints` 顺序（MinIO 优先、GitHub 兜底）拉取，复用系统代理与重试，无 CORS 限制；
+ * - Web / 测试环境：先查 MinIO 首选清单，失败时自动兜底到 GitHub Releases API。
  */
 export async function fetchLatestRelease(): Promise<AppReleaseInfo> {
-  let primaryError: unknown;
-  try {
-    return await fetchGitHubLatestRelease();
-  } catch (error) {
-    primaryError = error;
-    if (
-      error instanceof UpdateCheckError &&
-      (error.code === "network" || error.code === "timeout" || error.code === "http-error")
-    ) {
-      try {
-        return await fetchFallbackRelease();
-      } catch (fallbackError) {
-        if (fallbackError instanceof UpdateCheckError && fallbackError.code === "malformed") {
-          throw fallbackError;
-        }
-        throw primaryError;
-      }
+  if (isTauriAvailable() && !isWebBackendAvailable()) {
+    let raw: string;
+    try {
+      raw = await safeInvoke<string>("fetch_latest_release_manifest");
+    } catch (error) {
+      throw mapRustManifestError(error);
     }
-    throw error;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch (error) {
+      throw new UpdateCheckError("malformed", `update manifest is not json: ${String(error)}`);
+    }
+    return parseReleasePayload(payload);
+  }
+
+  try {
+    return await fetchMirrorRelease();
+  } catch (mirrorError) {
+    if (mirrorError instanceof UpdateCheckError && mirrorError.code === "malformed") {
+      throw mirrorError;
+    }
+    return await fetchGitHubLatestRelease();
   }
 }
 
@@ -257,16 +312,16 @@ async function fetchGitHubLatestRelease(): Promise<AppReleaseInfo> {
     if (response.status === 404) {
       throw new UpdateCheckError("unpublished", "repository has no releases");
     }
-    if (response.status === 403) {
+    if (response.status === 403 || response.status === 429) {
       throw new UpdateCheckError("rate-limited", `github api rate limited (${response.status})`);
     }
     if (!response.ok) {
       throw new UpdateCheckError("http-error", `unexpected status ${response.status}`);
     }
 
-    let payload: GitHubLatestReleasePayload;
+    let payload: unknown;
     try {
-      payload = (await response.json()) as GitHubLatestReleasePayload;
+      payload = await response.json();
     } catch (error) {
       // body 阶段到点 abort → timeout；body 被中途掐断（TypeError）→ network；
       // 其余（SyntaxError 等）才是内容畸形。
@@ -279,21 +334,7 @@ async function fetchGitHubLatestRelease(): Promise<AppReleaseInfo> {
       throw new UpdateCheckError("malformed", `release payload is not json: ${String(error)}`);
     }
 
-    // 某些代理/拦截器会返回字面量 null 或原始值：在访问字段前守卫。
-    if (payload === null || typeof payload !== "object") {
-      throw new UpdateCheckError("malformed", `release payload is not an object: ${String(payload)}`);
-    }
-
-    const tagName = typeof payload.tag_name === "string" ? payload.tag_name : null;
-    if (!tagName || parseVersionTag(tagName) === null) {
-      throw new UpdateCheckError("malformed", `release tag is missing or malformed: ${String(payload.tag_name)}`);
-    }
-
-    return {
-      tagName,
-      name: typeof payload.name === "string" && payload.name.trim().length > 0 ? payload.name : null,
-      publishedAtMs: toFiniteMs(payload.published_at)
-    };
+    return parseReleasePayload(payload);
   } finally {
     clearTimeout(timer);
   }

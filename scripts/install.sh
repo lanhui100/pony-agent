@@ -7,14 +7,15 @@
 #   verifies byte size and sha256, then atomically installs `pony` only.
 #
 # Environment variables:
-#   PONY_MANIFEST_URL      override the manifest URL (default: GitHub releases https URL)
+#   PONY_MANIFEST_URL      override the manifest URL (default: MinIO mirror, GitHub fallback)
 #   PONY_INSTALL_DIR       install directory (default: $HOME/.local/bin)
 #   PONY_INSTALL_PLATFORM  override detected platform (linux-x86_64 / linux-aarch64)
 #
 # Exit codes: 0 installed; 1 refused or failed (existing `pony` is never touched).
 set -eu
 
-DEFAULT_MANIFEST_URL="https://github.com/lanhui100/pony-agent/releases/latest/download/pony-cli-latest.json"
+DEFAULT_MANIFEST_URL="https://s3.ponyjob.top/pony-agent/pony-cli-latest.json"
+FALLBACK_MANIFEST_URL="https://github.com/lanhui100/pony-agent/releases/latest/download/pony-cli-latest.json"
 
 TMP_MANIFEST=""
 TMP_ARTIFACT=""
@@ -70,9 +71,11 @@ fi
 # ---- Manifest URL / install directory ----
 manifest_url="${PONY_MANIFEST_URL:-}"
 manifest_mode="any"
+use_default_fallback=0
 if [ -z "$manifest_url" ]; then
   manifest_url="$DEFAULT_MANIFEST_URL"
   manifest_mode="strict"
+  use_default_fallback=1
 fi
 case "$manifest_url" in
   https://*) ;;
@@ -136,7 +139,15 @@ fetch_url() { # <url> <dest> <strict|any>
 # ---- Download manifest to a temporary file inside the install directory ----
 mkdir -p -- "$install_dir" || die "cannot create install directory: $install_dir"
 TMP_MANIFEST="$(mktemp "$install_dir/.pony-manifest.XXXXXX")" || die "cannot create temporary file for manifest in $install_dir"
-fetch_url "$manifest_url" "$TMP_MANIFEST" "$manifest_mode" || die "failed to download manifest: $manifest_url"
+if ! fetch_url "$manifest_url" "$TMP_MANIFEST" "$manifest_mode"; then
+  if [ "$use_default_fallback" -eq 1 ]; then
+    manifest_url="$FALLBACK_MANIFEST_URL"
+    manifest_dir="${manifest_url%/*}"
+    fetch_url "$manifest_url" "$TMP_MANIFEST" "$manifest_mode" || die "failed to download manifest from mirror and fallback: $manifest_url"
+  else
+    die "failed to download manifest: $manifest_url"
+  fi
+fi
 
 # ---- Strict manifest parsing (pure POSIX awk JSON subset; no eval) ----
 # Input shape: build-cli-manifest.mjs pretty multi-line JSON.

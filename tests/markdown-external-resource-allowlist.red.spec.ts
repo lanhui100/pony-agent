@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 import { sanitizeMarkdownHtml } from "@/lib/markdown";
 
 /** 与 `src-tauri/src/platform.rs::ALLOWED_OPEN_HOSTS` 保持同源的 host 白名单。 */
-const ALLOWED_HOSTS = ["github.com", "api.github.com", "exa.ai", "s3.local.ponyjob.top"];
+const ALLOWED_HOSTS = ["github.com", "api.github.com", "exa.ai", "s3.ponyjob.top", "s3.local.ponyjob.top"];
 
 function parseBody(html: string): HTMLElement {
   const doc = new DOMParser().parseFromString(

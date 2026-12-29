@@ -710,6 +710,13 @@ note: >-
   (5) 声明批准记录：本段归属登记随 wave-67 提交一并批准——三路对抗审查（L3-A PASS / L3-B FAIL→修 / L3-P FAIL→修）与独立 Join 汇总
       （PASS，4 BLOCKING 全 CLOSED）之后落定，收据见 `.dev-team/review-join-cli-update.json`；NFR 例外登记见
       `.dev-team/nfr-baseline-wave67.json` 的 `download_budget`。 [decl-change-approved]
+  【minio-first-updater 归属登记（2026-12-29）｜MinIO 镜像首选 + GitHub 兜底更新链路（ADR 2026-12-29-minio-first-release-mirror-and-updater-fallback）】
+  一行结论：**在既有更新链路内前置自建 MinIO HTTPS 镜像（`https://s3.ponyjob.top/pony-agent/`）并新增桌面端清单拉取 Tauri 薄壳命令，不新增后台任务或观测维度**，四维归属维持不变。
+  (1) 四维归属：tracing / issues applicable（落点不变）；metrics / logs 仍结构性 N-A（理由同本文档维度声明：桌面/终端进程随用户启停、无常驻监听地址、无 Service）。
+  (2) 变更事实：① `crates/pony-agent-core/src/agent/updater.rs` 将 `s3.ponyjob.top` 纳入 `PRODUCTION_ALLOWED_HOSTS`，`pony update` 与 `perform_release_check` 改为首选 MinIO、失败回退 GitHub，并新增 `fetch_release_manifest_from_endpoints`（8s 超时 + 瞬态最多 3 次重试）供桌面端 `src-tauri/src/commands/update.rs::fetch_latest_release_manifest` 委托调用；② `src/lib/update-check.ts` 在 Tauri 桌面态走后端命令、在 Web/测试态首选 MinIO 失败回退 GitHub；③ `pony update` 阶段日志沿用既有 stderr 单行 `[pony-update] phase=discover status=fallback ...`，不新增日志出口。
+  (3) 收口点：不新增 enforcement_point；`cli_update_artifact` 必经点不变（SHA256+size 校验、桌面端 minisign 验签均无放宽）。
+  (4) 行为门：`agent::updater::tests`（`production_allowlist_includes_minio_mirror_and_rejects_plaintext_or_foreign` / `asset_download_url_preserves_mirror_bucket_prefix` / `parse_release_check_payload_supports_minio_latest_and_github_release` / `desktop_manifest_status_retries_only_server_errors`）、`cli_self_update_tests`（`minio_mirror_is_used_first_without_hitting_github` / `minio_mirror_failure_falls_back_to_github_releases`）、`src-tauri/tests/tauri_command_surface.rs`、`tests/update-check.spec.ts`、`scripts/install-script*.spec.sh`。
+  (5) 声明变更批准：本段随实现同提交落定（提交信息携带 `[decl-change-approved]`）。
   【fix-cli-update-timeout 归属登记（2026-11-08）｜控制面改为「空闲读超时 + 30s 总预算」，body 读取纳入重试（ADR 0095）】
   一行结论：**本次只改既有出网路径的时限与失败分类，不新增接口、出网、后台任务或观测面**，四维归属维持不变。
   (1) 四维归属：tracing applicable（落点不变 `crates/pony-agent-core/src/agent/otel/mod.rs`）；issues applicable
