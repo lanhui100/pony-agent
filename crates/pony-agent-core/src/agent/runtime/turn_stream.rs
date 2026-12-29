@@ -1668,6 +1668,7 @@ impl AgentRuntime {
         facts: RunTurnFacts,
     ) {
         self.with_isolation_scope(|| {
+        if let Some(sid) = input.session_id.as_deref() { crate::agent::orchestration::bind_session_team_registry(sid, self.team_registry()); }
         // Wave43 task-8 挂载切片：turn root span（agent.turn）在流式轮唯一顶层入口创建，
         // 函数返回时 Drop 自动结束 span，覆盖整轮生命周期（含同步执行的工具子轮）。
         // ADR 0055 P0-3：序号取「会话已登记轮次数」（0-based），不再硬编码 0。

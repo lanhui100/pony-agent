@@ -474,6 +474,7 @@ pub fn has_pending_settlements_for_session(parent_session_id: &str) -> bool {
         return false;
     }
     let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    bind_session_team_registry(parent, &team_reg);
     let lock = team_reg.subagent_settlements();
     lock.as_ref()
         .and_then(|map| map.get(parent))
@@ -581,6 +582,7 @@ pub fn drain_subagent_settlements_for_session(
         return Vec::new();
     }
     let team_reg = crate::agent::orchestration_registry::active_team_registry();
+    bind_session_team_registry(parent, &team_reg);
     let mut lock = team_reg.subagent_settlements();
     let Some(map) = lock.as_mut() else {
         return Vec::new();
@@ -596,6 +598,50 @@ pub fn drain_subagent_settlements_for_session(
 /// - 运行中：由 `turn_steer` 在下一跳拼入工具结果尾部；
 /// - 空闲时：由 TUI/Desktop `consume_subagent_settlements` 按策略自动唤醒主会话；
 /// - `killed` 映射为 `cancelled`（避免用户主动终止作业再触发额外模型调用）。
+static SESSION_TEAM_REGISTRIES: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            std::sync::Weak<crate::agent::orchestration_registry::TeamRegistry>,
+        >,
+    >,
+> = std::sync::OnceLock::new();
+
+/// 将宿主会话 id 弱引用绑定到其所属 `TeamRegistry`，供无线程本地上下文的全局后台作业钩子路由结算。
+pub fn bind_session_team_registry(
+    session_id: &str,
+    registry: &std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry>,
+) {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let map = SESSION_TEAM_REGISTRIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() > 256 {
+        guard.retain(|_, weak| weak.strong_count() > 0);
+    }
+    guard.insert(trimmed.to_string(), std::sync::Arc::downgrade(registry));
+}
+
+fn resolve_session_team_registry(
+    session_id: &str,
+) -> Option<std::sync::Arc<crate::agent::orchestration_registry::TeamRegistry>> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let map = SESSION_TEAM_REGISTRIES.get()?;
+    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reg) = guard.get(trimmed).and_then(std::sync::Weak::upgrade) {
+        Some(reg)
+    } else {
+        guard.remove(trimmed);
+        None
+    }
+}
+
 pub fn ensure_job_settlement_bridge_installed() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
@@ -625,8 +671,9 @@ pub fn ensure_job_settlement_bridge_installed() {
             } else {
                 None
             };
-            record_job_settlement(SubagentSettlementNotice {
-                parent_session_id: event.owner_session_id,
+            let owner_sid = event.owner_session_id;
+            let notice = SubagentSettlementNotice {
+                parent_session_id: owner_sid.clone(),
                 subagent_id: format!("job:{}", event.job_id),
                 description: event.description,
                 stop_reason: stop_reason.to_string(),
@@ -634,7 +681,14 @@ pub fn ensure_job_settlement_bridge_installed() {
                 error,
                 settled_at_ms: event.settled_at_ms,
                 actor_kind: Some(SettlementActorKind::Job),
-            });
+            };
+            if let Some(reg) = resolve_session_team_registry(&owner_sid) {
+                crate::agent::orchestration_registry::with_team_registry(reg, || {
+                    record_job_settlement(notice);
+                });
+            } else {
+                record_job_settlement(notice);
+            }
         }));
     });
 }

@@ -230,27 +230,56 @@ impl TuiTurnSink {
     }
 }
 
-/// TUI 进程级子代理实时事件观察者 RAII 守卫（退出事件循环时按对象身份安全摘除）。
+/// TUI 实例级子代理实时事件观察者 RAII 守卫（退出事件循环时在同注册表上按对象身份安全摘除）。
 pub(crate) struct SubagentEventObserverGuard {
     observer: pony_agent_core::agent::subagent_runtime::SubagentEventObserver,
+    team_registry: Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
 }
 
 impl Drop for SubagentEventObserverGuard {
     fn drop(&mut self) {
-        let _ = pony_agent_core::agent::subagent_runtime::clear_subagent_event_observer_if_same(
-            &self.observer,
+        pony_agent_core::agent::orchestration_registry::with_team_registry(
+            Arc::clone(&self.team_registry),
+            || {
+                let _ =
+                    pony_agent_core::agent::subagent_runtime::clear_subagent_event_observer_if_same(
+                        &self.observer,
+                    );
+            },
         );
     }
 }
 
-/// 将运行中的子智能体/队友流式事件镜像到 TUI 事件通道（对齐桌面端契约 C2）。
-pub(crate) fn register_tui_subagent_event_observer(
+/// 将运行中的子智能体/队友流式事件镜像到 TUI 事件通道（绑定到指定 `TeamRegistry`）。
+pub(crate) fn register_tui_subagent_event_observer_in(
     tx: Sender<UiEvent>,
+    team_registry: Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
 ) -> SubagentEventObserverGuard {
     let observer: pony_agent_core::agent::subagent_runtime::SubagentEventObserver =
         Arc::new(TuiTurnSink::for_subagent_observer(tx));
-    pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(Arc::clone(&observer));
-    SubagentEventObserverGuard { observer }
+    pony_agent_core::agent::orchestration_registry::with_team_registry(
+        Arc::clone(&team_registry),
+        || {
+            pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(Arc::clone(
+                &observer,
+            ));
+        },
+    );
+    SubagentEventObserverGuard {
+        observer,
+        team_registry,
+    }
+}
+
+/// 将运行中的子智能体/队友流式事件镜像到 TUI 事件通道（使用当前活跃 `TeamRegistry`，供单测与兼容入口复用）。
+#[cfg(test)]
+pub(crate) fn register_tui_subagent_event_observer(
+    tx: Sender<UiEvent>,
+) -> SubagentEventObserverGuard {
+    register_tui_subagent_event_observer_in(
+        tx,
+        pony_agent_core::agent::orchestration_registry::active_team_registry(),
+    )
 }
 
 /// 2026-11-14：「上游重试进度 → 状态行」的**唯一装配点**。

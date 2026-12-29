@@ -800,7 +800,12 @@ impl AgentRuntime {
     /// and still binds the input's session. A pending Ask resume injection (phase-4 P0) is
     /// consumed here and seeded into the turn's provider context.
     pub(crate) fn run_turn_with_facts(&self, input: TurnInput, facts: RunTurnFacts) -> TurnResult {
-        self.with_isolation_scope(|| self.run_turn_with_facts_scoped(input, facts))
+        self.with_isolation_scope(|| {
+            if let Some(sid) = input.session_id.as_deref() {
+                crate::agent::orchestration::bind_session_team_registry(sid, self.team_registry());
+            }
+            self.run_turn_with_facts_scoped(input, facts)
+        })
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]

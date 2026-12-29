@@ -235,9 +235,12 @@ fn setup_desktop_app(app: &mut tauri::App) {
     // 把子代理事件镜像到同一条 Tauri 事件通道，桌面端因此能在「点开子智能体/队友会话」后
     // 与主会话一样实时渲染流式增量（此前 sink 只在自己肚子里攒，界面只能等整轮落盘再拉）。
     // 注册失败不阻塞启动：观察者缺失时事件只是不外发（子会话历史仍可在轮末回放）。
-    pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(std::sync::Arc::new(
-        tauri_adapter::TauriTurnEventSink::new(app.handle().clone()),
-    ));
+    app.state::<crate::agent::control_plane::HostControlPlane>()
+        .with_team_registry(|| {
+            pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(
+                std::sync::Arc::new(tauri_adapter::TauriTurnEventSink::new(app.handle().clone())),
+            );
+        });
 
     // Wave43 D2/D3：provider 进程启动时装配一次（开关只翻转 flag，不重建 provider）。
     // 装配失败必须降级为日志：trace 不可用绝不阻塞主业务启动。

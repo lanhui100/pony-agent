@@ -151,6 +151,8 @@ pub struct HostControlPlane {
     /// 为什么挂在控制面上：它是「这个会话当前该用哪个模型」的唯一真相源，
     /// 生命周期与控制面一致；放进程级全局单例会让多个控制面互相污染。
     model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
+    /// 实例级团队/子智能体编排注册表（与 `runtime.team_registry()` 共享同一 `Arc`）。
+    team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
 }
 
 impl std::fmt::Debug for HostControlPlane {
@@ -158,6 +160,7 @@ impl std::fmt::Debug for HostControlPlane {
 }
 
 impl HostControlPlane {
+
     /// PA-095 #3：取本控制面事件持久化通道句柄（测试面：会话绑定路由）。
     #[cfg(test)]
     pub fn event_persist_channel(&self) -> Arc<crate::agent::turn_flow::EventPersistFn> {
@@ -607,6 +610,7 @@ impl HostControlPlaneBuilder {
         let execution_control = self
             .execution_control
             .unwrap_or_default();
+        let team_registry = Arc::clone(runtime.team_registry());
         HostControlPlane {
             runtime: RwLock::new(runtime),
             sessions_rwlock,
@@ -636,6 +640,7 @@ impl HostControlPlaneBuilder {
             plugin_sidecars: agent_state_commands::init_plugin_sidecars(self.load_local_plugins.then(pony_tools::plugin_host::bundle::PluginRegistry::default_local), &ask_dispatcher),
             session_policies,
             model_selection,
+            team_registry,
         }
     }
 }
@@ -2958,19 +2963,6 @@ fn append_tool_aggregates(
 ) {
     for activity in &trace.tool_activities {
         tools.entry(activity.name.clone()).or_insert_with(|| ToolAggregate::new(activity.name.clone(), activity.name.clone())).add_activity(activity);
-    }
-}
-
-fn append_hook_class_aggregates(
-    trace: &crate::agent::session::TurnTraceRecord,
-    hook_classes: &mut std::collections::BTreeMap<String, HookAggregate>,
-) {
-    for hook_trace in &trace.hook_trace_records {
-        let key = query_commands::hook_class_key(&hook_trace.hook_class).to_string();
-        hook_classes
-            .entry(key.clone())
-            .or_insert_with(|| HookAggregate::new(key.clone(), key))
-            .add_trace(hook_trace);
     }
 }
 

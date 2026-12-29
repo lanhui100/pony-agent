@@ -1213,6 +1213,7 @@ impl HostTurnEngine {
             max_tool_followups, max_tokens, cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent, prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
             execution_policy: child_execution_policy, preset_persona: request.preset.and_then(crate::agent::subagent_preset::format_preset_persona_prompt),
             isolation_scope: inherited_isolation.clone(),
+            team_registry: Arc::clone(&inherited_team),
         };
         let (worker, rx) = crate::agent::subagent_fork::spawn_scoped_worker_thread(
             child_depth, worker_scope, worker_cancel_token, worker_turn_cancel,
@@ -1380,6 +1381,7 @@ struct SubagentWorkerSpec {
     execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
     preset_persona: Option<String>,
     isolation_scope: Option<Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
+    team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
 }
 
 #[derive(Default)]
@@ -1552,6 +1554,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             .preset_persona_prompt(spec.preset_persona)
             .recipe_with_policy(spec.recipe, spec.execution_policy.clone())
             .map_err(|err| format!("subagent_recipe_assembly_failed: {err}"))?;
+        builder = builder.team_registry(spec.team_registry);
         if let Some(iso) = spec.isolation_scope { builder = builder.isolation_scope(iso); }
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
         if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }

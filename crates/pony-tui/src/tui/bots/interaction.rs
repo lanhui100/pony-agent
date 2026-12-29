@@ -267,11 +267,13 @@ pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> b
         message: body.clone(),
         mode: Some(MessageDeliveryMode::Steer),
     };
-    match send_message_in_workspace_for_host(
-        args,
-        Some(state.workspace.as_path()),
-        Some(host_sid.as_str()),
-    ) {
+    match state.with_team_registry(|| {
+        send_message_in_workspace_for_host(
+            args,
+            Some(state.workspace.as_path()),
+            Some(host_sid.as_str()),
+        )
+    }) {
         Ok(_) => {
             state.clear_input();
             state.selected_command_index = 0;

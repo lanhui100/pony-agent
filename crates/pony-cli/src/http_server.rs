@@ -238,9 +238,11 @@ impl HttpServerHandle {
 
     /// 触发优雅停机：注销结算监听器、取消在途 HTTP 回合、通知连接与 SSE 流退出并有界等待收尾。
     pub async fn shutdown(self) {
-        pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
-            self.settlement_listener_id,
-        );
+        self.control_plane.with_team_registry(|| {
+            pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
+                self.settlement_listener_id,
+            );
+        });
         let _ = self.shutdown_tx.send(true);
         let active: Vec<String> = {
             let guard = self
@@ -376,7 +378,7 @@ impl HttpControlPlaneServer {
 
         let weak_plane = Arc::downgrade(&control_plane);
         let shutdown_check = shutdown_rx.clone();
-        let settlement_listener_id =
+        let settlement_listener_id = control_plane.with_team_registry(|| {
             pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
                 move |session_id| {
                     if *shutdown_check.borrow() {
@@ -399,7 +401,8 @@ impl HttpControlPlaneServer {
                     );
                     true
                 },
-            ));
+            ))
+        });
 
         let state = Arc::new(ServerState {
             control_plane: Arc::clone(&control_plane),

@@ -52,7 +52,7 @@ pub(crate) use self::turn_sink::{
     CurrentTurnIdGuard, TuiTurnSink, TuiTurnSinkGuard, TurnLoopInFlightGuard,
     get_current_turn_id, handle_approve_command, install_tui_phase_observer_for_session,
     install_tui_retry_observer_for_session, panic_payload_message,
-    register_tui_subagent_event_observer, require_turn_session_id, take_all_current_turn_ids,
+    register_tui_subagent_event_observer_in, SubagentEventObserverGuard, require_turn_session_id, take_all_current_turn_ids,
     take_current_turn_id,
 };
 #[cfg(test)]
@@ -70,3 +70,6 @@ pub(crate) use self::control_requests::{
 
 #[cfg(test)]
 pub(crate) use self::session_ops::enter_sub_session_at;
+
+#[cfg(test)]
+pub(crate) use turn_sink::register_tui_subagent_event_observer;

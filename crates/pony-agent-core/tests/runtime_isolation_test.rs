@@ -265,3 +265,77 @@ fn runtime_builder_keeps_isolation_scope_and_team_registry_consistent_in_both_or
         &scope.team_registry
     ));
 }
+
+#[test]
+fn host_control_plane_shares_runtime_team_registry_and_isolates_from_default() {
+    use pony_agent_core::agent::control_plane::HostControlPlane;
+    use pony_agent_core::agent::orchestration::{
+        list_agents_for_session, list_subagent_runs_for_session, register_subagent_run,
+        spawn_teammate_in_workspace_with_provider_for_host_as, SpawnTeammateArgs, TeamCaller,
+    };
+
+    let known_reg = Arc::new(TeamRegistry::new());
+    let runtime_a = AgentRuntimeBuilder::new()
+        .team_registry(Arc::clone(&known_reg))
+        .build();
+    let plane_a = HostControlPlane::with_runtime(runtime_a);
+    assert!(
+        Arc::ptr_eq(plane_a.team_registry(), &known_reg),
+        "HostControlPlane must bind directly to its AgentRuntime's TeamRegistry"
+    );
+    let plane_b = HostControlPlane::builder().build();
+    assert!(!Arc::ptr_eq(plane_a.team_registry(), plane_b.team_registry()));
+
+    let host_sid = "host-cp-team-reg-test";
+    plane_a.with_team_registry(|| {
+        let caller = TeamCaller::from_session(Some(host_sid));
+        let spawned = spawn_teammate_in_workspace_with_provider_for_host_as(
+            SpawnTeammateArgs {
+                name: "linus".to_string(),
+                role: Some("审计".to_string()),
+                description: "排查多智能体面板可见性".to_string(),
+                prompt: String::new(),
+                context: Some("fresh".to_string()),
+                provider_id: None,
+                model_id: None,
+                model: None,
+                tier: None,
+                required_capabilities: None,
+                reasoning_effort: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+                preset: None,
+            },
+            None,
+            None,
+            Some(host_sid),
+            &caller,
+        )
+        .expect("spawn_teammate in plane_a must succeed");
+        assert_eq!(spawned.member.target, "linus");
+        register_subagent_run("subagent-cp-reg-1", "核查桌面端", Some(host_sid));
+    });
+
+    // plane_a 经 with_team_registry 可读到自己名下的队友和子智能体
+    let (roster_a, runs_a) = plane_a.with_team_registry(|| {
+        (
+            list_agents_for_session(host_sid).expect("roster A"),
+            list_subagent_runs_for_session(host_sid),
+        )
+    });
+    assert!(roster_a.agents.iter().any(|m| m.target == "linus"));
+    assert!(runs_a.iter().any(|r| r.session_id == "subagent-cp-reg-1"));
+
+    // plane_b 与全局默认槽位均不可见（彻底隔离，不串话）
+    let (roster_b, runs_b) = plane_b.with_team_registry(|| {
+        (
+            list_agents_for_session(host_sid).expect("roster B"),
+            list_subagent_runs_for_session(host_sid),
+        )
+    });
+    assert!(roster_b.agents.is_empty());
+    assert!(runs_b.is_empty());
+    assert!(list_agents_for_session(host_sid).expect("default roster").agents.is_empty());
+    assert!(list_subagent_runs_for_session(host_sid).is_empty());
+}

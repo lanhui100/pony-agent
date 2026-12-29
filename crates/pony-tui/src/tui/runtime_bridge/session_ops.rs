@@ -42,7 +42,7 @@ pub(crate) fn sub_session_candidates_from_runtime(
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
 ) -> Vec<SubSessionCandidate> {
     let host = effective_host_session_id(state).to_string();
-    let roster = agent_roster_state_for_session(&host);
+    let roster = control_plane.with_team_registry(|| agent_roster_state_for_session(&host));
     let has_live_view = |session_id: &str| {
         state
             .session_live_views
@@ -58,7 +58,8 @@ pub(crate) fn sub_session_candidates_from_runtime(
         .iter()
         .map(|candidate| candidate.session_id.clone())
         .collect();
-    for run in subagent_runs_from_runtime(&host)
+    for run in control_plane
+        .with_team_registry(|| subagent_runs_from_runtime(&host))
         .into_iter()
         .chain(state.subagent_runs.iter().cloned())
     {
@@ -784,7 +785,8 @@ fn apply_empty_sub_session_placeholder_if_needed(
         })
     } else {
         let host_sid = effective_host_session_id(state);
-        agent_roster_state_for_session(host_sid)
+        state
+            .with_team_registry(|| agent_roster_state_for_session(host_sid))
             .entries
             .into_iter()
             .find(|entry| entry.target == candidate.target)
@@ -907,7 +909,8 @@ fn find_subagent_view_row(state: &TuiState, session_id: &str) -> Option<crate::S
         return Some(run.clone());
     }
     let host = effective_host_session_id(state).to_string();
-    subagent_runs_from_runtime(&host)
+    state
+        .with_team_registry(|| subagent_runs_from_runtime(&host))
         .into_iter()
         .find(|run| run.session_id == session_id)
 }
@@ -1072,7 +1075,8 @@ pub(crate) fn enter_teammate_session(
         .and_then(|roster| roster.entries.iter().find(|e| e.target == target))
         .cloned()
         .or_else(|| {
-            agent_roster_state_for_session(host_sid)
+            control_plane
+                .with_team_registry(|| agent_roster_state_for_session(host_sid))
                 .entries
                 .into_iter()
                 .find(|e| e.target == target)
@@ -1080,7 +1084,7 @@ pub(crate) fn enter_teammate_session(
     let known_session_id = roster_entry
         .as_ref()
         .and_then(|e| e.session_id.clone())
-        .or_else(|| teammate_session_id(target));
+        .or_else(|| control_plane.with_team_registry(|| teammate_session_id(target)));
     if let Some(sid) = known_session_id.as_deref() {
         let _ = control_plane.hydrate_session(sid);
     }

@@ -19,11 +19,10 @@ use crate::tui::{
     StatusDwell, SubSessionContext, SubagentViewRow, SuspendedTurnContext, TaskBoardState,
     TaskCenterState, TaskGlance, TextCoord, ToolActivity, TuiGoal, TuiPreferences,
     TuiPreferencesStore, TuiTask, TurnMetricsSnapshot, UpstreamIdle,
-    acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
-    composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
+    compose_approval_resume_message, composer_input_height, message_lines_and_meta_with_ctx,
     new_session_id, normalize_paste,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
-    subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
+    task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
 };
 
@@ -775,6 +774,8 @@ pub struct TuiState {
     /// **500ms 常驻刷新绝不触碰**（`status_bar::sync_task_glance` /
     /// `projection::sync_drawer_live_sources`），这是「回填后不会被刷回空」的唯一保证。
     pub history_snapshot: Option<SessionHistorySnapshot>,
+    /// 实例级团队编排注册表（默认回落全局默认槽；`run_tui` / `tui_event_loop` 挂载控制面句柄）。
+    pub team_registry: std::sync::Arc<pony_agent_core::agent::orchestration_registry::TeamRegistry>,
     /// W3：Team 角色花名册面板（`None` = 未打开/已关闭）。
     pub agent_roster_state: Option<AgentRosterState>,
     /// 活跃 **ACP 委派**快照（Tasks 抽屉 Agents 页签的「ACP 委派」分区；空 = 无委派在跑）。
@@ -943,6 +944,9 @@ impl Default for TuiState {
             suspended_turn_context: None,
             pending_user_turn: None,
             resume_instruction: None,
+            team_registry: std::sync::Arc::clone(
+                pony_agent_core::agent::orchestration_registry::default_team_registry(),
+            ),
             agent_roster_state: None,
             history_snapshot: None,
             acp_delegates: Vec::new(),
@@ -2196,17 +2200,6 @@ impl TuiState {
         } else {
             self.begin_overlay(InteractionMode::TaskBoard);
         }
-    }
-
-    /// W3：刷新 `/agents` 花名册快照（每次打开/按 R 重读真实运行时）。
-    ///
-    /// 会话隔离：名册、ACP 委派与子代理运行都按**宿主会话**过滤（进入子会话后仍看主会话的团队视图）。
-    pub fn refresh_agent_roster(&mut self) {
-        let host = effective_host_session_id(self).to_string();
-        self.agent_roster_state = Some(agent_roster_state_for_session(&host));
-        // ACP 委派与队友名册同一刷新时机：抽屉 Agents 页签各段内容同帧一致。
-        self.acp_delegates = acp_delegates_from_runtime(&host);
-        self.subagent_runs = subagent_runs_from_runtime(&host);
     }
 
     /// W3：`/agents` 切换（面板内再按 `/agents` 等价于关闭）。

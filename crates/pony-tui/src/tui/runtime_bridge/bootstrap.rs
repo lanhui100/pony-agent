@@ -418,6 +418,7 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
         &mut state,
         control_plane.model_selection_registry(),
     );
+    state.attach_team_registry(Arc::clone(control_plane.team_registry()));
 
     // wave-38 D1：启动时将当前 workspace 登记到控制面，并记住 id。
     state.active_workspace_id = control_plane

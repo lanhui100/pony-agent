@@ -202,3 +202,77 @@ fn drawer_goal_tab_renders_current_goal() {
         "阶段与轮次必须在同一行：{lines:?}"
     );
 }
+
+#[test]
+fn drawer_agents_tab_reads_attached_control_plane_team_registry() {
+    use pony_agent_core::agent::orchestration::{
+        register_subagent_run, spawn_teammate_in_workspace_with_provider_for_host_as,
+        SpawnTeammateArgs, TeamCaller,
+    };
+
+    let control_plane = std::sync::Arc::new(HostControlPlane::builder().build());
+    let host_sid = format!("drawer-agents-cp-reg-{}", std::process::id());
+    control_plane.with_team_registry(|| {
+        let caller = TeamCaller::from_session(Some(&host_sid));
+        spawn_teammate_in_workspace_with_provider_for_host_as(
+            SpawnTeammateArgs {
+                name: "claire".to_string(),
+                role: Some("存储".to_string()),
+                description: "同步多智能体状态".to_string(),
+                prompt: String::new(),
+                context: Some("fresh".to_string()),
+                provider_id: None,
+                model_id: None,
+                model: None,
+                tier: None,
+                required_capabilities: None,
+                reasoning_effort: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+                preset: None,
+            },
+            None,
+            None,
+            Some(&host_sid),
+            &caller,
+        )
+        .expect("spawn_teammate in control_plane registry must succeed");
+        register_subagent_run("subagent-drawer-cp-1", "核对 TUI 面板", Some(&host_sid));
+    });
+
+    let decoy_plane = std::sync::Arc::new(HostControlPlane::builder().build());
+    decoy_plane.with_team_registry(|| {
+        register_subagent_run("subagent-drawer-decoy-1", "其他实例子智能体", Some(&host_sid));
+    });
+
+    let mut state = TuiState::default();
+    state.session_id = host_sid.clone();
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Agents,
+    ));
+
+    // 负向对照：未绑定 control_plane.team_registry() 前不应读取到私有注册表中的队友或子智能体
+    crate::tui::status_bar::sync_task_glance(&mut state, &control_plane);
+    let before_lines = task_center::content_lines(&state);
+    assert!(
+        !before_lines.iter().any(|(text, _)| text.contains("claire") || text.contains("核对 TUI 面板")),
+        "未绑定前不应穿透读取私有 TeamRegistry：{before_lines:?}"
+    );
+
+    state.attach_team_registry(std::sync::Arc::clone(control_plane.team_registry()));
+    crate::tui::status_bar::sync_task_glance(&mut state, &control_plane);
+    let lines = task_center::content_lines(&state);
+    assert!(
+        lines.iter().any(|(text, _)| text.contains("claire") && text.contains("存储")),
+        "Agents 页签必须从控制面绑定的 TeamRegistry 显示队友：{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|(text, _)| text.contains("核对 TUI 面板")),
+        "Agents 页签必须从控制面绑定的 TeamRegistry 显示子智能体：{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|(text, _)| text.contains("其他实例子智能体")),
+        "Agents 页签不得串入其他控制面实例的注册表数据：{lines:?}"
+    );
+}

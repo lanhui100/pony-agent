@@ -280,7 +280,7 @@ where
     let (internal_stop_tx, internal_stop_rx) = watch::channel(false);
     let weak_plane = Arc::downgrade(&control_plane);
     let shutdown_check = internal_stop_rx.clone();
-    let settlement_listener_id =
+    let settlement_listener_id = control_plane.with_team_registry(|| {
         pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
             move |session_id| {
                 if *shutdown_check.borrow() {
@@ -303,7 +303,8 @@ where
                 );
                 true
             },
-        ));
+        ))
+    });
     let state = Arc::new(AcpServerState {
         control_plane: Arc::clone(&control_plane),
         resp_tx: resp_tx.clone(),
@@ -395,9 +396,11 @@ async fn shutdown_acp_server(
     state: Arc<AcpServerState>,
     mut writer_handle: tokio::task::JoinHandle<()>,
 ) {
-    pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
-        settlement_listener_id,
-    );
+    control_plane.with_team_registry(|| {
+        pony_agent_core::agent::orchestration::unregister_settlement_signal_listener(
+            settlement_listener_id,
+        );
+    });
     let _ = internal_stop_tx.send(true);
     let subs: Vec<watch::Sender<bool>> = {
         let mut guard = state

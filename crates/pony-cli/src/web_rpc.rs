@@ -740,8 +740,10 @@ async fn dispatch_team_and_meta_rpc(
                     if sid.is_empty() {
                         return Ok(json!([]));
                     }
-                    orchestration::list_agents_for_session(&sid)
-                        .and_then(|r| serde_json::to_value(r.agents).map_err(|e| e.to_string()))
+                    plane.with_team_registry(|| {
+                        orchestration::list_agents_for_session(&sid)
+                            .and_then(|r| serde_json::to_value(r.agents).map_err(|e| e.to_string()))
+                    })
                 })
                 .await,
             )
@@ -753,8 +755,10 @@ async fn dispatch_team_and_meta_rpc(
                     if sid.is_empty() {
                         return Ok(json!([]));
                     }
-                    orchestration::team_task_list_for_session(&sid)
-                        .and_then(|r| serde_json::to_value(r.tasks).map_err(|e| e.to_string()))
+                    plane.with_team_registry(|| {
+                        orchestration::team_task_list_for_session(&sid)
+                            .and_then(|r| serde_json::to_value(r.tasks).map_err(|e| e.to_string()))
+                    })
                 })
                 .await,
             )
@@ -766,7 +770,9 @@ async fn dispatch_team_and_meta_rpc(
             };
             Some(
                 blocking_json(state, move || {
-                    Ok(orchestration::list_subagent_runs_for_session(&sid))
+                    Ok(plane.with_team_registry(|| {
+                        orchestration::list_subagent_runs_for_session(&sid)
+                    }))
                 })
                 .await,
             )
@@ -795,7 +801,9 @@ async fn dispatch_team_and_meta_rpc(
             let sid = opt_str(args, "sessionId", "session_id").unwrap_or_default();
             Some(
                 blocking_json(state, move || {
-                    let notices = orchestration::drain_subagent_settlements_for_session(&sid);
+                    let notices = plane.with_team_registry(|| {
+                        orchestration::drain_subagent_settlements_for_session(&sid)
+                    });
                     Ok(json!({ "notices": notices, "needsWakeup": !notices.is_empty() }))
                 })
                 .await,

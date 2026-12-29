@@ -5,7 +5,14 @@
 use serde_json::Value;
 
 #[tauri::command]
-pub(crate) fn team_get_roster(session_id: Option<String>) -> Result<Value, String> {
+pub(crate) fn team_get_roster(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| team_get_roster_scoped(session_id))
+}
+
+fn team_get_roster_scoped(session_id: Option<String>) -> Result<Value, String> {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         // Fail-closed：未提供宿主会话 id 时不暴露其他会话的队友名册。
         return Ok(Value::Array(Vec::new()));
@@ -27,7 +34,14 @@ pub(crate) fn team_get_roster(session_id: Option<String>) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub(crate) fn team_get_subagent_runs(session_id: String) -> Result<Value, String> {
+pub(crate) fn team_get_subagent_runs(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: String,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| team_get_subagent_runs_scoped(session_id))
+}
+
+fn team_get_subagent_runs_scoped(session_id: String) -> Result<Value, String> {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
         return Ok(Value::Array(Vec::new()));
@@ -37,7 +51,14 @@ pub(crate) fn team_get_subagent_runs(session_id: String) -> Result<Value, String
 }
 
 #[tauri::command]
-pub(crate) fn team_get_tasks(session_id: Option<String>) -> Result<Value, String> {
+pub(crate) fn team_get_tasks(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| team_get_tasks_scoped(session_id))
+}
+
+fn team_get_tasks_scoped(session_id: Option<String>) -> Result<Value, String> {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         // Fail-closed：未提供宿主会话 id 时不暴露其他会话的团队任务。
         return Ok(Value::Array(Vec::new()));
@@ -86,6 +107,18 @@ pub(crate) async fn team_get_history_agents(
 
 #[tauri::command]
 pub(crate) fn team_claim_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+    owner: String,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| {
+        team_claim_task_scoped(session_id, task_id, expected_revision, owner)
+    })
+}
+
+fn team_claim_task_scoped(
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -106,6 +139,17 @@ pub(crate) fn team_claim_task(
 
 #[tauri::command]
 pub(crate) fn team_complete_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| {
+        team_complete_task_scoped(session_id, task_id, expected_revision)
+    })
+}
+
+fn team_complete_task_scoped(
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -126,6 +170,7 @@ pub(crate) fn team_complete_task(
 /// 释放任务（`in_progress → pending`，清空 owner）。
 #[tauri::command]
 pub(crate) fn team_release_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -140,12 +185,13 @@ pub(crate) fn team_release_task(
         write_scopes: None,
         blocked_by: None,
     };
-    update_task_for_session(session_id.as_deref(), args)
+    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
 }
 
 /// 删除任务（软删除；仍被其它任务依赖时按契约拒绝）。
 #[tauri::command]
 pub(crate) fn team_delete_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -160,12 +206,17 @@ pub(crate) fn team_delete_task(
         write_scopes: None,
         blocked_by: None,
     };
-    update_task_for_session(session_id.as_deref(), args)
+    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
 }
 
 /// 编辑任务文本/写域/依赖（至少要给一个字段）。
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC 命令扁平参数签名，与既有前端 invoke 参数契约保持兼容"
+)]
 pub(crate) fn team_edit_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -184,12 +235,13 @@ pub(crate) fn team_edit_task(
         write_scopes,
         blocked_by,
     };
-    update_task_for_session(session_id.as_deref(), args)
+    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
 }
 
 /// 重开已完成任务（`completed → pending`，清空 owner）。
 #[tauri::command]
 pub(crate) fn team_reopen_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -204,12 +256,13 @@ pub(crate) fn team_reopen_task(
         write_scopes: None,
         blocked_by: None,
     };
-    update_task_for_session(session_id.as_deref(), args)
+    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
 }
 
 /// 改派进行中任务（目标必须是已登记成员）。
 #[tauri::command]
 pub(crate) fn team_reassign_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -225,12 +278,25 @@ pub(crate) fn team_reassign_task(
         write_scopes: None,
         blocked_by: None,
     };
-    update_task_for_session(session_id.as_deref(), args)
+    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
 }
 
 /// 创建任务（写域为 advisory：重叠只告警、不拦写）。
 #[tauri::command]
 pub(crate) fn team_create_task(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    subject: String,
+    description: String,
+    write_scopes: Option<Vec<String>>,
+    blocked_by: Option<Vec<String>>,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| {
+        team_create_task_scoped(session_id, subject, description, write_scopes, blocked_by)
+    })
+}
+
+fn team_create_task_scoped(
     session_id: Option<String>,
     subject: String,
     description: String,
@@ -307,7 +373,9 @@ pub(crate) fn team_spawn_teammate(
         use_worktree,
         preset: None,
     };
-    spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
+    control_plane.with_team_registry(|| {
+        spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
+    })
 }
 
 fn spawn_teammate_for_session(
@@ -355,21 +423,32 @@ pub(crate) fn team_send_message(
     let raw_root = control_plane.get_workspace_root();
     let trimmed_root = raw_root.trim();
     let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
-    let res = pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
-        pony_agent_core::agent::orchestration::SendMessageArgs {
-            target,
-            message,
-            mode: None,
-        },
-        workspace_root,
-        Some(host),
-    )?;
+    let res = control_plane.with_team_registry(|| {
+        pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
+            pony_agent_core::agent::orchestration::SendMessageArgs {
+                target,
+                message,
+                mode: None,
+            },
+            workspace_root,
+            Some(host),
+        )
+    })?;
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
 
 /// 中断队友（保留收件箱；下一次 drain 边界前停止）。仅 Team Lead 可用。
 #[tauri::command]
 pub(crate) fn team_interrupt_agent(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    target: String,
+    reason: Option<String>,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| team_interrupt_agent_scoped(session_id, target, reason))
+}
+
+fn team_interrupt_agent_scoped(
     session_id: Option<String>,
     target: String,
     reason: Option<String>,
@@ -421,18 +500,22 @@ fn update_task_for_session(
 /// 当任意后台子智能体/队友/作业写入结算队列后，立即向前端广播 `"session:settlement_ready"`，
 /// 让前端无需依赖侧边栏 2s 轮询即可实时唤醒空闲主会话。
 pub(crate) fn install_settlement_signal_bridge(app: tauri::AppHandle) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
-        pony_agent_core::agent::orchestration::register_settlement_signal_listener(
-            std::sync::Arc::new(move |session_id| {
-                let _ = app.emit(
-                    "session:settlement_ready",
-                    serde_json::json!({ "sessionId": session_id }),
-                );
-                true
-            }),
-        );
+        let control_plane = app.state::<crate::agent::control_plane::HostControlPlane>();
+        let app_for_emit = app.clone();
+        control_plane.with_team_registry(|| {
+            pony_agent_core::agent::orchestration::register_settlement_signal_listener(
+                std::sync::Arc::new(move |session_id| {
+                    let _ = app_for_emit.emit(
+                        "session:settlement_ready",
+                        serde_json::json!({ "sessionId": session_id }),
+                    );
+                    true
+                }),
+            );
+        });
     });
 }
 
@@ -446,7 +529,14 @@ pub(crate) fn install_settlement_signal_bridge(app: tauri::AppHandle) {
 /// Fail-closed：未提供宿主会话 id 时返回空结果对象，绝不跨会话取走他人通知；
 /// 返回形状始终为 `{"notices": [...], "message": "...", "displayText": "...", "needsWakeup": bool}`，前端无需做数组/对象异构分支。
 #[tauri::command]
-pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value, String> {
+pub(crate) fn team_drain_settlements(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+) -> Result<Value, String> {
+    control_plane.with_team_registry(|| team_drain_settlements_scoped(session_id))
+}
+
+fn team_drain_settlements_scoped(session_id: Option<String>) -> Result<Value, String> {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return serde_json::to_value(serde_json::json!({
             "notices": Vec::<pony_agent_core::agent::orchestration::SubagentSettlementNotice>::new(),
@@ -481,6 +571,14 @@ pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value
 /// Fail-closed：仅接受 `parent_session_id == session_id` 的条目。
 #[tauri::command]
 pub(crate) fn team_requeue_settlements(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
+) -> Value {
+    control_plane.with_team_registry(|| team_requeue_settlements_scoped(session_id, notices))
+}
+
+fn team_requeue_settlements_scoped(
     session_id: Option<String>,
     notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
 ) -> Value {
@@ -513,7 +611,7 @@ mod tests {
         let host_a = unique_id("desktop-host-a");
         let host_b = unique_id("desktop-host-b");
 
-        let created = team_create_task(
+        let created = team_create_task_scoped(
             Some(host_b.clone()),
             "host B task".to_string(),
             "owned by B".to_string(),
@@ -527,16 +625,16 @@ mod tests {
             .to_string();
 
         // 1. 缺失 session_id 必须拒绝
-        let missing = team_claim_task(None, task_id.clone(), 1, "lead".to_string())
+        let missing = team_claim_task_scoped(None, task_id.clone(), 1, "lead".to_string())
             .expect_err("missing session_id must fail-closed");
         assert!(missing.contains("host session id"), "actual: {missing}");
 
         // 2. 会话 A 不得修改会话 B 的任务，且归属必须仍归属 B
-        let cross = team_claim_task(Some(host_a.clone()), task_id.clone(), 1, "lead".to_string())
+        let cross = team_claim_task_scoped(Some(host_a.clone()), task_id.clone(), 1, "lead".to_string())
             .expect_err("host A must not claim host B task");
         assert!(cross.contains("Task not found"), "actual: {cross}");
 
-        let tasks_a = team_get_tasks(Some(host_a)).expect("get tasks A");
+        let tasks_a = team_get_tasks_scoped(Some(host_a)).expect("get tasks A");
         assert!(
             !tasks_a
                 .as_array()
@@ -545,7 +643,7 @@ mod tests {
                 .any(|t| t["task_id"].as_str() == Some(&task_id)),
             "host A must not hijack task ownership"
         );
-        let tasks_b = team_get_tasks(Some(host_b.clone())).expect("get tasks B");
+        let tasks_b = team_get_tasks_scoped(Some(host_b.clone())).expect("get tasks B");
         let task_b = tasks_b
             .as_array()
             .expect("array")
@@ -556,11 +654,11 @@ mod tests {
         assert_eq!(task_b["revision"].as_u64(), Some(1));
 
         // 3. 会话 B 自己能正常认领与完成（且返回 {"task", "write_scope_overlap_warnings"}）
-        let claimed = team_claim_task(Some(host_b.clone()), task_id.clone(), 1, "lead".to_string())
+        let claimed = team_claim_task_scoped(Some(host_b.clone()), task_id.clone(), 1, "lead".to_string())
             .expect("host B must claim own task");
         assert_eq!(claimed["task"]["status"].as_str(), Some("in_progress"));
         assert!(claimed["write_scope_overlap_warnings"].is_array());
-        let _ = team_complete_task(Some(host_b), task_id, 2).expect("host B completes task");
+        let _ = team_complete_task_scoped(Some(host_b), task_id, 2).expect("host B completes task");
     }
 
     #[test]
@@ -569,13 +667,13 @@ mod tests {
         let host_b = unique_id("desktop-settle-b");
 
         // 缺失或空时返回统一对象形状
-        let missing = team_drain_settlements(None).expect("missing session returns ok object");
+        let missing = team_drain_settlements_scoped(None).expect("missing session returns ok object");
         assert_eq!(missing["notices"], serde_json::json!([]));
         assert_eq!(missing["message"], serde_json::json!(""));
         assert_eq!(missing["displayText"], serde_json::json!(""));
         assert_eq!(missing["needsWakeup"], serde_json::json!(false));
 
-        let empty = team_drain_settlements(Some(host_a.clone())).expect("empty returns ok object");
+        let empty = team_drain_settlements_scoped(Some(host_a.clone())).expect("empty returns ok object");
         assert_eq!(empty["notices"], serde_json::json!([]));
         assert_eq!(empty["message"], serde_json::json!(""));
         assert_eq!(empty["displayText"], serde_json::json!(""));
@@ -596,10 +694,10 @@ mod tests {
             },
         );
 
-        let a_drain = team_drain_settlements(Some(host_a)).expect("drain A");
+        let a_drain = team_drain_settlements_scoped(Some(host_a)).expect("drain A");
         assert_eq!(a_drain["notices"], serde_json::json!([]));
 
-        let b_first = team_drain_settlements(Some(host_b.clone())).expect("drain B first");
+        let b_first = team_drain_settlements_scoped(Some(host_b.clone())).expect("drain B first");
         assert_eq!(b_first["notices"].as_array().map(Vec::len), Some(1));
         assert!(
             b_first["message"]
@@ -618,7 +716,7 @@ mod tests {
         assert_eq!(b_first["needsWakeup"], serde_json::json!(true));
 
         // 再次拉取必须已清空
-        let b_second = team_drain_settlements(Some(host_b.clone())).expect("drain B second");
+        let b_second = team_drain_settlements_scoped(Some(host_b.clone())).expect("drain B second");
         assert_eq!(b_second["notices"], serde_json::json!([]));
         assert_eq!(b_second["message"], serde_json::json!(""));
         assert_eq!(b_second["displayText"], serde_json::json!(""));
@@ -637,7 +735,7 @@ mod tests {
                 actor_kind: None,
             },
         );
-        let b_cancelled = team_drain_settlements(Some(host_b.clone())).expect("drain B cancelled");
+        let b_cancelled = team_drain_settlements_scoped(Some(host_b.clone())).expect("drain B cancelled");
         assert_eq!(b_cancelled["needsWakeup"], serde_json::json!(false));
         assert!(
             b_cancelled["displayText"]
@@ -668,9 +766,9 @@ mod tests {
             settled_at_ms: 4,
             actor_kind: None,
         };
-        let req_res = team_requeue_settlements(Some(host_b.clone()), vec![foreign_notice, own_notice]);
+        let req_res = team_requeue_settlements_scoped(Some(host_b.clone()), vec![foreign_notice, own_notice]);
         assert_eq!(req_res["requeued"], serde_json::json!(1));
-        let b_requeued = team_drain_settlements(Some(host_b)).expect("drain requeued");
+        let b_requeued = team_drain_settlements_scoped(Some(host_b)).expect("drain requeued");
         assert_eq!(b_requeued["notices"].as_array().map(Vec::len), Some(1));
         assert_eq!(b_requeued["needsWakeup"], serde_json::json!(true));
     }
@@ -712,25 +810,25 @@ mod tests {
             .expect("target")
             .to_string();
 
-        let roster_a = team_get_roster(Some(host_a.clone())).expect("roster A");
+        let roster_a = team_get_roster_scoped(Some(host_a.clone())).expect("roster A");
         assert!(roster_a
             .as_array()
             .expect("array")
             .iter()
             .any(|m| m["target"].as_str() == Some(&target)));
 
-        let roster_b = team_get_roster(Some(host_b.clone())).expect("roster B");
+        let roster_b = team_get_roster_scoped(Some(host_b.clone())).expect("roster B");
         assert!(!roster_b
             .as_array()
             .expect("array")
             .iter()
             .any(|m| m["target"].as_str() == Some(&target)));
 
-        let cross_int = team_interrupt_agent(Some(host_b), target.clone(), None)
+        let cross_int = team_interrupt_agent_scoped(Some(host_b), target.clone(), None)
             .expect_err("host B must not interrupt host A teammate");
         assert!(cross_int.contains("another host session"), "actual: {cross_int}");
 
-        let own_int = team_interrupt_agent(Some(host_a), target, None)
+        let own_int = team_interrupt_agent_scoped(Some(host_a), target, None)
             .expect("host A must interrupt own teammate");
         assert_eq!(own_int["success"], serde_json::json!(true));
     }
