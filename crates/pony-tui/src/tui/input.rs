@@ -339,7 +339,7 @@ pub enum CtrlCAction {
 /// 契约 P-4：Ctrl+C 行为判定（纯函数）。
 ///
 /// 流式中 ⇒ 中断本轮（等价 Esc），**不退出**；否则有草稿 ⇒ 先清草稿（防误触丢整段输入）；
-/// 否则才退出。旧实现把「流式中 Ctrl+C」直接映射为 `break`，等于一次误触就杀掉整个 TUI。
+/// 否则进入退出分支（再由 [`CtrlCExitArm`] 守卫二次确认退出）。
 pub fn ctrl_c_action(is_streaming: bool, has_draft: bool) -> CtrlCAction {
     if is_streaming {
         CtrlCAction::InterruptTurn
@@ -347,5 +347,100 @@ pub fn ctrl_c_action(is_streaming: bool, has_draft: bool) -> CtrlCAction {
         CtrlCAction::ClearDraft
     } else {
         CtrlCAction::Exit
+    }
+}
+
+/// Ctrl+C 二次按键退出保护的确认时间窗（毫秒）。
+pub const CTRL_C_EXIT_CONFIRM_WINDOW_MS: u64 = 2_000;
+
+/// 首次空闲按 Ctrl+C 时的底部确认提示文案。
+pub const CTRL_C_EXIT_CONFIRM_NOTICE: &str = "再按一次 Ctrl+C 退出";
+
+/// 判断按键事件是否为 Ctrl+C。
+pub fn is_ctrl_c_key(key: &crossterm::event::KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
+}
+
+/// 空闲无草稿状态下，Ctrl+C 退出保护的裁决结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtrlCExitVerdict {
+    /// 首次按下（或上次上膛已超时/已撤防）：进入待确认退出态，提示用户再按一次。
+    Armed,
+    /// 在确认窗口内第二次按下：允许真正退出。
+    ConfirmExit,
+}
+
+/// Ctrl+C 二次按键退出保护状态机（纯判定，与终端/时钟解耦）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CtrlCExitArm {
+    armed_at_ms: Option<u64>,
+}
+
+impl CtrlCExitArm {
+    /// 构造未上膛的退出保护状态机。
+    pub const fn new() -> Self {
+        Self { armed_at_ms: None }
+    }
+
+    /// 记录一次空闲退出意图下的 Ctrl+C：
+    /// 窗口内第二次按下 ⇒ 清膛并返回 [`CtrlCExitVerdict::ConfirmExit`]；
+    /// 否则重新上膛并返回 [`CtrlCExitVerdict::Armed`]。
+    pub fn press(&mut self, now_ms: u64, window_ms: u64) -> CtrlCExitVerdict {
+        let hit = self
+            .armed_at_ms
+            .is_some_and(|armed| now_ms.saturating_sub(armed) <= window_ms);
+        if hit {
+            self.armed_at_ms = None;
+            CtrlCExitVerdict::ConfirmExit
+        } else {
+            self.armed_at_ms = Some(now_ms);
+            CtrlCExitVerdict::Armed
+        }
+    }
+
+    /// 返回当前时刻是否仍处于退出确认窗口内。
+    pub fn is_armed_at(&self, now_ms: u64, window_ms: u64) -> bool {
+        self.armed_at_ms
+            .is_some_and(|armed| now_ms.saturating_sub(armed) <= window_ms)
+    }
+
+    /// 若当前处于上膛态，返回其到期时刻（毫秒），供主循环安排到期唤醒重绘。
+    pub fn expires_at_ms(&self, window_ms: u64) -> Option<u64> {
+        self.armed_at_ms
+            .map(|armed| armed.saturating_add(window_ms))
+    }
+
+    /// 若已超出确认窗口则自动撤防，返回是否刚由上膛转为过期。
+    pub fn clear_if_expired(&mut self, now_ms: u64, window_ms: u64) -> bool {
+        if self
+            .armed_at_ms
+            .is_some_and(|armed| now_ms.saturating_sub(armed) > window_ms)
+        {
+            self.armed_at_ms = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 立即撤防（中途按其他键、粘贴、清空草稿或进入流式态时调用），返回先前是否上膛。
+    pub fn disarm(&mut self) -> bool {
+        self.armed_at_ms.take().is_some()
+    }
+}
+
+impl super::TuiState {
+    /// 仅当当前 `status_notice` 文案与 `expected` 精确一致时才清除，避免误删其它系统回执。
+    pub fn clear_status_notice_if_eq(&mut self, expected: &str) -> bool {
+        if self
+            .status_notice
+            .as_ref()
+            .is_some_and(|(text, _)| text == expected)
+        {
+            self.status_notice = None;
+            true
+        } else {
+            false
+        }
     }
 }
