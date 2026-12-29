@@ -19,7 +19,7 @@
 //!   - `ttft > duration`（TTFT 不可信）：`llm.call.ttft_ms` 仍按 `Some` 原样输出，
 //!     但 `generation == duration`（**不**抵扣、**不**产出负值）；
 //!   - 未记录 usage 来源（`record_usage_origin(None)`）：**无** `agent.usage.origin` 键。
-//!   每条「键不存在」断言都配同 span 的正向对照键（证明 span 确实导出了）。
+//!     每条「键不存在」断言都配同 span 的正向对照键（证明 span 确实导出了）。
 //! - **T2**（C2/C4）根 `agent.turn` 速度唯一口径（token 速度口径 v2 / ADR 0073）：
 //!   `agent.turn.speed.tokens_per_second == Σ_eligible(out−1) / (Σ_eligible gen / 1000)`（±1e-6，
 //!   参与集合由**同 trace 的 `llm.chat` 线级属性**反解，而非复用本地常量 ⇒ 两侧任一处口径漂移都会红）、

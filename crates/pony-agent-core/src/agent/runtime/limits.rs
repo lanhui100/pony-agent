@@ -1,5 +1,7 @@
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 // AtomicUsize/Ordering 经 use super::* 从门面供养链解析（见 mod.rs 供养注记）
-use super::*;
+use super::{preview_text, Arc, OnceLock, DispatchContext, ToolCall};
 
 pub(super) const DEFAULT_MAX_TOOL_HOPS_PER_TURN: usize = 1024;
 
@@ -7,9 +9,9 @@ pub(super) const MAX_ALLOWED_TOOL_HOPS_PER_TURN: usize = 4096;
 
 pub(super) const MAX_TOOL_HOPS_ENV: &str = "PONY_AGENT_MAX_TOOL_HOPS_PER_TURN";
 
-pub const DEFAULT_MAX_TOOL_FOLLOWUPS_PER_TURN: usize = 500;
+pub(super) const DEFAULT_MAX_TOOL_FOLLOWUPS_PER_TURN: usize = 500;
 
-pub const MAX_ALLOWED_TOOL_FOLLOWUPS_PER_TURN: usize = 2048;
+pub(super) const MAX_ALLOWED_TOOL_FOLLOWUPS_PER_TURN: usize = 2048;
 
 pub(super) const MAX_TOOL_FOLLOWUPS_ENV: &str = "PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN";
 
@@ -152,7 +154,7 @@ pub(super) fn parallel_tools_enabled() -> bool {
 pub(super) fn parse_parallel_tools_enabled(raw: Option<&str>) -> bool {
     matches!(
         raw.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
-        Some("1") | Some("true") | Some("on") | Some("yes")
+        Some("1" | "true" | "on" | "yes")
     )
 }
 
@@ -263,6 +265,8 @@ pub(super) fn build_consecutive_tool_failure_error(limit: usize, tool_name: &str
 
 
 /// Unix-epoch milliseconds used for graph binding timestamps.
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(super) fn runtime_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -273,16 +277,14 @@ pub(super) fn runtime_now_ms() -> u64 {
 
 pub(super) fn build_tool_hop_limit_error(limit: usize) -> String {
     format!(
-        "同一 turn 内连续工具调用超过 {} 次，已停止继续 follow-up 以避免进入无限循环；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_HOPS_PER_TURN。",
-        limit
+        "同一 turn 内连续工具调用超过 {limit} 次，已停止继续 follow-up 以避免进入无限循环；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_HOPS_PER_TURN。"
     )
 }
 
 
 pub(super) fn build_tool_followup_limit_error(limit: usize) -> String {
     format!(
-        "同一 turn 内 follow-up 轮次超过 {} 次，已停止继续 follow-up 以避免重复探索；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN。",
-        limit
+        "同一 turn 内 follow-up 轮次超过 {limit} 次，已停止继续 follow-up 以避免重复探索；如属复杂任务，可提高 PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN。"
     )
 }
 

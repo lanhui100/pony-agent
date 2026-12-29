@@ -1,6 +1,10 @@
+#[cfg(test)]
+use super::AgentHookExecutor;
+#[cfg(test)]
+use pony_protocol::session_types::TurnTraceRecord;
 // ingress_mediation: capability/skill 源接入、hook 分发、capability mediation、inspection 与注册面。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HookFailurePolicy, AgentRuntime, McpSourceSnapshot, enrich_mcp_source_snapshot, HookTraceRecord, CapabilityMediationHookPoint, SkillSourceSnapshot, enrich_skill_source_snapshot, CapabilityRegistry, Arc, RwLock, AgentHookDescriptor, TurnHookPoint, HookDispatchOutcome, HookStructuredResult, CapabilityMediationEnvelope, CapabilityMediationDispatchOutcome, turn_hook_point_for_capability_mediation_hook_point, apply_capability_argument_patches, normalized_arguments_from_summary, PlannerHookPoint, PlannerFactsEnvelope, ProviderDecision, ToolCall, PlannerDispatchOutcome, turn_hook_point_for_planner_hook_point, apply_planner_patches, GraphDecision, GraphDecisionDispatchOutcome, apply_graph_decision_patches};
 
 /// 失败策略在 trace summary 上的稳定区分口径：
 /// `Degrade` 必须带 `degraded` 标记（与 `Ignore` 可区分），其余策略保留原 Debug 形态。
@@ -25,7 +29,7 @@ impl AgentRuntime {
             .persist_mcp_source_snapshot(snapshot.clone());
         self.capability_registry
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace_mcp_source_snapshot(snapshot);
     }
 
@@ -60,7 +64,7 @@ impl AgentRuntime {
             .persist_skill_source_snapshot(snapshot.clone());
         self.capability_registry
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace_skill_source_snapshot(snapshot)
     }
 
@@ -82,7 +86,7 @@ impl AgentRuntime {
     }
 
     pub fn capability_registry_snapshot(&self) -> CapabilityRegistry {
-        self.capability_registry.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub fn capability_registry_handle(&self) -> Arc<RwLock<CapabilityRegistry>> {
@@ -126,6 +130,9 @@ impl AgentRuntime {
             .record_turn_trace(session_id, trace);
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_hook_trace_records(
         &self,
         hook_point: TurnHookPoint,
@@ -192,6 +199,9 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_capability_mediation_hooks(
         &self,
         hook_point: CapabilityMediationHookPoint,
@@ -282,6 +292,9 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_planner_hooks(
         &self,
         hook_point: PlannerHookPoint,
@@ -376,6 +389,8 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(crate) fn dispatch_graph_decision_hooks(
         &self,
         envelope: &PlannerFactsEnvelope,

@@ -616,8 +616,7 @@ fn t2_crashed_server_surfaces_mcp_server_unavailable() {
 
     // Assert — 崩溃必须以 `mcp_server_unavailable` 表达，而不是含糊的 spawn/initialize 码
     let error = connected
-        .err()
-        .expect("server 崩溃时 connect 必须 fail-closed");
+        .expect_err("server 崩溃时 connect 必须 fail-closed");
     assert!(
         error.contains("mcp_server_unavailable"),
         "崩溃必须报 `mcp_server_unavailable`，实际错误：{error}"
@@ -647,7 +646,7 @@ fn t2_unknown_tool_surfaces_mcp_tool_not_found() {
     let called = provider.call("mcp:fixture:not_a_real_tool", json!({}));
 
     // Assert
-    let error = called.err().expect("未知工具必须 fail-closed");
+    let error = called.expect_err("未知工具必须 fail-closed");
     assert_eq!(
         error.code, "mcp_tool_not_found",
         "未知工具必须以 `mcp_tool_not_found` 拒绝，实际 code=`{}`",
@@ -687,7 +686,7 @@ fn t2_timeout_surfaces_mcp_timeout() {
     let elapsed = started.elapsed();
 
     // Assert — 必须在 deadline 附近返回，而不是悬挂
-    let error = called.err().expect("超时调用必须返回错误而不是悬挂");
+    let error = called.expect_err("超时调用必须返回错误而不是悬挂");
     assert_eq!(
         error.code, "mcp_timeout",
         "超时必须以 `mcp_timeout` 表达，实际 code=`{}`",
@@ -722,7 +721,7 @@ fn t2_resource_surface_stays_fail_closed_with_dedicated_code() {
     let read = provider.read_resource("fixture://resource/1");
 
     // Assert — v1 未接线：必须是专用码，而不是含糊的 SourceUnavailable
-    let error = read.err().expect("v1 资源面必须保持 fail-closed");
+    let error = read.expect_err("v1 资源面必须保持 fail-closed");
     assert!(
         error.contains("mcp_resources_not_wired"),
         "资源面 fail-closed 必须报 `mcp_resources_not_wired`，实际错误：{error}"

@@ -6,7 +6,7 @@
 //! ③ 按结果驱动宿主生命周期：`create`/`resume` 自动拉起 `run_goal_rounds`，`pause`/`clear`/`complete`
 //! 在运行中置位取消令牌并中止当前在飞轮次（对齐 DSH `command-goal` + `goal-round-driver`）。
 
-use super::*;
+use super::{match_command_token, TuiState, tui_goal_from_goal, ChatMessage, MessageRole, resolve_active_provider_id, Arc, HostControlPlane, UiEvent, GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, TurnLoopInFlightRegistry, resolve_context_window_tokens, RuntimeMode, build_turn_input, TuiTurnSink, install_tui_retry_observer_for_session, install_tui_phase_observer_for_session, TurnLoopInFlightGuard, run_goal_rounds, panic_payload_message, StopTurnCommand, StopReason, session_pending_host_request_count};
 use pony_agent_core::agent::goal::{
     goal_round_gate, GoalData, GoalRoundGateInput,
 };
@@ -17,7 +17,7 @@ use pony_agent_core::agent::goal_command::{execute_goal_command, GoalCommandOutc
 /// 口径（C-6.2）：首 token 大小写不敏感等于 `/goal`（复用 [`match_command_token`]，
 /// 与命令表同源，禁止另写一份字面量表）；返回其余文本（可为空串，代表 `show`）。
 /// `/goa`、`/goalx`、`/goalx 目标` 一律 `None`——它们仍按普通消息发送。
-pub fn goal_command_args(input: &str) -> Option<String> {
+pub(super) fn goal_command_args(input: &str) -> Option<String> {
     if match_command_token(input) != Some("/goal") {
         return None;
     }
@@ -33,7 +33,7 @@ pub fn goal_command_args(input: &str) -> Option<String> {
 
 /// TUI 宿主侧 `/goal` 自动驱动的前哨判定结论（纯函数可单测）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TuiAutoDriveDecision {
+pub(super) enum TuiAutoDriveDecision {
     Start,
     DeferAlreadyRunning,
     DeferPendingHostRequest,
@@ -47,7 +47,8 @@ pub enum TuiAutoDriveDecision {
 }
 
 /// 判定当前会话是否可由 `/goal create|resume` 立即自动启动续轮循环。
-pub fn evaluate_tui_auto_drive(
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+pub(super) fn evaluate_tui_auto_drive(
     goal: &GoalData,
     is_streaming: bool,
     turn_in_flight: bool,
@@ -89,6 +90,8 @@ pub fn evaluate_tui_auto_drive(
     TuiAutoDriveDecision::Start
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn apply_goal_command_outcome(
     state: &mut TuiState,
     input: &str,
@@ -147,17 +150,15 @@ fn check_provider_api_key(state: &TuiState) -> Result<String, (String, String)> 
     let view = registry.load_view();
     let prov_cfg = view.providers.iter().find(|p| p.id == prov_id);
     let env_name = prov_cfg
-        .map(|p| p.api_key_env_var.as_str())
-        .unwrap_or("API_KEY")
+        .map_or("API_KEY", |p| p.api_key_env_var.as_str())
         .to_string();
     let prov_name = prov_cfg
-        .map(|p| p.name.as_str())
-        .unwrap_or(&prov_id)
+        .map_or(prov_id.as_str(), |p| p.name.as_str())
         .to_string();
     Err((prov_name, env_name))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 fn spawn_goal_auto_rounds(
     state: &mut TuiState,
     prov_id: String,
@@ -238,13 +239,13 @@ fn spawn_goal_auto_rounds(
 
     inflight_turns
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(turn_thread);
 }
 
 /// 执行 `/goal` 并联动宿主驱动（`create`/`resume` 自动起轮，`pause`/`clear`/`complete` 中止在飞轮次）。
-#[allow(clippy::too_many_arguments)]
-pub fn handle_goal_command_with_driver(
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+pub(super) fn handle_goal_command_with_driver(
     state: &mut TuiState,
     input: &str,
     control_plane: &Arc<HostControlPlane>,
@@ -284,7 +285,7 @@ pub fn handle_goal_command_with_driver(
         };
         let turn_in_flight = turn_loop_in_flight
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(&state.session_id);
         let (pending_asks, pending_approvals) =
             session_pending_host_request_count(control_plane, &state.session_id);
@@ -358,6 +359,7 @@ fn single_line_notice(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     #[test]
     fn goal_command_args_matches_only_exact_token() {
@@ -466,9 +468,11 @@ mod tests {
         let turn_loop_in_flight: TurnLoopInFlightRegistry =
             Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
-        let mut state = TuiState::default();
-        state.session_id = "sess-tui-driver".to_string();
-        state.is_streaming = true;
+        let mut state = TuiState {
+            session_id: "sess-tui-driver".to_string(),
+            is_streaming: true,
+            ..Default::default()
+        };
 
         assert!(handle_goal_command_with_driver(
             &mut state,

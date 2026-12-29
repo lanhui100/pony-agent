@@ -12,7 +12,7 @@ pub enum AgentEvent {
     Custom { topic: String, data: serde_json::Value },
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct AgentEventBus {
     sender: broadcast::Sender<AgentEvent>,
 }

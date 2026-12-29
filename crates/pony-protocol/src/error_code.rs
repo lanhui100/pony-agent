@@ -244,6 +244,7 @@ impl ErrorCode {
 
     /// 线码 → 注册表。未注册码 Fail-Closed 为 `Unknown("unknown:<原文>")`，
     /// 永不 panic/吞错（C7.3）。
+    #[expect(clippy::should_implement_trait, reason = "infallible public wire-code parser returns Self rather than Result")]
     pub fn from_str(code: &str) -> Self {
         let trimmed = code.trim();
         if trimmed.starts_with("unknown:") && !trimmed["unknown:".len()..].is_empty() {
@@ -431,6 +432,7 @@ impl ErrorCode {
 
     /// 重试提示（仅提示，不改变现有 `classify/decide` 行为）。
     /// `None` = 由调用方既有逻辑决定（未知码不擅断）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn is_retryable_hint(&self) -> Option<bool> {
         match self {
             Self::UpstreamTimeout | Self::UpstreamRateLimited | Self::UpstreamServerError | Self::UpstreamNetwork => {

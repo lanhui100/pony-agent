@@ -55,6 +55,7 @@ impl TurnEndReason {
 }
 
 impl<'de> Deserialize<'de> for TurnEndReason {
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -117,6 +118,7 @@ pub enum ToolRecoveryCode {
 /// （IO 错误，只记日志不阻断流）——两个失败面由调用方分层处理。
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum TurnEvent {
     TurnStart {
         turn_id: String,
@@ -129,7 +131,7 @@ pub enum TurnEvent {
         /// additive：旧日志无该键 ⇒ None ⇒ 检查点文本退化为既有中断形态。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// P2-6：结构化停止原因（wire 值见 [`crate::agent::stop_escalation::StopReason`]：
+        /// P2-6：结构化停止原因（wire 值见 `crate::agent::stop_escalation::StopReason`：
         /// `user` / `parent` / `hook` / `watchdog` / `legacy`）。
         ///
         /// 缺陷：取消轮此前一律写死 `error = "stopped_by_user"`（`runtime/turn_control.rs`），

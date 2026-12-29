@@ -19,7 +19,7 @@ use super::{
 
 /// turn 属性映射（纯函数，无网络、无全局态）。
 ///
-/// 调用方：[`TurnScope::new`] 的 span 属性填充，以及单测直接断言属性全集。
+/// 调用方：`TurnScope::new` 的 span 属性填充，以及单测直接断言属性全集。
 /// 语义：按 [`ATTR_LANGFUSE_SESSION_ID`] / [`ATTR_LANGFUSE_TRACE_NAME`] /
 /// [`ATTR_GEN_AI_OPERATION_NAME`]（[`OPERATION_AGENT_TURN`]）/ [`ATTR_AGENT_TURN_ID`] /
 /// [`ATTR_AGENT_TURN_SEQUENCE`] / [`ATTR_AGENT_TURN_PHASE`] 输出，`user_id` 非空时
@@ -188,14 +188,14 @@ pub fn llm_span_attributes_with_provider(
 
 /// 「细分用量」属性映射（纯函数，无网络、无全局态；wave-51 C3 契约桩）。
 ///
-/// 调用方：[`LlmSpanGuard::record_usage_details`]（`llm.chat` 子 span）与根 `agent.turn`
+/// 调用方：`LlmSpanGuard::record_usage_details`（`llm.chat` 子 span）与根 `agent.turn`
 /// 聚合路径**共用同一份**映射 ⇒ 键名/取值/出现条件只在一处定义，禁止两条口径漂移。
 /// 语义：有值才输出（`None` ⇒ 不输出该键）；`Some(0)` 是有效取值、必须输出 0；
 /// 值为 `i64`，`u64 -> i64` **安全饱和**（超出 `i64::MAX` 钳到 `i64::MAX`，禁止 `as` 直转成负数）。
 /// 输出键：[`ATTR_GEN_AI_USAGE_REASONING_TOKENS`]、[`ATTR_GEN_AI_USAGE_CACHED_INPUT_TOKENS`]。
 ///
 /// 实现（wave-51 C3）：只对有值的键产出条目；`Some(0)` 是有效采集结果（产出 `I64(0)`）；
-/// `u64 -> i64` 走 [`saturating_token_count`]（超出 `i64::MAX` 钳到 `i64::MAX`，绝不出现负值）。
+/// `u64 -> i64` 走 `saturating_token_count`（超出 `i64::MAX` 钳到 `i64::MAX`，绝不出现负值）。
 pub fn llm_usage_detail_attributes(
     reasoning_tokens: Option<u64>,
     cached_input_tokens: Option<u64>,
@@ -218,7 +218,7 @@ pub fn llm_usage_detail_attributes(
 
 /// `llm.chat` 请求形状属性映射（纯函数，无网络、无全局态）。
 ///
-/// 调用方：[`LlmSpanGuard::record_request_shape`]（落 span）与单测断言（同一出口）。
+/// 调用方：`LlmSpanGuard::record_request_shape`（落 span）与单测断言（同一出口）。
 /// 四键同生同灭：调用方必须给出真实的消息条数、前缀判定与传输方式，
 /// 禁止用 `false` / `buffered` 占位「未知」。
 #[expect(clippy::fn_params_excessive_bools, reason = "request shape flags")]

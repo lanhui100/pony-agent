@@ -47,6 +47,7 @@ pub const DEFAULT_STARTUP_SELF_HEAL_BUDGET_MS: u64 = 1200;
 /// 都会读到已过期的 deadline ⇒ 历史重建被**永久**跳过（实测表现：新一轮上下文为空）。
 /// 现改为 `Mutex` 状态，由 [`reset_startup_budget`] 在**每次 `load_store` 开始时重起算**：
 /// 同一次装载内的多个自愈入口仍共用一条 deadline（原意保留），换一次装载就是新预算。
+#[expect(clippy::option_option, reason = "区分尚未初始化预算（None）与显式无截止时间（Some(None)）")]
 static STARTUP_BUDGET_DEADLINE: Mutex<Option<Option<Instant>>> = Mutex::new(None);
 
 /// 开始一次新的装载预算：下一次 [`startup_budget_deadline`] 以当前时刻重新起算。
@@ -111,6 +112,7 @@ pub fn refresh_metadata_if_content_present(session: &mut SessionState) -> bool {
 ///
 /// 返回 `true` 仅当「投影缓存回写失败」——此时需要一次整包提交来兜底修复；正常重建不回写
 /// 整包（`AppendTrace` 已经把它按行落盘了），这是消灭启动期 2.3s 整包写的关键。
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn refold_missing_trace_cache(
     backend: &dyn SessionBackend,
     sessions: &mut HashMap<String, SessionState>,
@@ -148,7 +150,7 @@ pub fn refold_missing_trace_cache(
             continue;
         }
         // 水位取终态 seq：下次启动据此判断缓存是否已覆盖事件流。
-        let watermark = events.last().map(|(seq, _branch, _event)| *seq).unwrap_or(0);
+        let watermark = events.last().map_or(0, |(seq, _branch, _event)| *seq);
         for (order, trace) in traces.iter().enumerate() {
             let mut cache_trace = trace.clone();
             cache_trace.sequence = Some(watermark);

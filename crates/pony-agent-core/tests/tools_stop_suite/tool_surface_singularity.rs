@@ -1790,6 +1790,7 @@ struct PublishSurfaceHook {
     dispatcher: GovernedDispatcher,
     snapshot_id: String,
     registry: Mutex<Option<ToolRegistrySnapshot>>,
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     handlers: Mutex<Option<Vec<(String, Arc<dyn PrimitiveToolHandler>)>>>,
     fired: AtomicUsize,
 }
@@ -1911,6 +1912,7 @@ struct PublishThenDispatchChild {
     dispatcher: GovernedDispatcher,
     snapshot_id: String,
     registry: Mutex<Option<ToolRegistrySnapshot>>,
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     handlers: Mutex<Option<Vec<(String, Arc<dyn PrimitiveToolHandler>)>>>,
     child_descriptor_id: String,
 }

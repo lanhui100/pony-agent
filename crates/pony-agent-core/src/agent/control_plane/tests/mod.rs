@@ -412,7 +412,7 @@ fn read_http_request_body(stream: &mut TcpStream) -> Option<String> {
 }
 
 fn write_http_response(stream: &mut TcpStream, response: MockHttpResponse) {
-    let body_len = response.body.as_bytes().len();
+    let body_len = response.body.len();
     let payload = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         response.content_type, body_len, response.body
@@ -759,8 +759,10 @@ mod tests_flush_dedup;
 // ── Ask / Plan control-plane surface (PA-076 task 4.4) ─────────────────────────────────
 
 fn host_mediated_ask_descriptor() -> ToolDescriptor {
-    let mut declaration = ToolPermissionDeclaration::default();
-    declaration.host_mediated = true;
+    let declaration = ToolPermissionDeclaration {
+        host_mediated: true,
+        ..Default::default()
+    };
     ToolDescriptor {
         identity: ToolIdentity {
             descriptor_id: "builtin:ask".to_string(),

@@ -134,7 +134,7 @@ fn temp_prefs_path(name: &str) -> PathBuf {
         .join("tui-preferences.json")
 }
 
-fn cleanup(path: &PathBuf) {
+fn cleanup(path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::remove_dir_all(parent);
     }

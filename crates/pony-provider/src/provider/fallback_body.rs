@@ -16,7 +16,7 @@ use super::{
 ///
 /// 硬约束：
 /// - **单行一句话**：点名工具 + 「已执行完成」事实 + 一句可执行建议；
-/// - **不含内部细节**：`error` 只用于 [`fallback_error_category`] 归类，原文绝不进正文；
+/// - **不含内部细节**：`error` 只用于 `fallback_error_category` 归类，原文绝不进正文；
 /// - **工具名只做不可见字符剥离 + 单行折叠**：MCP 工具名本来就含 `.`/`/`
 ///   （`mcp__server__tool.v2`、`fs/read`），不能按 URL/路径过滤，否则正文退化成「该工具」；
 /// - `summary` 形参保留兼容旧调用面，**不参与正文**（B254：摘要字眼对用户无意义）。
@@ -81,6 +81,7 @@ fn single_line_identifier(fragment: &str) -> String {
 /// （trace / provider 日志）——正文会被落库成历史消息，内部细节不得污染后续上下文。
 ///
 /// 注：B254 后流式 followup 不再走此兜底；本构造点保留给非流式 provider 与旧回放。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn local_tool_followup_fallback_response(
     request: &ProviderRequest,
     tool_call: &ToolCall,

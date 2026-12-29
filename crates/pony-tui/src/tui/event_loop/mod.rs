@@ -12,7 +12,8 @@ use crossterm::execute;
 use std::sync::atomic::Ordering;
 
 use crate::tui::{
-    ChatMessage, ComposerControlAction, ComposerEnterAction, CtrlCAction,
+    CTRL_C_EXIT_CONFIRM_NOTICE, CTRL_C_EXIT_CONFIRM_WINDOW_MS, ChatMessage,
+    ComposerControlAction, ComposerEnterAction, CtrlCAction, CtrlCExitArm, CtrlCExitVerdict,
     GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction, InteractionMode,
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
@@ -22,7 +23,7 @@ use crate::tui::{
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
     enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
-    input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
+    input_is_alias, is_archive_shortcut, is_ctrl_c_key, is_hide_process_shortcut, is_local_control_command,
     is_bots_layout_shortcut,
     is_modal_mode, is_panel_command, is_session_mutating_command, should_handle_global_permission_shortcut,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
@@ -73,6 +74,7 @@ pub(super) struct EventLoopCtx<'a> {
     pub(super) queue_dispatch_deadline: Option<std::time::Instant>,
     pub(super) queue_dispatch_payload: Option<(String, QueuedUserMessage)>,
     pub(super) rewind_esc_arm: rewind::RewindEscArm,
+    pub(super) ctrl_c_exit_arm: CtrlCExitArm,
     pub(super) stop_sequence: StopSequenceState,
     pub(super) stop_sequence_generation: u64,
     pub(super) stop_sequence_turn_id: Option<String>,
@@ -100,6 +102,96 @@ impl EventLoopCtx<'_> {
     pub(super) fn clear_dirty(&mut self) {
         self.dirty = false;
         self.redraw_urgency = RedrawUrgency::None;
+    }
+}
+
+/// 撤防 Ctrl+C 二次退出上膛，并在底栏仍显示该提示时立即清掉并触发重绘。
+fn disarm_ctrl_c_exit(ctx: &mut EventLoopCtx<'_>) {
+    if ctx.ctrl_c_exit_arm.disarm()
+        && ctx
+            .state
+            .clear_status_notice_if_eq(CTRL_C_EXIT_CONFIRM_NOTICE)
+    {
+        ctx.mark_immediate();
+    }
+}
+
+/// 画帧前同步 Ctrl+C 退出上膛态：进入流式态或超过确认窗口时自动撤防并刷新消掉提示。
+fn sync_ctrl_c_exit_arm(ctx: &mut EventLoopCtx<'_>) {
+    if ctx.state.is_streaming {
+        disarm_ctrl_c_exit(ctx);
+    } else if ctx
+        .ctrl_c_exit_arm
+        .clear_if_expired(now_ms(), CTRL_C_EXIT_CONFIRM_WINDOW_MS)
+        && ctx
+            .state
+            .clear_status_notice_if_eq(CTRL_C_EXIT_CONFIRM_NOTICE)
+    {
+        ctx.mark_immediate();
+    }
+}
+
+/// 处理 Ctrl+C 顶层按键：流式中单按中断；有草稿清草稿（不顺带退出）；空闲无草稿连按两次退出。
+fn handle_ctrl_c_key(ctx: &mut EventLoopCtx<'_>) -> KeyFlow {
+    match ctrl_c_action(ctx.state.is_streaming, !ctx.state.input_buffer.is_empty()) {
+        CtrlCAction::InterruptTurn => {
+            disarm_ctrl_c_exit(ctx);
+            if ctx.state.sub_session.is_some()
+                && crate::tui::runtime_bridge::get_current_turn_id(
+                    &ctx.current_turn_ids,
+                    &ctx.state.session_id,
+                )
+                .is_none()
+            {
+                crate::tui::runtime_bridge::sub_session_notice(
+                    &mut ctx.state,
+                    "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
+                );
+                ctx.mark_immediate();
+                return KeyFlow::ContinueLoop;
+            }
+            // wave-60 §C9：Ctrl+C 单按保留「立即中断」语义（不要求双击），
+            // 但同样走「请求 → 事件驱动终态」：此处不置 `is_streaming=false`、
+            // 不打印任何「已中断」类终态文案（防假终态）。
+            // 已受理的停止请求在等终态 ⇒ 不重复派发。
+            // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 会置
+            // 「等待安全收口」提示（流式行可见）并返回 false，拦下重复派发。
+            if ctx.state.note_stopping_key() {
+                ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
+                // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
+                // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
+                let stopping_turn = crate::tui::runtime_bridge::take_current_turn_id(
+                    &ctx.current_turn_ids,
+                    &ctx.state.session_id,
+                );
+                if let Some(turn_id) = stopping_turn {
+                    ctx.control_plane.stop_turn(StopTurnCommand {
+                        turn_id: turn_id.clone(),
+                        stop_reason: Some(StopReason::User),
+                    });
+                    ctx.state.apply_stop_requested(&turn_id);
+                }
+            }
+            ctx.mark_immediate();
+            KeyFlow::ContinueLoop
+        }
+        CtrlCAction::ClearDraft => {
+            disarm_ctrl_c_exit(ctx);
+            ctx.state.clear_input();
+            ctx.mark_immediate();
+            KeyFlow::ContinueLoop
+        }
+        CtrlCAction::Exit => match ctx
+            .ctrl_c_exit_arm
+            .press(now_ms(), CTRL_C_EXIT_CONFIRM_WINDOW_MS)
+        {
+            CtrlCExitVerdict::Armed => {
+                ctx.state.set_status_notice(CTRL_C_EXIT_CONFIRM_NOTICE);
+                ctx.mark_immediate();
+                KeyFlow::ContinueLoop
+            }
+            CtrlCExitVerdict::ConfirmExit => KeyFlow::ExitLoop,
+        },
     }
 }
 
@@ -372,6 +464,7 @@ pub(crate) fn tui_event_loop(
         queue_dispatch_deadline,
         queue_dispatch_payload,
         rewind_esc_arm,
+        ctrl_c_exit_arm: CtrlCExitArm::default(),
         stop_sequence,
         stop_sequence_generation,
         stop_sequence_turn_id,
@@ -439,6 +532,7 @@ pub(crate) fn tui_event_loop(
         {
             ctx.mark_immediate();
         }
+        sync_ctrl_c_exit_arm(&mut ctx);
         let in_flight_now =
             crate::tui::runtime_bridge::is_turn_loop_in_flight(&ctx.turn_loop_in_flight, &ctx.state.session_id);
         if ctx.state.turn_in_flight != in_flight_now {
@@ -514,6 +608,13 @@ pub(crate) fn tui_event_loop(
 
         // 状态行驻留到点唤醒：与 goal 相位共用 `cap_poll_ms`（取最小，互不吞掉）。
         if let Some(wake) = next_tui_dwell_wake_ms(&ctx) {
+            let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
+            cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
+        }
+        if let Some(wake) = ctx
+            .ctrl_c_exit_arm
+            .expires_at_ms(CTRL_C_EXIT_CONFIRM_WINDOW_MS)
+        {
             let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
             cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
         }
@@ -629,6 +730,10 @@ pub(crate) fn tui_event_loop(
                     }
                 }
                 UiEvent::InputKey(key) => {
+                    // 二次 Ctrl+C 退出保护：确认窗口内按任何非 Ctrl+C 键立即撤防并消掉提示。
+                    if !is_ctrl_c_key(&key) {
+                        disarm_ctrl_c_exit(&mut ctx);
+                    }
                     // C24：**不再**在这里清单飞闩 —— 闩按时间窗自然过期，
                     // 由「提交成功 / 放弃回灌 / 显式撤销」三个语义点显式清除。
                     // wave-36b：F2 顶层处理（任意模式可用）：裸键切换鼠标捕获，
@@ -740,56 +845,11 @@ pub(crate) fn tui_event_loop(
                         continue 'main_loop;
                     }
 
-                    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                        // 契约 P-4：三态语义（纯函数裁定）——流式中 = 中断本轮（等价 Esc，不退出）；
-                        // 有草稿 = 先清草稿（防误触丢输入）；否则才退出。
-                        match ctrl_c_action(ctx.state.is_streaming, !ctx.state.input_buffer.is_empty()) {
-                            CtrlCAction::InterruptTurn => {
-                                if ctx.state.sub_session.is_some()
-                                    && crate::tui::runtime_bridge::get_current_turn_id(
-                                        &ctx.current_turn_ids,
-                                        &ctx.state.session_id,
-                                    )
-                                    .is_none()
-                                {
-                                    crate::tui::runtime_bridge::sub_session_notice(
-                                        &mut ctx.state,
-                                        "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
-                                    );
-                                    ctx.mark_immediate();
-                                    continue 'main_loop;
-                                }
-                                // wave-60 §C9：Ctrl+C 单按保留「立即中断」语义（不要求双击），
-                                // 但同样走「请求 → 事件驱动终态」：此处不置 `is_streaming=false`、
-                                // 不打印任何「已中断」类终态文案（防假终态）。
-                                // 已受理的停止请求在等终态 ⇒ 不重复派发。
-                                // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 会置
-                                // 「等待安全收口」提示（流式行可见）并返回 false，拦下重复派发。
-                                if ctx.state.note_stopping_key() {
-                                    ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
-                                    // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
-                                    // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
-                                    let stopping_turn =
-                                        crate::tui::runtime_bridge::take_current_turn_id(
-                                            &ctx.current_turn_ids,
-                                            &ctx.state.session_id,
-                                        );
-                                    if let Some(turn_id) = stopping_turn {
-                                        ctx.control_plane.stop_turn(StopTurnCommand {
-                                            turn_id: turn_id.clone(),
-                                            stop_reason: Some(StopReason::User),
-                                        });
-                                        ctx.state.apply_stop_requested(&turn_id);
-                                    }
-                                }
-                                ctx.mark_immediate();
-                                continue 'main_loop;
-                            }
-                            CtrlCAction::ClearDraft => {
-                                ctx.state.clear_input();
-                                continue 'main_loop;
-                            }
-                            CtrlCAction::Exit => break 'main_loop,
+                    if is_ctrl_c_key(&key) {
+                        match handle_ctrl_c_key(&mut ctx) {
+                            KeyFlow::ContinueLoop => continue 'main_loop,
+                            KeyFlow::ExitLoop => break 'main_loop,
+                            KeyFlow::Fallthrough => {}
                         }
                     }
 
@@ -1378,6 +1438,7 @@ pub(crate) fn tui_event_loop(
                 // 路由：Ask 面板的自由输入聚焦时，粘贴必须写进那个字段（与键入同一条路），
                 // 否则文本会落进被面板遮住的 Composer，用户看不到、还可能在下次提交时被当消息发出去。
                 UiEvent::InputPaste(text) => {
+                    disarm_ctrl_c_exit(&mut ctx);
                     ctx.state.insert_paste_routed(&text); crate::tui::bots::interaction::sync_mention_picker(&mut ctx.state);
                     ctx.mark_immediate();
                 }
@@ -1941,6 +2002,18 @@ fn resolve_streaming_enter_pre(state: &TuiState) -> StreamingEnterPre {
     }
 }
 
+fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyEvent) -> bool {
+    if !key.modifiers.contains(KeyModifiers::ALT)
+        || key.modifiers.contains(KeyModifiers::CONTROL)
+        || !matches!(key.code, KeyCode::Char('a' | 'A'))
+    {
+        return false;
+    }
+    crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
+    ctx.dirty = true;
+    true
+}
+
 #[cfg(test)]
 mod subagent_settlement_gate_tests {
     use super::*;
@@ -1967,16 +2040,4 @@ mod subagent_settlement_gate_tests {
         assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
         assert_eq!(state.input_buffer, "我正在写草稿");
     }
-}
-
-fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyEvent) -> bool {
-    if !key.modifiers.contains(KeyModifiers::ALT)
-        || key.modifiers.contains(KeyModifiers::CONTROL)
-        || !matches!(key.code, KeyCode::Char('a' | 'A'))
-    {
-        return false;
-    }
-    crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
-    ctx.dirty = true;
-    true
 }

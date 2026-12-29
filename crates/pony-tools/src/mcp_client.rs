@@ -143,9 +143,7 @@ pub fn is_denied_spec_env_key(key: &str) -> bool {
 /// 3. 含 `@` 但形状无法安全解析 ⇒ **整条丢弃**（调用方只把变量名打到 stderr，绝不打值）；
 ///    不含 `@` 且无 `://` 的值没有 userinfo 可泄漏，原样保留（不做无谓改写）。
 fn redact_proxy_userinfo(value: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let Some(text) = value.to_str() else {
-        return None;
-    };
+    let text = value.to_str()?;
 
     if !text.contains("://") {
         return match text.rsplit_once('@') {
@@ -189,15 +187,12 @@ fn mcp_child_env(spec_env: &[(String, String)]) -> Vec<(std::ffi::OsString, std:
         // `std::env::var_os` 走 `GetEnvironmentVariableW`，大小写不敏感。
         if let Some(value) = std::env::var_os(name) {
             let value = if is_proxy_env_name(name) {
-                match redact_proxy_userinfo(&value) {
-                    Some(redacted) => redacted,
-                    None => {
-                        // 只打变量名，绝不打值（值里可能带代理账号口令）。
-                        eprintln!(
-                            "[pony-agent] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
-                        );
-                        continue;
-                    }
+                if let Some(redacted) = redact_proxy_userinfo(&value) { redacted } else {
+                    // 只打变量名，绝不打值（值里可能带代理账号口令）。
+                    eprintln!(
+                        "[pony-agent] 丢弃代理环境变量 `{name}`（无法安全剥离 userinfo）。"
+                    );
+                    continue;
                 }
             } else {
                 value
@@ -214,14 +209,11 @@ fn mcp_child_env(spec_env: &[(String, String)]) -> Vec<(std::ffi::OsString, std:
             continue;
         }
         let value = if is_proxy_env_name(key) {
-            match redact_proxy_userinfo(std::ffi::OsStr::new(value)) {
-                Some(redacted) => redacted,
-                None => {
-                    eprintln!(
-                        "[pony-agent] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
-                    );
-                    continue;
-                }
+            if let Some(redacted) = redact_proxy_userinfo(std::ffi::OsStr::new(value)) { redacted } else {
+                eprintln!(
+                    "[pony-agent] 丢弃显式声明的代理环境变量 `{key}`（无法安全剥离 userinfo）。"
+                );
+                continue;
             }
         } else {
             std::ffi::OsString::from(value)
@@ -263,11 +255,13 @@ impl McpServerSpec {
         }
     }
 
+    #[must_use]
     pub fn with_arg(mut self, arg: impl Into<String>) -> Self {
         self.args.push(arg.into());
         self
     }
 
+    #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
         self
@@ -381,7 +375,7 @@ impl std::fmt::Debug for McpClient {
             .field("server_id", &self.spec_id)
             .field("server_name", &self.server_name)
             .field("timeout", &self.timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -633,6 +627,7 @@ impl McpClient {
     }
 
     /// `tools/call`：调用工具并返回 `result` 对象。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpClientError> {
         self.request("tools/call", json!({ "name": name, "arguments": arguments }))
     }
@@ -665,6 +660,7 @@ impl McpClient {
     }
 
     /// 发送通知（无 id、不等响应）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), McpClientError> {
         let payload = json!({
             "jsonrpc": "2.0",
@@ -682,7 +678,7 @@ impl McpClient {
         let stdin = guard.as_mut().ok_or(McpClientError::NotConnected)?;
         stdin
             .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
+            .and_then(|()| stdin.flush())
             .map_err(|_| McpClientError::NotConnected)
     }
 
@@ -690,6 +686,7 @@ impl McpClient {
         self.request_with_timeout(method, self.timeout, params)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn request_with_timeout(
         &self,
         method: &str,
@@ -806,11 +803,10 @@ impl McpClient {
     fn error_message(error: &Value) -> String {
         error
             .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| error.to_string())
+            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn extract_result(method: &str, value: Value) -> Result<Value, McpClientError> {
         if let Some(error) = value.get("error") {
             return Err(McpClientError::Server(format!(
@@ -825,6 +821,8 @@ impl McpClient {
 }
 
 impl Drop for McpClient {
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn drop(&mut self) {
         // 1) 关闭 stdin（EOF）让规范的 server 自行退出。
         if let Ok(mut guard) = self.stdin.lock() {

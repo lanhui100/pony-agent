@@ -1,9 +1,10 @@
 //! 工具名映射与权限/暴露面判定：canonical/model-visible/product 名称、别名、
 //! 执行策略与默认权限事实。
-use super::*;
+use super::{TOOL_WORKSPACE_RUN_COMMAND, TOOL_TODO_WRITE, TOOL_TODO_LIST, TOOL_SPILL_READ, TOOL_ASK_USER, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_GATHER_CONTEXT, TOOL_WORKSPACE_SEARCH_TEXT, TOOL_WORKSPACE_GLOB_FILES, TOOL_WEB_FETCH_URL, TOOL_WEB_SEARCH_QUERY, TOOL_MCP_RESOURCE_READ, TOOL_TOOL_SEARCH, TOOL_WORKSPACE_WRITE_FILE, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_BATCH, TOOL_PLAN_CONTROL, TOOL_VIEW_IMAGE, TOOL_TIME_NOW, TOOL_ECHO_INPUT, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_PATH_INFO, TOOL_WORKSPACE_READ_DOCUMENT, TOOL_SUBAGENT, TOOL_WORKFLOW, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_DRAIN_INBOX, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, TOOL_CREATE_GOAL, TOOL_GET_GOAL, TOOL_UPDATE_GOAL, TOOL_PRESENT, TOOL_FUZZY_FILE_SEARCH, TOOL_GIT_DIFF_REMOTE, TOOL_JOB_START, TOOL_JOB_OUTPUT, TOOL_JOB_KILL, TOOL_JOB_LIST, TOOL_SKILL_LOAD, TOOL_ACP_DELEGATE, ToolExecutionPolicy, ToolPermissionDeclaration, ToolPermissionScope, ToolKind, ToolRegistrySnapshot, ToolExposure, ToolDisplayMetadata, ToolPermissionFacts};
 use crate::constants::DEFAULT_RUN_TIMEOUT_MS;
 use crate::constants::MAX_FULL_READ_BYTES;
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
     match name {
         "Run" => Some(TOOL_WORKSPACE_RUN_COMMAND),
@@ -157,6 +158,8 @@ pub fn builtin_aliases_for_primitive(primitive: &str) -> Vec<&'static str> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn execution_policy_for_primitive(primitive: &str) -> ToolExecutionPolicy {
     let mut policy = ToolExecutionPolicy::default();
     match primitive {
@@ -263,6 +266,7 @@ pub fn default_permission_declaration_for_name(name: &str) -> ToolPermissionDecl
 
 /// Maps a known builtin primitive to its product-visible name. Unknown names have no builtin
 /// product identity, so callers must keep the caller-supplied name instead of inventing one.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn model_visible_tool_name_opt(name: &str) -> Option<&'static str> {
     let mapped = match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_RUN_COMMAND => "Run",
@@ -337,15 +341,14 @@ pub fn model_visible_tool_name(name: &str) -> &'static str {
 /// Product-visible name for contract views. Unknown (external/dynamic) tool names pass through
 /// unchanged so no external tool is ever mislabeled as a builtin product tool.
 pub fn product_visible_tool_name(name: &str) -> String {
-    model_visible_tool_name_opt(name)
-        .map(str::to_string)
-        .unwrap_or_else(|| name.to_string())
+    model_visible_tool_name_opt(name).map_or_else(|| name.to_string(), str::to_string)
 }
 
 pub fn product_canonical_tool_name(name: &str) -> &'static str {
     model_visible_tool_name(name)
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn tool_kind_for_name(name: &str) -> ToolKind {
     match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_READ_FILE
@@ -414,6 +417,7 @@ pub(super) fn builtin_registry_cached() -> &'static ToolRegistrySnapshot {
     })
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn tool_exposure_for_name(name: &str) -> ToolExposure {
     match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_BATCH
@@ -538,6 +542,7 @@ pub fn tool_display_metadata_for_name(name: &str) -> ToolDisplayMetadata {
     ToolDisplayMetadata { display_name_zh }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 pub fn default_permission_facts_for_name(name: &str) -> ToolPermissionFacts {
     let scope = match canonical_tool_name(name).unwrap_or(name) {
         TOOL_WORKSPACE_LIST_FILES

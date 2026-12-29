@@ -117,13 +117,15 @@ fn scope_rows_map_to_modes_and_clamp() {
 // ── 按键裁决 ────────────────────────────────────────────────────────────────
 
 fn state_with_overlay() -> TuiState {
-    let mut state = TuiState::default();
-    state.rewind_state = Some(rewind::RewindState::new(vec![
+
+    TuiState {
+        rewind_state: Some(rewind::RewindState::new(vec![
         point("n2", 2, "第二问", 2),
         point("n1", 1, "第一问", 0),
-    ]));
-    state.mode = InteractionMode::Rewind;
-    state
+    ])),
+        mode: InteractionMode::Rewind,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -215,9 +217,11 @@ fn scope_stage_number_keys_pick_and_confirm() {
 
 #[test]
 fn empty_point_list_blocks_entering_scope_stage() {
-    let mut state = TuiState::default();
-    state.rewind_state = Some(rewind::RewindState::new(Vec::new()));
-    state.mode = InteractionMode::Rewind;
+    let mut state = TuiState {
+        rewind_state: Some(rewind::RewindState::new(Vec::new())),
+        mode: InteractionMode::Rewind,
+        ..Default::default()
+    };
     assert_eq!(
         rewind::handle_key(&mut state, &key(KeyCode::Enter)),
         rewind::RewindAction::Consumed

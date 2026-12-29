@@ -86,7 +86,7 @@ impl StaticStatusProvider {
                 requests_for_thread.fetch_add(1, Ordering::SeqCst);
                 let mut head = format!(
                     "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    body.as_bytes().len()
+                    body.len()
                 );
                 if let Some(retry_after) = retry_after {
                     head.push_str(&format!("Retry-After: {retry_after}\r\n"));

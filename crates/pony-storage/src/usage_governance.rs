@@ -17,18 +17,15 @@ use std::sync::{Mutex, OnceLock};
 /// 结算窗口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum PolicyWindow {
     /// 会话级（整个 session 的全部历史）。
+    #[default]
     Session,
     /// 天级（UTC 天桶）。
     Day,
 }
 
-impl Default for PolicyWindow {
-    fn default() -> Self {
-        Self::Session
-    }
-}
 
 /// 治理策略（持久化于 settings，camelCase 下发；见契约 G2.1）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,16 +87,15 @@ impl UsagePolicy {
                 PolicyWindow::Session => "session",
                 PolicyWindow::Day => "day",
             },
-            self.soft_ratio
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_else(|| "none".to_string()),
-            self.hard_limit_usd
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_else(|| "none".to_string()),
+            self.soft_ratio.map_or_else(|| "none".to_string(), |value| format!("{value:.6}")),
+            self.hard_limit_usd.map_or_else(|| "none".to_string(), |value| format!("{value:.6}")),
             self.enforcement,
         );
         let digest = Sha256::digest(canonical.as_bytes());
-        digest[..6].iter().map(|byte| format!("{byte:02x}")).collect()
+        digest[..6].iter().fold(String::with_capacity(12), |mut out, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+            out
+        })
     }
 }
 
@@ -510,7 +506,7 @@ fn policy_slot() -> &'static Mutex<Option<UsagePolicy>> {
 pub fn set_policy(policy: Option<UsagePolicy>) {
     let mut guard = policy_slot()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *guard = policy;
 }
 
@@ -518,7 +514,7 @@ pub fn set_policy(policy: Option<UsagePolicy>) {
 pub fn policy() -> UsagePolicy {
     policy_slot()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .unwrap_or_default()
 }

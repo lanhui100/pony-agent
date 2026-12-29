@@ -31,7 +31,7 @@ pub struct Breadcrumb {
 ///   无活跃 trace 时必须为 `None`，**严禁**用全 0 / dummy 占位；
 /// - `fingerprint`：可选分组指纹（同指纹事件在服务端聚合为同一 issue）；
 /// - `culprit`：可选「肇事位置」摘要（通常取首个 in-app 栈帧）。
-/// 反序列化侧必须显式保留上述字段，不得静默丢弃（`#[serde(default)]` 允许旧客户端缺省）。
+///   反序列化侧必须显式保留上述字段，不得静默丢弃（`#[serde(default)]` 允许旧客户端缺省）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IngestPayload {
     pub platform: String,

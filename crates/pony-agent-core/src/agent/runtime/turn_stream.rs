@@ -1,4 +1,4 @@
-use super::*;
+use super::{ProviderManager, ToolTurnHopRecord, Value, insert_post_user_native_tail, native_transcript_for_cancelled_turn, native_transcript_for_failed_turn, ToolCall, AgentRuntime, TurnEventSink, ExecutionControlRegistry, TurnInput, GraphAskResumeInjection, AskInjectionLease, ProviderEventMeta, ToolDefinition, ProviderRequest, ProviderDecision, HookTraceRecord, Instant, ProviderCallCacheRecord, DispatchContext, build_context_observation, Rc, Cell, SameSignatureTracker, ConsecutiveFailureTracker, ConsecutiveEmptySearchGuard, ToolResult, plan_batch_segments, build_tool_hop_limit_error, emit_stream_event, running_tool_activities_with_history, TurnHookPoint, emit_stream_event_with_step, build_stream_progress_trace_timeline, model_hop_trace_contents_with_current, ToolCallOutcome, execute_segment_in_parallel, runtime_log, annotate_capability_tool_activities, model_hop_trace_contents, tool_result_control_outcome_pending, PreSuspendHops, SUSPENDED_TURN_PHASE, build_tool_execution_error, tool_failure_signal, max_consecutive_tool_failures_per_turn, build_consecutive_tool_failure_error, record_tool_execution_for_same_signature, annotate_repeat_tool_soft_reminder, max_same_signature_occurrences_per_turn, build_same_tool_consecutive_failure_error, flush_step_boundary_events, RefCell, StreamReasoningBatcher, StreamDeltaCoalescer, provider_followup_stream_guarded_with_calls, ProviderStreamChunk, build_provider_call_cache_record, ProviderRequestKind, ProviderLatencyKind, ProviderCallRetryMeta, merge_token_usage, merge_fallback_reason, emit_stream_hop_complete, provider_failure_message, normalize_tool_directive, build_tool_followup_limit_error, tool_call_signature, build_duplicate_tool_call_error, recover_tool_followup_completion_stream, StreamToolRecoveryOutcome, finalize_turn_native_transcript, native_transcript_for_tool_turn, build_persisted_trace_timeline_with_provider_calls, RunTurnFacts, emit_turn_failed, preview_text, provider_event_meta, emit_stream_turn_started, PlannerHookPoint, PreparedTurn, HOOK_FAILTURN_HANDLED_SENTINEL, provider_decision_stream_guarded_with_mode, provider_decision_with_mode, stream_reasoning_chunks, stream_text_chunks, emit_stream_failed, native_transcript_for_completed_turn};
 // PA-171 C4：失败轮归因载体与带归因的派发旁路（`runtime/mod.rs` 的 glob 未覆盖新增符号）。
 use crate::agent::skill_invocation as skill_inv;
 use crate::agent::turn_flow::emit_stream_failed_attributed;
@@ -72,7 +72,9 @@ impl AgentRuntime {
     /// - 批执行完**一次** followup 回填整批结果（`N==1` 逐字走既有 1:1 流式入口，`N>1` 走 D2 批量入口）；
     /// - 交互类工具（`ToolKind::Interactive`）是**批终止符**：执行到它即停，其后调用不执行
     ///   （Ask 的 `control_outcome_pending` 直接挂起本轮）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn handle_stream_tool_turn<S: TurnEventSink>(
         &self,
         sink: &S,
@@ -721,7 +723,7 @@ impl AgentRuntime {
             stream_batch_terminated = false;
             for segment in plan_batch_segments(&current_tool_calls) {
                 // 1a) 预阶段：逐调用（保序）计 hop、发工具事件、跑 ToolCallStart hook。
-                for tool_call in current_tool_calls[segment.calls.clone()].iter() {
+                for tool_call in &current_tool_calls[segment.calls.clone()] {
                     stream_tool_call_pre!(tool_call);
                 }
                 // 1b) 执行阶段：并发段整段交 `parallel_tools` 引擎（结果保序）；其余逐调用顺序执行。
@@ -1117,7 +1119,7 @@ impl AgentRuntime {
                     persisted_display.as_str(),
                     &input.images,
                     Some(provider_meta),
-                    return_trace_steps.clone(),
+                    return_trace_steps,
                     tool_activities.clone(),
                     first_token_latency.get(),
                     Some(turn_started_at.elapsed().as_millis() as u64),
@@ -1190,17 +1192,14 @@ impl AgentRuntime {
                 };
                 response.tool_call = normalized.tool_call.clone();
                 response.assistant_message = normalized.assistant_message;
-                match normalized.tool_call {
-                    Some(normalized_call) => next_tool_calls[0] = normalized_call,
-                    None => {
-                        // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
-                        // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
-                        next_tool_calls.clear();
-                        if response.output_text.trim().is_empty()
-                            && !normalized.output_text.trim().is_empty()
-                        {
-                            response.output_text = normalized.output_text;
-                        }
+                if let Some(normalized_call) = normalized.tool_call { next_tool_calls[0] = normalized_call } else {
+                    // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
+                    // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
+                    next_tool_calls.clear();
+                    if response.output_text.trim().is_empty()
+                        && !normalized.output_text.trim().is_empty()
+                    {
+                        response.output_text = normalized.output_text;
                     }
                 }
             }
@@ -1260,10 +1259,10 @@ impl AgentRuntime {
                     response = recovery.response;
                 } else {
                     prior_batches.push((current_assistant_message.clone(), executed_calls.clone(), executed_results.clone()));
-                    current_assistant_message = response.assistant_message.clone();
-                    current_assistant_output_text = response.output_text.clone();
-                    current_assistant_reasoning = response.reasoning_content.clone();
-                    current_assistant_reasoning_value = response.reasoning_content_value.clone();
+                    current_assistant_message.clone_from(&response.assistant_message);
+                    current_assistant_output_text.clone_from(&response.output_text);
+                    current_assistant_reasoning.clone_from(&response.reasoning_content);
+                    current_assistant_reasoning_value.clone_from(&response.reasoning_content_value);
                     // D3b：下一 hop 的整批（保序；首元素已过 normalize_tool_directive）。
                     current_tool_calls = next_tool_calls;
                     continue;
@@ -1441,7 +1440,7 @@ impl AgentRuntime {
             if let Some(error) = checkpoint_hook_outcome.fail_turn_error {
                 let mut checkpoint_terminal_hook_trace_records = hook_trace_records.clone();
                 checkpoint_terminal_hook_trace_records
-                    .extend(checkpoint_hook_trace_records.clone());
+                    .extend(checkpoint_hook_trace_records);
                 self.fail_stream_turn_gated_dispatch(
                     sink,
                     control,
@@ -1473,8 +1472,8 @@ impl AgentRuntime {
                 self.dispatch_hook_trace_records(TurnHookPoint::TurnFinalizeEnd);
             let finalize_hook_trace_records = finalize_hook_outcome.trace_records.clone();
             let mut terminal_hook_trace_records = hook_trace_records.clone();
-            terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
-            terminal_hook_trace_records.extend(finalize_hook_trace_records.clone());
+            terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
+            terminal_hook_trace_records.extend(finalize_hook_trace_records);
             if let Some(error) = finalize_hook_outcome.fail_turn_error {
                 self.fail_stream_turn_gated_dispatch(
                     sink,
@@ -1602,7 +1601,7 @@ impl AgentRuntime {
                 Some(provider_meta),
                 Some(response.provider_source.clone()),
                 Some(response.provider_mode.clone()),
-                accumulated_fallback_reason.clone(),
+                accumulated_fallback_reason,
                 Some(context_observation.clone()),
                 persisted.input_tokens,
                 persisted.cache_hit_input_tokens,
@@ -1624,7 +1623,6 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(dead_code)]
     pub fn start_turn_stream<S: TurnEventSink>(
         &mut self,
         sink: &S,
@@ -1657,6 +1655,10 @@ impl AgentRuntime {
     /// the graph run's facts before each graph-run streamed turn so a persisted
     /// `PendingControlRequest` (Ask) is bound to the real run/turn; the plain entry uses `None`
     /// facts and still binds the input's session.
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn start_turn_stream_with_control_and_facts<S: TurnEventSink>(
         &self,
         sink: &S,
@@ -1666,9 +1668,7 @@ impl AgentRuntime {
         facts: RunTurnFacts,
     ) {
         self.with_isolation_scope(|| {
-        if let Some(sid) = input.session_id.as_deref() {
-            crate::agent::orchestration::bind_session_team_registry(sid, self.team_registry());
-        }
+        if let Some(sid) = input.session_id.as_deref() { crate::agent::orchestration::bind_session_team_registry(sid, self.team_registry()); }
         // Wave43 task-8 挂载切片：turn root span（agent.turn）在流式轮唯一顶层入口创建，
         // 函数返回时 Drop 自动结束 span，覆盖整轮生命周期（含同步执行的工具子轮）。
         // ADR 0055 P0-3：序号取「会话已登记轮次数」（0-based），不再硬编码 0。
@@ -2821,7 +2821,7 @@ impl AgentRuntime {
                 None,
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 None,
                 Some(provider_call_records.clone()),
                 None,
@@ -2851,7 +2851,7 @@ impl AgentRuntime {
                 Vec::new(),
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 first_decision.output_text.as_str(),
                 // 工具分派失败：没有任何已闭合的工具往返。
                 None,
@@ -2955,7 +2955,7 @@ impl AgentRuntime {
                 Vec::new(),
                 None,
                 Some(turn_started_at.elapsed().as_millis() as u64),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 first_decision.output_text.as_str(),
                 // 无工具返回分支取消：本轮没有已闭合的工具往返。
                 None,
@@ -3054,7 +3054,7 @@ impl AgentRuntime {
                     None,
                     first_token_latency_ms,
                     Some(turn_started_at.elapsed().as_millis() as u64),
-                    Some(build_context_observation.clone()),
+                    Some(build_context_observation),
                     None,
                     Some(provider_call_records.clone()),
                     None,
@@ -3062,7 +3062,7 @@ impl AgentRuntime {
                     input.session_id.clone(),
                     // P0-3：首轮回复正文已由 `stream_text_chunks` 渲染出去（`completed_text`），
                     // 失败（保存附件）后仍须保留它，避免失败轮只剩占位文案。
-                    Some(completed_text.clone()),
+                    Some(completed_text),
                 );
                 otel_turn_scope.set_phase("failed");
                 return;
@@ -3201,7 +3201,7 @@ impl AgentRuntime {
         );
         if let Some(error) = checkpoint_hook_outcome.fail_turn_error {
             let mut checkpoint_terminal_hook_trace_records = planner_hook_trace_records.clone();
-            checkpoint_terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
+            checkpoint_terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
             self.fail_stream_turn_gated_dispatch(
                 sink,
                 control,
@@ -3209,7 +3209,7 @@ impl AgentRuntime {
                 &turn_id,
                 &display_message,
                 Some(&provider_meta),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 self.telemetry_builder.failed_trace_before_tool(),
                 Vec::new(),
                 provider_call_records.clone(),
@@ -3230,8 +3230,8 @@ impl AgentRuntime {
             self.dispatch_hook_trace_records(TurnHookPoint::TurnFinalizeEnd);
         let finalize_hook_trace_records = finalize_hook_outcome.trace_records.clone();
         let mut terminal_hook_trace_records = planner_hook_trace_records.clone();
-        terminal_hook_trace_records.extend(checkpoint_hook_trace_records.clone());
-        terminal_hook_trace_records.extend(finalize_hook_trace_records.clone());
+        terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
+        terminal_hook_trace_records.extend(finalize_hook_trace_records);
         if let Some(error) = finalize_hook_outcome.fail_turn_error {
             self.fail_stream_turn_gated_dispatch(
                 sink,
@@ -3240,7 +3240,7 @@ impl AgentRuntime {
                 &turn_id,
                 &display_message,
                 Some(&provider_meta),
-                Some(build_context_observation.clone()),
+                Some(build_context_observation),
                 self.telemetry_builder.failed_trace_before_tool(),
                 Vec::new(),
                 provider_call_records.clone(),
@@ -3357,7 +3357,7 @@ impl AgentRuntime {
             Some(first_decision.provider_source.clone()),
             Some(first_decision.provider_mode.clone()),
             first_decision.fallback_reason.clone(),
-            Some(build_context_observation.clone()),
+            Some(build_context_observation),
             Some(persisted.input_tokens).flatten(),
             Some(persisted.cache_hit_input_tokens).flatten(),
             Some(persisted.reasoning_tokens).flatten(),

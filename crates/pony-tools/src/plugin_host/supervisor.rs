@@ -143,11 +143,13 @@ impl Default for PluginHostConfig {
 }
 
 impl PluginHostConfig {
+    #[must_use]
     pub fn with_workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
         self.workspace_root = workspace_root.into();
         self
     }
 
+    #[must_use]
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
@@ -195,7 +197,7 @@ impl std::fmt::Debug for PluginSupervisor {
             .field("command", &self.command)
             .field("initialized", &self.initialized)
             .field("failure", &self.failure)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -230,6 +232,7 @@ impl PluginSupervisor {
         )
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn spawn_inner(
         manifest: PluginManifest,
         command: PathBuf,
@@ -369,12 +372,12 @@ impl PluginSupervisor {
     pub fn is_running(&mut self) -> bool {
         self.transport
             .as_mut()
-            .map(PluginTransport::is_running)
-            .unwrap_or(false)
+            .is_some_and(PluginTransport::is_running)
     }
 
     /// 握手：`initialize`（`apiVersion` + 能力协商）→ `notifications/initialized`
     /// → 注册（`tools/list` 与 manifest 声明交叉校验）。
+    #[expect(clippy::map_unwrap_or, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性")]
     pub fn initialize(&mut self) -> Result<(), String> {
         if let Some(reason) = self.failure.clone() {
             return Err(reason);
@@ -491,6 +494,8 @@ impl PluginSupervisor {
     }
 
     /// 调用插件工具，deadline 由调用方给定（ADR 0067：单次调用超时来自调用方 deadline）。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn call_tool_with_deadline(
         &mut self,
         name: &str,
@@ -619,6 +624,7 @@ impl PluginSupervisor {
     }
 
     /// 把 transport 级错误转换为 fail-closed 状态并返回稳定错误串。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn fail_closed(&mut self, stage: &str, err: PluginHostError) -> String {
         // 用 `message()` 而不是 `Display`：错误串由本函数负责加来源前缀，避免
         // `plugin_unavailable: ... plugin_timeout: ...` 这类嵌套双前缀。
@@ -703,9 +709,7 @@ impl PluginSupervisor {
                 name,
                 description: entry
                     .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| declared.description.clone()),
+                    .and_then(Value::as_str).map_or_else(|| declared.description.clone(), str::to_string),
                 input_schema: entry
                     .get("inputSchema")
                     .filter(|schema| schema.is_object())

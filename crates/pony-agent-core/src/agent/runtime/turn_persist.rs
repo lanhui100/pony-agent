@@ -1,6 +1,6 @@
 // turn_persist: 轮次结果落库、附件保存、失败 trace 构建与 checkpoint 更新。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{TurnToolActivity, ProviderEventMeta, AgentRuntime, TokenUsage, Value, SessionAttachment, PersistedTurnOutcome, HistoryMessageKind, TurnTraceRecord, token_usage_parts, TurnTraceStep, ModelHopTraceContent, ProviderCallCacheRecord, HookTraceRecord, BuildContextObservation, build_persisted_trace_timeline_with_provider_calls, build_turn_trace_title, TurnEventSink, ExecutionControlRegistry, TurnInput, TurnInputImage, CANCELLED_TURN_MESSAGE, TurnResult, build_failed_turn_result_with_hooks, build_persisted_trace_timeline, TurnEventEnvelope};
 // PA-171 C4：失败轮归因（`runtime/mod.rs` 的 glob 未覆盖新增旁路，故在此显式引入）。
 use crate::agent::turn_flow::{emit_stream_failed_attributed, FailedTurnAttribution};
 // wave-interrupted-turn-resume C1/R3：中断/失败轮收口的闭合结构载体。
@@ -117,7 +117,7 @@ impl AgentRuntime {
     /// [`Self::build_degraded_turn_close_out`]：与失败/取消轮**同一**检查点真源
     /// （已交付正文 + 已执行步骤 + 「失败原因」行），载体 kind = `Interrupted`；
     /// 正常 completed 轮原样透传（正文 / transcript / `kind = None` 逐字不变）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn persist_completed_turn_outcome(
         &self,
         session_id: Option<&str>,
@@ -166,7 +166,7 @@ impl AgentRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn persist_turn_outcome(
         &self,
         session_id: Option<&str>,
@@ -291,7 +291,8 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn build_turn_trace_record(
         session_id: Option<&str>,
         turn_id: &str,
@@ -401,7 +402,7 @@ impl AgentRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn persist_turn_trace_with_provider_calls_and_hooks(
         &self,
         session_id: Option<&str>,
@@ -512,7 +513,6 @@ impl AgentRuntime {
         let _ = store.append_usage_ledger_entry(&entry);
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// C1（P1-2 收尾）：把 **OTel 侧同一计数器**回填到会话 trace 记录。
     ///
     /// 口径与根 span 完全一致（**不新建第二份统计**）：
@@ -528,6 +528,7 @@ impl AgentRuntime {
         (degraded, tool_failures)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub(crate) fn fail_stream_turn_with_hook_dispatch(
         &self,
         sink: &impl TurnEventSink,
@@ -580,7 +581,7 @@ impl AgentRuntime {
     /// 仅 provider 类失败使用：首跳 decision 失败 ⇒ `provider_decision_failed`；
     /// 工具 followup 的模型调用失败 ⇒ `provider_followup_failed`。其它失败（工具/钩子/附件）
     /// 走不带标签的同名入口，`fallback_reason` 保留矩阵冻结值 `turn_failed_no_fallback`。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn fail_stream_turn_with_hook_dispatch_tagged(
         &self,
         sink: &impl TurnEventSink,
@@ -631,7 +632,7 @@ impl AgentRuntime {
     /// 只被"批内中止"这一处调用：同一响应里模型宣告了 N 个调用、执行中途被中止/取消时，
     /// 其后的调用既不在 `tool_activities`（没执行）也不在执行栈上——必须显式透传，
     /// 否则它们从续跑上下文里静默消失（"补齐优先于截断"）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn fail_stream_turn_with_hook_dispatch_pending(
         &self,
         sink: &impl TurnEventSink,
@@ -676,7 +677,7 @@ impl AgentRuntime {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     fn fail_stream_turn_with_hook_dispatch_impl(
         &self,
         sink: &impl TurnEventSink,
@@ -826,7 +827,7 @@ impl AgentRuntime {
             .save_input_attachments(session_id, images)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn build_failed_turn_close_out(
         tool_activities: &[TurnToolActivity],
         partial_text: Option<&str>,
@@ -977,6 +978,8 @@ impl AgentRuntime {
         (assistant_text, transcript)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn persist_cancelled_turn_outcome(
         &self,
         session_id: Option<&str>,
@@ -1082,8 +1085,7 @@ impl AgentRuntime {
             assistant_message
         };
         let provider_name = provider_meta
-            .map(|meta| meta.provider_name.as_str())
-            .unwrap_or("runtime");
+            .map_or("runtime", |meta| meta.provider_name.as_str());
         let pre_snapshot = {
             let key = session_id.unwrap_or(crate::agent::session::DEFAULT_SESSION_ID);
             self.sessions
@@ -1185,6 +1187,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn fail_sync_turn_result(
         &self,
         provider_meta: Option<&ProviderEventMeta>,
@@ -1217,7 +1220,7 @@ impl AgentRuntime {
         self.telemetry_builder.failed_trace_after_tool(all_tools_ok)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub(crate) fn persist_failed_sync_turn_trace_with_hooks(
         &self,
         session_id: Option<&str>,
@@ -1340,7 +1343,8 @@ impl AgentRuntime {
     /// 解耦，前端 watchdog 触发时后端可立即落盘 failed trace。
     ///
     /// trace_steps 为空时用现有 failed 步 `telemetry_builder.failed_trace_before_tool()`。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn persist_watchdog_failed_turn(
         &self,
         control: &ExecutionControlRegistry,
@@ -1483,6 +1487,7 @@ impl AgentRuntime {
         );
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn apply_terminal_envelope_to_turn_result(
         &self,
         result: &mut TurnResult,
@@ -1523,6 +1528,7 @@ impl AgentRuntime {
         );
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub(crate) fn update_execution_checkpoint(
         &self,
         control: &ExecutionControlRegistry,

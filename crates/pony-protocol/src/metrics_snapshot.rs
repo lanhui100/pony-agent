@@ -97,6 +97,8 @@ fn sanitize_f64(value: Option<f64>) -> Option<f64> {
 ///   （典型：轮/会话累计命中 ÷ 末次单次 input）或上游数据自相矛盾（代理类网关可能上报
 ///   `cache_hit > input`）。契约要求「未知/不可信 ⇒ 不展示」（UI 显示无值），
 ///   **禁止 clamp 成 100%**——clamp 只是把「算法/数据错了」藏起来（I6 精神）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn unit_ratio(numerator: u64, denominator: u64) -> Option<f64> {
     if denominator == 0 {
         return None;
@@ -110,7 +112,7 @@ fn unit_ratio(numerator: u64, denominator: u64) -> Option<f64> {
 
 /// 上下文占用比例（`0.0..=1.0`），供 UI 在**快照缺窗口**时用注册表真实窗口回退计算。
 ///
-/// 与快照内 `context_ratio` 共用同一 [`unit_ratio`]（I3：越界/窗口未知 ⇒ `None`，禁止 clamp）。
+/// 与快照内 `context_ratio` 共用同一 `unit_ratio`（I3：越界/窗口未知 ⇒ `None`，禁止 clamp）。
 /// 消费方只传入窗口值，比例仍在 core 侧算出 —— UI 不得自写第三种公式。
 pub fn context_ratio_for_window(context_input_tokens: u64, window_tokens: u64) -> Option<f64> {
     if window_tokens == 0 {
@@ -122,13 +124,15 @@ pub fn context_ratio_for_window(context_input_tokens: u64, window_tokens: u64) -
 /// **诚实百分比文本**（不含 `%` 后缀）：`Σ分子 / Σ分母` 的展示值。
 ///
 /// 口径契约（ADR `.agents/notes/implemented/bug-fix/2026-11-12-metrics-percent-honesty.md`）：
-/// - `denominator == 0` 或 `numerator > denominator` ⇒ `None`（与 [`unit_ratio`] 同一条
+/// - `denominator == 0` 或 `numerator > denominator` ⇒ `None`（与 `unit_ratio` 同一条
 ///   fail-closed：不可信数据不展示，**禁止 clamp**）；
 /// - 真全量（`numerator == denominator`）⇒ `"100"`；
 /// - 普通值 ⇒ 整数四舍五入（`3/5` ⇒ `"15"`，`2/3` ⇒ `"67"`）；
 /// - 四舍五入会顶到 100 而分子小于分母 ⇒ 改用**两位小数向下取整**并去掉尾随零
 ///   （`19990/20000` ⇒ `"99.95"`，`9999/10000` ⇒ `"99.99"`），保证**永不高报**
 ///   ——「部分命中」不得被舍入成「全命中」（对齐 DSH `formatCacheHitPercent`）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub fn format_ratio_percent(numerator: u64, denominator: u64) -> Option<String> {
     if denominator == 0 || numerator > denominator {
         return None;
@@ -143,10 +147,10 @@ pub fn format_ratio_percent(numerator: u64, denominator: u64) -> Option<String> 
 ///
 /// 非有限 / `< 0` / `> 1` ⇒ `None`（fail-closed）；`1.0` ⇒ `"100"`；其余同上。
 pub fn format_unit_fraction_percent(ratio: f64) -> Option<String> {
-    if !ratio.is_finite() || ratio < 0.0 || ratio > 1.0 {
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
         return None;
     }
-    if ratio == 1.0 {
+    if ratio >= 1.0 {
         return Some("100".to_string());
     }
     Some(percent_text(ratio))
@@ -224,6 +228,8 @@ fn resolve_cost_usd(
     sanitize_f64(Some(total_usd))
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn build_turn_metrics_snapshot(
     records: &[ProviderCallCacheRecord],
     context_window_tokens: Option<u64>,

@@ -38,7 +38,7 @@ pub struct SessionMetaRow {
 ///
 /// `json_valid` 先挡住坏行（一行坏 JSON 不应让整条快速路径失效）；`json_extract`
 /// 取不到键时返回 NULL，由 `COALESCE` 兜底。
-const META_SQL: &str = r#"
+const META_SQL: &str = r"
 SELECT conversation_id,
        COALESCE(json_extract(session_data, '$.titleOverride'), title, '') AS effective_title,
        updated_at_ms
@@ -55,9 +55,11 @@ SELECT conversation_id,
      OR COALESCE(json_array_length(session_data, '$.historyNodes'), 0) > 0
    )
  ORDER BY updated_at_ms DESC, conversation_id ASC
-"#;
+";
 
 /// 读会话 meta（只读连接，单查询）。库文件不存在 ⇒ 空列表（等价于「没有可恢复会话」）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn load_session_meta_rows(db_path: &Path) -> Result<Vec<SessionMetaRow>, String> {
     if !db_path.exists() {
         return Ok(Vec::new());
@@ -98,7 +100,7 @@ pub const NO_RESUMABLE_SESSION_MESSAGE: &str =
 pub fn resolve_resume_target(requested: Option<&str>) -> Result<(String, bool), String> {
     let db_path = crate::sqlite_session::default_sqlite_path();
     let legacy_json = db_path.parent().map(|dir| dir.join("sessions.json"));
-    let has_legacy_json = legacy_json.as_deref().is_some_and(|path| path.exists());
+    let has_legacy_json = legacy_json.as_deref().is_some_and(std::path::Path::exists);
     let degraded = |reason: String| {
         // 快速路径不适用时退回唯一真值源（整库装载）：慢，但语义与旧实现逐字一致。
         eprintln!("[pony-tui] resume_meta_degraded: {reason} — 退回整库装载解析恢复目标");

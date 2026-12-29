@@ -212,11 +212,7 @@ impl RingBuffer {
         if offset >= total {
             return (Vec::new(), total);
         }
-        let start_idx = if offset <= self.head_cursor {
-            0
-        } else {
-            offset - self.head_cursor
-        };
+        let start_idx = offset.saturating_sub(self.head_cursor);
         let mut slice = Vec::with_capacity(self.data.len().saturating_sub(start_idx));
         for i in start_idx..self.data.len() {
             slice.push(self.data[i]);
@@ -372,31 +368,28 @@ impl JobSession {
             handle,
         } = &self.kind
         {
-            let outcome = match manager.poll(session_id, handle) {
-                Ok(result) => {
-                    self.append_poll_output(&result);
-                    if result.state == ProcessState::Exited {
-                        let code = result.exit_code;
-                        *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
-                        self.is_alive.store(false, Ordering::Release);
-                        let status = if code == Some(0) {
-                            "completed".to_string()
-                        } else {
-                            "failed".to_string()
-                        };
-                        *status_guard = status.clone();
-                        Some((status, code))
-                    } else {
-                        None
-                    }
-                }
-                Err(_) => {
-                    // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
+            let outcome = if let Ok(result) = manager.poll(session_id, handle) {
+                self.append_poll_output(&result);
+                if result.state == ProcessState::Exited {
+                    let code = result.exit_code;
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                     self.is_alive.store(false, Ordering::Release);
-                    *status_guard = "failed".to_string();
-                    let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    Some(("failed".to_string(), code))
+                    let status = if code == Some(0) {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
+                    (*status_guard).clone_from(&status);
+                    Some((status, code))
+                } else {
+                    None
                 }
+            } else {
+                // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
+                self.is_alive.store(false, Ordering::Release);
+                *status_guard = "failed".to_string();
+                let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some(("failed".to_string(), code))
             };
             // B008：终态后回收 ProcessManager 条目。必须在**释放 `status` 锁之后**再进
             // ProcessManager（那里还会取 child/state 锁），避免跨模块持锁。
@@ -451,7 +444,7 @@ impl JobSession {
                     } else {
                         "failed".to_string()
                     };
-                    *status_guard = st.clone();
+                    (*status_guard).clone_from(&st);
                     (st, code, true)
                 }
                 Ok(None) => ("running".to_string(), None, false),
@@ -720,6 +713,7 @@ impl JobSession {
         true
     }
 
+    #[cfg_attr(unix, expect(clippy::as_conversions, clippy::cast_possible_wrap, reason = "受控数值转换及契约签名在领域边界内安全"))]
     fn terminate_owned_child_unlocked(&self, child: Option<Child>, grace: Duration) -> Option<i32> {
         #[cfg(unix)]
         {
@@ -872,7 +866,7 @@ impl JobRegistry {
             .cloned()
     }
 
-    pub fn list(&self) -> Vec<Arc<JobSession>> {
+    pub(crate) fn list(&self) -> Vec<Arc<JobSession>> {
         self.order
             .iter()
             .filter_map(|job_id| self.active_jobs.get(job_id).cloned())
@@ -970,14 +964,16 @@ fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
     // （对应「所有 LimitFlags 关闭、所有计数为 0」的默认作业配置）。
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+        .expect("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size fits in u32");
     // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
     // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
     let configured = unsafe {
         SetInformationJobObject(
             handle.as_raw_handle(),
             JobObjectExtendedLimitInformation,
-            &info as *const _ as *const _,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::from_ref(&info).cast(),
+            info_len,
         )
     };
     if configured == 0 {
@@ -1374,6 +1370,7 @@ impl Drop for DrainDoneGuard {
     }
 }
 
+#[expect(clippy::match_same_arms, clippy::needless_pass_by_value, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性；保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn job_start_scoped_with_env(
     args: JobStartArgs,
     workspace_root: Option<&Path>,
@@ -1417,12 +1414,14 @@ pub fn job_start_scoped_with_env(
     }
 
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            // Put child in its own process group to reap descendants cleanly
-            libc::setpgid(0, 0);
+    {
+        let pre_exec_cb = || {
+            // SAFETY: `setpgid(0, 0)` is async-signal-safe and places the child in its own process group.
+            unsafe { libc::setpgid(0, 0); }
             Ok(())
-        });
+        };
+        // SAFETY: `pre_exec_cb` runs between `fork` and `exec` and only invokes async-signal-safe `setpgid(0, 0)`.
+        unsafe { command.pre_exec(pre_exec_cb); }
     }
 
     #[cfg(windows)]
@@ -1583,7 +1582,7 @@ pub fn job_start_scoped_with_env(
 /// 作业进入终态（或 `JobSession` 被回收）⇒ 线程立即退出，禁止常驻泄漏。
 // 参数个数由契约可测接缝固定（manager + 租借三元组 + 命令行 + 首读快照 + 两个截断标记 +
 // 取消令牌 + owner + 待清理脚本）；不合并成结构体是为了让接缝与调用点逐字对应契约签名，避免额外类型。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, reason = "保持既有内部调用签名以维持跨模块契约；保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn register_promoted(
     manager: ProcessManager,
     session_id: String,
@@ -1713,7 +1712,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     registry()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(job_id.clone(), session.clone());
+        .insert(job_id.clone(), Arc::clone(&session));
     spawn_cancel_watcher(Arc::downgrade(&session));
     job_id
 }
@@ -1797,6 +1796,7 @@ pub fn job_output(args: JobOutputArgs) -> Result<JobOutputResult, String> {
 
 /// 带调用方归属的 `job_output`（工具路径用）：`caller` 与作业 owner 都有值且不等 ⇒
 /// `job_not_owned`，且**在校验通过前不读任何输出**。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn job_output_scoped(
     args: JobOutputArgs,
     caller: Option<&str>,
@@ -1959,8 +1959,8 @@ pub fn has_running_jobs_for_session(session_id: &str) -> bool {
 }
 
 /// 无归属过滤的 `job_list`（内部/单测直调路径，等价 `caller = None`）。
-pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
-    job_list_scoped(_args, None)
+pub fn job_list(args: JobListArgs) -> Result<JobListResult, String> {
+    job_list_scoped(args, None)
 }
 
 /// 带调用方归属的 `job_list`（工具路径与 TUI Jobs 页签共用）：

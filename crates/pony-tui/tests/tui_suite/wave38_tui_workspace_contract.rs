@@ -136,9 +136,8 @@ fn e2_ensure_is_idempotent_for_same_root() {
         "E2：幂等路径不得新增注册表记录"
     );
     assert_eq!(records.len(), 1, "E2：注册表应只有一条记录");
-    assert_eq!(
+    assert!(
         roots_match(&first.root_path, &second.root_path),
-        true,
         "E2：两次返回的 root 必须视为同一 root"
     );
 }

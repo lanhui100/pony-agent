@@ -11,7 +11,7 @@ use crate::agent::dispatcher::{DispatchContext, GovernedDispatcher};
 use crate::agent::dispatcher_composites::GovernedToolExecutor;
 use crate::agent::execution_control::ExecutionCheckpoint;
 use crate::agent::execution_control::ExecutionControlRegistry;
-#[cfg_attr(not(test), allow(unused_imports))]
+#[cfg_attr(not(test), expect(unused_imports, reason = "仅在测试目标中使用的内部导入"))]
 pub(super) use crate::agent::governed_executor::build_governed_executor;
 use crate::agent::graph::{
     GraphAskResumeInjection, GraphAskWaitBinding, GraphDecision, GraphDecisionKind, GraphEngine,
@@ -146,24 +146,24 @@ pub(crate) struct AskInjectionLease {
     pub(crate) injection: GraphAskResumeInjection,
 }
 
-use batch_plan::*;
-use blocked_records::*;
-use limits::*;
+use batch_plan::{plan_batch_segments, ToolCallOutcome, execute_segment_in_parallel};
+use blocked_records::{blocked_tool_result, build_blocked_skill_invocation_record, build_skill_tool_result, build_blocked_capability_invocation_record, annotate_capability_tool_activities};
+use limits::{parallel_tools_enabled, runtime_now_ms, build_tool_hop_limit_error, build_tool_execution_error, max_consecutive_tool_failures_per_turn, build_consecutive_tool_failure_error, max_same_signature_occurrences_per_turn, build_same_tool_consecutive_failure_error, build_tool_followup_limit_error, build_duplicate_tool_call_error, max_tool_hops_per_turn};
 pub use limits::{max_tool_followups_per_turn, parse_max_tool_followups_per_turn};
 pub use stream_support::tool_failure_signal;
 /// wave-54 C4：协议归一上下文输入（turn_flow 的 span 装配面共用同一实现）。
 pub(crate) use stream_support::context_input_tokens_for;
-use planner_patches::*;
-use stream_support::*;
-use tool_recovery::*;
-use trace_timeline::*;
-use turn_events::*;
+use planner_patches::{apply_graph_decision_patches, summarize_provider_decision, graph_decision_kind_label, candidate_capability_ids_for_tool_name};
+use stream_support::{normalize_tool_directive, build_provider_call_cache_record, StreamReasoningBatcher, emit_lightweight_delta, match_pending_control_request, SameSignatureTracker, ConsecutiveFailureTracker, ConsecutiveEmptySearchGuard, tool_result_control_outcome_pending, record_tool_execution_for_same_signature, annotate_repeat_tool_soft_reminder, push_buffered_followup_call_record, merge_response_usage_into_accumulators, tool_call_signature, running_tool_activities_with_history, StreamDeltaCoalescer, merge_token_usage};
+use tool_recovery::{merge_fallback_reason, PreSuspendHops, recover_tool_followup_completion, finalize_turn_native_transcript, native_transcript_for_tool_turn, insert_post_user_native_tail, native_transcript_for_cancelled_turn, native_transcript_for_failed_turn, recover_tool_followup_completion_stream, StreamToolRecoveryOutcome};
+use trace_timeline::{build_persisted_trace_timeline_with_provider_calls, build_turn_trace_title, build_persisted_trace_timeline, should_recall_recent_images, recalled_image_limit, validate_turn_images, build_stream_started_trace_timeline, native_transcript_for_completed_turn, build_stream_progress_trace_timeline};
+use turn_events::{emit_sync_turn_started, emit_stream_hop_complete, emit_stream_turn_started};
 
 
 // 原 pub(crate) 项的 crate 级寻址契约保持（reviewer-b P2-1 后果二修复）
 pub(crate) use planner_patches::{apply_capability_argument_patches, apply_planner_patches, normalized_arguments_from_summary};
 pub(crate) use types::{CapabilityMediationDispatchOutcome, GraphDecisionDispatchOutcome, HookDispatchOutcome, PlannerDispatchOutcome};
-use types::*;
+use types::{tool_result_failure_kind, is_out_of_scope_tool_result, is_registry_resource_tool_name, is_registry_tool_search_name, CANCELLED_TURN_MESSAGE, NormalizedToolDirective, ToolTurnHopRecord, RecoveredToolFollowup, ToolTurnSuspension, model_hop_trace_contents, model_hop_trace_contents_with_current, HOOK_FAILTURN_HANDLED_SENTINEL};
 pub use types::ToolSurfacePolicy;
 
 pub struct AgentRuntime {
@@ -234,6 +234,18 @@ pub struct AgentRuntime {
     immutable_system_prompt: Option<Arc<str>>,
     /// 统一 Hook 调度器（支持 `InProcess` / `RemoteHttp` / `Subprocess` 传输）。
     unified_hooks: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
+}
+
+impl std::fmt::Debug for AgentRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRuntime").finish_non_exhaustive()
+    }
+}
+
+impl Default for AgentRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AgentRuntime {
@@ -601,9 +613,7 @@ impl AgentRuntime {
             .tool_executor
             .as_any()
             .and_then(|any| any.downcast_ref::<GovernedToolExecutor>());
-        if governed.is_none() {
-            return None;
-        }
+        governed?;
         // PA-096 Phase 1：会话级 workspace root 解析——严格 Fail-closed 边界。
         // 若 stamped_owner 显式存在但无法解析（已删除/未注册），严禁回退宿主 root，
         // 传递 None 使下游工具层严格阻断。
@@ -709,7 +719,7 @@ impl AgentRuntime {
         let Some(sid) = session_id else {
             return self.workspace_root.as_ref().map(PathBuf::from);
         };
-        let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let sessions = self.sessions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let owner = sessions.read_workspace_owner(sid);
         sessions
             .resolve_workspace_root(owner.as_deref())
@@ -718,6 +728,7 @@ impl AgentRuntime {
             .or_else(|| self.workspace_root.as_ref().map(PathBuf::from))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn annotate_turn_trace_terminal_event(
         &self,
         session_id: Option<&str>,
@@ -791,6 +802,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn sync_persist_trace(&self, session_id: String, mutation: SessionTraceMutation) {
         self.sessions
             .write()
@@ -852,12 +864,13 @@ impl AgentRuntime {
 #[cfg(test)]
 // 供养注记：此导入供本模块历史绑定与 tests.rs（经 use super::* 链）解析 AtomicUsize/AtomicOrdering；
 // limits.rs 三个 *_override_registry 亦经 glob 链借用。清理前须先解除双消费方（reviewer-b P2-2）。
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::Ordering as AtomicOrdering;
 #[cfg(test)]
 pub(crate) mod tests;
 
 #[cfg(test)]
 thread_local! {
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     static OBSERVED_DISPATCH_TURN_KINDS: std::cell::RefCell<
         Option<Vec<(Option<String>, crate::agent::dispatcher::TurnKind)>>,
     > = const { std::cell::RefCell::new(None) };

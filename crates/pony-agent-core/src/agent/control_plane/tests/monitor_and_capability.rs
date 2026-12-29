@@ -1591,7 +1591,7 @@ fn monitor_and_drilldown_read_runtime_generated_planner_hook_evidence() {
 
     let drilldown =
         control_plane.load_model_monitor_session_drilldown(ModelMonitorSessionDrilldownQuery {
-            session_id: session_id,
+            session_id,
         });
     assert!(drilldown.metrics.hook_call_count >= 2);
     let drilldown_trace = drilldown
@@ -1718,7 +1718,7 @@ fn monitor_and_drilldown_read_runtime_generated_skill_hook_evidence() {
 
     let drilldown =
         control_plane.load_model_monitor_session_drilldown(ModelMonitorSessionDrilldownQuery {
-            session_id: session_id,
+            session_id,
         });
     assert!(drilldown.metrics.hook_call_count >= 1);
     assert!(drilldown

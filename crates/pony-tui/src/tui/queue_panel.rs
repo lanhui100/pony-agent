@@ -7,10 +7,10 @@
 //! 本模块只承载**纯函数**（行生成 / 决策）与一个渲染函数；派发仍走 `queue.rs` 的
 //! 既有单飞闸门（C15/C21/C24/C26），不复制任何派发真值。
 
-use super::*;
+use super::{TuiState, truncate_width, Frame, Rect, Line, Style, theme, wrap_line, Span, Paragraph};
 
 /// 内联排队面板最多展示的条目数（超出折叠成「还有 N 条」；计数仍在指标行）。
-pub const QUEUE_PANEL_MAX_ROWS: usize = 3;
+pub(super) const QUEUE_PANEL_MAX_ROWS: usize = 3;
 
 /// Alt+S「立即发送队首」的动作裁决（纯函数，唯一判定点）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub enum QueueImmediateAction {
 /// `turn_in_flight` 与会话在飞注册表同源（`TurnLoopInFlightGuard`）：goal 自动续轮期间
 /// `is_streaming` 可能为假，但轮次线程仍活着 —— 此时**不得**直接派发（会与在飞轮
 /// 交叠写同一会话历史），必须先停止。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn queue_immediate_action(
     queued: usize,
     is_streaming: bool,
@@ -44,7 +45,7 @@ pub fn queue_immediate_action(
 
 /// 面板的一行（样式语义由渲染层解释，纯数据便于机械断言）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuePanelRow {
+pub(super) struct QueuePanelRow {
     pub text: String,
     /// 标题行（计数 + 操作提示）/ 折叠行（「还有 N 条」）走弱化样式，正文行走常规样式。
     pub faint: bool,
@@ -58,7 +59,7 @@ fn single_line(text: &str) -> String {
 /// 生成内联排队面板的行（`width` 为可用列数，用于截断）。
 ///
 /// 空队列 ⇒ 空 `Vec`（高度 0，不占布局）。
-pub fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanelRow> {
+pub(super) fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanelRow> {
     let queued = &state.queued_user_messages;
     if queued.is_empty() || width == 0 {
         return Vec::new();
@@ -91,12 +92,15 @@ pub fn queue_panel_rows(state: &TuiState, width: usize) -> Vec<QueuePanelRow> {
 }
 
 /// 内联排队面板占用的行数（0 = 不渲染）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn inline_queue_height(state: &TuiState, width: usize) -> u16 {
     queue_panel_rows(state, width).len() as u16
 }
 
 /// 渲染内联排队面板（紧贴 Composer 色带之上；不参与消息区几何）。
-pub fn render_inline_queue(f: &mut Frame, area: Rect, state: &TuiState) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+pub fn render_inline_queue(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -121,6 +125,7 @@ pub fn render_inline_queue(f: &mut Frame, area: Rect, state: &TuiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     #[test]
     fn empty_queue_has_no_rows_and_zero_height() {
@@ -151,8 +156,10 @@ mod tests {
 
     #[test]
     fn overflow_is_folded_with_remaining_count() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = (1..=5).map(|i| format!("消息{i}")).collect();
+        let state = TuiState {
+            queued_user_messages: (1..=5).map(|i| format!("消息{i}")).collect(),
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 80);
         assert_eq!(rows.len(), QUEUE_PANEL_MAX_ROWS + 2, "{rows:?}");
         let last = rows.last().unwrap();
@@ -162,8 +169,10 @@ mod tests {
 
     #[test]
     fn multiline_message_stays_on_one_row() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = vec!["第一行\n第二行".to_string()];
+        let state = TuiState {
+            queued_user_messages: vec!["第一行\n第二行".to_string()],
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 80);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].text, "#1 第一行 第二行");
@@ -171,8 +180,10 @@ mod tests {
 
     #[test]
     fn narrow_width_truncates_instead_of_wrapping() {
-        let mut state = TuiState::default();
-        state.queued_user_messages = vec!["这是一个很长的排队消息正文，需要被截断".to_string()];
+        let state = TuiState {
+            queued_user_messages: vec!["这是一个很长的排队消息正文，需要被截断".to_string()],
+            ..Default::default()
+        };
         let rows = queue_panel_rows(&state, 12);
         assert_eq!(rows.len(), 2);
         assert!(str_width(&rows[1].text) <= 12, "{:?}", rows[1]);

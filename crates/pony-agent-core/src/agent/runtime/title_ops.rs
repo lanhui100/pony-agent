@@ -23,20 +23,20 @@ use std::time::Duration;
 
 /// AI 标题生成调用的墙钟上界（秒）。标题是短任务，30s 足够覆盖建连 + 生成，且明显短于
 /// turn 的缺省流式上界，避免半开连接把 TUI 挂在「正在生成标题…」。
-pub const TITLE_TIMEOUT_SECS: u64 = 30;
+pub(super) const TITLE_TIMEOUT_SECS: u64 = 30;
 
 /// 超时错误码（调用方可按前缀辨识）。
-pub const TITLE_TIMEOUT_ERROR_CODE: &str = "title_deadline_exceeded";
+pub(super) const TITLE_TIMEOUT_ERROR_CODE: &str = "title_deadline_exceeded";
 /// 无可用于生成标题的真实用户轮。
 pub const TITLE_NO_USER_MESSAGE_ERROR_CODE: &str = "no_user_message";
 /// 模型输出为空 / 仅壳。
-pub const TITLE_EMPTY_OUTPUT_ERROR_CODE: &str = "empty_title";
+pub(super) const TITLE_EMPTY_OUTPUT_ERROR_CODE: &str = "empty_title";
 /// 用于喂给模型的对话片段条数上限（只取最早若干轮，标题取决于会话「开场」）。
 const TITLE_CONTEXT_MAX_MESSAGES: usize = 8;
 /// 单条消息喂给模型的字符上限（避免长文把标题 prompt 撑爆）。
 const TITLE_CONTEXT_MESSAGE_CHARS: usize = 600;
 /// AI 标题字符上限（比派生标题的 28 更宽松，留给「动作+对象」表达；仍受 store 的 64 校验约束）。
-pub const AI_TITLE_MAX_CHARS: usize = 40;
+pub(super) const AI_TITLE_MAX_CHARS: usize = 40;
 
 impl AgentRuntime {
     /// 标题生成用的 provider（优先遵循给定 provider/model，缺省回落默认 selection）。
@@ -71,7 +71,7 @@ pub struct SessionTitleOutcome {
 }
 
 /// 标题生成的系统提示（纯字符串，便于测试断言与漂移防控）。
-pub fn build_title_system_prompt() -> String {
+pub(super) fn build_title_system_prompt() -> String {
     "你是会话标题生成器。请阅读用户与助手的对话片段，用一句不超过 20 个字的中文短语概括\
      这次会话在做什么，作为侧边栏标题。要求：只输出标题本身，不要引号、不要句号、不要\
      「标题：」等前缀、不要解释，也不要换行。"
@@ -80,7 +80,7 @@ pub fn build_title_system_prompt() -> String {
 
 /// 把会话历史压成一段喂给模型的对话片段。只取最早的若干真实用户轮与其后的助手回复；
 /// 若整段历史不含任何真实用户轮（只有宿主续轮提示 / 结算通知详情 / 空），返回 `None`。
-pub fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage]) -> Option<String> {
+pub(super) fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut saw_user = false;
     for message in history {
@@ -122,7 +122,7 @@ pub fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage
 }
 
 /// 归一化模型原始输出为标题：取首个非空行、剥常见前后缀与包裹引号、折叠内部空白、
-/// 截断到 [`AI_TITLE_MAX_CHARS`]。空白 / 仅标点壳返回 `None`。
+/// 截断到 `AI_TITLE_MAX_CHARS`。空白 / 仅标点壳返回 `None`。
 pub fn normalize_title_output(raw: &str) -> Option<String> {
     let first_line = raw
         .lines()
@@ -150,14 +150,12 @@ pub fn normalize_title_output(raw: &str) -> Option<String> {
         return None;
     }
     let mut out = String::new();
-    let mut count = 0;
-    for ch in collapsed.chars() {
+    for (count, ch) in collapsed.chars().enumerate() {
         if count >= AI_TITLE_MAX_CHARS {
             out.push('…');
             break;
         }
         out.push(ch);
-        count += 1;
     }
     let out = out.trim().trim_end_matches(['。', '.']).trim().to_string();
     if out.is_empty() {
@@ -168,7 +166,7 @@ pub fn normalize_title_output(raw: &str) -> Option<String> {
 }
 
 /// 构建标题生成请求（system prompt + 单条 user 对话片段，temperature 0.3，max_output_tokens 64）。
-pub fn build_title_request(provider: &ProviderManager, context: &str) -> ProviderRequest {
+pub(super) fn build_title_request(provider: &ProviderManager, context: &str) -> ProviderRequest {
     ProviderRequest {
         model: provider.model().to_string(),
         input: vec![

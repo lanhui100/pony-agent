@@ -2,7 +2,7 @@
 // 由 control_plane/mod.rs 的 HostControlPlane impl 拆分，行为与结构保持一致。
 // 授权清单与工具执行器共享同一 `Arc<AuthorizeStore>`（经 SessionStore.path_authorizations），
 // 变更即时对工具判定生效；持久化由 SessionStore 完成（store_metadata key=path_authorizations.v1）。
-use super::*;
+use super::{HostControlPlane};
 use crate::agent::path_permission::AuthorizedPathEntry;
 
 impl HostControlPlane {
@@ -17,7 +17,7 @@ impl HostControlPlane {
             return Err("authorize_path 的 path 不能为空。".to_string());
         }
         let canonical = std::fs::canonicalize(trimmed)
-            .map_err(|error| format!("无法解析授权路径 {}：{error}。", trimmed))?;
+            .map_err(|error| format!("无法解析授权路径 {trimmed}：{error}。"))?;
         let canonical = crate::agent::path_permission::normalize_canonical(&canonical);
         self.sessions_rwlock
             .write()
@@ -35,7 +35,7 @@ impl HostControlPlane {
             return Err("revoke_authorization 的 path 不能为空。".to_string());
         }
         let canonical = std::fs::canonicalize(trimmed)
-            .map_err(|error| format!("无法解析撤销路径 {}：{error}。", trimmed))?;
+            .map_err(|error| format!("无法解析撤销路径 {trimmed}：{error}。"))?;
         let canonical = crate::agent::path_permission::normalize_canonical(&canonical);
         Ok(self
             .sessions_rwlock

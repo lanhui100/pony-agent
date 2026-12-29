@@ -110,6 +110,12 @@ pub struct ChildDispatch {
     context: ChildDispatchContext,
 }
 
+impl std::fmt::Debug for ChildDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildDispatch").finish_non_exhaustive()
+    }
+}
+
 impl ChildDispatch {
     pub fn new(
         runner: Arc<dyn ChildDispatchRunner>,
@@ -122,6 +128,7 @@ impl ChildDispatch {
     /// encoded as `Error`/`Cancelled` outcomes, so `Err` is reserved for internal errors. Once
     /// any sibling through this context has entered a pending control state, subsequent children
     /// return a `not_started` outcome (no un-started sibling may run while approval is pending).
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn dispatch(&self, request: ChildDispatchRequest) -> Result<ToolOutcome, String> {
         let started = Instant::now();
         if is_child_cancelled(&self.context) {
@@ -456,6 +463,9 @@ fn invoke_child_shared(
 }
 
 /// Run a composite child handler with a freshly bounded child context.
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn execute_composite_shared(
     runner: &Arc<dyn ChildDispatchRunner>,
     context: &ChildDispatchContext,
@@ -558,6 +568,8 @@ pub fn check_budget_gates(
     Ok(())
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn build_child_record(
     request: &ChildDispatchRequest,
     outcome: &ToolOutcome,
@@ -566,8 +578,7 @@ pub fn build_child_record(
     started: Instant,
 ) -> DispatchLifecycleRecord {
     build_lifecycle_record(
-        ready.map(|item| item.descriptor.identity.descriptor_id.clone())
-            .unwrap_or_else(|| request.descriptor_id.clone()),
+        ready.map_or_else(|| request.descriptor_id.clone(), |item| item.descriptor.identity.descriptor_id.clone()),
         request.call_id.clone(),
         Some(context.parent_call_id.clone()),
         InvocationOrigin::Child,

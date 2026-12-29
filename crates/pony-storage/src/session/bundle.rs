@@ -347,6 +347,7 @@ impl ImportOptions {
 ///
 /// `db_path` 只用于**尽力**收集附件实体（附件索引在 SQLite 索引里）；取不到不算失败，
 /// 只在报告里记 warning（附件可降级，事件是硬要求）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn export_session(
     log_root: &Path,
     session_id: &str,
@@ -419,7 +420,7 @@ pub fn export_session(
     let attachment_degraded = !warnings.is_empty();
     let mut report = ExportReport {
         session_id: session_id.to_string(),
-        cwd: meta.cwd.clone(),
+        cwd: meta.cwd,
         out: out.to_path_buf(),
         format_label: format.label(),
         event_count,
@@ -439,7 +440,8 @@ pub fn export_session(
 }
 
 /// 把包内容写进 `root`（临时目录）：`manifest.json` + `events.jsonl` + `attachments/`。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn write_bundle_tree(
     root: &Path,
     events_bytes: &[u8],
@@ -502,6 +504,7 @@ fn write_bundle_tree(
 }
 
 /// 收集会话目录内的附件实体（`<session-dir>/attachments/**`）。
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn collect_session_dir_attachments(
     session_dir: &Path,
     out: &mut BTreeMap<String, Vec<u8>>,
@@ -601,9 +604,7 @@ fn collect_indexed_attachments(
         return;
     };
     let attachment_root = db_path
-        .parent()
-        .map(|parent| parent.join("attachments"))
-        .unwrap_or_else(|| PathBuf::from("attachments"));
+        .parent().map_or_else(|| PathBuf::from("attachments"), |parent| parent.join("attachments"));
     for asset_id in asset_ids.iter().filter_map(|value| value.as_str()) {
         let Some(relative) = assets
             .get(asset_id)
@@ -714,9 +715,7 @@ fn import_bundle_root(
         let backup = group_dir.join(format!(
             "{}.bak-{}",
             target_dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| manifest.session_id.clone()),
+                .file_name().map_or_else(|| manifest.session_id.clone(), |name| name.to_string_lossy().into_owned()),
             now_ms()
         ));
         fs::rename(&target_dir, &backup)
@@ -831,7 +830,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
                 format!("`files[{index}].sha256` 必须是 64 位十六进制（实际 `{sha}`）"),
             ));
         }
-        if entry.get("bytes").and_then(|value| value.as_u64()).is_none() {
+        if entry.get("bytes").and_then(serde_json::Value::as_u64).is_none() {
             return Err(validation(
                 "manifest",
                 format!("`files[{index}].bytes` 必须是非负整数"),
@@ -855,7 +854,7 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
     }
     if source
         .get("exportedAtMs")
-        .and_then(|value| value.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .is_none()
     {
         return Err(validation(
@@ -867,6 +866,8 @@ fn validate_manifest_shape(raw: &str) -> Result<(), BundleError> {
 }
 
 /// 校验包目录，返回 `(manifest, events.jsonl 字节, 附件映射, 警告)`。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn load_and_validate(
     root: &Path,
 ) -> Result<
@@ -1121,7 +1122,7 @@ fn classify_bundle_header(events_bytes: &[u8]) -> Result<super::log_store::Sessi
     })?;
     let version = value
         .get("version")
-        .and_then(|value| value.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| validation("header", "`events.jsonl` 首行缺 version"))?;
     if version != super::log_store::SESSION_LOG_FORMAT_VERSION {
         return Err(validation(
@@ -1151,7 +1152,7 @@ fn classify_bundle_header(events_bytes: &[u8]) -> Result<super::log_store::Sessi
         .to_string();
     let created_at = value
         .get("createdAt")
-        .and_then(|value| value.as_i64())
+        .and_then(serde_json::Value::as_i64)
         .ok_or_else(|| validation("header", "`events.jsonl` 首行缺 createdAt"))?;
     Ok(super::log_store::SessionLogHeader {
         version,
@@ -1194,14 +1195,14 @@ fn inspect_events(
         })?;
         let seq = value
             .get("seq")
-            .and_then(|value| value.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| {
                 validation(
                     "seq",
                     format!("`events.jsonl` 第 {} 行缺 seq", index + 2),
                 )
             })?;
-        let expected = last_seq.map(|previous| previous + 1).unwrap_or(0);
+        let expected = last_seq.map_or(0, |previous| previous + 1);
         if seq != expected {
             return Err(validation(
                 "seq",
@@ -1297,7 +1298,7 @@ impl StagingDir {
         &self,
         target: &Path,
         format: BundleFormat,
-        entries: &mut Vec<(String, Vec<u8>)>,
+        entries: &mut [(String, Vec<u8>)],
     ) -> Result<(), BundleError> {
         match format {
             BundleFormat::Dir => {
@@ -1384,16 +1385,17 @@ impl Drop for ExtractedBundle {
 // ---------------------------------------------------------------------------
 
 /// 把 `(相对路径, 内容)` 列表写成 ustar 字节流（不压缩）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn write_tar_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     for (path, bytes) in entries {
         out.extend_from_slice(&tar_header(path, bytes.len() as u64));
         out.extend_from_slice(bytes);
         let padding = (TAR_BLOCK - (bytes.len() % TAR_BLOCK)) % TAR_BLOCK;
-        out.extend(std::iter::repeat(0u8).take(padding));
+        out.extend(std::iter::repeat_n(0u8, padding));
     }
     // 两个全零块收尾。
-    out.extend(std::iter::repeat(0u8).take(TAR_BLOCK * 2));
+    out.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
     out
 }
 
@@ -1408,7 +1410,7 @@ fn tar_header(path: &str, size: u64) -> [u8; TAR_BLOCK] {
     write_octal(&mut header[124..136], size);
     write_octal(&mut header[136..148], 0);
     // chksum 先填空格，算完再写回。
-    for byte in header[148..156].iter_mut() {
+    for byte in &mut header[148..156] {
         *byte = b' ';
     }
     header[156] = b'0';
@@ -1421,7 +1423,7 @@ fn tar_header(path: &str, size: u64) -> [u8; TAR_BLOCK] {
     if let Some(prefix) = prefix {
         write_ascii(&mut header[345..500], prefix);
     }
-    let checksum: u32 = header.iter().map(|byte| *byte as u32).sum();
+    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
     let octal = format!("{checksum:06o}\0 ");
     header[148..156].copy_from_slice(octal.as_bytes());
     header
@@ -1461,6 +1463,8 @@ fn split_tar_path(path: &str) -> (Option<&str>, &str) {
 }
 
 /// 解析 ustar 字节流；只支持常规文件条目（`0` / `\0` / `5`），其余明确报错。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn read_tar_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, BundleError> {
     let mut entries = Vec::new();
     let mut offset = 0usize;
@@ -1475,10 +1479,10 @@ fn read_tar_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, BundleError> {
         let prefix = tar_field(block, 345, 155);
         let checksum_recorded = tar_octal(block, 148, 8)?;
         let mut header = block.to_vec();
-        for byte in header[148..156].iter_mut() {
+        for byte in &mut header[148..156] {
             *byte = b' ';
         }
-        let checksum_actual: u64 = header.iter().map(|byte| *byte as u64).sum();
+        let checksum_actual: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
         if checksum_recorded != checksum_actual {
             return Err(BundleError::Tar {
                 detail: format!(
@@ -1563,11 +1567,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// `LogStoreError` → `io::Error`（只用于把「路径解析/扫描」失败挂到 IO 上下文）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn io_from(error: super::log_store::LogStoreError) -> std::io::Error {
     std::io::Error::other(error.to_string())
 }
 
 /// 目录/文件包的**只读**摘要（供 `--dry-run` 与测试打印物理凭证）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn describe_bundle(path: &Path) -> Result<Vec<BundleFileEntry>, BundleError> {
     if path.is_dir() {
         let mut entries = Vec::new();

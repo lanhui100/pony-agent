@@ -47,8 +47,10 @@ fn new_overlays_are_modal_and_block_dispatch() {
     );
 
     // 派发闸门同一口径：覆盖层打开时不得开始新 turn。
-    let mut state = TuiState::default();
-    state.mode = InteractionMode::ShortcutsHelp;
+    let mut state = TuiState {
+        mode: InteractionMode::ShortcutsHelp,
+        ..Default::default()
+    };
     assert!(
         !queue::is_ui_idle_for_dispatch(&state),
         "ShortcutsHelp 下不得派发 turn"
@@ -117,6 +119,7 @@ fn shortcut_catalog_keeps_minimum_structure() {
 fn shortcut_tokens_stay_in_sync_with_predicates() {
     // 不变量：清单里的「Ctrl+H / Ctrl+G」字面量必须真的能被对应判定函数命中。
     // 若有人改了判定（如改成 `contains` 或换键位）却忘了改清单，帮助面板就会说谎。
+    #[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
     let predicates: [(&str, fn(KeyCode, KeyModifiers) -> bool); 3] = [
         ("Ctrl+H", shortcuts::is_shortcuts_help_shortcut),
         ("Ctrl+G", shortcuts::is_goal_panel_shortcut),

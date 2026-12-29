@@ -64,15 +64,15 @@ impl SessionStore {
         let mut chain: Vec<HistoryNode> = Vec::new();
         let mut cursor = Some(head);
         // 环保护：节点表长度 + 1 足够覆盖任何合法链。
-        while let Some(node_id) = cursor {
-            let Some(node) = index.get(node_id.as_str()) else {
+        while let Some(node_id) = cursor.as_deref() {
+            let Some(node) = index.get(node_id) else {
                 break;
             };
             chain.push((*node).clone());
             if chain.len() > nodes.len() {
                 break;
             }
-            cursor = node.parent_node_id.clone();
+            cursor.clone_from(&node.parent_node_id);
         }
         chain.reverse();
         chain
@@ -193,9 +193,7 @@ impl SessionStore {
                 .saturating_sub(1);
             let branch_id = session
                 .history_nodes
-                .first()
-                .map(|node| node.branch_id.clone())
-                .unwrap_or_else(|| DEFAULT_HISTORY_BRANCH_ID.to_string());
+                .first().map_or_else(|| DEFAULT_HISTORY_BRANCH_ID.to_string(), |node| node.branch_id.clone());
             let node_id = new_history_node_id(session, 0, created_at_ms);
             let root = HistoryNode {
                 node_id: node_id.clone(),
@@ -221,7 +219,7 @@ impl SessionStore {
                 event_seq_range: None,
                 created_at_ms,
             };
-            for node in session.history_nodes.iter_mut() {
+            for node in &mut session.history_nodes {
                 if node.parent_node_id.is_none() {
                     node.parent_node_id = Some(node_id.clone());
                 }

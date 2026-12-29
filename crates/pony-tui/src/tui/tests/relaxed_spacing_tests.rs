@@ -629,9 +629,11 @@ fn hide_process_markdown_block_starts_and_trailing_blanks_dedup() {
 
 #[test]
 fn hide_process_ctrl_o_toggle_e2e_renders_assistant_gaps_and_preserves_user_bg() {
-    let mut state = TuiState::default();
-    state.auto_scroll = false;
-    state.scroll_offset = 0;
+    let mut state = TuiState {
+        auto_scroll: false,
+        scroll_offset: 0,
+        ..Default::default()
+    };
     state.messages.push(message(MessageRole::User, "USERQ"));
     state
         .messages

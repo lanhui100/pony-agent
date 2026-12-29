@@ -586,7 +586,7 @@ impl CliTurnSink {
     fn facts(&self) -> std::sync::MutexGuard<'_, TurnFacts> {
         self.facts
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 取走结构化事件（非结构化模式为空调度）。
@@ -617,7 +617,7 @@ impl TurnEventSink for CliTurnSink {
         // 2. 事实记录（两种模式同一口径）。
         let mut facts = self.facts();
         if facts.session_id.is_none() {
-            facts.session_id = payload.session_id.clone();
+            facts.session_id.clone_from(&payload.session_id);
         }
         if !payload.turn_id.is_empty() {
             facts.turn_id = Some(payload.turn_id.clone());
@@ -645,7 +645,7 @@ impl TurnEventSink for CliTurnSink {
             "turn:completed" => {
                 facts.outcome = Some(HeadlessOutcome::Completed);
                 if let Some(text) = payload.text.as_ref() {
-                    facts.final_text = text.clone();
+                    facts.final_text.clone_from(text);
                 }
                 facts.input_tokens = payload.input_tokens.unwrap_or(0);
                 facts.output_tokens = payload.output_tokens.unwrap_or(0);
@@ -755,6 +755,8 @@ fn bind_workspace_id(
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn run_single_turn(
     control_plane: &Arc<HostControlPlane>,
     args: &CliArgs,
@@ -900,7 +902,7 @@ fn run_single_turn(
         duration_ms: facts
             .duration_ms
             .unwrap_or_else(|| started.elapsed().as_millis() as u64),
-        failure_reason: facts.failure_reason.clone(),
+        failure_reason: facts.failure_reason,
         harness_mode: Some(effective_harness_mode.as_str().to_string()),
     };
 
@@ -961,7 +963,7 @@ fn mark_output_dead(err: &io::Error) {
     );
 }
 
-const DEFAULT_AGENTS_MD: &str = r#"# AGENTS.md
+const DEFAULT_AGENTS_MD: &str = r"# AGENTS.md
 
 Welcome to the project! This document outlines engineering conventions, instructions, and workflows for AI Agents.
 
@@ -978,7 +980,7 @@ Welcome to the project! This document outlines engineering conventions, instruct
 - **Build**: Define the primary project build command here.
 - **Test**: Run all unit and integration tests before finishing tasks.
 - **Lint/Check**: Ensure type checks and style checks pass.
-"#;
+";
 
 fn handle_init(workspace: &std::path::Path, format: OutputFormat) -> Result<(), String> {
     let target = workspace.join("AGENTS.md");
@@ -1203,7 +1205,7 @@ fn resolve_cli_session_id(
 /// - **上报门禁默认关闭**（`agentTraceReporting` 缺省 `false`），需用户在设置里显式开启
 ///   （写入 `~/.config/pony-agent/settings.json`）才会产生 span 与导出；关闭态零 span 零 egress；
 /// - 失败只降级为 `log_json("warn", ...)`：绝不 panic、绝不阻塞启动（trace 不可用不阻断业务）。
-/// 可观测性装配前置说明（路径规则不在此处）。
+///   可观测性装配前置说明（路径规则不在此处）。
 ///
 /// wave-59（契约 C1）：`jsonl`/`sse` 模式下 stdout 只承载事件，故本装配点先把 JSON
 /// 日志的缺省输出目标改道 stderr（`otel::log::set_stderr_output`）——text 模式行为不变；
@@ -1357,7 +1359,7 @@ fn install_early_observability(
 
 /// `pony-cli` 库入口（契约矩阵 C3/C8）：由单二进制 `pony` 宿主调用。
 ///
-/// `args` **不含 argv[0]**；内部合成完整 argv `[program_name, ...args]` 后走既有解析/拦截链。
+/// `args` **不含 `argv[0]`**；内部合成完整 argv `[program_name, ...args]` 后走既有解析/拦截链。
 /// 本函数不终止进程，全部早退路径（早期拦截、BrokenPipe、reject、单轮、REPL 等）一律返回退出码，
 /// 由宿主 bin 在 `main` 里退出。
 pub fn run(program_name: &str, args: &[String]) -> i32 {

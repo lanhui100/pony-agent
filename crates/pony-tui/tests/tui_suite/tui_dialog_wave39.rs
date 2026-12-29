@@ -184,7 +184,7 @@ fn is_absolute_path_in(token: &str, forms: PathForms) -> bool {
 
 /// 判据核心（显式形态参数）：折叠形态（`~` / `~\…`）或该形态下的绝对路径。
 fn is_folded_or_absolute_path_with(text: &str, forms: PathForms) -> bool {
-    let token = text.trim_start().split_whitespace().next().unwrap_or("");
+    let token = text.split_whitespace().next().unwrap_or("");
     token.starts_with('~') || is_absolute_path_in(token, forms)
 }
 

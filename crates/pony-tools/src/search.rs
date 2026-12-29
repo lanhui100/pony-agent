@@ -84,6 +84,7 @@ pub struct GlobResult {
 /// Scan budgets and traversal policy for one search.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "保持既有配置/状态结构体的布尔字段布局与序列化契约")]
 pub struct SearchOptions {
     /// Optional glob restricting which files are searched (matched against the path relative
     /// to the root and against the basename, so `*.rs` matches in any subdirectory).
@@ -142,6 +143,12 @@ pub struct SearchEngine {
     clock: Box<dyn RuntimeClock>,
 }
 
+impl std::fmt::Debug for SearchEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchEngine").finish_non_exhaustive()
+    }
+}
+
 impl SearchEngine {
     pub fn new() -> Self {
         Self {
@@ -156,6 +163,7 @@ impl SearchEngine {
 
     /// Search `root` for lines matching `query_regex`. Returns a structured result; scan
     /// budget exhaustion is reported via `truncated`/`truncation_reason`, never hidden.
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn search_text(
         &self,
         query_regex: &str,
@@ -286,6 +294,8 @@ impl SearchEngine {
     /// Expand `pattern` under `root`, returning sorted, deduplicated, root-relative paths.
     /// When more matches exist than `limit`, the returned list is truncated to `limit` and
     /// `truncated` is set with a reason.
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     pub fn glob_files(&self, pattern: &str, root: &Path, limit: usize) -> Result<GlobResult, String> {
         require_directory(root)?;
         let matcher = compile_glob(pattern, true)?;
@@ -383,6 +393,7 @@ fn build_walker(root: &Path, opts: &SearchOptions) -> ignore::Walk {
     builder.build()
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn compile_glob(pattern: &str, case_insensitive: bool) -> Result<GlobMatcher, String> {
     let glob = globset::GlobBuilder::new(pattern)
         .case_insensitive(case_insensitive)
@@ -403,8 +414,7 @@ fn glob_matches(matcher: &GlobMatcher, relative: &str) -> bool {
     relative
         .rsplit('/')
         .next()
-        .map(|basename| matcher.is_match(basename))
-        .unwrap_or(false)
+        .is_some_and(|basename| matcher.is_match(basename))
 }
 
 /// Glob 匹配优先；当原始模式不含 glob 元字符（`*?[]{}` 等）时，按"路径子串过滤"回退：
@@ -423,8 +433,7 @@ fn glob_matches_with_substring(matcher: &GlobMatcher, raw_pattern: &str, relativ
         if relative
             .rsplit('/')
             .next()
-            .map(|basename| basename.to_lowercase().contains(&lower_pattern))
-            .unwrap_or(false)
+            .is_some_and(|basename| basename.to_lowercase().contains(&lower_pattern))
         {
             return true;
         }
@@ -572,8 +581,10 @@ mod tests {
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
 
         // max_files budget.
-        let mut opts = SearchOptions::default();
-        opts.max_files = 1;
+        let opts = SearchOptions {
+            max_files: 1,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -585,8 +596,10 @@ mod tests {
         );
 
         // max_matches budget.
-        let mut opts = SearchOptions::default();
-        opts.max_matches = 2;
+        let opts = SearchOptions {
+            max_matches: 2,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -599,8 +612,10 @@ mod tests {
 
         // max_total_bytes budget (every test file exceeds the tiny budget, so the scan
         // truncates before reading any file).
-        let mut opts = SearchOptions::default();
-        opts.max_total_bytes = 5;
+        let opts = SearchOptions {
+            max_total_bytes: 5,
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -611,8 +626,10 @@ mod tests {
         );
 
         // Time budget: Some(0) truncates immediately.
-        let mut opts = SearchOptions::default();
-        opts.time_budget_ms = Some(0);
+        let opts = SearchOptions {
+            time_budget_ms: Some(0),
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -631,8 +648,10 @@ mod tests {
         write(&root, "small.txt", "needle\n");
 
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
-        let mut opts = SearchOptions::default();
-        opts.max_bytes_per_file = 3; // big.txt is 7 bytes, small.txt is 7 bytes too -> both skipped
+        let opts = SearchOptions {
+            max_bytes_per_file: 3,
+            ..Default::default()
+        }; // big.txt is 7 bytes, small.txt is 7 bytes too -> both skipped
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");
@@ -677,8 +696,10 @@ mod tests {
         write(&root, "src/lib.txt", "needle\n");
 
         let engine = SearchEngine::with_clock(Box::new(FakeClock::new(1000)));
-        let mut opts = SearchOptions::default();
-        opts.file_pattern = Some("*.rs".to_string());
+        let opts = SearchOptions {
+            file_pattern: Some("*.rs".to_string()),
+            ..Default::default()
+        };
         let result = engine
             .search_text("needle", &root, &opts)
             .expect("search should succeed");

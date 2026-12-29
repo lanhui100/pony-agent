@@ -70,7 +70,7 @@ pub struct LedgerEntry {
 
 impl LedgerEntry {
     /// 构造一次计价记录（`priced = 1`）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn priced(
         session_id: impl Into<String>,
         turn_id: impl Into<String>,
@@ -99,7 +99,7 @@ impl LedgerEntry {
     }
 
     /// 构造一次**未计价**记录（未知模型）：`cost_usd = None`（SQL NULL），`priced = 0`。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn unpriced(
         session_id: impl Into<String>,
         turn_id: impl Into<String>,
@@ -155,6 +155,8 @@ pub fn ensure_ledger_schema(conn: &Connection) -> Result<(), LedgerError> {
 }
 
 /// 幂等写入一条记录（UPSERT；`recorded_at_ms` / `day_key` 首写冻结）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕")]
 pub fn append_entry(conn: &Connection, entry: &LedgerEntry) -> Result<(), LedgerError> {
     conn.execute(
         UPSERT_SQL,
@@ -170,7 +172,7 @@ pub fn append_entry(conn: &Connection, entry: &LedgerEntry) -> Result<(), Ledger
             entry.output_tokens as i64,
             entry.cache_read_tokens as i64,
             entry.cost_usd,
-            if entry.is_priced() { 1i64 } else { 0i64 },
+            i64::from(entry.is_priced()),
         ],
     )
     .map_err(|error| LedgerError::sql("append", error))?;
@@ -214,7 +216,7 @@ pub fn append_entry_resilient(conn: &Connection, entry: &LedgerEntry) -> Result<
 fn spool(entry: LedgerEntry) {
     let mut guard = SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() >= SPOOL_CAPACITY {
         guard.remove(0);
     }
@@ -225,7 +227,7 @@ fn spool(entry: LedgerEntry) {
 pub fn drain_spool() -> Vec<LedgerEntry> {
     let mut guard = SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::mem::take(&mut *guard)
 }
 
@@ -233,7 +235,7 @@ pub fn drain_spool() -> Vec<LedgerEntry> {
 pub fn spool_len() -> usize {
     SPOOL
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .len()
 }
 
@@ -278,6 +280,8 @@ pub struct DaySummary {
 }
 
 /// 按窗口聚合账本。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn window_summary(conn: &Connection, scope: &LedgerScope) -> Result<WindowSummary, LedgerError> {
     let (where_clause, bindings): (&str, Vec<String>) = match scope {
         LedgerScope::All => ("1 = 1", Vec::new()),
@@ -314,6 +318,8 @@ pub fn window_summary(conn: &Connection, scope: &LedgerScope) -> Result<WindowSu
 }
 
 /// 按天桶聚合（`days[]`，day_key 升序）；`session_id` 为 `Some` 时只统计该会话。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 pub fn day_summaries(
     conn: &Connection,
     session_id: Option<&str>,
@@ -382,9 +388,7 @@ pub fn day_key_for_epoch_ms(epoch_ms: i64) -> String {
     use chrono::TimeZone;
     chrono::Local
         .timestamp_millis_opt(epoch_ms)
-        .single()
-        .map(|instant| instant.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "1970-01-01".to_string())
+        .single().map_or_else(|| "1970-01-01".to_string(), |instant| instant.format("%Y-%m-%d").to_string())
 }
 
 /// 按指定固定偏移切日（测试/非本地时区场景用；语义与 [`day_key_for_epoch_ms`] 一致）。
@@ -395,9 +399,7 @@ pub fn day_key_for_epoch_ms_with_offset(
     use chrono::TimeZone;
     offset
         .timestamp_millis_opt(epoch_ms)
-        .single()
-        .map(|instant| instant.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "1970-01-01".to_string())
+        .single().map_or_else(|| "1970-01-01".to_string(), |instant| instant.format("%Y-%m-%d").to_string())
 }
 
 /// 当前时钟（epoch 毫秒）。

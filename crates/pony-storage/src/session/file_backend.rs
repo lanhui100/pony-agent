@@ -3,6 +3,7 @@ use super::store::{load_store_from_path, PersistedStore};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug)]
 pub struct FileSessionBackend {
     pub(super) storage_path: PathBuf,
     /// Wave-7 账本侧车连接：**单连接长期持有**（L3 ADVISORY：此前每次新建连接无 WAL/busy_timeout，
@@ -11,7 +12,7 @@ pub struct FileSessionBackend {
 }
 
 #[doc(hidden)]
-pub struct MemorySessionBackend {
+pub(super) struct MemorySessionBackend {
     pub(super) attachment_root: PathBuf,
 }
 
@@ -146,6 +147,7 @@ impl SessionBackend for FileSessionBackend {
 ///
 /// Windows 上无法以文件方式打开目录，此处按平台降级为 no-op（NTFS 的元数据顺序由
 /// USN/日志保证，与 POSIX 的"必须 fsync 目录"不同）。
+#[cfg_attr(not(unix), expect(clippy::unnecessary_wraps, reason = "与 unix 分支保持统一 Result<(), String> 返回签名"))]
 fn sync_parent_directory(parent: &std::path::Path) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -182,9 +184,7 @@ fn sibling_temp_path(target: &std::path::Path) -> PathBuf {
     // 配合 `create_new(true)` 保证「不可能复用/覆盖别人的临时文件」。
     let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let file_name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "session-store".to_string());
+        .file_name().map_or_else(|| "session-store".to_string(), |name| name.to_string_lossy().to_string());
     let temp_name = format!(".{file_name}.tmp-{}-{stamp}-{seq}", std::process::id());
     match target.parent() {
         Some(parent) => parent.join(temp_name),
@@ -196,9 +196,7 @@ impl FileSessionBackend {
     /// 账本侧车路径：与会话库同目录的 `usage-ledger.sqlite`。
     fn ledger_path(&self) -> PathBuf {
         self.storage_path
-            .parent()
-            .map(|parent| parent.join("usage-ledger.sqlite"))
-            .unwrap_or_else(|| PathBuf::from("usage-ledger.sqlite"))
+            .parent().map_or_else(|| PathBuf::from("usage-ledger.sqlite"), |parent| parent.join("usage-ledger.sqlite"))
     }
 
     /// 在**单条持有连接**上执行账本操作（WAL + busy_timeout，与 `sqlite_session` 同口径）。
@@ -213,7 +211,7 @@ impl FileSessionBackend {
         let mut slot = self
             .ledger
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.is_none() {
             let path = self.ledger_path();
             if let Some(parent) = path.parent() {

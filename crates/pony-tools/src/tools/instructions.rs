@@ -1,6 +1,6 @@
 //! 附加指令（AGENTS.md 等）注入：会话级 touched 记忆、预算裁剪与
 //! `with_touched_instructions` 结果包装。
-use super::*;
+use super::{Path, ToolRouter, ToolCall, ToolExecutionContext, ToolResult, Value, canonical_tool_name};
 use super::names::execution_policy_for_primitive;
 use super::paths::normalize_if_verbatim;
 
@@ -121,12 +121,11 @@ pub(super) fn seed_root_instruction_baseline(bucket_key: &str, workspace_root: &
     {
         let memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if memory
             .sessions
             .get(bucket_key)
-            .map(|session| session.root_seeded)
-            .unwrap_or(false)
+            .is_some_and(|session| session.root_seeded)
         {
             return;
         }
@@ -146,7 +145,7 @@ pub(super) fn seed_root_instruction_baseline(bucket_key: &str, workspace_root: &
 
     let mut memory = touched_instruction_memory()
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     memory.tick();
     let session = memory.sessions.entry(bucket_key.to_string()).or_default();
     if session.root_seeded {
@@ -185,7 +184,7 @@ pub(super) fn take_touched_instruction_prelude(
     let already_injected = {
         let memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         memory
             .sessions
             .get(&bucket_key)
@@ -203,7 +202,7 @@ pub(super) fn take_touched_instruction_prelude(
         // 淘汰后同目录指令被重复注入。
         let mut memory = touched_instruction_memory()
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if memory.sessions.contains_key(&bucket_key) {
             let now = memory.tick();
             if let Some(session) = memory.sessions.get_mut(&bucket_key) {
@@ -216,7 +215,7 @@ pub(super) fn take_touched_instruction_prelude(
     // 2) 锁内重判 + 记账 + 渲染（同一临界区）。
     let mut memory = touched_instruction_memory()
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = memory.tick();
     let session = memory.sessions.entry(bucket_key).or_default();
     session.last_used = now;
@@ -334,7 +333,7 @@ impl ToolRouter {
         let workspace_root = normalize_if_verbatim(&canonical_root);
         let touched_path = normalize_if_verbatim(&raw_touched);
         // L3-B F7：无会话时由分桶函数按 workspace root 分桶（空串 = 无 session 上下文）。
-        let session_id = context.session_id.as_deref().map(str::trim).unwrap_or("");
+        let session_id = context.session_id.as_deref().map_or("", str::trim);
         let prelude = take_touched_instruction_prelude(&workspace_root, &touched_path, session_id);
         if prelude.is_empty() {
             return result;
@@ -354,4 +353,3 @@ impl ToolRouter {
         }
     }
 }
-

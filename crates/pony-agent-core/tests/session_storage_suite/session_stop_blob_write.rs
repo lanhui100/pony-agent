@@ -25,8 +25,8 @@
 //!
 //! `sessions.session_data` 保持 `NOT NULL`，**不**放宽为可空；有日志的会话写「轻量索引行」
 //! + 未知键标记 `__index_only: true`（serde 默认忽略未知字段 ⇒ 老读者照常解析，不崩）。
-//! 理由：SQLite 无法 `ALTER COLUMN`，表重建要重挂 `sessions` 视图；而放宽为 `NULL` 会让既有
-//! `row.get::<_, String>(1)` 在运行中直接撞 `InvalidColumnType`（真崩溃）。
+//!   理由：SQLite 无法 `ALTER COLUMN`，表重建要重挂 `sessions` 视图；而放宽为 `NULL` 会让既有
+//!   `row.get::<_, String>(1)` 在运行中直接撞 `InvalidColumnType`（真崩溃）。
 //!
 //! 隔离：所有库与日志都落在 `std::env::temp_dir()` 下的唯一目录，**绝不触碰**
 //! `~/.local/share/PonyAgent/`；fixture `Drop` 清理。

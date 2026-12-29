@@ -189,6 +189,7 @@ pub enum AcpTransportError {
 }
 
 impl std::fmt::Display for AcpTransportError {
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (code, message) = match self {
             Self::Spawn(message) => (self.code(), message),
@@ -251,7 +252,7 @@ pub struct AcpTransport {
     ///
     /// 计数读写都在 reader 线程（持同一 `Arc`）；结构体侧保留该字段是 P0 冻结契约的一部分，
     /// 供 P1 会话层/诊断读取，故此处允许「结构体侧未读」。
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     malformed_streak: Arc<AtomicU32>,
     /// 已发出终止信号（幂等标记）。
     terminated: Mutex<bool>,
@@ -272,6 +273,12 @@ pub struct AcpTransport {
     stderr_reader: Option<JoinHandle<()>>,
     /// 入站请求分发 worker 句柄（同上）。
     inbound_workers: Vec<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for AcpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpTransport").finish_non_exhaustive()
+    }
 }
 
 impl AcpTransport {
@@ -431,7 +438,7 @@ impl AcpTransport {
                         stderr_tail,
                         malformed_streak,
                         fatal,
-                    )
+                    );
                 }
             });
         let reader = match reader {
@@ -517,6 +524,7 @@ impl AcpTransport {
     }
 
     /// 发送通知（无 id、不等待响应），如 `session/cancel`。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AcpTransportError> {
         if let Some(error) = self.fatal_error() {
             return Err(error);
@@ -530,6 +538,8 @@ impl AcpTransport {
     /// 发送请求并按 `deadline` 等待同 id 响应，返回 `result`。
     ///
     /// 同一 transport 上的请求串行化；迟到响应有界暂存；入站请求由专用分发线程应答（读线程不再阻塞）。
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(
         &self,
         method: &str,
@@ -720,6 +730,7 @@ impl AcpTransport {
     /// 非阻塞消费所有已入队帧：命中目标 id 的主响应即返回；其余响应进迟到缓冲。
     ///
     /// 语义：只要响应帧**已经到达本进程**，就绝不因 deadline 到期而改报超时。
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn drain_ready_responses(&self, id: u64) -> Option<Result<Value, AcpTransportError>> {
         loop {
             let frame = {
@@ -898,7 +909,7 @@ fn write_line(
     })?;
     stdin
         .write_all(line.as_bytes())
-        .and_then(|_| stdin.flush())
+        .and_then(|()| stdin.flush())
         .map_err(|error| {
             AcpTransportError::Unavailable(format!(
                 "写入 agent stdin 失败（进程可能已退出）：{error}。"
@@ -907,7 +918,7 @@ fn write_line(
 }
 
 /// stdout 读线程主循环：三路分流 + fail-closed 计数 + stderr 诊断。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn read_loop(
     stdout: ChildStdout,
     sender: Sender<AcpInbound>,
@@ -970,22 +981,19 @@ fn read_loop(
         if let Some(method) = value.get("method").and_then(Value::as_str) {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let id = value.get("id").filter(|id| !id.is_null()).cloned();
-            let outcome = match id {
-                Some(id) => request_sender
-                    .send(AcpInboundRequest {
-                        id,
-                        method: method.to_string(),
-                        params,
-                    })
-                    .map_err(|_| {
-                        AcpTransportError::Unavailable(
-                            "入站请求分发线程已退出（应答侧不可用）。".to_string(),
-                        )
-                    }),
-                None => {
-                    dispatch_notification(&notification_handler, &stderr_tail, method, params);
-                    Ok(())
-                }
+            let outcome = if let Some(id) = id { request_sender
+            .send(AcpInboundRequest {
+                id,
+                method: method.to_string(),
+                params,
+            })
+            .map_err(|_| {
+                AcpTransportError::Unavailable(
+                    "入站请求分发线程已退出（应答侧不可用）。".to_string(),
+                )
+            }) } else {
+                dispatch_notification(&notification_handler, &stderr_tail, method, params);
+                Ok(())
             };
             if let Err(error) = outcome {
                 // 应答写不出去 = agent 已不可写：记录真源错误码后停止读线程（不重试）。
@@ -1018,6 +1026,7 @@ fn read_loop(
 }
 
 /// 分发一条入站**请求**：有 handler 用 handler 的应答，无 handler 走 fail-closed。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn respond_to_inbound_request(
     stdin: &Arc<Mutex<Option<ChildStdin>>>,
     handler: &Arc<Mutex<Option<Arc<dyn AcpInboundRequestHandler>>>>,
@@ -1120,9 +1129,7 @@ fn extract_result(value: &Value) -> Result<Value, AcpTransportError> {
         let code = error.get("code").and_then(Value::as_i64);
         let message = error
             .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| error.to_string());
+            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
         // B178-3 如实归因：agent 明确回了 error 帧时，绝不归成超时。
         // - `-32000`（既有 ACP auth_required）或 `-32603`（internal error；真机 agy/opencode
         //   在「未登录 / 内部初始化失败」时用它）⇒ AuthRequired；
@@ -1156,14 +1163,12 @@ fn extract_result(value: &Value) -> Result<Value, AcpTransportError> {
         if auth_required {
             return Err(AcpTransportError::AuthRequired(format!(
                 "agent 要求先认证（code={}）：{message}。",
-                code.map(|code| code.to_string())
-                    .unwrap_or_else(|| "unknown".to_string())
+                code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
             )));
         }
         return Err(AcpTransportError::Agent(format!(
             "agent 返回 JSON-RPC error（{}）：{message}。",
-            code.map(|code| code.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
+            code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
         )));
     }
     value.get("result").cloned().ok_or_else(|| {

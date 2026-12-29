@@ -779,7 +779,7 @@ pub(super) fn extract_openai_message_text(message: &Value) -> Option<String> {
 /// P1-1 最小切片（public 纯函数）：解析 OpenAI assistant message 里的**全部** `tool_calls`。
 ///
 /// 顺序与上游数组一致；缺失/非数组/单条畸形 ⇒ 该条跳过（绝不 panic）。
-/// 单数版 [`Self::extract_openai_tool_call`] 只是本函数首元素的兼容包装，行为不变。
+/// 单数版 `Self::extract_openai_tool_call` 只是本函数首元素的兼容包装，行为不变。
 pub fn extract_openai_tool_calls(message: &Value) -> Vec<ToolCall> {
     let Some(raw_calls) = message.get("tool_calls").and_then(Value::as_array) else {
         return Vec::new();
@@ -1149,7 +1149,7 @@ pub(super) fn extract_anthropic_thinking_text(content: &[Value]) -> Option<Strin
 /// P1-1 最小切片（public 纯函数）：解析 Anthropic content blocks 里的**全部** `tool_use`。
 ///
 /// 顺序按出现顺序；`text` / `thinking` 等其它块被忽略；畸形块跳过（绝不 panic）。
-/// 单数版 [`Self::extract_anthropic_tool_call`] 只是本函数首元素的兼容包装，行为不变。
+/// 单数版 `Self::extract_anthropic_tool_call` 只是本函数首元素的兼容包装，行为不变。
 pub fn extract_anthropic_tool_calls(content: &[Value]) -> Vec<ToolCall> {
     content
         .iter()

@@ -516,7 +516,7 @@ pub fn goal_store_path() -> PathBuf {
 
     #[cfg(test)]
     {
-        return TEST_DEFAULT_PATH
+        TEST_DEFAULT_PATH
             .get_or_init(|| {
                 std::env::temp_dir().join(format!(
                     "pony-goal-test-{}-{}.json",
@@ -524,14 +524,12 @@ pub fn goal_store_path() -> PathBuf {
                     Uuid::new_v4()
                 ))
             })
-            .clone();
+            .clone()
     }
 
     #[cfg(not(test))]
     crate::sqlite_session::default_sqlite_path()
-        .parent()
-        .map(|dir| dir.join("goal_store.json"))
-        .unwrap_or_else(|| PathBuf::from("goal_store.json"))
+        .parent().map_or_else(|| PathBuf::from("goal_store.json"), |dir| dir.join("goal_store.json"))
 }
 
 fn goal_store_guard() -> std::sync::MutexGuard<'static, Option<HashMap<String, GoalData>>> {
@@ -637,6 +635,7 @@ fn load_goal_store_from(
 #[cfg(unix)]
 fn lock_file(file: &fs::File) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     let res = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if res != 0 {
         return Err(format!("flock failed: {}", std::io::Error::last_os_error()));
@@ -645,6 +644,7 @@ fn lock_file(file: &fs::File) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "与 unix 分支保持统一 Result<(), String> 返回签名")]
 fn lock_file(_file: &fs::File) -> Result<(), String> {
     Ok(())
 }
@@ -652,6 +652,7 @@ fn lock_file(_file: &fs::File) -> Result<(), String> {
 #[cfg(unix)]
 fn unlock_file(file: &fs::File) {
     use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is a valid open file descriptor for the duration of this call; `flock` does not dereference memory.
     unsafe {
         libc::flock(file.as_raw_fd(), libc::LOCK_UN);
     }
@@ -768,9 +769,7 @@ fn goal_store_tmp_path(path: &Path) -> PathBuf {
         .as_nanos();
     let ext = format!("{pid}.{nanos}.tmp");
     let mut name = path
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_else(|| std::ffi::OsString::from("goal_store.json"));
+        .file_name().map_or_else(|| std::ffi::OsString::from("goal_store.json"), std::ffi::OsStr::to_os_string);
     name.push(".");
     name.push(ext);
     path.with_file_name(name)
@@ -838,8 +837,7 @@ pub fn is_goal_round_prompt(text: &str) -> bool {
             attr.strip_prefix(name)
                 .and_then(|value| value.strip_prefix("=\""))
                 .and_then(|value| value.strip_suffix('"'))
-                .map(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
-                .unwrap_or(false)
+                .is_some_and(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
         })
     };
     is_uint_attr("round") && is_uint_attr("max")
@@ -1274,6 +1272,7 @@ pub fn goal_round_outcome_gate(outcome: GoalRoundStepOutcome) -> GoalRoundGateDe
 ///
 /// 保留本函数只为既有单测/调用方（它们只关心 cancelled/失败/目标预算三值）；**新代码一律
 /// 用 [`goal_round_gate`]**——两处判据漂移正是 O2 要消灭的缺陷。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn goal_round_stop_reason(
     cancelled: bool,
     consecutive_failures: u32,
@@ -1506,6 +1505,7 @@ pub fn update_goal(args: UpdateGoalArgs) -> Result<UpdateGoalResult, String> {
 /// - 无记录 ⇒ `Ok(false)`（幂等，不落盘）；
 /// - 有记录 ⇒ 内存删除 + `persist_goal_store`；落盘失败则把原记录放回并原样返回 `Err`。
 ///   （不新增 `UpdateGoalAction` 变体：避免枚举扩散到模型工具 schema 与 `src/types/goal.ts`。）
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 pub fn clear_goal(session_id: &str) -> Result<bool, String> {
     let session = session_id.trim();
     if session.is_empty() {
@@ -1555,6 +1555,7 @@ pub mod test_support {
     ///
     /// 为什么必须独占：`SESSION_GOALS` 是进程级静态，多个用例并行写同一 sidecar 会互相
     /// 擦除；因此**安装者必须先持有 [`lock`]**（夹具本身不加锁，避免医生式双重加锁）。
+    #[derive(Debug)]
     pub struct TempGoalStore {
         previous: Option<std::ffi::OsString>,
         dir: std::path::PathBuf,

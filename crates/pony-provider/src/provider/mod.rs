@@ -10,8 +10,6 @@ use pony_protocol::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::io::BufRead;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -78,9 +76,9 @@ pub use self::client::*;
 
 /// 无 `Retry-After` 指示时的默认冷却窗口（C3-P5）。
 /// PA-174 F2：`Clone` 的唯一用途是给**同步入口**派生一份带「跨 attempt 总 deadline」的
-/// 执行体（见 [`ProviderManager::with_aggregate_sync_deadline`]）——入口方法是 `&self`，
+/// 执行体（见 `ProviderManager::with_aggregate_sync_deadline`）——入口方法是 `&self`，
 /// 而 deadline 是 `attempt_deadline` 字段，故按值派生一份执行体，不改调用面。
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct ProviderManager {
     config: ResolvedProviderSelection,
     /// PA-172 §2.1：上游调用策略；`new()` 时恒为 `UpstreamPolicy::default()`（G2）。
@@ -118,6 +116,7 @@ impl ProviderManager {
     }
 
     /// P0-C：注入实例级冷却注册表（实现多 `HostControlPlane` 冷却隔离）。
+    #[must_use]
     pub fn with_cooldown_registry(
         mut self,
         registry: std::sync::Arc<ProviderCooldownRegistry>,
@@ -169,6 +168,8 @@ impl ProviderManager {
     /// 逐 attempt 重算：`min(policy.requestTimeoutMs, remaining_ms)`，唯一取值出口是
     /// [`crate::retry::failover_attempt_timeout_ms`]（禁止第二处 `min`）。
     /// 返回 `0` ⇒ 预算已耗尽，调用方必须**立即** Abort（0 次 HTTP）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn effective_attempt_timeout_ms(&self) -> u64 {
         let Some(deadline) = self.attempt_deadline else {
             return self.policy.request_timeout_ms;
@@ -268,10 +269,12 @@ impl ProviderManager {
 
     /// PA-171 C3：显式解除冷却（恢复开关/测试复位）。
     pub fn clear_cooldown(&self) {
-        self.cooldown_registry().clear(&self.cooldown_key())
+        self.cooldown_registry().clear(&self.cooldown_key());
     }
 
     /// PA-171 C3-P1：冷却期内**发送前**短路（0 次 HTTP），文案含类别 + 恢复时间。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn ensure_not_cooling(&self) -> Result<(), String> {
         let Some(remaining) = self.cooldown_remaining() else {
             return Ok(());
@@ -456,7 +459,7 @@ impl ProviderManager {
     /// PA-172 §3.4：**唯一参与换手的入口**——决策同步调用（压缩摘要路径
     /// `turn_prep.rs:66` 走同一方法 ⇒ 继承同一链）。
     ///
-    /// F-d（位置冻结）：hop 循环在 [`Self::decide_with_tools_single_hop`] **之外**，而后者
+    /// F-d（位置冻结）：hop 循环在 `Self::decide_with_tools_single_hop` **之外**，而后者
     /// 内部才是 `retry_provider_scoped_with_report` 的调用点 ⇒ **每个候选各拿一份独立
     /// `RetryBudget`**（把换手塞进协议 match 闭包会让 3 个 provider 共用同一 5 次/30s
     /// 预算，"有界"变假）。流式入口（`decide_with_tools_stream*` /
@@ -558,7 +561,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("decision:error {}", error));
+            provider_log(format!("decision:error {error}"));
             return (Err(error), None);
         }
 
@@ -594,14 +597,13 @@ impl ProviderManager {
                     decision
                         .tool_call
                         .as_ref()
-                        .map(|call| call.name.as_str())
-                        .unwrap_or("none"),
+                        .map_or("none", |call| call.name.as_str()),
                     preview_text(&decision.output_text, 120)
                 ));
                 Ok(decision)
             }
             Err(error) => {
-                provider_log(format!("decision:error {}", error));
+                provider_log(format!("decision:error {error}"));
                 Err(error)
             }
         };
@@ -707,7 +709,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("decision:error {}", error));
+            provider_log(format!("decision:error {error}"));
             return (Err(error), None);
         }
 
@@ -762,8 +764,7 @@ impl ProviderManager {
                     decision
                         .tool_call
                         .as_ref()
-                        .map(|call| call.name.as_str())
-                        .unwrap_or("none"),
+                        .map_or("none", |call| call.name.as_str()),
                     preview_text(&decision.output_text, 120)
                 ));
                 (Ok(decision), None)
@@ -778,7 +779,7 @@ impl ProviderManager {
                         verdict_source,
                     );
                 }
-                provider_log(format!("decision:error {}", error));
+                provider_log(format!("decision:error {error}"));
                 (Err(error), raw_error)
             }
         }
@@ -845,7 +846,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("followup:error {}", error));
+            provider_log(format!("followup:error {error}"));
             return Err(error);
         }
 
@@ -863,7 +864,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_openai_tool_followup_request(
                             request,
                             tools,
@@ -872,9 +873,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -900,7 +900,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_responses_tool_followup_request(
                             request,
                             tools,
@@ -909,9 +909,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -938,7 +937,7 @@ impl ProviderManager {
                     &self.policy,
                     executor.sleep_deadline,
                     || {
-                        *accumulated_messages = base_messages.clone();
+                        accumulated_messages.clone_from(&base_messages);
                         executor.send_anthropic_tool_followup_request(
                             request,
                             tools,
@@ -947,9 +946,8 @@ impl ProviderManager {
                             tool_call,
                             tool_result,
                         )
-                        .map_err(|error| {
+                        .inspect_err(|error| {
                             last_provider_error = Some(error.clone());
-                            error
                         })
                     },
                 )
@@ -959,6 +957,7 @@ impl ProviderManager {
     }
 
     /// 无守卫版本（保持既有调用面与测试替身语义）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     pub fn continue_with_tool_result_stream<F>(
         &self,
         request: &ProviderRequest,
@@ -985,7 +984,7 @@ impl ProviderManager {
     }
 
     /// T9：带守卫的流式工具跟进（runtime 生产路径）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
     pub fn continue_with_tool_result_stream_bounded<F>(
         &self,
         guard: &ProviderStreamGuard<'_>,
@@ -1055,7 +1054,6 @@ impl ProviderManager {
     ///
     /// 参数语义与 1:1 入口一致，只是 `calls`/`results` 为**按执行顺序**的整批；
     /// `accumulated_messages` 与 1:1 路径一样被更新为「含本次回填的完整转录」。
-    #[allow(clippy::too_many_arguments)]
     pub fn continue_with_tool_results(
         &self,
         request: &ProviderRequest,
@@ -1133,7 +1131,7 @@ impl ProviderManager {
                 "provider {} missing API key; please save a key in the model config page (field: {}).",
                 self.config.provider_name, self.config.api_key_env_var
             );
-            provider_log(format!("followup:error {}", error));
+            provider_log(format!("followup:error {error}"));
             return Err(error);
         }
 
@@ -1164,7 +1162,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_openai_tool_followup_batch_request(
                         request,
                         tools,
@@ -1173,9 +1171,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),
@@ -1184,7 +1181,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_responses_tool_followup_batch_request(
                         request,
                         tools,
@@ -1193,9 +1190,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),
@@ -1204,7 +1200,7 @@ impl ProviderManager {
                 &self.policy,
                 executor.sleep_deadline,
                 || {
-                    *accumulated_messages = base_messages.clone();
+                    accumulated_messages.clone_from(&base_messages);
                     executor.send_anthropic_tool_followup_batch_request(
                         request,
                         tools,
@@ -1213,9 +1209,8 @@ impl ProviderManager {
                         calls,
                         results,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         last_provider_error = Some(error.clone());
-                        error
                     })
                 },
             ),
@@ -1302,7 +1297,6 @@ impl ProviderManager {
     }
 
     /// D2：OpenAI chat completions 的批量回填（1 assistant + N tool），复用 `post_openai_json`。
-    #[allow(clippy::too_many_arguments)]
     fn send_openai_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,
@@ -1373,7 +1367,6 @@ impl ProviderManager {
     }
 
     /// D2：OpenAI Responses 的批量回填（chat 形态转录 → 请求边界转换），复用 `post_openai_json`。
-    #[allow(clippy::too_many_arguments)]
     fn send_responses_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,
@@ -1436,7 +1429,6 @@ impl ProviderManager {
 
     /// D2：Anthropic 的批量回填（1 assistant 含全部 tool_use + 1 user 含 N 个 tool_result），
     /// 复用 `post_anthropic_json` 与既有解析尾巴。
-    #[allow(clippy::too_many_arguments)]
     fn send_anthropic_tool_followup_batch_request(
         &self,
         request: &ProviderRequest,
@@ -1484,8 +1476,7 @@ impl ProviderManager {
             "request:anthropic followup-sync-batch messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
         // 与 `send_anthropic_tool_followup_request` **同一** post 通道与解析尾巴。
@@ -1704,8 +1695,7 @@ impl ProviderManager {
             "request:anthropic followup-sync messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
         let payload = self.post_anthropic_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
@@ -1814,8 +1804,7 @@ impl ProviderManager {
             "request:anthropic followup-stream messages={} body_preview={}",
             body.get("messages")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, Vec::len),
             preview_json(&body, 1600)
         ));
 
@@ -1919,11 +1908,11 @@ impl ProviderManager {
                     ),
                 };
                 ProviderDecision {
-                    output_text: output_text.clone(),
+                    output_text,
                     tool_calls: tool_calls_from_single(&tool_call),
                     tool_call,
-                    reasoning_content: reasoning_content.clone(),
-                    reasoning_content_value: reasoning_content_value.clone(),
+                    reasoning_content,
+                    reasoning_content_value,
                     assistant_message: Some(assistant_message),
                     provider_source: "provider_decision_stream".to_string(),
                     provider_mode: "live".to_string(),
@@ -2116,12 +2105,12 @@ impl ProviderManager {
         ));
 
         Ok(ProviderResponse {
-            output_text: output_text.clone(),
+            output_text,
             // D3b：流式响应里的**整批**调用全量上报（单值仍是首元素视图）。
             tool_calls: message.tool_calls.clone(),
             tool_call: message.tool_call,
             reasoning_content: message.reasoning_content.clone(),
-            reasoning_content_value: message.reasoning_content_value.clone(),
+            reasoning_content_value: message.reasoning_content_value,
             assistant_message,
             provider_source: "provider_followup_stream".to_string(),
             provider_mode: "live".to_string(),
@@ -2547,7 +2536,7 @@ impl ProviderManager {
             tool_calls: extract_anthropic_tool_calls(content),
             tool_call: extract_anthropic_tool_call(content),
             reasoning_content,
-            reasoning_content_value: reasoning_content_value.clone(),
+            reasoning_content_value,
             assistant_message: Some(anthropic_native_assistant_message(content)),
             provider_source: "provider_decision".to_string(),
             provider_mode: "live".to_string(),
@@ -2776,14 +2765,12 @@ fn finalize_responses_stream_message(
     }
     if dropped_function_calls > 0 {
         provider_log(format!(
-            "{}:responses-stream dropped_function_calls={}",
-            label, dropped_function_calls
+            "{label}:responses-stream dropped_function_calls={dropped_function_calls}"
         ));
     }
     if output_text.trim().is_empty() && tool_call.is_none() {
         return Err(format!(
-            "responses streamed {} missing text or tool call",
-            label
+            "responses streamed {label} missing text or tool call"
         ));
     }
     let token_usage = token_usage.unwrap_or_else(|| estimate_token_usage(request, &output_text));

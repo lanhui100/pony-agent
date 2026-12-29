@@ -122,9 +122,7 @@ impl Drop for EnvGuard {
     }
 }
 
-#[allow(dead_code)] // 同上：占位串行锁，保留给未来用例。
-
-#[allow(dead_code)]
+#[expect(dead_code, reason = "占位串行锁，保留给未来用例")]
 fn env_lock() -> MutexGuard<'static, ()> {
     crate::env_lock::lock()
 }

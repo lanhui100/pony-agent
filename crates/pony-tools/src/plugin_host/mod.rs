@@ -33,7 +33,7 @@
 //! - `descriptor_id = dynamic:plugin:<name>:<tool>`：registry 目前只接受
 //!   `builtin:/mcp:/skill:/dynamic:` 四类前缀（`tools.rs::validate_descriptor_identity`），
 //!   因此插件来源暂挂 `ToolDescriptorSource::Dynamic`；T1 若新增 `Plugin` 变体，只需改
-//!   [`plugin_tool_descriptor_id`] 与前缀映射，注册面契约不变；
+//!   `plugin_tool_descriptor_id` 与前缀映射，注册面契约不变；
 //! - 失败经 `ToolProviderError` 保留来源码家族（`plugin_unavailable` / `plugin_timeout` /
 //!   `plugin_tool_error` / `plugin_unknown_tool` / `plugin_capability_denied` / …），
 //!   绝不塌缩成 `handler_error`；
@@ -214,6 +214,7 @@ pub trait PluginCall {
 ///
 /// `supervisor` 用 `Mutex` 包裹以满足 `ToolProvider: Send + Sync` 且 `call(&self, ..)`：
 /// 同一插件的调用天然串行（stdio 一问一答），与 JSON-RPC 传输层语义一致。
+#[derive(Debug)]
 pub struct PluginHostProvider {
     supervisor: std::sync::Mutex<PluginSupervisor>,
     source_id: String,
@@ -374,7 +375,7 @@ fn plugin_tool_descriptors(
                 // ADR 0065 决策 7：模型可见名必须同时登记进 `aliases`，否则
                 // `ToolRegistrySnapshot::resolve("plugin__<name>__<tool>")` 取不到
                 // （registry 的别名索引是模型名反查 descriptor 的唯一入口；MCP 侧同口径）。
-                aliases: vec![model_name.clone()],
+                aliases: vec![model_name],
                 description: tool.description.clone(),
                 input_schema: tool.input_schema.clone(),
                 kind: ToolKind::External,

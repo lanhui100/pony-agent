@@ -50,6 +50,7 @@ struct SecretBackendSlot {
 }
 
 impl SecretBackendSlot {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn new(label: &'static str, plaintext_fallback: bool, store: Box<dyn SecretStore>) -> Self {
         Self {
             label,
@@ -71,6 +72,7 @@ impl CompositeSecretStore {
     /// F8b：写操作回退到明文文件后端时的可观测告警。
     ///
     /// 只打印 `secret_ref` 名称与失败原因，**永不**打印密文值。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn warn_plaintext_fallback(&self, secret_ref: &str, slot: &SecretBackendSlot, failures: &[String]) {
         eprintln!("{}", plaintext_fallback_warning(secret_ref, slot.label, failures));
     }
@@ -85,6 +87,7 @@ fn plaintext_fallback_warning(secret_ref: &str, label: &str, failures: &[String]
 }
 
 impl SecretStore for CompositeSecretStore {
+    #[expect(clippy::needless_continue, reason = "显式 continue 标注循环跳过分支以增强控制流可读性")]
     fn get(&self, secret_ref: &str) -> Result<Option<String>, String> {
         let mut failures = Vec::new();
         for slot in &self.backends {
@@ -120,8 +123,7 @@ impl SecretStore for CompositeSecretStore {
                                 "[pony-agent] secret store 写入回退：后端 {} 失败（secret_ref={secret_ref}），已由后端 {} 承接：{}",
                                 self.backends
                                     .first()
-                                    .map(|first| first.label)
-                                    .unwrap_or("unknown"),
+                                    .map_or("unknown", |first| first.label),
                                 slot.label,
                                 failures.join(" | ")
                             );
@@ -169,6 +171,7 @@ struct FileSecretStorage {
     secrets: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 pub struct FileSecretStore {
     path: PathBuf,
 }
@@ -184,21 +187,21 @@ impl FileSecretStore {
         }
 
         let content = fs::read_to_string(&self.path)
-            .map_err(|error| format!("read secret file failed: {}", error))?;
+            .map_err(|error| format!("read secret file failed: {error}"))?;
         serde_json::from_str::<FileSecretStorage>(&content)
-            .map_err(|error| format!("parse secret file failed: {}", error))
+            .map_err(|error| format!("parse secret file failed: {error}"))
     }
 
     fn persist_storage(&self, storage: &FileSecretStorage) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create secret directory failed: {}", error))?;
+                .map_err(|error| format!("create secret directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize secret file failed: {}", error))?;
+            .map_err(|error| format!("serialize secret file failed: {error}"))?;
         fs::write(&self.path, json)
-            .map_err(|error| format!("write secret file failed: {}", error))?;
+            .map_err(|error| format!("write secret file failed: {error}"))?;
         restrict_secret_file_permissions(&self.path);
         Ok(())
     }
@@ -242,6 +245,7 @@ fn restrict_secret_file_permissions(_path: &Path) {}
 
 #[cfg(not(test))]
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn build_system_secret_store() -> Option<Box<dyn SecretStore>> {
     Some(Box::new(KeyringSecretStore::new(APP_SECRET_SERVICE)))
 }
@@ -268,7 +272,7 @@ impl KeyringSecretStore {
 
     fn entry(&self, secret_ref: &str) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.service, secret_ref)
-            .map_err(|error| format!("create system secret entry failed: {}", error))
+            .map_err(|error| format!("create system secret entry failed: {error}"))
     }
 }
 
@@ -284,7 +288,7 @@ impl SecretStore for KeyringSecretStore {
                 if message.to_lowercase().contains("no entry") {
                     Ok(None)
                 } else {
-                    Err(format!("read system secret failed: {}", message))
+                    Err(format!("read system secret failed: {message}"))
                 }
             }
         }
@@ -293,7 +297,7 @@ impl SecretStore for KeyringSecretStore {
     fn set(&self, secret_ref: &str, value: &str) -> Result<(), String> {
         self.entry(secret_ref)?
             .set_password(value)
-            .map_err(|error| format!("write system secret failed: {}", error))
+            .map_err(|error| format!("write system secret failed: {error}"))
     }
 
     fn delete(&self, secret_ref: &str) -> Result<(), String> {
@@ -305,7 +309,7 @@ impl SecretStore for KeyringSecretStore {
                 if message.to_lowercase().contains("no entry") {
                     Ok(())
                 } else {
-                    Err(format!("delete system secret failed: {}", message))
+                    Err(format!("delete system secret failed: {message}"))
                 }
             }
         }

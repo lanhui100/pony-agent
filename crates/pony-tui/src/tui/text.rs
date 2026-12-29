@@ -1,7 +1,7 @@
 //! 纯文本度量工具（原 `tui.rs` 内联实现，机械外移）。
 //! 东亚宽字符宽度、截断/省略、对齐补齐、粘贴规范化——全部无 IO、无状态。
 
-use super::*;
+use super::Line;
 
 /// 完成态勾选标记：`✓` + VS15（U+FE0E）强制文本呈现。
 ///
@@ -156,6 +156,7 @@ pub fn paste_to_single_line(text: &str) -> String {
 /// 变体选择符（U+FE00..=U+FE0F）与零宽连接符（ZWJ，U+200D）必须返回 0：它们只改变
 /// 前一码位的呈现方式，本身不占列。ratatui 0.29 内部走 unicode-width 0.2（已判 0 宽），
 /// 本函数若判 1 就会与 ratatui 差 1 列，折行与右对齐逐行错位。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 pub fn char_width(c: char) -> usize {
     let cp = c as u32;
     if matches!(cp, 0xFE00..=0xFE0F | 0x200D) {
@@ -250,10 +251,12 @@ pub fn ellipsize_width(text: &str, width: usize) -> String {
 
 /// wave-39 R7：token 数字缩写 —— `<1000` 原样；`<1e6` 一位小数 `k`（`.0` 省略）；
 /// 否则一位小数 `M`（`.0` 省略）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub fn fmt_token_count(n: u64) -> String {
     fn one_decimal(value: f64) -> String {
         let rounded = (value * 10.0).round() / 10.0;
-        let text = format!("{:.1}", rounded);
+        let text = format!("{rounded:.1}");
         text.strip_suffix(".0").unwrap_or(&text).to_string()
     }
     if n < 1_000 {

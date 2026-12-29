@@ -186,6 +186,7 @@ pub trait AskPersistenceStore: Send + Sync {
     }
 
     /// Scoped CAS **with the durable answer payload in the same transaction** (contract §4/§5).
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn transition_scoped_with_answer(
         &self,
         session_id: &str,
@@ -409,6 +410,7 @@ impl SqliteAskStore {
 
     /// Shared scoped CAS. When `answer` is provided it is committed **in the same transaction**
     /// (contract §4/§5), so the payload can never be missing for an `Answered` record.
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn transition_scoped_inner(
         &self,
         session_id: &str,
@@ -472,6 +474,8 @@ impl SqliteAskStore {
 
 /// Unix epoch milliseconds, stamped on `Answered` transitions (`answered_at_ms` is display/audit
 /// only — it is never compared against a deadline).
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn ask_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

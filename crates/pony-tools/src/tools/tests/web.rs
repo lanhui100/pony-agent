@@ -1153,7 +1153,7 @@ fn reqwest_pinned_sender_calls_host_header_equals_original_authority() {
     let decision = WebAccessDecision::Allow {
         resolved_addrs: vec!["127.0.0.1".parse().unwrap()],
         authority: hostname.clone(),
-        sni_host: format!("pinned-authority-test.local"),
+        sni_host: "pinned-authority-test.local".to_string(),
         port,
         is_tls: false,
     };

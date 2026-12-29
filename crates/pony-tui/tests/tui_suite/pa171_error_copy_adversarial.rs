@@ -137,7 +137,7 @@ fn adversarial_real_auth_error_still_maps_to_auth_copy() {
 /// `rate_limit_window_ms`（唯一解析点）。缺陷链：
 /// 1. 正文含 `retry_after=` ⇒ `append_retry_after_marker` 的幂等判定短路，**60s 根本写不进文本**；
 /// 2. `parse_retry_after_marker` 取首个出现 ⇒ 解析到正文的 999999s（≈11.5 天）。
-/// 结果：一次 429 能把 provider 冷却近 11.5 天（远超 6h 上界前的取值链）。
+///    结果：一次 429 能把 provider 冷却近 11.5 天（远超 6h 上界前的取值链）。
 #[test]
 fn adversarial_retry_after_marker_must_not_be_hijacked_by_response_body() {
     // Arrange：状态为 429、响应头 Retry-After: 60；正文被上游塞入 retry_after=999999。

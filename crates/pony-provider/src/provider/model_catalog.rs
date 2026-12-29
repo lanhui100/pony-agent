@@ -2,7 +2,7 @@
 //
 // 仅出网读取面：GET {base_url}/models、15s 超时、error-for-status、
 // 非 JSON 正文显式报错（杜绝"失败被呈现成空目录"）、key 不入任何日志。
-use super::*;
+use super::{ProviderProtocol, ProviderAuthType, build_http_client, Duration, Instant, block_on, format_request_error, preview_text, Value, provider_log};
 
 /// 目录条目上限：去重排序后截断并记 provider_log（不新增前端类型）。
 const MODEL_CATALOG_LIMIT: usize = 1000;
@@ -173,6 +173,7 @@ fn model_ids_from_entries(entries: &[Value]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
 
     #[test]
     fn parses_data_array_ids() {

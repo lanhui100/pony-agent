@@ -1,6 +1,6 @@
 // turn_prep: 轮次准备（prepare_turn / plan_turn）与 planner / capability / skill 各类 envelope 与 trace 记录构建。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{json, ProviderManager, ProviderEventMeta, TurnInput, ProviderRequest, Value, TurnEventSink, AgentRuntime, ToolDefinition, ToolCall, ToolResult, BuildContextObservation, provider_event_meta, build_context_observation, GraphAskResumeInjection, PreparedTurn, normalize_user_message, Arc, ProviderMessage, runtime_log, emit_stream_event_with_step, compaction_ops, RetrievedContextState, PlannedTurn, PlannerHookPoint, provider_decision_with_mode, ProviderCallRetryMeta, normalize_tool_directive, provider_failure_message, ProviderDecision, HookTraceRecord, build_observe_hook_trace_record, TurnHookPoint, preview_text, TurnHistoryMessage, PlannerFactsEnvelope, summarize_provider_decision, GraphRun, GraphDecision, graph_decision_kind_label, CapabilityToolExecutionResult, SkillInvocationRequest, SkillToolExecutionResult, CapabilityMediationEnvelope, candidate_capability_ids_for_tool_name, CapabilityMediationHookPoint, McpSourceSnapshot, SkillSourceSnapshot, TurnInputImage, should_recall_recent_images, recalled_image_limit, validate_turn_images, provider_native_assistant_tool_call_message_for_protocol, provider_native_tool_result_message_for_protocol};
 use crate::agent::capability_bridge::SkillDescriptor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +225,7 @@ impl<'a> HopRebindSlot<'a> {
 
 
 impl AgentRuntime {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(crate) fn prepare_turn(
         &self,
         input: &TurnInput,
@@ -368,9 +369,7 @@ impl AgentRuntime {
             .display_message
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| user_message.clone());
+            .filter(|value| !value.is_empty()).map_or_else(|| user_message.clone(), str::to_string);
 
         // Phase-4 P0: seed a consumed Ask resume injection into the provider context as a
         // completed assistant tool-call + terminal tool-result pair (design.md Decision 5). The
@@ -878,6 +877,8 @@ impl AgentRuntime {
 
     /// 当会话发生模型切换且新模型窗口严格更小时，解析上一轮使用的较大窗口 provider，
     /// 以便先用原模型完成摘要预压，避免新小模型在压缩请求本身溢出。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn auto_compact_before_turn(&self, input: &TurnInput, provider: &ProviderManager) {
         let snapshot = {
             let sessions = self.sessions.read().unwrap_or_else(|e| {
@@ -1128,7 +1129,7 @@ impl AgentRuntime {
         } else {
             self.capability_registry
                 .read()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .list_skills_for_planner()
         };
         if !effective_policy.is_unrestricted() {
@@ -1210,6 +1211,7 @@ impl AgentRuntime {
         (prev_window > new_window).then_some(candidate)
     }
 
+    #[expect(clippy::single_match_else, reason = "保持 match 分支结构以清晰区分主路径与回退路径")]
     pub(crate) fn plan_turn(&self, prepared: &PreparedTurn) -> Result<PlannedTurn, String> {
         let preflight_decision = self.planner.preflight_decision_for_tools(
             &prepared.user_message,
@@ -1358,6 +1360,7 @@ impl AgentRuntime {
         })
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_preflight_trace_record(
         &self,
         user_message: &str,
@@ -1388,6 +1391,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_tool_selection_trace_record(
         &self,
         user_message: &str,
@@ -1395,20 +1399,16 @@ impl AgentRuntime {
         resolved_tool_call: Option<&ToolCall>,
     ) -> HookTraceRecord {
         let provider_tool = provider_tool_call
-            .map(|tool_call| tool_call.name.as_str())
-            .unwrap_or("none");
+            .map_or("none", |tool_call| tool_call.name.as_str());
         let resolved_tool = resolved_tool_call
-            .map(|tool_call| tool_call.name.as_str())
-            .unwrap_or("none");
+            .map_or("none", |tool_call| tool_call.name.as_str());
         let summary = if provider_tool == resolved_tool {
             format!(
-                "planner tool selection kept normalized tool path `{}`",
-                resolved_tool
+                "planner tool selection kept normalized tool path `{resolved_tool}`"
             )
         } else {
             format!(
-                "planner tool selection rewrote normalized tool path from `{}` to `{}`",
-                provider_tool, resolved_tool
+                "planner tool selection rewrote normalized tool path from `{provider_tool}` to `{resolved_tool}`"
             )
         };
         build_observe_hook_trace_record(
@@ -1420,6 +1420,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_preflight_envelope(
         &self,
         user_message: &str,
@@ -1449,6 +1450,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_tool_selection_envelope(
         &self,
         user_message: &str,
@@ -1479,6 +1481,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_graph_decision_trace_record(
         &self,
         run: &GraphRun,
@@ -1500,6 +1503,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_planner_graph_decision_envelope(
         &self,
         run: &GraphRun,
@@ -1537,6 +1541,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_capability_resolution_trace_record(
         &self,
         tool_call: &ToolCall,
@@ -1577,6 +1582,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_skill_resolution_trace_record(
         &self,
         request: &SkillInvocationRequest,
@@ -1618,7 +1624,7 @@ impl AgentRuntime {
         &self,
         tool_call: &ToolCall,
     ) -> CapabilityMediationEnvelope {
-        let registry = self.capability_registry.read().unwrap_or_else(|e| e.into_inner());
+        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let candidate_ids =
             candidate_capability_ids_for_tool_name(&registry, &tool_call.name);
         let resolved_capability = candidate_ids
@@ -1656,7 +1662,7 @@ impl AgentRuntime {
         let source = self
             .capability_registry
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .inspect_skill_source(&skill.source_id);
         CapabilityMediationEnvelope {
             session_id: None,
@@ -1674,6 +1680,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_mcp_source_ingress_envelope(
         &self,
         snapshot: &McpSourceSnapshot,
@@ -1698,6 +1705,7 @@ impl AgentRuntime {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(crate) fn build_skill_source_ingress_envelope(
         &self,
         snapshot: &SkillSourceSnapshot,

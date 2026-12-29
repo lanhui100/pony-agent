@@ -11,7 +11,7 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn write_valid_bundle(dir: &PathBuf, name: &str) {
+fn write_valid_bundle(dir: &std::path::Path, name: &str) {
     fs::create_dir_all(dir.join("bin")).expect("mkdir bin");
     fs::write(
         dir.join("plugin.json"),

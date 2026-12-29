@@ -73,14 +73,14 @@ pub fn default_rewind_root() -> PathBuf {
     }
     #[cfg(test)]
     {
-        return std::env::temp_dir().join(format!(
+        std::env::temp_dir().join(format!(
             "pony-agent-test-rewind-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
                 .unwrap_or_default()
-        ));
+        ))
     }
     #[cfg(not(test))]
     {
@@ -215,8 +215,7 @@ impl RewindFileStore {
                 .filter(|item| {
                     item.path()
                         .extension()
-                        .map(|ext| ext == "json")
-                        .unwrap_or(false)
+                        .is_some_and(|ext| ext == "json")
                 })
                 .filter_map(|item| fs::read_to_string(item.path()).ok())
                 .filter_map(|text| serde_json::from_str::<SnapshotEntry>(&text).ok())
@@ -282,8 +281,7 @@ impl RewindFileStore {
             .filter(|item| {
                 item.path()
                     .extension()
-                    .map(|ext| ext == "json")
-                    .unwrap_or(false)
+                    .is_some_and(|ext| ext == "json")
             })
             .count()
     }

@@ -35,6 +35,8 @@ pub struct GitDiffRemoteResult {
     pub has_remote: bool,
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn compute_fuzzy_score(query: &str, target: &str) -> Option<f64> {
     let q = query.to_lowercase();
     let t = target.to_lowercase();
@@ -57,12 +59,13 @@ fn compute_fuzzy_score(query: &str, target: &str) -> Option<f64> {
     }
 
     if q_chars.peek().is_none() {
-        Some(matched_count as f64 / t.len() as f64)
+        Some(f64::from(matched_count) / t.len() as f64)
     } else {
         None
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn fuzzy_file_search(args: FuzzyFileSearchArgs) -> Result<FuzzyFileSearchResult, String> {
     let ws_root = if let Some(ref dir) = args.cwd {
         PathBuf::from(dir)
@@ -80,7 +83,7 @@ pub fn fuzzy_file_search(args: FuzzyFileSearchArgs) -> Result<FuzzyFileSearchRes
         .build();
 
     for entry in walker.filter_map(Result::ok) {
-        if entry.file_type().map_or(false, |ft| ft.is_file()) {
+        if entry.file_type().is_some_and(|ft| ft.is_file()) {
             if let Ok(rel) = entry.path().strip_prefix(&canonical_ws) {
                 let rel_str = rel.to_string_lossy().to_string();
                 if let Some(score) = compute_fuzzy_score(&args.query, &rel_str) {

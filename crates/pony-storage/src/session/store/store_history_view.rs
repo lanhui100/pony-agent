@@ -4,7 +4,7 @@
 //! 函数体、分支顺序与语义一字未改；`enrich_history_from_traces` 的 `pub(super)`
 //! 改写为等价的 `pub(in crate::session)`，保持 `session/mod.rs` 的 re-export 契约。
 
-use super::*;
+use super::{TurnTraceRecord, MessageStatus, TurnHistoryMessage, SessionSnapshot, SessionState, default_session_title, DEFAULT_SESSION_SUMMARY, TraceMigrationState, HistoryCursor, snapshot_from_state, EnvironmentInfo, collect_env_info_for_workspace, Path, collect_env_info};
 
 /// 从 trace_timeline 提取最终 assistant 消息的 reasoning_content。
 /// 取最后一条 `call_model` 类型 timeline entry 的 reasoning_content，
@@ -19,6 +19,7 @@ fn extract_reasoning_content(trace: &TurnTraceRecord) -> Option<String> {
 }
 
 /// TurnTraceRecord.phase → MessageStatus 映射
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn derive_status_from_trace(trace: &TurnTraceRecord) -> MessageStatus {
     match trace.phase.as_str() {
         "completed" => MessageStatus::Done,
@@ -61,7 +62,7 @@ pub(in crate::session) fn enrich_history_from_traces(
         if let Some(trace) = turn_trace_history.get(trace_idx) {
             if msg.role == "assistant" {
                 msg.turn_id = Some(trace.turn_id.clone());
-                msg.model_name = trace.provider_model.clone();
+                msg.model_name.clone_from(&trace.provider_model);
                 msg.token_count = trace.output_tokens;
                 msg.reasoning_content = extract_reasoning_content(trace);
                 msg.status = Some(derive_status_from_trace(trace));

@@ -172,6 +172,7 @@ impl CassetteEntry {
 ///
 /// 严格按顺序消费 `cassette.entries`；若请求数超出录制条数，立即返回 HTTP 500
 /// (`cassette_exhausted`) 暴露异常循环或多余重试。
+#[derive(Debug)]
 pub struct CassetteReplayServer {
     base_url: String,
     addr: String,
@@ -217,7 +218,7 @@ impl CassetteReplayServer {
                 let summary = summarize_request(&body);
                 requests_bg
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(body);
 
                 let (status, reason, content_type, resp_body) = if let Some(entry) = entries.get(cursor) {
@@ -226,7 +227,7 @@ impl CassetteReplayServer {
                     recorded.request_summary = Some(summary);
                     served_bg
                         .lock()
-                        .unwrap_or_else(|p| p.into_inner())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(recorded);
                     (
                         entry.status,
@@ -256,7 +257,7 @@ impl CassetteReplayServer {
 
                 let header = format!(
                     "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp_body.as_bytes().len()
+                    resp_body.len()
                 );
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.write_all(resp_body.as_bytes());
@@ -284,14 +285,14 @@ impl CassetteReplayServer {
     pub fn captured_requests(&self) -> Vec<Value> {
         self.requests
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
     pub fn request_count(&self) -> usize {
         self.requests
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
@@ -309,7 +310,7 @@ impl CassetteReplayServer {
         let entries = self
             .served_entries
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         Cassette::new(name, entries)
     }
@@ -346,6 +347,7 @@ fn summarize_request(body: &Value) -> CassetteRequestSummary {
     }
 }
 
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn http_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",

@@ -123,7 +123,7 @@ impl PonySentryConfig {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 option_env!("PONYSENTRY_BUILD_CLIENT_TOKEN")
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .filter(|s| !s.trim().is_empty())
             });
 
@@ -154,12 +154,13 @@ impl PonySentryConfig {
     /// 语义：`Some` 且合法 ⇒ 覆盖为 **trim 后的值**；`None` / 纯空白 / 不合规 ⇒ **保持原值**
     /// （不覆盖成空串，也不落非法字符）。
     /// 合法化规则（与 OTel `service.version` 显式入参同一套，契约 PA51-C1-T4，判定顺序即
-    /// [`normalize_release_value`] 的实现顺序）：① **先**拒绝任何 `char::is_control()` 控制字符
+    /// `normalize_release_value` 的实现顺序）：① **先**拒绝任何 `char::is_control()` 控制字符
     /// （**先于 trim**，否则 `"1.2.3\n"` 会被 trim 洗白而放行）；② **再** trim 并判空；
     /// ③ trim 后字节长度上限 **64**；任一条不合规即视为未提供 ⇒ 保持原值。
     /// 与 [`Self::from_env`] 的差异（契约 PA51-C1-T5）：env `APP_RELEASE` 路径**保留原值不 trim**，
     /// 本构造器 trim 后写入 —— 既有 env 语义不改，差异如实登记在契约矩阵。
     /// 纯构造器语义：不读取 env、不产生 IO、不改动其它字段。
+    #[must_use]
     pub fn with_release(self, release: Option<&str>) -> Self {
         let Some(release) = release.and_then(normalize_release_value) else {
             return self;

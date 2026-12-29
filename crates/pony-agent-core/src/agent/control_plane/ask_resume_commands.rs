@@ -17,7 +17,7 @@
 //!   `flush_session_buffered_events`（内联在 `execute_graph_run_stream_step` 内，此处再幂等补一次 flush）。
 //! - 失败语义：run 解析/准备失败 ⇒ 结构化日志 + 回落旧路径（无 run 事实，交给 C3 的
 //!   `ask_resume_unavailable` fail-closed 兜底）；执行失败 ⇒ **只记日志，绝不重跑**（turn 已执行过）。
-use super::*;
+use super::{GraphRunTurnResponse, HostControlPlane, TurnEventSink, StartTurnStreamCommand, TurnStreamOutcome, RecordingTurnEventSink, ContinueGraphRunStreamCommand, PreparedGraphRunStream, next_graph_run_id, StartGraphRunStreamCommand, GraphRunPhase, TurnInput};
 
 /// 新建 run 时的兜底 goal：`prepare_start_graph_run_stream` 对空 goal 直接 `Err`，绝不留空串。
 const ASK_AWARE_FALLBACK_GOAL: &str = "宿主流式轮次（Ask 可恢复）";
@@ -79,85 +79,82 @@ impl HostControlPlane {
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
         // PA-095 #3：入口返回前补提交缓冲事件（终态发射时 sessions 锁可能被 trace 持久化
         // worker 占用而被 try_write 保留；此时锁已释放）。
-        match self.prepare_ask_aware_graph_run_stream(&command) {
-            Some(mut prepared) => {
-                if turn_kind.is_some() {
-                    prepared.turn_kind = turn_kind;
+        if let Some(mut prepared) = self.prepare_ask_aware_graph_run_stream(&command) {
+            if turn_kind.is_some() {
+                prepared.turn_kind = turn_kind;
+            }
+            let run_id = prepared.run_id.clone();
+            let turn_id = prepared.turn_id.clone();
+            let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
+            let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
+            match step {
+                Ok(response) => {
+                    crate::agent::otel::log::log_json_with_fields(
+                        "debug",
+                        "ask-aware turn finished inside a real graph run",
+                        None,
+                        &[
+                            ("run_id", serde_json::json!(run_id)),
+                            ("turn_id", serde_json::json!(turn_id)),
+                            (
+                                "decision",
+                                serde_json::json!(format!("{:?}", response.decision.kind)),
+                            ),
+                            (
+                                "run_phase",
+                                serde_json::json!(format!("{:?}", response.run.phase)),
+                            ),
+                        ],
+                    );
+                    Ok(())
                 }
-                let run_id = prepared.run_id.clone();
-                let turn_id = prepared.turn_id.clone();
-                let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
-                let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
-                match step {
-                    Ok(response) => {
-                        crate::agent::otel::log::log_json_with_fields(
-                            "debug",
-                            "ask-aware turn finished inside a real graph run",
-                            None,
-                            &[
-                                ("run_id", serde_json::json!(run_id)),
-                                ("turn_id", serde_json::json!(turn_id)),
-                                (
-                                    "decision",
-                                    serde_json::json!(format!("{:?}", response.decision.kind)),
-                                ),
-                                (
-                                    "run_phase",
-                                    serde_json::json!(format!("{:?}", response.run.phase)),
-                                ),
-                            ],
-                        );
-                        Ok(())
-                    }
-                    Err(error) => {
-                        // F2：错误必须**回传宿主**（否则 TUI 只 unregister sink、不补发终态，
-                        // `is_streaming` 会永久为真、输入与排队派发彻底卡死）。同时：单步执行失败
-                        // 意味着 turn **已经跑过**（可能已派发终态事件）⇒ 绝不重跑、绝不回落旧入口。
-                        crate::agent::otel::log::log_json_with_fields(
-                            "error",
-                            "ask-aware graph run step failed after turn execution; not retried",
-                            None,
-                            &[
-                                ("run_id", serde_json::json!(run_id)),
-                                ("turn_id", serde_json::json!(turn_id)),
-                                ("error", serde_json::json!(error)),
-                            ],
-                        );
-                        Err(error)
-                    }
+                Err(error) => {
+                    // F2：错误必须**回传宿主**（否则 TUI 只 unregister sink、不补发终态，
+                    // `is_streaming` 会永久为真、输入与排队派发彻底卡死）。同时：单步执行失败
+                    // 意味着 turn **已经跑过**（可能已派发终态事件）⇒ 绝不重跑、绝不回落旧入口。
+                    crate::agent::otel::log::log_json_with_fields(
+                        "error",
+                        "ask-aware graph run step failed after turn execution; not retried",
+                        None,
+                        &[
+                            ("run_id", serde_json::json!(run_id)),
+                            ("turn_id", serde_json::json!(turn_id)),
+                            ("error", serde_json::json!(error)),
+                        ],
+                    );
+                    Err(error)
                 }
             }
-            None => {
-                // run 解析/准备失败：落结构化日志后回落旧路径（无 run 事实）。此形态下若模型发起
-                // Ask，C3 会把挂起收口成可读失败终态 `ask_resume_unavailable`，不再静默死等。
-                crate::agent::otel::log::log_json_with_fields(
-                    "warn",
-                    "ask-aware graph run unavailable; falling back to legacy no-run turn path",
-                    None,
-                    &[
-                        (
-                            "session_id",
-                            serde_json::json!(command.input.session_id.clone()),
-                        ),
-                        ("turn_id", serde_json::json!(command.turn_id.clone())),
-                        ("fallback", serde_json::json!("start_turn_stream_legacy")),
-                    ],
-                );
-                let state_guard =
-                    self.begin_tracked_session(&session_id_for_flush, "legacy_streaming_turn");
-                let hb_sink = super::agent_state_commands::HeartbeatTurnEventSink::new(
-                    self,
-                    &session_id_for_flush,
-                    sink,
-                );
-                self.start_turn_stream_legacy(&hb_sink, command, turn_kind);
-                let (phase, err) = hb_sink
-                    .last_terminal_outcome()
-                    .unwrap_or_else(|| ("completed".to_string(), None));
-                state_guard.finish_from_turn_phase(&phase, err);
-                // 旧路径自身负责派发终态（含 C3 的 fail-closed 收口），此处没有可回传的错误。
-                Ok(())
-            }
+        } else {
+            // run 解析/准备失败：落结构化日志后回落旧路径（无 run 事实）。此形态下若模型发起
+            // Ask，C3 会把挂起收口成可读失败终态 `ask_resume_unavailable`，不再静默死等。
+            crate::agent::otel::log::log_json_with_fields(
+                "warn",
+                "ask-aware graph run unavailable; falling back to legacy no-run turn path",
+                None,
+                &[
+                    (
+                        "session_id",
+                        serde_json::json!(command.input.session_id.clone()),
+                    ),
+                    ("turn_id", serde_json::json!(command.turn_id.clone())),
+                    ("fallback", serde_json::json!("start_turn_stream_legacy")),
+                ],
+            );
+            let state_guard =
+                self.begin_tracked_session(&session_id_for_flush, "legacy_streaming_turn");
+            let hb_sink = super::agent_state_commands::HeartbeatTurnEventSink::new(
+                self,
+                &session_id_for_flush,
+                sink,
+            );
+            self.start_turn_stream_legacy(&hb_sink, command, turn_kind);
+            let (phase, err) = hb_sink
+                .last_terminal_outcome()
+                .unwrap_or_else(|| ("completed".to_string(), None));
+            state_guard.finish_from_turn_phase(&phase, err);
+            // 旧路径自身负责派发终态（含 C3 的 fail-closed 收口），此处没有可回传的错误。
+            Ok(())
         }
     }
 
@@ -195,7 +192,7 @@ impl HostControlPlane {
     /// 为什么必须另立入口：`Result<(), String>` 只能区分「执行失败」，无法区分「执行成功但
     /// `failed` 终态」（一次上游 429 就是后者）。宿主在恢复轮之后要判断「goal 续轮是否可以
     /// 重入」，判据必须是终态归约（与 `start_turn_stream_checked` 同一套
-    /// `RecordingTurnEventSink` + [`HostControlPlane::reduce_turn_outcome`]）。
+    /// `RecordingTurnEventSink` + `HostControlPlane::reduce_turn_outcome`）。
     ///
     /// 失败语义与既有版本逐字一致：`Err` = 该轮**已执行过**但单步收口失败（不重跑）；
     /// `Ok(Unknown)` = 无可采终态（调用方不得当作成功）；run 不可续时仍回落到通用入口。
@@ -283,7 +280,7 @@ impl HostControlPlane {
 
     /// wave-65 C4（run-bound 迁移）：**审批**决策成功后的续轮，钉死在挂起时的同一 graph run 上。
     ///
-    /// 与 [`Self::continue_ask_resume_turn_stream`] 同构（共用 [`Self::continue_bound_graph_run_stream`]
+    /// 与 [`Self::continue_ask_resume_turn_stream`] 同构（共用 `Self::continue_bound_graph_run_stream`
     /// 的 prepare+step，不复制第二套图执行逻辑），但失败语义不同：Ask 在 run 不可续时回落到通用
     /// 入口（答案另有注入通道），审批**没有**可回落的一次性注入 —— 新起 turn 会让「已批准」与
     /// 挂起上下文脱钩（最多退化成再审批循环），因此这里 **fail-closed**：只留痕 + 回传错误，
@@ -783,14 +780,13 @@ fn ask_aware_goal(input: &TurnInput) -> String {
             } else {
                 Some(message)
             }
-        })
-        .map(str::to_string)
-        .unwrap_or_else(|| ASK_AWARE_FALLBACK_GOAL.to_string())
+        }).map_or_else(|| ASK_AWARE_FALLBACK_GOAL.to_string(), str::to_string)
 }
 
 #[cfg(test)]
 mod ask_resume_fallback_tests {
     use super::*;
+    use super::super::*;
 
     use crate::agent::config::{
         ProviderModelCapabilities, ProviderSelectionResolver, ResolvedProviderSelection,
@@ -902,7 +898,7 @@ mod ask_resume_fallback_tests {
                 let payload = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                      Connection: close\r\n\r\n{}",
-                    response_body.as_bytes().len(),
+                    response_body.len(),
                     response_body
                 );
                 let _ = stream.write_all(payload.as_bytes());

@@ -829,6 +829,7 @@ fn is_dsml_protocol_line(line: &str) -> bool {
 /// 2) 本次事故在无状态折叠时写进旧库的历史脏行（含 `［工具调用］` + 碎裂协议属性/闭标签）。
 ///
 /// **只在协议块内 / 非 fenced 代码块内生效**。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 fn is_dsml_fragment_line(line: &str) -> bool {
     let trimmed = line.trim_start();
     let lower = trimmed.to_ascii_lowercase();

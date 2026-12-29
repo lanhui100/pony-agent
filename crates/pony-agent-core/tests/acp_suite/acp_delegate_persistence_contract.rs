@@ -67,7 +67,6 @@ fn isolate_process_data_dir() {
 }
 
 /// 全局事件持久化通道是进程级单槽（`turn_flow::register_event_persist`）⇒ 三用例串行。
-
 struct Fixture {
     root: PathBuf,
 }
@@ -246,7 +245,7 @@ impl MockProvider {
                 }
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    reply.body.as_bytes().len()
+                    reply.body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(reply.body.as_bytes());

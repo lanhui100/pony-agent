@@ -1,4 +1,4 @@
-use super::*;
+use super::{TurnInputImage, RetrievedContextState, ProviderDecision, Value, provider_native_assistant_message_with_reasoning_value, provider_native_assistant_message_with_reasoning, provider_native_user_message, TurnToolActivity, BuildContextObservation, ProviderEventMeta, TraceTimelineEntry, ModelHopTraceContent, ProviderCallCacheRecord};
 
 pub(super) const MAX_TURN_IMAGES: usize = 600;
 
@@ -19,8 +19,7 @@ pub(super) fn validate_turn_images(images: &[TurnInputImage]) -> Result<(), Stri
         .sum::<u64>();
     if total_bytes > MAX_TURN_IMAGE_BYTES {
         return Err(format!(
-            "Attached image payload is too large for a single turn. Limit={} bytes.",
-            MAX_TURN_IMAGE_BYTES
+            "Attached image payload is too large for a single turn. Limit={MAX_TURN_IMAGE_BYTES} bytes."
         ));
     }
 
@@ -34,8 +33,7 @@ pub(super) fn should_recall_recent_images(retrieved: &RetrievedContextState) -> 
         .iter()
         .rev()
         .find(|message| message.role == "user")
-        .map(|message| !message.attachments.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|message| !message.attachments.is_empty());
     if !latest_user_message_has_attachments {
         return false;
     }
@@ -56,6 +54,7 @@ pub(super) fn recalled_image_limit(user_message: &str) -> usize {
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(super) fn native_transcript_for_completed_turn(
     user_message: &str,
     decision: &ProviderDecision,
@@ -123,6 +122,7 @@ pub(super) fn timeline_state_for_phase(phase: &str) -> String {
 ///
 /// 取不到结构化错误时返回 `None`——刻意不回退 description：同一 timeline 条目的
 /// text 字段已经承载描述文本，error 回退同一字符串只会复现「错误栏显示描述」的假象。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 pub(super) fn turn_tool_activity_error_text(activity: &TurnToolActivity) -> Option<String> {
     if activity.status != "error" && activity.status != "aborted" {
         return None;
@@ -215,7 +215,7 @@ pub(super) fn build_stream_started_trace_timeline(
 
     if build_context_uses_retrieval(build_context_observation) {
         timeline.push(TraceTimelineEntry {
-            id: format!("retrieval-{}", sequence),
+            id: format!("retrieval-{sequence}"),
             kind: "prepare_retrieval".to_string(),
             label: "PREPARE RETRIEVAL".to_string(),
             state: "completed".to_string(),
@@ -245,7 +245,7 @@ pub(super) fn build_stream_started_trace_timeline(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -277,7 +277,7 @@ pub(super) fn build_stream_started_trace_timeline(
     sequence += 1;
 
     timeline.push(TraceTimelineEntry {
-        id: format!("model-{}", sequence),
+        id: format!("model-{sequence}"),
         kind: "call_model".to_string(),
         label: "CALL MODEL #1".to_string(),
         state: "active".to_string(),
@@ -310,8 +310,7 @@ pub(super) fn build_stream_started_trace_timeline(
 // PA-100 审核更正（A-P3-2 / B-P2-3）：本构建器并非测试专用——turn_stream.rs 仍在
 // 生产事件中调用它生成进度态 timeline；持久化终态走 build_persisted_trace_timeline。
 // 两个 builder 的字段语义（含 error 提取）必须保持一致。
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_stream_progress_trace_timeline(
     _user_message: &str,
     provider_meta: &ProviderEventMeta,
@@ -336,7 +335,7 @@ pub(super) fn build_stream_progress_trace_timeline(
 
     if build_context_uses_retrieval(build_context_observation) {
         timeline.push(TraceTimelineEntry {
-            id: format!("retrieval-{}", sequence),
+            id: format!("retrieval-{sequence}"),
             kind: "prepare_retrieval".to_string(),
             label: "PREPARE RETRIEVAL".to_string(),
             state: "completed".to_string(),
@@ -366,7 +365,7 @@ pub(super) fn build_stream_progress_trace_timeline(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -404,7 +403,7 @@ pub(super) fn build_stream_progress_trace_timeline(
             "completed"
         };
         timeline.push(TraceTimelineEntry {
-            id: format!("model-{}", sequence),
+            id: format!("model-{sequence}"),
             kind: "call_model".to_string(),
             label: format!("CALL MODEL #{}", model_index + 1),
             state: model_state.to_string(),
@@ -463,7 +462,7 @@ pub(super) fn build_stream_progress_trace_timeline(
                 "completed"
             };
             timeline.push(TraceTimelineEntry {
-                id: format!("tool-{}", sequence),
+                id: format!("tool-{sequence}"),
                 kind: "call_tool".to_string(),
                 label: format!("CALL TOOL #{} · {}", model_index + 1, parent_tool.name),
                 state: tool_state.to_string(),
@@ -496,7 +495,7 @@ pub(super) fn build_stream_progress_trace_timeline(
             // return_result；running 中间态不产生）。
             if parent_tool.status != "running" {
                 timeline.push(TraceTimelineEntry {
-                    id: format!("return-{}", sequence),
+                    id: format!("return-{sequence}"),
                     kind: "return_result".to_string(),
                     label: "RETURN RESULT".to_string(),
                     state: if parent_tool.status == "error" {
@@ -537,9 +536,9 @@ pub(super) fn build_stream_progress_trace_timeline(
 
 /// Wave-15 R2：legacy 兼容入口（无 per-call provider 记录）——签名保持不变，
 /// 薄委托给 `build_persisted_trace_timeline_with_provider_calls(..., &[])`。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_persisted_trace_timeline(
-    _user_message: &str,
+    user_message: &str,
     phase: &str,
     provider_meta: Option<&ProviderEventMeta>,
     provider_source: Option<&str>,
@@ -560,7 +559,7 @@ pub(super) fn build_persisted_trace_timeline(
     turn_duration_ms: Option<u64>,
 ) -> Vec<TraceTimelineEntry> {
     build_persisted_trace_timeline_with_provider_calls(
-        _user_message,
+        user_message,
         phase,
         provider_meta,
         provider_source,
@@ -589,7 +588,7 @@ pub(super) fn build_persisted_trace_timeline(
 /// total/TTFT/duration；整轮聚合只允许由 `checkpoint_persist`（及轮级记录）承载，
 /// **严禁**覆盖 per-call 条目。`provider_call_records` 为空时保留 legacy 行为
 /// （末条 call_model 承接整轮聚合）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "保持既有内部调用签名以维持跨模块契约")]
 pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     _user_message: &str,
     phase: &str,
@@ -620,7 +619,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     if let Some(observation) = build_context_observation {
         if build_context_uses_retrieval(observation) {
             timeline.push(TraceTimelineEntry {
-                id: format!("retrieval-{}", sequence),
+                id: format!("retrieval-{sequence}"),
                 kind: "prepare_retrieval".to_string(),
                 label: "PREPARE RETRIEVAL".to_string(),
                 state: "completed".to_string(),
@@ -651,7 +650,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
     }
 
     timeline.push(TraceTimelineEntry {
-        id: format!("context-{}", sequence),
+        id: format!("context-{sequence}"),
         kind: "build_context".to_string(),
         label: "BUILD CONTEXT".to_string(),
         state: "completed".to_string(),
@@ -700,7 +699,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
             "completed".to_string()
         };
         timeline.push(TraceTimelineEntry {
-            id: format!("model-{}", sequence),
+            id: format!("model-{sequence}"),
             kind: "call_model".to_string(),
             label: format!("CALL MODEL #{}", model_index + 1),
             state,
@@ -750,7 +749,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
                 "completed".to_string()
             };
             timeline.push(TraceTimelineEntry {
-                id: format!("tool-{}", sequence),
+                id: format!("tool-{sequence}"),
                 kind: "call_tool".to_string(),
                 label: format!("CALL TOOL #{} · {}", model_index + 1, parent_tool.name),
                 state: tool_state.clone(),
@@ -782,7 +781,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
             // PA-095 #3：return_result 条目（与事件折叠重建同构——tool/result →
             // return_result）。
             timeline.push(TraceTimelineEntry {
-                id: format!("return-{}", sequence),
+                id: format!("return-{sequence}"),
                 kind: "return_result".to_string(),
                 label: "RETURN RESULT".to_string(),
                 state: tool_state,
@@ -819,7 +818,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
         .rev()
         .find(|entry| entry.kind == "call_model")
     {
-        last_model_entry.state = terminal_state.to_string();
+        last_model_entry.state = terminal_state;
         last_model_entry.provider_requested_name =
             provider_meta.map(|meta| meta.requested_name.clone());
         last_model_entry.provider_name = provider_meta.map(|meta| meta.provider_name.clone());
@@ -847,7 +846,7 @@ pub(super) fn build_persisted_trace_timeline_with_provider_calls(
 
     if phase == "completed" {
         timeline.push(TraceTimelineEntry {
-            id: format!("checkpoint-{}", sequence),
+            id: format!("checkpoint-{sequence}"),
             kind: "checkpoint_persist".to_string(),
             label: "PERSIST CHECKPOINT".to_string(),
             state: "completed".to_string(),

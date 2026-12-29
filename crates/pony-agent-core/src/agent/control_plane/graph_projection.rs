@@ -1,6 +1,6 @@
 // graph_projection: checkpoint / submission plan / control boundary / run control 投影。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, GraphRunCheckpoint, ExecutionCheckpoint, GraphRunPhase, GraphRunStopReason, execution_checkpoint_contract_version, refresh_execution_checkpoint_projection, ExecutionCheckpointQuery, TurnTraceRecord, SessionSnapshot, GraphRunSubmissionPlan, RunControlCheckpointContext, build_submission_plan_run_control_hook_envelope, CanonicalGraphRunEventType, GraphRun, GraphRunControlBoundaryEvidence, GraphRunQuery, HistoryStateHookEvidence, HistoryStateAuditSummary, RunControlAuditSummary, build_missing_run_control_audit_summary, RunControlAuditCurrentContext, RunControlAuditActionSummary, HistoryCursor, HistoryCursorMode, HistoryCheckoutMode, SessionHistoryCheckoutMode, HistoryNode, HistoryNodeView, HistoryBranch, HistoryBranchView, HistoryCursorState};
 
 impl HostControlPlane {
     pub(crate) fn execution_checkpoint_from_graph_run_checkpoint(
@@ -286,17 +286,13 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub(crate) fn resolve_submission_command_against_run(
         run: Option<&GraphRun>,
         requested_command: &str,
     ) -> (String, Option<String>, &'static str) {
         let Some(run) = run else {
-            let command = if requested_command == "start_graph_run_stream" {
-                "start_graph_run_stream"
-            } else {
-                "start_graph_run_stream"
-            };
-            return (command.to_string(), None, "default");
+            return ("start_graph_run_stream".to_string(), None, "default");
         };
 
         let run_id = Some(run.id.clone());
@@ -468,9 +464,7 @@ impl HostControlPlane {
                 .map(|item| Self::graph_run_phase_token(&item.phase).to_string())
                 .or_else(|| checkpoint.map(|item| item.projected_runtime_phase.clone()))
                 .unwrap_or_else(|| "idle".to_string()),
-            checkpoint_status: checkpoint
-                .map(|item| item.status.clone())
-                .unwrap_or_else(|| "missing".to_string()),
+            checkpoint_status: checkpoint.map_or_else(|| "missing".to_string(), |item| item.status.clone()),
             active_run_id: run
                 .map(|item| item.id.clone())
                 .or_else(|| checkpoint.and_then(|item| item.run_id.clone())),
@@ -501,8 +495,7 @@ impl HostControlPlane {
         }
 
         let degraded = checkpoint
-            .map(|item| item.recovery_mode == "replay_required")
-            .unwrap_or(false);
+            .is_some_and(|item| item.recovery_mode == "replay_required");
         let result_kind = match command_kind.as_str() {
             "stop_graph_run" => "accepted",
             "resume_graph_run_stream" => "resumed",
@@ -511,13 +504,11 @@ impl HostControlPlane {
             "start_graph_run_stream" => "started",
             _ => "available",
         };
-        let run_phase = run
-            .map(|item| Self::graph_run_phase_token(&item.phase).to_string())
-            .unwrap_or_else(|| "unknown".to_string());
+        let run_phase = run.map_or_else(|| "unknown".to_string(), |item| Self::graph_run_phase_token(&item.phase).to_string());
         summary.action_evidence_summary = RunControlAuditActionSummary {
             status: "available".to_string(),
             source_family: "run_control".to_string(),
-            command_kind: Some(command_kind.clone()),
+            command_kind: Some(command_kind),
             boundary: Some(evidence.hook_point.clone()),
             result_kind: Some(result_kind.to_string()),
             summary: evidence.summary.clone(),
@@ -587,6 +578,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(crate) fn history_checkout_mode_from_session(
         mode: crate::agent::session::HistoryCheckoutMode,
     ) -> HistoryCheckoutMode {

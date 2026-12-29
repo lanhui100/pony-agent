@@ -6,7 +6,7 @@ use super::{provider_log, TokenUsage, USAGE_ORIGIN_PROVIDER};
 
 pub fn extract_openai_usage(payload: &Value) -> Option<TokenUsage> {
     let usage = payload.get("usage")?;
-    provider_log(format!("usage:openai raw={}", usage));
+    provider_log(format!("usage:openai raw={usage}"));
     let cache_hit = usage
         .get("prompt_cache_hit_tokens")
         .and_then(Value::as_u64)

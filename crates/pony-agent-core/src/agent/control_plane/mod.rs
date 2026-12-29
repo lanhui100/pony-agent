@@ -112,10 +112,10 @@ pub struct HostControlPlane {
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
     /// PA-095 #3：本控制面的事件持久化通道句柄（会话绑定路由用）。
     /// 生产路径经 turn_flow 全局注册表消费；字段本身仅由下方测试面 getter 读取。
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "仅在测试目标中使用的内部辅助项"))]
     event_persist_channel: Arc<crate::agent::turn_flow::EventPersistFn>,
     /// PA-095 #3：本控制面的缓冲 flush 请求通道句柄（会话绑定路由用）。
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "仅在测试目标中使用的内部辅助项"))]
     event_flush_channel: Arc<crate::agent::turn_flow::EventFlushFn>,
     /// wave-60 C2：按 `turn_id` 注册的**立即应答**事件出口（`stop_turn` 被接受时同步派发
     /// `turn:stop_requested`）。`Send + Sync` 上界是硬要求：本控制面是宿主 managed state。
@@ -153,6 +153,10 @@ pub struct HostControlPlane {
     model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
     /// 实例级团队/子智能体编排注册表（与 `runtime.team_registry()` 共享同一 `Arc`）。
     team_registry: Arc<crate::agent::orchestration_registry::TeamRegistry>,
+}
+
+impl std::fmt::Debug for HostControlPlane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("HostControlPlane").finish_non_exhaustive() }
 }
 
 impl HostControlPlane {
@@ -198,6 +202,10 @@ pub struct HostControlPlaneBuilder {
     load_local_plugins: bool,
     default_ask_timeout_seconds: Option<i64>,
     lease_store_path: Option<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for HostControlPlaneBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("HostControlPlaneBuilder").finish_non_exhaustive() }
 }
 
 fn wire_session_event_channels(
@@ -401,39 +409,39 @@ impl HostControlPlaneBuilder {
         Self::new().graph_run_store(default_graph_run_store())
     }
 
-    pub fn runtime(mut self, runtime: AgentRuntime) -> Self {
+    #[must_use] pub fn runtime(mut self, runtime: AgentRuntime) -> Self {
         self.runtime = Some(runtime);
         self.runtime_builder = None;
         self
     }
 
-    pub fn runtime_builder(mut self, runtime_builder: AgentRuntimeBuilder) -> Self {
+    #[must_use] pub fn runtime_builder(mut self, runtime_builder: AgentRuntimeBuilder) -> Self {
         self.runtime_builder = Some(runtime_builder);
         self.runtime = None;
         self
     }
 
-    pub fn execution_control(mut self, execution_control: ExecutionControlRegistry) -> Self {
+    #[must_use] pub fn execution_control(mut self, execution_control: ExecutionControlRegistry) -> Self {
         self.execution_control = Some(execution_control);
         self
     }
 
-    pub fn graph_run_store(mut self, graph_runs: GraphRunStore) -> Self {
+    #[must_use] pub fn graph_run_store(mut self, graph_runs: GraphRunStore) -> Self {
         self.graph_runs = Some(graph_runs);
         self
     }
 
-    pub fn graph_runner(mut self, graph_runner: GraphRunner) -> Self {
+    #[must_use] pub fn graph_runner(mut self, graph_runner: GraphRunner) -> Self {
         self.graph_runner = Some(graph_runner);
         self
     }
 
-    pub fn graph_planner(mut self, graph_planner: Box<dyn GraphPlanner>) -> Self {
+    #[must_use] pub fn graph_planner(mut self, graph_planner: Box<dyn GraphPlanner>) -> Self {
         self.graph_planner = Some(graph_planner);
         self
     }
 
-    pub fn ask_dispatcher(mut self, ask_dispatcher: Arc<GovernedDispatcher>) -> Self {
+    #[must_use] pub fn ask_dispatcher(mut self, ask_dispatcher: Arc<GovernedDispatcher>) -> Self {
         self.ask_dispatcher = Some(ask_dispatcher);
         self
     }
@@ -441,7 +449,7 @@ impl HostControlPlaneBuilder {
     /// ADR 0074: inject the durable Ask store. Left unset, the builder adopts the store opened by
     /// the runtime's SQLite session store (`SessionStore::new()`), so pending Asks are recovered
     /// from the same `sessions.db` after a restart.
-    pub fn ask_store(
+    #[must_use] pub fn ask_store(
         mut self,
         ask_store: Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>,
     ) -> Self {
@@ -450,7 +458,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// wave-60 C5：注入宽限期收口监督者（测试用毫秒级小值；生产用缺省 2000/250 ms）。
-    pub fn stop_escalation(
+    #[must_use] pub fn stop_escalation(
         mut self,
         stop_escalation: Arc<crate::agent::stop_escalation::StopEscalation>,
     ) -> Self {
@@ -459,8 +467,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P0-C：注入实例级 Goal 存储作用域。
-    #[must_use]
-    pub fn goal_scope(
+    #[must_use] pub fn goal_scope(
         mut self,
         goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
     ) -> Self {
@@ -469,8 +476,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-A：显式配置本控制面的有界优先级子代理队列（深度与等待超时）。
-    #[must_use]
-    pub fn subagent_queue_config(
+    #[must_use] pub fn subagent_queue_config(
         mut self,
         config: crate::agent::priority_queue::SubagentQueueConfig,
     ) -> Self {
@@ -479,16 +485,14 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-1：启用生产默认有界优先级排队队列（深度 32、等待 30s），替代超限直接 `subagent_busy` 拒单。
-    #[must_use]
-    pub fn with_default_subagent_queue(mut self) -> Self {
+    #[must_use] pub fn with_default_subagent_queue(mut self) -> Self {
         self.subagent_queue_config =
             Some(crate::agent::priority_queue::SubagentQueueConfig::production_default());
         self
     }
 
     /// P1-C：注入自定义可演进存储端口（本地文件系统 / 内存 / 未来 PostgreSQL+S3）。
-    #[must_use]
-    pub fn storage_port(
+    #[must_use] pub fn storage_port(
         mut self,
         storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
     ) -> Self {
@@ -497,8 +501,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-3：启用单机默认 SQLite 单写队列快照 + 本地内容寻址 Blob 存储（位于 `sessions.db` 同目录）。
-    #[must_use]
-    pub fn with_default_local_storage(mut self) -> Self {
+    #[must_use] pub fn with_default_local_storage(mut self) -> Self {
         let base = pony_storage::sqlite_session::default_sqlite_path();
         let db_path = base.with_file_name("session-snapshots.db");
         let blob_dir = base.with_file_name("blobs");
@@ -519,8 +522,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
-    #[must_use]
-    pub fn session_cache_config(
+    #[must_use] pub fn session_cache_config(
         mut self,
         config: pony_storage::session_lru::SessionLruConfig,
     ) -> Self {
@@ -529,29 +531,25 @@ impl HostControlPlaneBuilder {
     }
 
     /// P2-2（B1796122744899）：在生产宿主装配时按双重信任校验自动装载本地插件与 auto_start Sidecar。
-    #[must_use]
-    pub fn with_local_plugins(mut self) -> Self {
+    #[must_use] pub fn with_local_plugins(mut self) -> Self {
         self.load_local_plugins = true;
         self
     }
 
     /// O1-A（B1795745933149）：为生产宿主启用 `ask_user` 默认 120 秒 timed 等待语义。
-    #[must_use]
-    pub fn with_default_timed_ask(mut self) -> Self {
+    #[must_use] pub fn with_default_timed_ask(mut self) -> Self {
         self.default_ask_timeout_seconds = Some(pony_protocol::DEFAULT_ASK_TIMEOUT_SECONDS);
         self
     }
 
     /// P0-3：显式配置心跳租约持久化文件路径（用于进程重启后自动恢复 `Interrupted`）。
-    #[must_use]
-    pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
+    #[must_use] pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
         self.lease_store_path = Some(path);
         self
     }
 
     /// P0-3：按单源数据目录挂载默认 `agent-leases.json` 心跳租约持久化（供桌面端与 TUI 生产入口使用）。
-    #[must_use]
-    pub fn with_default_lease_persistence(self) -> Self {
+    #[must_use] pub fn with_default_lease_persistence(self) -> Self {
         self.lease_store_path(agent_state_commands::default_agent_lease_store_path())
     }
 
@@ -582,7 +580,7 @@ impl HostControlPlaneBuilder {
         // Ask control surface (`ask_answer` / `graph_resume_ask`) hits the exact pending-request
         // store and run bindings the runtime's turn loop persists (design.md Decision 5, P1-1).
         let graph_runs = Arc::new(Mutex::new(
-            self.graph_runs.unwrap_or_else(GraphRunStore::new),
+            self.graph_runs.unwrap_or_default(),
         ));
         runtime.set_graph_run_store(Arc::clone(&graph_runs));
         // 会话级模型选择：宿主面写、runtime 读，必须是同一个 `Arc`，否则「切了模型不生效」。
@@ -611,14 +609,14 @@ impl HostControlPlaneBuilder {
         }
         let execution_control = self
             .execution_control
-            .unwrap_or_else(ExecutionControlRegistry::new);
+            .unwrap_or_default();
         let team_registry = Arc::clone(runtime.team_registry());
         HostControlPlane {
             runtime: RwLock::new(runtime),
             sessions_rwlock,
             execution_control: execution_control.clone(),
             graph_runs,
-            graph_runner: self.graph_runner.unwrap_or_else(GraphRunner::new),
+            graph_runner: self.graph_runner.unwrap_or_default(),
             graph_planner: self.graph_planner.unwrap_or_else(|| Box::new(DefaultGraphPlanner)),
             capability_registry,
             frontend_diagnostics: FrontendDiagnosticsStore::new(default_frontend_diagnostics_sqlite_path()),
@@ -667,6 +665,7 @@ pub(crate) struct BufferedTurnEvent {
 
 
 /// 当前时刻（Unix ms），用作事件产生时刻与旧批回落时间。
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")]
 pub(crate) fn now_event_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -729,8 +728,7 @@ fn commit_event_batch(
             events.len(),
             events
                 .first()
-                .map(|e| e.type_name())
-                .unwrap_or("none")
+                .map_or("none", pony_protocol::turn_event::TurnEvent::type_name)
         ));
         return false;
     }
@@ -814,7 +812,7 @@ fn strip_protocol_from_persisted_event(
     event
 }
 
-pub struct DesktopHostPreset;
+#[derive(Debug)] pub struct DesktopHostPreset;
 
 impl DesktopHostPreset {
     pub fn builder() -> HostControlPlaneBuilder {
@@ -908,7 +906,7 @@ impl HostControlPlane {
     ///
     /// 作用域强制（fail-closed）：空/空白 `session_id` 一律返回空数组并打一条日志 —— 无作用域的
     /// 列举会把别的会话的 `requestId`/`version` 泄漏给当前面板。
-    /// **不再做过期过滤**：审批去墙钟后 `expires_at_ms` 只是留痕，判据见 [`approval_is_listable`]。
+    /// **不再做过期过滤**：审批去墙钟后 `expires_at_ms` 只是留痕，判据见 `approval_is_listable`。
     pub fn list_pending_approvals(&self, session_id: &str) -> serde_json::Value {
         let scope = session_id.trim();
         if scope.is_empty() {
@@ -1079,9 +1077,7 @@ impl HostControlPlane {
             .run_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(next_graph_run_id);
+            .filter(|value| !value.is_empty()).map_or_else(next_graph_run_id, str::to_string);
 
         let run = {
             let runtime = self.runtime.read().expect("runtime lock poisoned");
@@ -1215,9 +1211,7 @@ impl HostControlPlane {
             .run_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(next_graph_run_id);
+            .filter(|value| !value.is_empty()).map_or_else(next_graph_run_id, str::to_string);
 
         let run = {
             let runtime = self.runtime.read().expect("runtime lock poisoned");
@@ -1439,7 +1433,7 @@ impl HostControlPlane {
         }
     }
 
-    fn execute_graph_run_stream_step<S: TurnEventSink>(
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] fn execute_graph_run_stream_step<S: TurnEventSink>(
         &self,
         sink: &S,
         prepared: PreparedGraphRunStream,
@@ -1524,7 +1518,7 @@ impl HostControlPlane {
                 // (design.md Decision 5). The graph's `has_unresolved_ask_waits` guard keeps the
                 // run in `WaitingUser` until the host answers and `resume_ask_wait` injects the
                 // unique terminal result.
-                let decision = run.last_decision.clone().unwrap_or_else(|| GraphDecision {
+                let decision = run.last_decision.unwrap_or_else(|| GraphDecision {
                     kind: GraphDecisionKind::WaitUser,
                     reason: GraphDecisionReason::TurnCompletedAwaitingUser,
                     summary: format!(
@@ -1664,7 +1658,7 @@ impl HostControlPlane {
     /// 无法判定上一轮成败 —— 一次上游 429（每轮首个模型调用即失败）会被重放成 16 轮。
     ///
     /// 且**只拿 `Result` 不够**：429 轮是「执行成功 + `failed` 终态」（`execute_graph_run_stream_step`
-    /// 返回 `Ok`），故本入口用 [`RecordingTurnEventSink`] 包住宿主 sink 采集该轮终态
+    /// 返回 `Ok`），故本入口用 `RecordingTurnEventSink` 包住宿主 sink 采集该轮终态
     /// （`turn:completed|failed|cancelled|suspended` 的 phase/error；契约矩阵 §3.1 C1-A1/A3），
     /// 再归约为 [`TurnStreamOutcome`]。
     ///
@@ -1734,7 +1728,7 @@ impl HostControlPlane {
     ///
     /// `Send + Sync + 'static` 上界是硬要求：本控制面是宿主 managed state（跨线程共享），
     /// 事件出口也允许在监督线程上被调用。
-    pub fn register_turn_event_sink<S>(&self, turn_id: &str, sink: Arc<S>)
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")] pub fn register_turn_event_sink<S>(&self, turn_id: &str, sink: Arc<S>)
     where
         S: crate::agent::turn_flow::TurnEventSink + Send + Sync + 'static,
     {
@@ -1781,7 +1775,7 @@ impl HostControlPlane {
     ///    观测的取消位）——被接受时同步派发**恰好一条** `turn:stop_requested`，未被接受
     ///    则**不派发**；
     /// 2. 启动宽限期监督（C5）：宽限期内循环仍未退出 ⇒ 幂等收口 checkpoint + 一条终态。
-    pub fn stop_turn(&self, command: StopTurnCommand) -> StopTurnResponse {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] pub fn stop_turn(&self, command: StopTurnCommand) -> StopTurnResponse {
         let stop_reason = command
             .stop_reason
             .unwrap_or(crate::agent::stop_escalation::StopReason::User);
@@ -1816,7 +1810,7 @@ impl HostControlPlane {
                     ("stop_reason", serde_json::json!(stop_reason.as_str())),
                 ],
             ),
-        };
+        }
 
         // ② 宽限期监督（C5）：与①同一取消源，到点仍未退出即由监督者收口。
         self.stop_escalation.on_stop_accepted(
@@ -1905,8 +1899,7 @@ impl HostControlPlane {
             .and_then(|checkpoint| checkpoint.provider_mode.clone());
         let completed_hops = checkpoint
             .as_ref()
-            .map(|checkpoint| checkpoint.completed_hops)
-            .unwrap_or(0);
+            .map_or(0, |checkpoint| checkpoint.completed_hops);
         let user_message = self.watchdog_user_message(session_id.as_deref(), &command.turn_id);
 
         // 必需行为 3：request_stop（返回接受结果）。在 mark-failed 之前调用——
@@ -2008,7 +2001,7 @@ impl HostControlPlane {
     /// 构成反序死锁；且 `graph_runs` 是 `std::sync::Mutex`（非重入），锁内再经
     /// `load_execution_checkpoint` 的 graph-run 回退路径重入即**自死锁**。
     /// 故：先出锁，再受理 turn 停止，结果回填 `turn_stop`。
-    pub fn stop_graph_run(
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] pub fn stop_graph_run(
         &self,
         command: StopGraphRunCommand,
     ) -> Result<GraphRunControlResponse, String> {
@@ -2032,7 +2025,7 @@ impl HostControlPlane {
                     command.run_id
                 ));
             }
-            (run.active_turn_id.clone(), run.session_id.clone())
+            (run.active_turn_id.clone(), run.session_id)
         };
         let (active_turn_id, run_session_id) = active_turn_id;
 
@@ -2131,6 +2124,7 @@ impl HostControlPlane {
         })
     }
 
+    #[expect(clippy::map_unwrap_or, clippy::needless_pass_by_value, reason = "保持 map + unwrap_or 链式表达式以确保类型推导与可读性；保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn begin_graph_run_stream(
         &self,
         run_id: String,
@@ -2205,7 +2199,7 @@ impl HostControlPlane {
         Ok((response, prepared))
     }
 
-    fn advance_graph_run(
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] fn advance_graph_run(
         &self,
         run_id: String,
         mut input: TurnInput,
@@ -2248,7 +2242,7 @@ impl HostControlPlane {
     }
 
 
-    fn advance_graph_run_step(
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")] fn advance_graph_run_step(
         &self,
         run_id: String,
         input: TurnInput,
@@ -2278,7 +2272,7 @@ impl HostControlPlane {
                     input.session_id.as_deref(),
                 )
                 .ok_or_else(|| format!("Graph run `{run_id}` cannot accept a new turn."))?;
-            lifecycle.run.active_turn_id.clone().unwrap_or(next_turn_id)
+            lifecycle.run.active_turn_id.unwrap_or(next_turn_id)
         };
 
         let (turn_result, handoff, decision) = {
@@ -2308,7 +2302,7 @@ impl HostControlPlane {
                 // The runtime already bound the Ask wait (run -> `WaitingUser`) and set the
                 // WaitUser decision; no planner decision or turn-result application may run while
                 // an Ask wait is unresolved (design.md Decision 5).
-                let decision = run.last_decision.clone().unwrap_or_else(|| GraphDecision {
+                let decision = run.last_decision.unwrap_or_else(|| GraphDecision {
                     kind: GraphDecisionKind::WaitUser,
                     reason: GraphDecisionReason::TurnCompletedAwaitingUser,
                     summary: format!("Ask awaits a host answer before run `{run_id}` resumes."),
@@ -2579,7 +2573,7 @@ fn normalize_skill_source_snapshot_against_capabilities(
     registry.normalize_skill_source_snapshot(snapshot)
 }
 
-fn now_timestamp_ms() -> u64 {
+#[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")] fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -2600,7 +2594,7 @@ impl AverageAccumulator {
         }
     }
 
-    fn average(&self) -> Option<u64> {
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "受控数值转换及契约签名在领域边界内安全")] fn average(&self) -> Option<u64> {
         if self.count == 0 {
             None
         } else {
@@ -2703,6 +2697,7 @@ impl ToolAggregate {
         }
     }
 
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn add_activity(&mut self, activity: &crate::agent::telemetry::TurnToolActivity) {
         self.call_count += 1;
         self.failed_call_count += u64::from(activity.status == "error");
@@ -2744,6 +2739,7 @@ impl ActivityAggregate {
         }
     }
 
+    #[expect(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "受控数值转换及契约签名在领域边界内安全")]
     fn add_activity(&mut self, activity: &crate::agent::telemetry::TurnToolActivity) {
         self.call_count += 1;
         self.failed_call_count += u64::from(activity.status == "error");
@@ -2804,6 +2800,7 @@ impl HookAggregate {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn aggregate_session_metrics(session: &SessionSnapshot) -> SessionMetricsAggregate {
     let mut aggregate = SessionMetricsAggregate::default();
     for trace in &session.turn_trace_history {
@@ -2897,9 +2894,7 @@ fn provider_dimension_key_and_label(
         .as_deref()
         .or(trace.provider_requested_name.as_deref())
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "unknown-provider".to_string());
+        .filter(|value| !value.is_empty()).map_or_else(|| "unknown-provider".to_string(), str::to_string);
     (provider.clone(), provider)
 }
 
@@ -2930,6 +2925,7 @@ fn model_dimension_key_and_label(
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn count_model_calls(trace: &crate::agent::session::TurnTraceRecord) -> u64 {
     trace.provider_call_records.len().max(1) as u64
 }
@@ -2942,6 +2938,7 @@ fn provider_returned_cache_hit_input_tokens(trace: &crate::agent::session::TurnT
         .sum()
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn count_tool_calls(trace: &crate::agent::session::TurnTraceRecord) -> u64 {
     trace.tool_activities.len() as u64
 }
@@ -2950,7 +2947,7 @@ fn trace_uses_retrieval(trace: &crate::agent::session::TurnTraceRecord) -> bool 
     trace
         .build_context_observation
         .as_ref()
-        .map(|observation| {
+        .is_some_and(|observation| {
             // Wave-61 C3.7：已接线进程会多注入一条团队策略 System 消息，按实际条数抬高
             // `message_count > 2` 这个「用了检索」代理判定的阈值（与 trace_timeline 同源）。
             observation.message_count
@@ -2958,7 +2955,6 @@ fn trace_uses_retrieval(trace: &crate::agent::session::TurnTraceRecord) -> bool 
                 || !observation.prefix_mutation_reasons.is_empty()
                 || !observation.semi_stable_context_text.trim().is_empty()
         })
-        .unwrap_or(false)
 }
 
 fn append_tool_aggregates(

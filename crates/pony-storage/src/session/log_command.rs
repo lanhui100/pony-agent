@@ -26,13 +26,13 @@ use pony_protocol::turn_event::TurnEvent;
 
 /// 日志命令信封里的 `cmd` 编码版本（与 `SESSION_LOG_FORMAT_VERSION` 正交：
 /// 前者管单行命令编码，后者管文件格式）。
-pub const SESSION_LOG_COMMAND_ENCODING_VERSION: u64 = 1;
+pub(super) const SESSION_LOG_COMMAND_ENCODING_VERSION: u64 = 1;
 
 /// 命令所属会话 id。
 ///
 /// `PublishMetadata` 是**全局元数据**（`key`/`value`，无会话归属），日志按会话分文件，
 /// 无处安放 → 返回 `None`（这类命令不进日志，也不假装属于某个会话）。
-pub fn command_session_id(command: &PersistCommand) -> Option<&str> {
+pub(super) fn command_session_id(command: &PersistCommand) -> Option<&str> {
     match command {
         PersistCommand::AppendMessage { session_id, .. }
         | PersistCommand::AppendTrace { session_id, .. }
@@ -53,7 +53,7 @@ pub fn command_session_id(command: &PersistCommand) -> Option<&str> {
 }
 
 /// 把一条持久化命令编码成自描述 JSON（`{"type": "<variant>", …}`）。
-pub fn command_to_value(command: &PersistCommand) -> Result<Value, String> {
+pub(super) fn command_to_value(command: &PersistCommand) -> Result<Value, String> {
     let encoded = match command {
         PersistCommand::AppendMessage {
             epoch,

@@ -238,9 +238,11 @@ fn a1_check_glyph_carries_vs15_and_width_is_one() {
 
 /// 构造「完成态」抽屉状态：四个页签各自的完成数据都填满。
 fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
-    let mut state = TuiState::default();
-    state.session_id = "contract-drawer-glyph".to_string();
-    state.task_center = Some(task_center::TaskCenterState::open_tab(tab));
+    let mut state = TuiState {
+        session_id: "contract-drawer-glyph".to_string(),
+        task_center: Some(task_center::TaskCenterState::open_tab(tab)),
+        ..Default::default()
+    };
     match tab {
         task_center::TaskCenterTab::Goal => state.set_goal(TuiGoal {
             id: "goal-glyph".to_string(),
@@ -359,8 +361,10 @@ fn a2_all_tabs_completed_rows_use_text_presentation_check_only() {
 #[test]
 fn a3_status_bar_jobs_panel_and_job_detail_have_no_bare_check() {
     // Arrange：任务摘要段要出现勾选 ⇒ done < total；Jobs 面板要出现完成态行。
-    let mut state = TuiState::default();
-    state.session_id = "contract-drawer-status".to_string();
+    let mut state = TuiState {
+        session_id: "contract-drawer-status".to_string(),
+        ..Default::default()
+    };
     state.task_glance.todos_done = 1;
     state.task_glance.todos_total = 3;
     state.jobs_state = Some(jobs_panel::JobsViewState {
@@ -426,12 +430,12 @@ fn a3_status_bar_jobs_panel_and_job_detail_have_no_bare_check() {
 #[test]
 fn a4_wrapped_lines_fit_width_and_agree_with_ratatui_width() {
     // Arrange：12 条完成态任务，标题长度足以触发折行。
-    let mut state = TuiState::default();
-    state.session_id = "contract-drawer-wrap".to_string();
-    state.task_center = Some(task_center::TaskCenterState::open_tab(
+    let state = TuiState {
+        session_id: "contract-drawer-wrap".to_string(),
+        task_center: Some(task_center::TaskCenterState::open_tab(
         task_center::TaskCenterTab::Tasks,
-    ));
-    state.todos_state = Some(
+    )),
+        todos_state: Some(
         (0..12)
             .map(|index| TuiTask {
                 id: format!("wrap-{index}"),
@@ -442,7 +446,9 @@ fn a4_wrapped_lines_fit_width_and_agree_with_ratatui_width() {
                 write_scopes: Vec::new(),
             })
             .collect(),
-    );
+    ),
+        ..Default::default()
+    };
 
     // Act
     let lines = task_center::build_lines(&state, 40);
@@ -574,12 +580,14 @@ fn b5_from_traces_rebuilds_all_five_view_kinds() {
 
 /// 把历史快照装进抽屉，并清空全部 live 字段——模拟「进程重启 / pony resume 之后」。
 fn history_only_state(tab: task_center::TaskCenterTab) -> TuiState {
-    let mut state = TuiState::default();
-    state.session_id = unique_session("contract-drawer-history");
-    state.task_center = Some(task_center::TaskCenterState::open_tab(tab));
-    state.history_snapshot = Some(crate::tui::session_history::from_traces(
+    let mut state = TuiState {
+        session_id: unique_session("contract-drawer-history"),
+        task_center: Some(task_center::TaskCenterState::open_tab(tab)),
+        history_snapshot: Some(crate::tui::session_history::from_traces(
         &full_history_traces(),
-    ));
+    )),
+        ..Default::default()
+    };
     // live 源全部清空：内存表在重启后必然为空。
     state.todos_state = None;
     state.task_board_state = None;
@@ -1222,11 +1230,13 @@ fn d12_tab_badges_in_resume_history_mode_never_disappear() {
 /// 0 条空态（live 与 history 均为空）：所有页签均不显示 0 或 0/0 噪声计数。
 #[test]
 fn d13_tab_badges_are_hidden_when_empty() {
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::open_tab(
+    let state = TuiState {
+        task_center: Some(task_center::TaskCenterState::open_tab(
         task_center::TaskCenterTab::Goal,
-    ));
-    state.history_snapshot = Some(crate::SessionHistorySnapshot::default());
+    )),
+        history_snapshot: Some(crate::SessionHistorySnapshot::default()),
+        ..Default::default()
+    };
 
     for tab in task_center::TaskCenterTab::ALL {
         assert_eq!(
@@ -1252,10 +1262,12 @@ fn d13_tab_badges_are_hidden_when_empty() {
 
 #[test]
 fn drawer_tab_bar_hint_only_advertises_tab_switching() {
-    let mut state = TuiState::default();
-    state.task_center = Some(task_center::TaskCenterState::open_tab(
+    let state = TuiState {
+        task_center: Some(task_center::TaskCenterState::open_tab(
         task_center::TaskCenterTab::Goal,
-    ));
+    )),
+        ..Default::default()
+    };
     let tab_bar = render_drawer_tab_bar_text(&state);
     // TestBackend 逐 cell dump：宽字符 CJK 每字占两格，中间会夹填充空格，断言前先压掉空白。
     let compact: String = tab_bar.chars().filter(|c| !c.is_whitespace()).collect();

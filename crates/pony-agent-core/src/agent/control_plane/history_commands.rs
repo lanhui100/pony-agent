@@ -1,6 +1,6 @@
 // history_commands: 历史 graph / 会话 runtime view / 分支变更 / inspect / delete 命令。
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
-use super::*;
+use super::{HostControlPlane, GraphRunCheckpointQuery, GraphRunCheckpoint, SessionSnapshotQuery, SessionSnapshot, ExecutionCheckpointQuery, GraphRunSubmissionPlanQuery, HistoryGraphQuery, HistoryGraphView, HistoryCursorQuery, HistoryCursorState, CheckoutHistoryNodeCommand, HistoryCheckoutResponse, HistoryCheckoutMode, RestoreBranchHeadCommand, RestoreBranchHeadResponse, ForkFromHistoryNodeCommand, ForkFromHistoryNodeResponse, SwitchHistoryBranchCommand, SwitchHistoryBranchResponse, SessionRuntimeViewQuery, SessionRuntimeView, GraphRunSubmissionPlan, GraphRunPhase, RetrievedContextQuery, RetrievedContextState, DeleteSessionCommand, SessionOverview, HostInspectionQuery, HostInspectionSnapshot};
 
 impl HostControlPlane {
     pub fn load_graph_run_checkpoint(
@@ -16,6 +16,7 @@ impl HostControlPlane {
         Some(self.graph_runner.build_checkpoint(&run))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn load_session_snapshot(&self, query: SessionSnapshotQuery) -> SessionSnapshot {
         let mut snapshot = self
             .sessions_rwlock
@@ -170,8 +171,7 @@ impl HostControlPlane {
                 .history_nodes
                 .iter()
                 .find(|node| Some(node.node_id.as_str()) == snapshot.resolved_node_id.as_deref())
-                .map(|node| node.workspace_ref.rollback_capable)
-                .unwrap_or(false),
+                .is_some_and(|node| node.workspace_ref.rollback_capable),
             workspace_rollback_applied: requested_mode
                 == HistoryCheckoutMode::TranscriptAndWorkspace
                 && !degraded,
@@ -217,8 +217,7 @@ impl HostControlPlane {
             .history_nodes
             .iter()
             .find(|node| Some(node.node_id.as_str()) == snapshot.resolved_node_id.as_deref())
-            .map(|node| node.workspace_ref.rollback_capable)
-            .unwrap_or(false);
+            .is_some_and(|node| node.workspace_ref.rollback_capable);
         let mut cursor = Self::history_cursor_state(&snapshot.history_cursor);
         if let Some(watermark) = Self::fresh_cursor_version(self, Some(session_id.as_str())) {
             cursor.cursor_version = Some(watermark);
@@ -387,8 +386,7 @@ impl HostControlPlane {
                     cursor.visible_node_id.as_ref().filter(|visible| {
                         cursor
                             .branch_head_node_id
-                            .as_ref()
-                            .map_or(true, |head| *visible != head)
+                            .as_ref() != Some(*visible)
                     }).cloned()
                 })
         });
@@ -401,7 +399,7 @@ impl HostControlPlane {
             GraphRunSubmissionPlanQuery {
                 session_id: Some(resolved_session_id.clone()),
                 node_id: resolved_node_id.clone(),
-                run_id: query.run_id.clone(),
+                run_id: query.run_id,
             },
         ));
         let session = self
@@ -472,6 +470,7 @@ impl HostControlPlane {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn resolve_graph_run_submission_plan(
         &self,
         query: GraphRunSubmissionPlanQuery,
@@ -491,23 +490,19 @@ impl HostControlPlane {
                     (run, unresolved)
                 })
             });
-            match hit {
-                Some(Some((hit_run, unresolved))) => (Some(hit_run), unresolved),
-                _ => {
-                    let loaded_run =
-                        self.resolve_graph_run_for_retrieval(None, query.session_id.as_deref());
-                    let unresolved = loaded_run
-                        .as_ref()
-                        .map(|r| {
-                            let store = self.graph_runs.lock().unwrap_or_else(|e| {
-                                eprintln!("[pony-agent] graph run lock poisoned (run_id={}, session_id={:?}), recovering: {e}", r.id, query.session_id);
-                                e.into_inner()
-                            });
-                            crate::agent::graph::has_unresolved_ask_waits(&store, &r.id)
-                        })
-                        .unwrap_or(false);
-                    (loaded_run, unresolved)
-                }
+            if let Some(Some((hit_run, unresolved))) = hit { (Some(hit_run), unresolved) } else {
+                let loaded_run =
+                    self.resolve_graph_run_for_retrieval(None, query.session_id.as_deref());
+                let unresolved = loaded_run
+                    .as_ref()
+                    .is_some_and(|r| {
+                        let store = self.graph_runs.lock().unwrap_or_else(|e| {
+                            eprintln!("[pony-agent] graph run lock poisoned (run_id={}, session_id={:?}), recovering: {e}", r.id, query.session_id);
+                            e.into_inner()
+                        });
+                        crate::agent::graph::has_unresolved_ask_waits(&store, &r.id)
+                    });
+                (loaded_run, unresolved)
             }
         };
 
@@ -603,6 +598,7 @@ impl HostControlPlane {
             )
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn delete_session(&self, command: DeleteSessionCommand) -> Vec<SessionOverview> {
         let remaining = self
             .sessions_rwlock
@@ -615,7 +611,7 @@ impl HostControlPlane {
         // ADR 0074: a deleted session's pending Asks are orphaned by GC, so a restart cannot
         // resurrect a panel for a conversation that no longer exists.
         let now_ms = self.ask_dispatcher.clock().now_ms();
-        let reclaimed = self.gc_orphan_asks(&[command.session_id.clone()], now_ms);
+        let reclaimed = self.gc_orphan_asks(std::slice::from_ref(&command.session_id), now_ms);
         if reclaimed > 0 {
             eprintln!(
                 "[pony-agent] deleted session `{}` orphaned {reclaimed} pending Ask(s)",
@@ -655,6 +651,7 @@ impl HostControlPlane {
         remaining
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn inspect(&self, query: HostInspectionQuery) -> HostInspectionSnapshot {
         let turn = self.load_execution_checkpoint(ExecutionCheckpointQuery {
             turn_id: query.turn_id.clone(),

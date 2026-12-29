@@ -1,7 +1,7 @@
 //! 用户消息队列与派发判据（原 `tui.rs` 内联实现，机械外移）。
 //! 队列/派发/重灌的所有判定真值源；输入侧与事件循环共用同一组纯函数。
 
-use super::*;
+use super::{parse_command_input, input_is_alias, MAX_QUEUED_MESSAGES, TuiState, QueuedUserMessage, StreamingEnterPre, QueueFeedbackKind, QueueFeedbackChannel, goal_command, InteractionMode};
 
 /// C6：入队原语。返回 `false` 表示**拒绝入队**（调用方必须给出提示，不得静默丢弃）。
 ///
@@ -48,6 +48,7 @@ pub fn drain_next_queued(state: &mut TuiState) -> Option<QueuedUserMessage> {
 ///
 /// 本符号**只取件、不写回**：写回输入框由调用点负责，且必须经
 /// [`composer_buffer_for_dispatch`] 净化（C14 修订裁定：净化口径独立成纯函数，便于机械断言）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn take_next_queued_for_dispatch(
     state: &mut TuiState,
     is_streaming: bool,
@@ -87,6 +88,7 @@ pub fn composer_buffer_for_dispatch(message: &str) -> String {
 /// 2. 补全可见 + `/` 开头 + 不是完整命令 ⇒ [`StreamingEnterPre::Complete`]
 ///    （否则 `/he`+Enter 会把命令前缀当聊天消息排进队列）；
 /// 3. 其余 ⇒ [`StreamingEnterPre::Submit`]（交给 C2/C3/C4 裁决）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn streaming_enter_pre_action(input: &str, completion_visible: bool) -> StreamingEnterPre {
     if input.ends_with('\\') {
         return StreamingEnterPre::Newline;
@@ -128,6 +130,7 @@ pub fn queue_feedback(kind: QueueFeedbackKind) -> (QueueFeedbackChannel, String)
 /// 派发闸门用 `UiEvent::QueuedAutoSubmit` 而不是直接注入 `InputKey(Enter)`：
 /// 收到该事件时若界面已进入模态/待作答态，回灌的 Enter 会被面板吃掉
 /// （甚至误触发「同意审批」），故必须重新校验一次。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_reinject_auto_submit(
     mode_is_modal: bool,
     has_pending_request: bool,
@@ -144,6 +147,7 @@ pub fn should_reinject_auto_submit(
 /// 语义：`queued > 0` 或 `notice` 非空 ⇒ **必** `Some`（两个 bool 不参与判定）；
 /// notice 与计数**同时存在时拼接**（notice 在前、计数在后，两者都是用户需要的信息）；
 /// 两者都无 ⇒ `None`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn queue_indicator_line(
     queued: usize,
     notice: Option<&str>,
@@ -152,7 +156,7 @@ pub fn queue_indicator_line(
 ) -> Option<String> {
     // 两个运行态布尔只用于「语义自证」：本函数对它们**不做任何分支**，
     // 这正是契约要求的「任何运行态都必须有渲染点」。
-    let _runtime_state = (is_streaming, executing_tool);
+    let _ = (is_streaming, executing_tool);
     let notice = notice.map(str::trim).filter(|text| !text.is_empty());
     let count_label = queued_status_label(queued);
     match (notice, count_label) {
@@ -200,6 +204,7 @@ pub fn queued_dispatch_diverged(dispatched: Option<&str>, composer: &str) -> boo
 /// `queue_dispatch_payload` ⇒ 前一条在 `remove(0)` 后既未提交也未回队（静默丢正文）。
 /// 语义：闩**已过期**（`!latch_active`）但 payload 仍非空 ⇒ 它是孤儿，返回它（trim 后非空才返回；
 /// 纯空白 ⇒ `None`）；闩仍活跃（QAS 真在飞）或没有 payload ⇒ `None`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn orphan_dispatch_payload(payload: Option<&str>, latch_active: bool) -> Option<String> {
     if latch_active {
         return None;
@@ -248,7 +253,7 @@ pub fn is_session_mutating_command(command: &str) -> bool {
 /// C-6：**本地控制类**斜杠命令（不拆在飞轮次、不改会话历史；流式期允许就地执行）：
 /// `/goal` 为其唯一成员。
 ///
-/// 判定复用 [`goal_command::goal_command_args`]（首 token 口径），不另写一份字面量表——
+/// 判定复用 `goal_command::goal_command_args`（首 token 口径），不另写一份字面量表——
 /// 因此 `/goal` 与带参形态 `/goal <目标>`、`/goal clear` 同为控制命令；
 /// **不得**把它并入 [`is_session_mutating_command`]（它不拆在飞轮次）。
 pub fn is_local_control_command(command: &str) -> bool {
@@ -273,6 +278,7 @@ pub fn queued_status_label(count: usize) -> Option<String> {
 /// armed goal」：goal 自动续轮期间 `is_streaming` 不为真，只看 goal 是否存在会让
 /// 「armed 但续轮没在跑」的会话排队永不自动派发（契约 C10 修订，2026-11-06）。
 /// 只有「静态 + 界面空闲 + 队列非空 + 无在飞轮次线程 + 无在飞派发」才放行。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn should_drain_queued(is_streaming: bool, ui_idle: bool, queued: usize, turn_in_flight: bool, dispatch_pending: bool) -> bool {
     !is_streaming && ui_idle && queued > 0 && !turn_in_flight && !dispatch_pending
 }

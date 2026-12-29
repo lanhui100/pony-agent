@@ -88,6 +88,8 @@ pub fn view_workspace_image(
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn view_workspace_image_with_options(
     path: &str,
     root: &Path,
@@ -234,6 +236,7 @@ fn mime_type_for_path(path: &Path) -> Result<&'static str, String> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path)
@@ -270,14 +273,15 @@ fn png_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 24 || &header[12..16] != b"IHDR" {
         return Err("malformed PNG header (missing IHDR)".to_string());
     }
-    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]) as u64;
-    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]) as u64;
+    let width = u64::from(u32::from_be_bytes([header[16], header[17], header[18], header[19]]));
+    let height = u64::from(u32::from_be_bytes([header[20], header[21], header[22], header[23]]));
     if width == 0 || height == 0 {
         return Err("malformed PNG header (zero dimension)".to_string());
     }
     Ok((width, height))
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn jpeg_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     let mut position = 2usize;
     while position + 3 < header.len() {
@@ -301,9 +305,9 @@ fn jpeg_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                 return Err("malformed JPEG header (truncated SOF segment)".to_string());
             }
             let height =
-                u16::from_be_bytes([header[marker_index + 3], header[marker_index + 4]]) as u64;
+                u64::from(u16::from_be_bytes([header[marker_index + 3], header[marker_index + 4]]));
             let width =
-                u16::from_be_bytes([header[marker_index + 5], header[marker_index + 6]]) as u64;
+                u64::from(u16::from_be_bytes([header[marker_index + 5], header[marker_index + 6]]));
             if width == 0 || height == 0 {
                 return Err("malformed JPEG header (zero dimension)".to_string());
             }
@@ -335,8 +339,8 @@ fn gif_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 10 {
         return Err("malformed GIF header (truncated)".to_string());
     }
-    let width = u16::from_le_bytes([header[6], header[7]]) as u64;
-    let height = u16::from_le_bytes([header[8], header[9]]) as u64;
+    let width = u64::from(u16::from_le_bytes([header[6], header[7]]));
+    let height = u64::from(u16::from_le_bytes([header[8], header[9]]));
     if width == 0 || height == 0 {
         return Err("malformed GIF header (zero dimension)".to_string());
     }
@@ -349,8 +353,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     }
     match &header[12..16] {
         b"VP8X" => {
-            let width = 1 + u32::from_le_bytes([header[24], header[25], header[26], 0]) as u64;
-            let height = 1 + u32::from_le_bytes([header[27], header[28], header[29], 0]) as u64;
+            let width = 1 + u64::from(u32::from_le_bytes([header[24], header[25], header[26], 0]));
+            let height = 1 + u64::from(u32::from_le_bytes([header[27], header[28], header[29], 0]));
             if width == 0 || height == 0 {
                 return Err("malformed WebP VP8X header (zero dimension)".to_string());
             }
@@ -361,8 +365,8 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                 return Err("malformed WebP lossless header (missing signature)".to_string());
             }
             let bits = u32::from_le_bytes([header[21], header[22], header[23], header[24]]);
-            let width = (bits & 0x3FFF) as u64 + 1;
-            let height = ((bits >> 14) & 0x3FFF) as u64 + 1;
+            let width = u64::from(bits & 0x3FFF) + 1;
+            let height = u64::from((bits >> 14) & 0x3FFF) + 1;
             Ok((width, height))
         }
         b"VP8 " => {
@@ -371,11 +375,11 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
                     "cannot determine dimensions for a non-keyframe WebP lossy image".to_string()
                 );
             }
-            if &header[23..26] != &[0x9D, 0x01, 0x2A] {
+            if header[23..26] != [0x9D, 0x01, 0x2A] {
                 return Err("malformed WebP lossy header (missing sync code)".to_string());
             }
-            let width = (u16::from_le_bytes([header[26], header[27]]) & 0x3FFF) as u64;
-            let height = (u16::from_le_bytes([header[28], header[29]]) & 0x3FFF) as u64;
+            let width = u64::from(u16::from_le_bytes([header[26], header[27]]) & 0x3FFF);
+            let height = u64::from(u16::from_le_bytes([header[28], header[29]]) & 0x3FFF);
             if width == 0 || height == 0 {
                 return Err("malformed WebP lossy header (zero dimension)".to_string());
             }
@@ -385,12 +389,14 @@ fn webp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn bmp_dimensions(header: &[u8]) -> Result<(u64, u64), String> {
     if header.len() < 26 {
         return Err("malformed BMP header (truncated)".to_string());
     }
-    let width = u32::from_le_bytes([header[18], header[19], header[20], header[21]]) as i64;
-    let height = u32::from_le_bytes([header[22], header[23], header[24], header[25]]) as i64;
+    let width = i64::from(u32::from_le_bytes([header[18], header[19], header[20], header[21]]));
+    let height = i64::from(u32::from_le_bytes([header[22], header[23], header[24], header[25]]));
     if width <= 0 || height == 0 {
         return Err("malformed BMP header (invalid dimension)".to_string());
     }
@@ -419,6 +425,7 @@ impl ViewImageHandler {
     }
 
     /// 注入共享授权清单（PA-080）：与工具执行器共享同一 `Arc`。
+    #[must_use]
     pub fn with_authorizations(
         mut self,
         authorizations: Arc<crate::path_permission::AuthorizeStore>,
@@ -891,7 +898,7 @@ mod tests {
     fn handler_max_bytes_override_caps_and_marks_truncated() {
         let workspace = TempWorkspace::new("handler_cap");
         write_png(&workspace.path().join("photo.png"), 64, 64);
-        let full_len = std::fs::metadata(&workspace.path().join("photo.png"))
+        let full_len = std::fs::metadata(workspace.path().join("photo.png"))
             .unwrap()
             .len();
         assert!(full_len > 16);

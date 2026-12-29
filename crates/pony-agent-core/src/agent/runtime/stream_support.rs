@@ -1,4 +1,4 @@
-use super::*;
+use super::{ProviderResponse, ToolCall, TurnEventSink, emit_stream_event_with_step, Value, NormalizedToolDirective, runtime_log, preview_text, provider_native_assistant_message_with_reasoning_value, provider_native_assistant_message_with_reasoning, provider_native_assistant_tool_call_message_with_reasoning_value, provider_native_assistant_tool_call_message, Path, emit_stream_event, ProviderRequestKind, TokenUsage, ProviderLatencyKind, BuildContextObservation, ProviderCallRetryMeta, ProviderCallCacheRecord, token_usage_parts, merge_fallback_reason, ProviderManager, TurnToolActivity, Map, ToolResult, PendingControlRequest, PendingControlRequestState, PendingControlRequestKind};
 
 use std::collections::BTreeMap;
 
@@ -24,6 +24,7 @@ pub(super) fn drain_next_tool_calls(response: &mut ProviderResponse) -> Vec<Tool
 ///
 /// 语义契约：允许合并，禁止丢最终帧——收尾点若因窗口未到而丢帧，前端会少最后一段正文。
 /// 从 `turn_stream.rs::handle_stream_tool_turn` 外移（该函数已顶到规模基线）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub(super) fn flush_tail_delta_frames<S: TurnEventSink>(
     sink: &S,
     coalescer: &std::cell::RefCell<StreamDeltaCoalescer>,
@@ -225,7 +226,7 @@ pub(super) fn infer_tool_name_from_arguments(arguments: &Value) -> Option<String
     if object
         .get("calls")
         .and_then(Value::as_array)
-        .map_or(false, |calls| !calls.is_empty())
+        .is_some_and(|calls| !calls.is_empty())
     {
         return Some("BatchExecute".to_string());
     }
@@ -324,6 +325,7 @@ pub(super) fn emit_lightweight_delta(
     );
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub(super) fn build_provider_call_cache_record(
     request_kind: ProviderRequestKind,
     provider_source: Option<&str>,
@@ -349,12 +351,9 @@ pub(super) fn build_provider_call_cache_record(
     let (input_tokens, cache_hit_input_tokens, reasoning_tokens, output_tokens, total_tokens) =
         token_usage_parts(token_usage);
     let cache_hit_source = token_usage.and_then(|usage| usage.cache_hit_source.clone());
-    if cache_hit_input_tokens.is_some() && cache_hit_source.is_none() {
-        panic!(
-            "cache hit tokens require provider usage source; request_kind={:?} provider_source={:?} provider_mode={:?} cache_hit_input_tokens={:?}",
-            request_kind, provider_source, provider_mode, cache_hit_input_tokens
+    assert!(!(cache_hit_input_tokens.is_some() && cache_hit_source.is_none()),
+            "cache hit tokens require provider usage source; request_kind={request_kind:?} provider_source={provider_source:?} provider_mode={provider_mode:?} cache_hit_input_tokens={cache_hit_input_tokens:?}"
         );
-    }
 
     ProviderCallCacheRecord {
         // B139：非 2xx 才有值（键缺席即「本次调用没失败」），取走即清空。
@@ -413,8 +412,7 @@ pub(crate) fn context_input_tokens_for(
     let usage = token_usage?;
     let input_tokens = usage.input_tokens?;
     let anthropic = protocol_label
-        .map(|label| label.starts_with("anthropic"))
-        .unwrap_or(false);
+        .is_some_and(|label| label.starts_with("anthropic"));
     if anthropic {
         // anthropic：`input` 既不含 cache_read 也不含 cache_creation ⇒ 三者相加。
         Some(
@@ -544,7 +542,7 @@ pub(super) fn merge_cache_hit_source(
 ) -> Option<String> {
     match (left, right) {
         (Some(left), Some(right)) if left == right => Some(left),
-        (Some(left), Some(right)) => Some(format!("{}+{}", left, right)),
+        (Some(left), Some(right)) => Some(format!("{left}+{right}")),
         (Some(left), None) => Some(left),
         (None, Some(right)) => Some(right),
         (None, None) => None,
@@ -642,7 +640,7 @@ fn strip_inline_env_assignment(input: &str) -> Option<&str> {
 fn strip_one_inline_env_prefix(input: &str) -> Option<&str> {
     if input
         .get(..4)
-        .map_or(false, |head| head.eq_ignore_ascii_case("set "))
+        .is_some_and(|head| head.eq_ignore_ascii_case("set "))
     {
         if let Some(after_value) = strip_inline_env_assignment(&input[4..]) {
             if let Some(rest) = after_value.trim_start().strip_prefix("&&") {
@@ -922,6 +920,7 @@ impl SameSignatureTracker {
 
     /// 唯一记账点：仅在工具调用真正被放行执行时调用。
     /// `changed_world` = 本次执行是否改变了世界（见 `tool_execution_changed_world`）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     pub(super) fn record_executed(&mut self, signature: String, changed_world: bool) {
         // 写类成功 ⇒ 任务已被推进，其它签名的历史计数不再代表「打转」，整体清空；
         // 但**保留自身**（`retain` 只留 `signature`），否则「反复写同一处」会自我清空而无限放行。
@@ -1165,6 +1164,7 @@ pub(super) fn match_pending_control_request<'a>(
 }
 
 impl StreamReasoningBatcher {
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(super) fn push(&mut self, reasoning: String) -> Option<String> {
         self.buffer.push_str(&reasoning);
         if self.buffer.chars().count() >= STREAM_REASONING_BATCH_CHARS {
@@ -1239,51 +1239,48 @@ impl ConsecutiveFailureTracker {
     /// Record one tool outcome signal; returns the updated consecutive-failure count (Gate 1).
     pub(super) fn record(&mut self, signal: Option<(String, String, String)>) -> usize {
         use super::failure_gate::{classify_failure_code, FailureSeverity};
-        match signal {
-            Some(next) => {
-                let severity = classify_failure_code(&next.2);
-                if let Some(acc) = self.batch.as_mut() {
-                    match severity {
-                        FailureSeverity::Exempt => {
-                            acc.had_exempt = true;
-                        }
-                        FailureSeverity::Exploratory | FailureSeverity::Blocking => {
-                            // 批内高严重度永远优先（Blocking > Exploratory），同级别以最后出现者为准，
-                            // 防止后出现的探索类失败掩盖同批已发生的阻塞类失败及错误码。
-                            if acc.max_severity.is_none_or(|prev| severity >= prev) {
-                                acc.tool = Some(next.0.clone());
-                                acc.max_severity = Some(severity);
-                                acc.last_error_code = Some(next.2.clone());
-                            }
-                        }
+        if let Some(next) = signal {
+            let severity = classify_failure_code(&next.2);
+            if let Some(acc) = self.batch.as_mut() {
+                match severity {
+                    FailureSeverity::Exempt => {
+                        acc.had_exempt = true;
                     }
-                } else {
-                    match severity {
-                        FailureSeverity::Exempt => self.reset_same_tool_streak(),
-                        FailureSeverity::Exploratory | FailureSeverity::Blocking => {
-                            self.commit_same_tool_failure(&next.0, severity, Some(next.2.clone()));
+                    FailureSeverity::Exploratory | FailureSeverity::Blocking => {
+                        // 批内高严重度永远优先（Blocking > Exploratory），同级别以最后出现者为准，
+                        // 防止后出现的探索类失败掩盖同批已发生的阻塞类失败及错误码。
+                        if acc.max_severity.is_none_or(|prev| severity >= prev) {
+                            acc.tool = Some(next.0.clone());
+                            acc.max_severity = Some(severity);
+                            acc.last_error_code = Some(next.2.clone());
                         }
                     }
                 }
-                if self.signal.as_ref() == Some(&next) {
-                    self.count += 1;
-                    self.count
-                } else {
-                    self.signal = Some(next);
-                    self.count = 1;
-                    1
+            } else {
+                match severity {
+                    FailureSeverity::Exempt => self.reset_same_tool_streak(),
+                    FailureSeverity::Exploratory | FailureSeverity::Blocking => {
+                        self.commit_same_tool_failure(&next.0, severity, Some(next.2.clone()));
+                    }
                 }
             }
-            None => {
-                self.signal = None;
-                self.count = 0;
-                if let Some(acc) = self.batch.as_mut() {
-                    acc.had_success = true;
-                } else {
-                    self.reset_same_tool_streak();
-                }
-                0
+            if self.signal.as_ref() == Some(&next) {
+                self.count += 1;
+                self.count
+            } else {
+                self.signal = Some(next);
+                self.count = 1;
+                1
             }
+        } else {
+            self.signal = None;
+            self.count = 0;
+            if let Some(acc) = self.batch.as_mut() {
+                acc.had_success = true;
+            } else {
+                self.reset_same_tool_streak();
+            }
+            0
         }
     }
 

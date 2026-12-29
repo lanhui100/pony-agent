@@ -17,6 +17,8 @@ pub struct WorkspaceRecord {
     pub root_path: String,
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -102,9 +104,10 @@ pub fn default_workspace_exists(records: &[WorkspaceRecord]) -> bool {
 /// - 否则 `home_dir Some` 且 `path_exists(home_dir/Documents)` → `Some(home_dir/Documents)`
 /// - 否则 `home_dir Some` → `Some(home_dir)`
 /// - 全 None → `None`
-/// `windows == false`（Unix 形态）：`home_dir Some → Some(home_dir)`；`None → None`。
+///   `windows == false`（Unix 形态）：`home_dir Some → Some(home_dir)`；`None → None`。
 ///
 /// R2-1：以参数而非 `cfg!(windows)` 表达平台分支，使 Windows 分支可在 Linux 上编译与测。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn resolve_default_workspace_base(
     document_dir: Option<&Path>,
     home_dir: Option<&Path>,
@@ -132,8 +135,8 @@ pub fn resolve_default_workspace_base(
 /// 默认工作区根目录（三级树安装期行为）：
 /// - Windows：`...\Documents\pony_agent`（Known-Folder 解析，尊重 OneDrive 重定向）
 /// - macOS/Linux：`$HOME/pony_agent`
-/// 纯逻辑解析（复用 `resolve_default_workspace_base`），目录创建由 `bootstrap` 负责；
-/// dirs 全失败返回 None，由调用方决定兜底策略（不再静默回退进程 cwd）。
+///   纯逻辑解析（复用 `resolve_default_workspace_base`），目录创建由 `bootstrap` 负责；
+///   dirs 全失败返回 None，由调用方决定兜底策略（不再静默回退进程 cwd）。
 pub fn compute_default_workspace_root() -> Option<PathBuf> {
     let base = resolve_default_workspace_base(
         dirs::document_dir().as_deref(),
@@ -222,7 +225,7 @@ pub fn validate_display_name(name: &str) -> Result<String, String> {
         return Err("名称不能为空".into());
     }
     if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
-        return Err(format!("名称不能超过 {} 个字符", MAX_DISPLAY_NAME_CHARS));
+        return Err(format!("名称不能超过 {MAX_DISPLAY_NAME_CHARS} 个字符"));
     }
     Ok(trimmed.to_string())
 }
@@ -329,7 +332,7 @@ fn unique_display_name(records: &[WorkspaceRecord], base: &str) -> Result<String
 /// 重命名工作区：仅改显示名；id 与 root 不变。校验规则与 create 一致，
 /// 重名判定排除自身（改名回当前名为 no-op 成功）。未知 id 报错。
 pub fn rename_workspace_entry(
-    records: &mut Vec<WorkspaceRecord>,
+    records: &mut [WorkspaceRecord],
     workspace_id: &str,
     name: &str,
 ) -> Result<WorkspaceRecord, String> {
@@ -346,7 +349,7 @@ pub fn rename_workspace_entry(
         .iter_mut()
         .find(|record| record.id == workspace_id)
         .ok_or_else(|| format!("workspace 不存在：{workspace_id}"))?;
-    record.name = trimmed_name.clone();
+    record.name.clone_from(&trimmed_name);
     Ok(WorkspaceRecord {
         id: record.id.clone(),
         name: trimmed_name,

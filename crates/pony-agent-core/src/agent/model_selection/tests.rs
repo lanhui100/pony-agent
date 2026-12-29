@@ -80,9 +80,8 @@ impl LoopbackProvider {
         let address = listener.local_addr().expect("读取回环地址");
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let bodies_for_thread = Arc::clone(&bodies);
-        let expected_requests = responses.len();
         let handle = std::thread::spawn(move || {
-            for response_index in 0..expected_requests {
+            for response_body in &responses {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
@@ -93,7 +92,7 @@ impl LoopbackProvider {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(body);
-                let payload = responses[response_index].to_string();
+                let payload = response_body.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     payload.len(),
@@ -601,7 +600,7 @@ fn a1_empty_or_blank_identity_is_rejected_without_partial_state() {
         ("双空", sel("", "")),
     ];
     for (label, bad) in malformed {
-        let _ = registry.set_pending(SESSION_A, bad);
+        registry.set_pending(SESSION_A, bad);
         assert_eq!(
             registry
                 .current(SESSION_A)
@@ -613,7 +612,7 @@ fn a1_empty_or_blank_identity_is_rejected_without_partial_state() {
     }
 
     // Assert：畸形写入不得在**新会话**上留下半有效状态
-    let _ = registry.set_pending("session-only-malformed", sel("p-a", "  "));
+    registry.set_pending("session-only-malformed", sel("p-a", "  "));
     assert_eq!(
         registry.current("session-only-malformed"),
         None,
@@ -633,7 +632,7 @@ fn a2_unregistered_model_is_accepted_and_read_back_verbatim() {
     let unknown_model = sel("provider-not-in-registry", "model-not-in-registry");
 
     // Act
-    let _ = registry.set_pending(SESSION_A, unknown_model.clone());
+    registry.set_pending(SESSION_A, unknown_model.clone());
 
     // Assert
     assert_eq!(
@@ -666,7 +665,7 @@ fn a3_hundred_threads_alternating_writes_leave_one_whole_write() {
                 for round in 0..iterations_per_thread {
                     // 同一线程内交替两种写入路径，制造「折叠语义交叉」的窗口
                     if round % 2 == 0 {
-                        let _ = registry.set_pending(
+                        registry.set_pending(
                             SESSION_A,
                             sel(&format!("p-{writer}"), &format!("m-{writer}")),
                         );
@@ -1503,6 +1502,7 @@ impl WcWindowLoopback {
 }
 
 /// 处理一条回环连接：记录请求体，超窗口返回 400，否则按脚本吐下一个响应。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn wc_serve_connection(
     stream: &mut std::net::TcpStream,
     bodies: &Arc<Mutex<Vec<String>>>,
@@ -1529,6 +1529,7 @@ fn wc_serve_connection(
 }
 
 /// 超窗口 ⇒ 400 + `context_length_exceeded`（真实上游语义）；否则取脚本里的下一个响应。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
 fn wc_response_for(
     body: &str,
     rejections: &Arc<Mutex<Vec<(String, usize, usize)>>>,

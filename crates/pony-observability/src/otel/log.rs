@@ -5,7 +5,7 @@
 //!
 //! Wave-4 C4 增量：
 //! - `trace_id` 在存在活跃 turn 时必须写入真实的 32 位十六进制 trace_id（无活跃 turn 才写 `null`）；
-//! - 桌面端可经 [`set_log_file_path`] 注入落盘路径（追加 + 512KiB 轮转上限），
+//! - 桌面端可经 `set_log_file_path` 注入落盘路径（追加 + 512KiB 轮转上限），
 //!   落盘异常一律降级为「不落盘」，绝不阻塞、绝不 panic；
 //! - 输出/落盘前统一过 [`crate::ponysentry::sanitize`] 脱敏。
 //!
@@ -29,7 +29,7 @@ fn log_file_slot() -> MutexGuard<'static, Option<PathBuf>> {
     LOG_FILE
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 注入桌面端日志落盘路径（追加写；父目录不存在则按需创建，启动自检日志）。
@@ -109,7 +109,7 @@ const RESERVED_LOG_KEYS: [&str; 4] = ["level", "message", "ts", "trace_id"];
 /// - extras 中的键若与核心键（`level`/`message`/`ts`/`trace_id`）冲突则**忽略**（不覆盖）；
 /// - 数值型 extra 保持 JSON number（严禁序列化成字符串）——供日志收集器直接做指标化；
 /// - `sink` 为可注入输出（测试/自定义采集用）：写入单行 JSON（含换行）；
-///   生产调用点应使用 [`write_json_line`] 或本函数配合 `&mut Vec<u8>` 之外的缺省 sink。
+///   生产调用点应使用 `write_json_line` 或本函数配合 `&mut Vec<u8>` 之外的缺省 sink。
 ///
 /// 向后兼容：未提供 extras 时输出与 [`log_json`] 100% 一致（同一实现路径）。
 pub fn log_json_with_extras(
@@ -185,6 +185,7 @@ pub enum ConsoleOutput {
 /// `--output-format jsonl|sse` 下必须让 stdout 只承载结构化事件（wave-59 契约 C1）；
 /// TUI 在 stderr 已成功重定向到运行日志后调用，避免内部 JSON 覆盖全屏消息区；
 /// 落盘 sink 不受影响，默认值仍为 stdout。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn set_stderr_output(enabled: bool) {
     LOG_TO_STDERR.store(enabled, Ordering::SeqCst);
 }
@@ -293,6 +294,7 @@ fn write_json_line(
 ///
 /// 并发安全（L3-A #3）：路径读取、长度判定、轮转与写入在同一把 Mutex 内完成；
 /// 行尾 `\n` 与正文合并为**同一次** `write_all`，因此并发写不会产生交错行。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn append_to_file(line: &str) {
     let slot = log_file_slot();
     let Some(path) = slot.as_ref() else {

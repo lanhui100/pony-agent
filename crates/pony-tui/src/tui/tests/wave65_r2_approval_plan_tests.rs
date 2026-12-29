@@ -203,19 +203,21 @@ fn apply_approval_decision_session_grant_enables_external_read_without_persistin
         .and_then(|arr| arr.first())
         .expect("must have one pending approval");
 
-    let mut state = TuiState::default();
-    state.session_id = session_id.to_string();
-    state.pending_request = Some(PendingUiRequest {
+    let mut state = TuiState {
+        session_id: session_id.to_string(),
+        pending_request: Some(PendingUiRequest {
         request_id: item["requestId"].as_str().unwrap().to_string(),
         version: item["version"].as_u64().unwrap(),
         run_id: Some("run-1".to_string()),
         expires_at_ms: None,
         is_approval: true,
-    });
-    state.permission_state = Some(PermissionState::new(permission_request_from_pending(
+    }),
+        permission_state: Some(PermissionState::new(permission_request_from_pending(
         item,
         session_id,
-    )));
+    ))),
+        ..Default::default()
+    };
 
     // 2. 选择 AllowSession 执行审批决策
     let prompt = apply_approval_decision(&mut state, &control_plane, PermissionChoice::AllowSession)

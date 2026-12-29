@@ -1,4 +1,4 @@
-use super::*;
+use super::{json, ToolRouter, ToolCall, ToolExecutionContext, ToolResult, TodoWriteArgs, todo_write, TOOL_TODO_WRITE, TodoListArgs, todo_list, TOOL_TODO_LIST, TOOL_SPILL_READ, TOOL_CREATE_GOAL, CreateGoalArgs, create_goal, GetGoalArgs, get_goal, TOOL_GET_GOAL, UpdateGoalArgs, TOOL_UPDATE_GOAL, UpdateGoalAction, update_goal, PresentArgs, TOOL_PRESENT, present, FuzzyFileSearchArgs, TOOL_FUZZY_FILE_SEARCH, fuzzy_file_search, GitDiffRemoteArgs, TOOL_GIT_DIFF_REMOTE, git_diff_remote, TOOL_JOB_START, JobStartArgs, SandboxBackend, NoSandboxBackend, enforce_sandbox, JobOutputArgs, TOOL_JOB_OUTPUT, job_output_scoped, JobKillArgs, TOOL_JOB_KILL, job_kill_scoped, job_list_scoped, JobListArgs, TOOL_JOB_LIST, Value, TOOL_SKILL_LOAD, SystemTime, UNIX_EPOCH, TOOL_TIME_NOW, TOOL_ECHO_INPUT};
 use super::exec::SpillReadArgs;
 use super::exec::error_result;
 use super::exec::fill_session_from_context;
@@ -7,6 +7,7 @@ use super::exec::json_string;
 use super::run::{denied_run_command_reason, run_sandbox_request};
 
 impl ToolRouter {
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_todo_write(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<TodoWriteArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -29,12 +30,13 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_TODO_WRITE,
                 "invalid_arguments",
-                format!("Failed to parse todo_write arguments: {}", err),
+                format!("Failed to parse todo_write arguments: {err}"),
                 None,
             ),
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_todo_list(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<TodoListArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -57,12 +59,13 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_TODO_LIST,
                 "invalid_arguments",
-                format!("Failed to parse todo_list arguments: {}", err),
+                format!("Failed to parse todo_list arguments: {err}"),
                 None,
             ),
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_spill_read(&self, call: &ToolCall) -> ToolResult {
         let args: Result<SpillReadArgs, _> = serde_json::from_value(call.arguments.clone());
         match args {
@@ -108,12 +111,13 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_SPILL_READ,
                 "invalid_arguments",
-                format!("Failed to parse spill_read arguments: {}", err),
+                format!("Failed to parse spill_read arguments: {err}"),
                 None,
             ),
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_create_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let Some(dispatch_ctx) = context.dispatch_context.as_ref() else {
             return error_result(
@@ -156,12 +160,13 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_CREATE_GOAL,
                 "invalid_arguments",
-                format!("Failed to parse create_goal arguments: {}", err),
+                format!("Failed to parse create_goal arguments: {err}"),
                 None,
             ),
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_get_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<GetGoalArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -184,12 +189,13 @@ impl ToolRouter {
             Err(err) => error_result(
                 TOOL_GET_GOAL,
                 "invalid_arguments",
-                format!("Failed to parse get_goal arguments: {}", err),
+                format!("Failed to parse get_goal arguments: {err}"),
                 None,
             ),
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_update_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let mut args: Result<UpdateGoalArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -201,7 +207,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_UPDATE_GOAL,
                     "invalid_arguments",
-                    format!("Failed to parse update_goal arguments: {}", err),
+                    format!("Failed to parse update_goal arguments: {err}"),
                     None,
                 );
             }
@@ -306,7 +312,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_PRESENT,
                     "invalid_arguments",
-                    format!("Failed to parse present arguments: {}", err),
+                    format!("Failed to parse present arguments: {err}"),
                     None,
                 )
             }
@@ -369,7 +375,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_FUZZY_FILE_SEARCH,
                     "invalid_arguments",
-                    format!("Failed to parse find arguments: {}", err),
+                    format!("Failed to parse find arguments: {err}"),
                     None,
                 )
             }
@@ -401,7 +407,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_GIT_DIFF_REMOTE,
                     "invalid_arguments",
-                    format!("Failed to parse git_diff arguments: {}", err),
+                    format!("Failed to parse git_diff arguments: {err}"),
                     None,
                 )
             }
@@ -439,7 +445,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_START,
                     "invalid_arguments",
-                    format!("Failed to parse job_start arguments: {}", err),
+                    format!("Failed to parse job_start arguments: {err}"),
                     None,
                 )
             }
@@ -525,6 +531,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_output(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let args: JobOutputArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
@@ -532,7 +539,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_OUTPUT,
                     "invalid_arguments",
-                    format!("Failed to parse job_output arguments: {}", err),
+                    format!("Failed to parse job_output arguments: {err}"),
                     None,
                 )
             }
@@ -552,6 +559,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_kill(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let args: JobKillArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
@@ -559,7 +567,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_JOB_KILL,
                     "invalid_arguments",
-                    format!("Failed to parse job_kill arguments: {}", err),
+                    format!("Failed to parse job_kill arguments: {err}"),
                     None,
                 )
             }
@@ -579,6 +587,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn execute_job_list(&self, context: &ToolExecutionContext) -> ToolResult {
         // 契约 B012：非 owner 的作业在 lib 层被过滤掉（列表接口不泄露存在性）。
         match job_list_scoped(JobListArgs {}, context.session_id.as_deref()) {
@@ -695,6 +704,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn time_now(&self) -> ToolResult {
         let unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -716,6 +726,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn echo_input(&self, call: &ToolCall) -> ToolResult {
         let text = call
             .arguments
@@ -772,7 +783,7 @@ impl ToolRouter {
         ToolResult {
             tool_name: TOOL_ECHO_INPUT.to_string(),
             status: "ok".to_string(),
-            output: format!("echo_input 返回：{}", text),
+            output: format!("echo_input 返回：{text}"),
             duration_ms: 0,
         }
     }

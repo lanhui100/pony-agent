@@ -93,6 +93,7 @@ impl Default for RecoveryPipelineConfig {
 }
 
 /// 统一恢复管线策略器
+#[derive(Debug)]
 pub struct ExecutionRecoveryPolicy {
     config: RecoveryPipelineConfig,
 }
@@ -111,6 +112,8 @@ impl ExecutionRecoveryPolicy {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn decide_l1(&self, ctx: &RecoveryContext, budget: &RetryBudget) -> RecoveryAction {
         let err_lower = ctx.raw_error.to_lowercase();
 
@@ -124,11 +127,14 @@ impl ExecutionRecoveryPolicy {
         }
 
         // 2. 检查是否为模型过载且配置了备用模型（Claude-Code: PX5 / m71 机制）
-        if (err_lower.contains("overloaded") || err_lower.contains("529")) && ctx.fallback_model.is_some() {
-            if ctx.consecutive_failures >= 2 {
+        if (err_lower.contains("overloaded") || err_lower.contains("529"))
+            && ctx.consecutive_failures >= 2
+        {
+            if let Some(fallback_model) = ctx.fallback_model.clone() {
                 return RecoveryAction::SwitchModelFallback {
-                    fallback_model: ctx.fallback_model.clone().unwrap(),
-                    reason: "Repeated upstream overload (529); switching to fallback model".to_string(),
+                    fallback_model,
+                    reason: "Repeated upstream overload (529); switching to fallback model"
+                        .to_string(),
                 };
             }
         }
@@ -137,12 +143,12 @@ impl ExecutionRecoveryPolicy {
         if let Some(stream_state) = ctx.stream_state {
             if stream_state.may_stream_to_sync_fallback() && (err_lower.contains("stream") || err_lower.contains("chunk")) {
                 return RecoveryAction::FallbackToSyncRequest {
-                    reason: format!("Stream interrupted in state {:?}; falling back to non-streaming sync", stream_state),
+                    reason: format!("Stream interrupted in state {stream_state:?}; falling back to non-streaming sync"),
                 };
             }
             if !stream_state.may_auto_retry() {
                 return RecoveryAction::Abort {
-                    reason: format!("Stream state {:?} forbids retry", stream_state),
+                    reason: format!("Stream state {stream_state:?} forbids retry"),
                     is_exhausted: false,
                 };
             }
@@ -175,6 +181,7 @@ impl ExecutionRecoveryPolicy {
         }
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn decide_l2(&self, ctx: &RecoveryContext) -> RecoveryAction {
         // 非幂等工具发生不确定性错误，拒绝自动重试（DSH: TOOL_OUTCOME_UNKNOWN 防护）
         if !ctx.tool_is_idempotent && ctx.raw_error.to_lowercase().contains("timeout") {

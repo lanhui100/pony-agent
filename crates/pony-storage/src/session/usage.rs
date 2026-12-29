@@ -67,6 +67,8 @@ impl SessionUsageTotals {
     }
 
     /// 会话缓存命中率（0.0..=1.0）；无命中上报 / 无输入 / 越界 ⇒ `None`（fail-closed）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
     pub fn cache_hit_ratio(&self) -> Option<f64> {
         if self.calls_with_cache == 0 || self.input_tokens == 0 {
             return None;

@@ -25,6 +25,7 @@ use super::types::SessionState;
 
 /// 单会话「日志真源 ∪ 索引」合并结果（见模块文档四态语义）。
 #[derive(Clone, Debug)]
+#[expect(clippy::large_enum_variant, reason = "enum variants carry full wire/storage payloads without breaking cross-crate match ergonomics")]
 pub enum SingleSessionTruth {
     Merged(SessionState),
     Deleted,

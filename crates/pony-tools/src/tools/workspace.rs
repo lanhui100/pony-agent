@@ -1,6 +1,6 @@
 //! workspace 文件工具面：读/写/编辑/列目录/path_info/glob/搜索，以及分段读取与
 //! start_line 三态解析。路径解析与判定见 `paths`。
-use super::*;
+use super::{json, ToolRouter, ToolExecutionContext, Path, PathBuf, fs, ToolCall, ToolResult, Value, TOOL_WORKSPACE_WRITE_FILE, compute_content_sha256, Digest, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_PATH_INFO, UNIX_EPOCH, TOOL_WORKSPACE_GLOB_FILES, SearchEngine, TOOL_WORKSPACE_SEARCH_TEXT, SearchOptions, File, BufReader, Sha256, BufRead};
 use super::exec::error_result;
 use super::exec::json_string;
 use super::paths::compile_path_glob;
@@ -126,6 +126,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
     pub(super) fn write_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -184,7 +185,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_WRITE_FILE,
                     "create_parent_failed",
-                    format!("创建父目录失败：{}。", error),
+                    format!("创建父目录失败：{error}。"),
                     Some("请确认目标目录在当前工作区内且进程有写权限。".to_string()),
                 );
             }
@@ -194,7 +195,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_WRITE_FILE,
                 "write_failed",
-                format!("写入文件失败：{}。", error),
+                format!("写入文件失败：{error}。"),
                 Some("请确认目标文件可写，且当前进程有写权限。".to_string()),
             );
         }
@@ -453,7 +454,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_EDIT_FILE,
                     "read_failed",
-                    format!("读取文件失败：{}。", error),
+                    format!("读取文件失败：{error}。"),
                     Some("请确认目标文件存在且为可读文本文件。".to_string()),
                 )
             }
@@ -547,7 +548,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_EDIT_FILE,
                 "write_failed",
-                format!("写回文件失败：{}。", error),
+                format!("写回文件失败：{error}。"),
                 Some("请确认目标文件可写，且当前进程有写权限。".to_string()),
             );
         }
@@ -584,6 +585,7 @@ impl ToolRouter {
 }
 
 impl ToolRouter {
+    #[expect(clippy::similar_names, reason = "局部变量名直接映射领域术语与既有上下文命名")]
     pub(super) fn read_file(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -608,7 +610,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_READ_FILE,
                     "metadata_failed",
-                    format!("读取文件元信息失败：{}。", error),
+                    format!("读取文件元信息失败：{error}。"),
                     Some("请确认目标文件存在，且当前进程有读取权限。".to_string()),
                 )
             }
@@ -640,7 +642,7 @@ impl ToolRouter {
                     return error_result(
                         TOOL_WORKSPACE_READ_FILE,
                         "read_failed",
-                        format!("读取文件失败：{}。", error),
+                        format!("读取文件失败：{error}。"),
                         Some("请确认目标文件存在，且当前进程有读取权限。".to_string()),
                     )
                 }
@@ -689,7 +691,7 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_READ_FILE,
                 "read_failed",
-                format!("读取文件失败：{}。", error),
+                format!("读取文件失败：{error}。"),
                 Some(
                     "请确认目标文件是 UTF-8 文本，或改用 workspace_path_info 判断文件类型。"
                         .to_string(),
@@ -698,6 +700,8 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub(super) fn read_file_segment(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -722,8 +726,7 @@ impl ToolRouter {
             .arguments
             .get("lineCount")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize)
-            .unwrap_or(40);
+            .map_or(40, |value| value.clamp(1, MAX_SEGMENT_LINES as u64) as usize);
 
         let resolved = match self.resolve_workspace_path(path, context, ws_id) {
             Ok(value) => value,
@@ -757,7 +760,7 @@ impl ToolRouter {
                 self.record_file_observation(context, ws_id, &resolved, &content_hash);
                 let segment = lines
                     .iter()
-                    .map(|(line_number, line)| format!("{:>4} | {}", line_number, line))
+                    .map(|(line_number, line)| format!("{line_number:>4} | {line}"))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let outline_suffix = outline.as_deref().unwrap_or("");
@@ -781,7 +784,7 @@ impl ToolRouter {
             Err(ReadSegmentError::StartOutOfRange { total_lines }) => error_result(
                 TOOL_WORKSPACE_READ_FILE_SEGMENT,
                 "line_out_of_range",
-                format!("起始行 {} 超出文件总行数 {}。", start_line, total_lines),
+                format!("起始行 {start_line} 超出文件总行数 {total_lines}。"),
                 Some(
                     "请缩小 startLine，或先用 workspace_path_info / workspace_gather_context 查看文件概况。"
                         .to_string(),
@@ -790,12 +793,13 @@ impl ToolRouter {
             Err(ReadSegmentError::Io(error)) => error_result(
                 TOOL_WORKSPACE_READ_FILE_SEGMENT,
                 "read_failed",
-                format!("读取文件失败：{}。", error),
+                format!("读取文件失败：{error}。"),
                 Some("请确认目标文件是 UTF-8 文本，且当前进程有读取权限。".to_string()),
             ),
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn list_files(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let relative_dir = call
@@ -808,8 +812,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 200) as usize)
-            .unwrap_or(DEFAULT_LIST_LIMIT);
+            .map_or(DEFAULT_LIST_LIMIT, |value| value.clamp(1, 200) as usize);
 
         let dir = match self.resolve_workspace_dir(relative_dir, context, ws_id) {
             Ok(value) => value,
@@ -826,7 +829,7 @@ impl ToolRouter {
                         let path = entry.path();
                         let label = self.display_resolved_workspace_relative(&path, context, ws_id);
                         if path.is_dir() {
-                            format!("{}/", label)
+                            format!("{label}/")
                         } else {
                             label
                         }
@@ -852,7 +855,7 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_LIST_FILES,
                 "read_failed",
-                format!("读取目录失败：{}。", error),
+                format!("读取目录失败：{error}。"),
                 Some("请确认目标目录存在，且当前进程有访问权限。".to_string()),
             ),
         }
@@ -884,7 +887,7 @@ impl ToolRouter {
                     "other"
                 };
                 let child_count = if metadata.is_dir() {
-                    fs::read_dir(&path).ok().map(|entries| entries.count())
+                    fs::read_dir(&path).ok().map(std::iter::Iterator::count)
                 } else {
                     None
                 };
@@ -912,12 +915,13 @@ impl ToolRouter {
             Err(error) => error_result(
                 TOOL_WORKSPACE_PATH_INFO,
                 "metadata_failed",
-                format!("读取路径元信息失败：{}。", error),
+                format!("读取路径元信息失败：{error}。"),
                 Some("请确认目标路径存在，且当前进程有访问权限。".to_string()),
             ),
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn glob_files(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let pattern = call
@@ -948,8 +952,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 200) as usize)
-            .unwrap_or(50);
+            .map_or(50, |value| value.clamp(1, 200) as usize);
 
         // Validate the glob up front (mirrors the engine's globset compilation) so a malformed
         // pattern fails with a structured error instead of a panic.
@@ -957,7 +960,7 @@ impl ToolRouter {
             return error_result(
                 TOOL_WORKSPACE_GLOB_FILES,
                 "invalid_pattern",
-                format!("无效的 glob 模式：{}。", error),
+                format!("无效的 glob 模式：{error}。"),
                 Some("请使用合法 glob 模式，例如 `src/**/*.rs`。".to_string()),
             );
         }
@@ -1034,6 +1037,7 @@ impl ToolRouter {
         }
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub(super) fn search_text(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let Some(query) = call.arguments.get("query").and_then(Value::as_str) else {
             return error_result(
@@ -1067,8 +1071,7 @@ impl ToolRouter {
             .arguments
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|value| value.clamp(1, 100) as usize)
-            .unwrap_or(20);
+            .map_or(20, |value| value.clamp(1, 100) as usize);
         let ignore_case = call
             .arguments
             .get("ignoreCase")
@@ -1103,7 +1106,7 @@ impl ToolRouter {
                 return error_result(
                     TOOL_WORKSPACE_SEARCH_TEXT,
                     "invalid_file_pattern",
-                    format!("无效的 filePattern glob：{}。", error),
+                    format!("无效的 filePattern glob：{error}。"),
                     Some("请使用合法 glob 模式，例如 `*.rs` 或 `src/**/*.rs`。".to_string()),
                 );
             }
@@ -1136,20 +1139,18 @@ impl ToolRouter {
         // constraints hold.
         let (search_root, forced_filter) = if root_entry.is_file() {
             let parent = root_entry
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| root_entry.clone());
+                .parent().map_or_else(|| root_entry.clone(), Path::to_path_buf);
             let basename = root_entry
                 .file_name()
                 .map(|value| value.to_string_lossy().to_string());
             (parent, basename)
         } else if root_entry.is_dir() {
-            (root_entry.clone(), None)
+            (root_entry, None)
         } else {
             return error_result(
                 TOOL_WORKSPACE_SEARCH_TEXT,
                 "unsupported_path_kind",
-                format!("当前路径类型不支持文本搜索：{}。", searched_path),
+                format!("当前路径类型不支持文本搜索：{searched_path}。"),
                 Some("请传入工作区内的文件或目录路径。".to_string()),
             );
         };
@@ -1251,6 +1252,8 @@ pub enum StartLineArg {
 /// 解析 `arguments["startLine"]` 为三态（见 [`StartLineArg`] 契约注释）。
 /// composite（dispatcher_composites）与 legacy（`ToolRouter::gather_context`）双实现
 /// 及 `read_file_segment` 共用本函数，避免解析规则漂移。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn parse_start_line_arg(arguments: &Value) -> StartLineArg {
     match arguments.get("startLine") {
         None | Some(Value::Null) => StartLineArg::Missing,
@@ -1372,7 +1375,7 @@ pub(super) fn read_file_lines(
     if start_line > total_lines {
         return Err(ReadSegmentError::StartOutOfRange { total_lines });
     }
-    let end_line = lines.last().map(|(n, _)| *n).unwrap_or(start_line);
+    let end_line = lines.last().map_or(start_line, |(n, _)| *n);
     let outline = if start_line == 1 && total_lines > end_line {
         outline_collector.and_then(|c| c.format_section())
     } else {

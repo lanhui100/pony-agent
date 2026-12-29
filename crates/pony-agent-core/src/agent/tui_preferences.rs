@@ -52,6 +52,7 @@ impl Default for TuiPreferences {
 }
 
 /// JSON 文件存储（原子写：先写临时文件再 rename，避免半截文件）。
+#[derive(Debug)]
 pub struct TuiPreferencesStore {
     path: PathBuf,
 }
@@ -105,7 +106,7 @@ mod tests {
             .join("tui-preferences.json")
     }
 
-    fn cleanup(path: &PathBuf) {
+    fn cleanup(path: &std::path::Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::remove_dir_all(parent);
         }

@@ -277,7 +277,7 @@ impl CountingEngine {
 
     fn outcome(tag: &str) -> SubagentRunOutcome {
         SubagentRunOutcome {
-            final_text: format!("{tag}"),
+            final_text: tag.to_string(),
             session_id: format!("{tag}-session"),
         }
     }

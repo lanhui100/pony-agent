@@ -5,10 +5,10 @@
 //! `render_pending_empty_state` 对齐（宽 72 + `draw_panel` + `theme::SURFACE` 底）。
 //! 覆盖层**不产生任何状态写入**：暂停/恢复/编辑仍走 `/goal` 命令（单一路径，不另造旁路）。
 
-use super::*;
+use super::{TuiState, GoalPhase, SystemMessageSeverity, Style, faint, severity_style, muted, theme, Frame, Rect, Line, severity_for_goal_stop, blank, wrap_line, Span, draw_panel, Paragraph};
 
 /// 底部操作提示：面板是只读的，所有变更都回到 `/goal` 命令（逐字冻结，勿改字面量）。
-pub const GOAL_PANEL_HINT: &str = "/goal pause · resume · edit <目标> · complete · clear";
+pub(super) const GOAL_PANEL_HINT: &str = "/goal pause · resume · edit <目标> · complete · clear";
 
 /// `GoalPhase` → 中文短语（与 goal 横幅同一套译词，避免同一状态两处说法）。
 fn visible_stop_reason(
@@ -22,6 +22,7 @@ fn visible_stop_reason(
     }
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn phase_label(phase: &GoalPhase) -> &'static str {
     match phase {
         GoalPhase::Active => "进行中",
@@ -32,7 +33,7 @@ fn phase_label(phase: &GoalPhase) -> &'static str {
 }
 
 /// 面板纯文本行（无 `Frame` 依赖）：唯一的「状态 → 行」投影，渲染与测试共用。
-pub fn render_lines(state: &TuiState) -> Vec<String> {
+pub(super) fn render_lines(state: &TuiState) -> Vec<String> {
     let Some(goal) = state.goal_state.as_ref() else {
         // 空态必须可引导：不允许整屏空白（与 `render_pending_empty_state` 同一纪律）。
         return vec![
@@ -89,7 +90,9 @@ fn row_style(text: &str, stopped: Option<SystemMessageSeverity>) -> Style {
 }
 
 /// Ctrl+G 覆盖层渲染：居中覆盖层，宽/高按终端尺寸饱和裁剪。
-pub fn render(f: &mut Frame, area: Rect, state: &TuiState) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+pub(super) fn render(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -135,6 +138,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::*;
     use pony_agent_core::agent::goal::GoalRoundStopReason;
 
     #[test]
@@ -150,12 +154,14 @@ mod tests {
 
     #[test]
     fn goal_state_shows_objective_phase_rounds_and_hint() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new(
+        let mut state = TuiState {
+            goal_state: Some(TuiGoal::new(
             "goal-1".to_string(),
             "把 TUI 的目标面板补上".to_string(),
             Some(8),
-        ));
+        )),
+            ..Default::default()
+        };
         state.goal_state.as_mut().unwrap().round_count = 2;
         let lines = render_lines(&state);
         let joined = lines.join("\n");
@@ -168,8 +174,10 @@ mod tests {
 
     #[test]
     fn goal_state_without_max_rounds_says_unbounded() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new("goal-2".to_string(), "无限轮次".to_string(), None));
+        let state = TuiState {
+            goal_state: Some(TuiGoal::new("goal-2".to_string(), "无限轮次".to_string(), None)),
+            ..Default::default()
+        };
         let lines = render_lines(&state);
         assert!(
             lines.iter().any(|l| l.contains("轮次 0（无上限）")),
@@ -179,9 +187,11 @@ mod tests {
 
     #[test]
     fn stopped_rounds_are_visible_with_core_wording() {
-        let mut state = TuiState::default();
-        state.goal_state = Some(TuiGoal::new("goal-3".to_string(), "被取消的目标".to_string(), Some(4)));
-        state.goal_rounds_stopped = Some(GoalRoundStopReason::Cancelled);
+        let state = TuiState {
+            goal_state: Some(TuiGoal::new("goal-3".to_string(), "被取消的目标".to_string(), Some(4))),
+            goal_rounds_stopped: Some(GoalRoundStopReason::Cancelled),
+            ..Default::default()
+        };
         let joined = render_lines(&state).join("\n");
         // 措辞完全来自 core 的 `visible_line()`：面板**不得**再套「已停止：」之类前缀
         // —— B193 的「未启动」一旦被套上前缀就成了「已停止：…未启动」的自我否认。
@@ -237,12 +247,14 @@ mod tests {
     #[test]
     fn stopped_reason_never_contradicts_active_phase() {
         for phase in [GoalPhase::Active, GoalPhase::Paused, GoalPhase::Blocked] {
-            let mut state = TuiState::default();
-            state.goal_state = Some(TuiGoal::new(
+            let mut state = TuiState {
+                goal_state: Some(TuiGoal::new(
                 "goal-x".to_string(),
                 "不撞词".to_string(),
                 Some(3),
-            ));
+            )),
+                ..Default::default()
+            };
             if let Some(goal) = state.goal_state.as_mut() {
                 goal.phase = phase;
             }

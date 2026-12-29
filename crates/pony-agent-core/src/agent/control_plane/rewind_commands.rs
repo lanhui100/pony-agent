@@ -9,11 +9,11 @@
 //!   上报（`file_restore_degraded`），绝不假装成功；
 //! - 先还原文件再截断会话：checkout 失败时用户至少拿回代码，且会话未被半截断。
 
-use super::*;
+use super::{Serialize, HistoryCheckoutResponse, HostControlPlane, CheckoutHistoryNodeCommand, HistoryCheckoutMode};
 use crate::agent::session::{RewindFileStore, RewindRestoreOutcome};
 
 /// 撤回点点位查询（当前会话；`None` = 默认会话）。
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RewindPointsQuery {
     pub session_id: Option<String>,
 }
@@ -42,7 +42,7 @@ pub enum RewindMode {
     ConversationAndFiles,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RewindSessionCommand {
     pub session_id: Option<String>,
     /// 要撤掉的那一轮的节点 id（不是它的父节点）。
@@ -78,6 +78,12 @@ pub struct RewindSessionResponse {
     pub checkout: HistoryCheckoutResponse,
 }
 
+impl std::fmt::Debug for RewindSessionResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RewindSessionResponse").finish_non_exhaustive()
+    }
+}
+
 impl HostControlPlane {
     /// 列出当前会话可撤回的用户轮次（**新→旧**，菜单自上而下）。
     pub fn list_rewind_points(&self, query: RewindPointsQuery) -> Vec<RewindPointView> {
@@ -106,8 +112,7 @@ impl HostControlPlane {
                 let files_tracked = node
                     .turn_id
                     .as_deref()
-                    .map(|turn_id| store.count_pre_images(&session_id, turn_id))
-                    .unwrap_or(0);
+                    .map_or(0, |turn_id| store.count_pre_images(&session_id, turn_id));
                 RewindPointView {
                     node_id: node.node_id.clone(),
                     turn_id: node.turn_id.clone(),
@@ -136,15 +141,12 @@ impl HostControlPlane {
             });
             sessions.rewind_plan(Some(session_id.as_str()), &command.node_id)?
         };
-        let keep_node_id = match plan.keep_node_id.clone() {
-            Some(node_id) => node_id,
-            None => {
-                let mut sessions = self.sessions_rwlock.write().unwrap_or_else(|e| {
-                    tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
-                    e.into_inner()
-                });
-                sessions.ensure_rewind_root_checkpoint(Some(session_id.as_str()))?
-            }
+        let keep_node_id = if let Some(node_id) = plan.keep_node_id.clone() { node_id } else {
+            let mut sessions = self.sessions_rwlock.write().unwrap_or_else(|e| {
+                tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+                e.into_inner()
+            });
+            sessions.ensure_rewind_root_checkpoint(Some(session_id.as_str()))?
         };
 
         // 文件还原在会话锁之外进行（纯 fs IO），且先于截断——见模块文档最后一条契约。

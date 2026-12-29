@@ -98,7 +98,7 @@ pub fn current_platform() -> Option<&'static str> {
 ///
 /// 不变量：`schema` 必须等于 `"pony-cli-manifest"`；`version` 必须是可解析的语义化版本；
 /// `platforms` 的每个条目都必须带 64 位小写 hex 的 `sha256`。
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CliManifest {
     pub schema: String,
     pub version: String,
@@ -108,7 +108,7 @@ pub struct CliManifest {
 }
 
 /// 单个平台的制品声明：资产文件名、sha256（64 位小写 hex）、字节数。
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct PlatformAsset {
     pub asset: String,
     pub sha256: String,
@@ -285,7 +285,7 @@ pub fn parse_cli_manifest(raw: &str) -> Result<CliManifest, UpdateError> {
             "清单 platforms 为空，无法定位任何制品".to_string(),
         ));
     }
-    for (platform, asset) in manifest.platforms.iter_mut() {
+    for (platform, asset) in &mut manifest.platforms {
         let normalized = asset.sha256.trim().to_ascii_lowercase();
         if normalized.len() != 64 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(UpdateError::Manifest(format!(
@@ -319,7 +319,8 @@ pub fn select_platform_asset<'a>(
 /// 目标版本低于当前且非 `force` ⇒ `Downgrade`。
 ///
 /// 「已是最新」不走错误面：与当前版本相同且非 `force` ⇒ 返回 `Ok(UpdatePlan { is_same: true,
-/// .. })`，由调用方映射为成功态（「当前已是最新版本（v<ver>）」、退出码 0）；`force` 时允许重装。
+/// .. })`，由调用方映射为成功态（「当前已是最新版本（`v<ver>`）」、退出码 0）；`force` 时允许重装。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn plan_update(
     manifest: &CliManifest,
     platform: &str,
@@ -421,7 +422,7 @@ pub fn install_atomically(
 ) -> Result<InstallReceipt, UpdateError> {
     #[cfg(windows)]
     {
-        return install_via_two_step_rename(downloaded, target_exe);
+        install_via_two_step_rename(downloaded, target_exe)
     }
     #[cfg(not(windows))]
     {
@@ -1090,9 +1091,7 @@ impl UpdateConfig {
             .map(|value| value.trim().to_string())
             .filter(|value| {
                 value.starts_with("https://") || (allow_insecure && value.starts_with("http://"))
-            })
-            .map(|value| value.trim_end_matches('/').to_string())
-            .unwrap_or_else(|| DEFAULT_UPDATE_API_BASE.to_string());
+            }).map_or_else(|| DEFAULT_UPDATE_API_BASE.to_string(), |value| value.trim_end_matches('/').to_string());
         let repo = std::env::var(REPO_ENV)
             .ok()
             .map(|value| value.trim().to_string())
@@ -1102,8 +1101,7 @@ impl UpdateConfig {
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|seconds| (1..=MAX_ALLOWED_DOWNLOAD_BUDGET_SECS).contains(seconds))
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS));
+            .map_or(Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS), Duration::from_secs);
         Self {
             api_base,
             repo,
@@ -1145,8 +1143,7 @@ fn is_local_http_url(raw: &str) -> bool {
             url.scheme() == "http"
                 && url
                     .host_str()
-                    .map(|host| LOOPBACK_ALLOWED_HOSTS.contains(&host))
-                    .unwrap_or(false)
+                    .is_some_and(|host| LOOPBACK_ALLOWED_HOSTS.contains(&host))
         }
         Err(_) => false,
     }
@@ -1510,23 +1507,20 @@ where
     F: FnMut(UpdateProgressEvent),
 {
     let budget = config.download_budget;
-    match tokio::time::timeout(
+    if let Ok(result) = tokio::time::timeout(
         budget,
         download_to_file(client, url, dest, plan, config, on_progress),
     )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            let _ = std::fs::remove_file(dest);
-            Err(UpdateError::Network(format!(
-                "制品下载超过 {} 秒预算，已中止",
-                budget.as_secs()
-            )))
-        }
+    .await { result } else {
+        let _ = std::fs::remove_file(dest);
+        Err(UpdateError::Network(format!(
+            "制品下载超过 {} 秒预算，已中止",
+            budget.as_secs()
+        )))
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 async fn download_to_file<F>(
     client: &reqwest::Client,
     url: &str,
@@ -1616,6 +1610,8 @@ fn verify_installed(target: &Path, expected_version: &str) -> Result<(), UpdateE
 /// 锁与临时文件残留）。用 `try_wait` 轮询而不是 `output()`，后者在子进程不退出时**无限阻塞**。
 const VERIFY_INSTALLED_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+#[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
 fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, UpdateError> {
     use std::process::Stdio;
 
@@ -1652,7 +1648,7 @@ fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, Upda
                     #[cfg(unix)]
                     {
                         let pgid = child.id() as i32;
-                        // SAFETY：killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
+                        // SAFETY: killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
                         let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
                     }
                     let _ = child.kill();
@@ -1669,7 +1665,7 @@ fn run_version_with_deadline(target: &Path) -> Result<std::process::Output, Upda
                 #[cfg(unix)]
                 {
                     let pgid = child.id() as i32;
-                    // SAFETY：killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
+                    // SAFETY: killpg 只发送信号，不读写任何内存；pgid 来自本函数刚 spawn 的子进程。
                     let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
                 }
                 let _ = child.kill();
@@ -1798,18 +1794,14 @@ impl Drop for UpdateLock {
 /// `<exe>.<tag>`：临时文件 / 锁文件 / 备份文件统一放同目录（rename 才能保证原子性）。
 fn with_extension_tag(target: &Path, tag: &str) -> PathBuf {
     let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony".to_string());
+        .file_name().map_or_else(|| "pony".to_string(), |name| name.to_string_lossy().to_string());
     target.with_file_name(format!("{name}.{tag}"))
 }
 
 /// `<exe>.<tag>-<pid>`：进程内唯一临时名（`.new-<pid>` / `.old-<pid>`）。
 fn sibling_path(target: &Path, tag: &str) -> PathBuf {
     let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony".to_string());
+        .file_name().map_or_else(|| "pony".to_string(), |name| name.to_string_lossy().to_string());
     target.with_file_name(format!("{name}.{tag}-{}", std::process::id()))
 }
 
@@ -1819,6 +1811,7 @@ fn part_path(target: &Path) -> PathBuf {
 }
 
 /// io 失败归类：权限类 ⇒ `NotWritable`（退出码 4 且给出 sudo / 换目录出路），其余 ⇒ `Io`。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn write_error(path: &Path, error: std::io::Error) -> UpdateError {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {

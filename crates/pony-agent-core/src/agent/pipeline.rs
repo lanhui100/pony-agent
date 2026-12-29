@@ -106,7 +106,7 @@ impl PipelineContext {
             turn_id: turn_id.into(),
             phase,
             payload,
-            metadata: Value::Object(Default::default()),
+            metadata: Value::Object(serde_json::Map::new()),
             traces: Vec::new(),
         }
     }
@@ -130,13 +130,13 @@ pub enum PipelineError {
 impl std::fmt::Display for PipelineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Timeout(d) => write!(f, "Pipeline middleware execution timed out after {:?}", d),
-            Self::RecursionLimitExceeded(s) => write!(f, "Pipeline cycle or recursion limit exceeded: {}", s),
+            Self::Timeout(d) => write!(f, "Pipeline middleware execution timed out after {d:?}"),
+            Self::RecursionLimitExceeded(s) => write!(f, "Pipeline cycle or recursion limit exceeded: {s}"),
             Self::MiddlewareExecutionFailed { name, message } => {
-                write!(f, "Middleware `{}` failed: {}", name, message)
+                write!(f, "Middleware `{name}` failed: {message}")
             }
-            Self::InvalidMutation(s) => write!(f, "Mutation payload invalid: {}", s),
-            Self::Internal(s) => write!(f, "Internal pipeline error: {}", s),
+            Self::InvalidMutation(s) => write!(f, "Mutation payload invalid: {s}"),
+            Self::Internal(s) => write!(f, "Internal pipeline error: {s}"),
         }
     }
 }
@@ -171,6 +171,7 @@ pub trait Pipeline: Send + Sync {
 }
 
 /// A pure no-op stub implementation of `PipelineMiddleware`.
+#[derive(Debug)]
 pub struct NoopPipelineMiddleware {
     name: String,
 }
@@ -218,6 +219,12 @@ pub struct PipelineStub {
     default_timeout: Option<Duration>,
 }
 
+impl std::fmt::Debug for PipelineStub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipelineStub").finish_non_exhaustive()
+    }
+}
+
 impl PipelineStub {
     pub fn new() -> Self {
         Self {
@@ -227,11 +234,13 @@ impl PipelineStub {
         }
     }
 
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.default_timeout = Some(timeout);
         self
     }
 
+    #[must_use]
     pub fn with_max_depth(mut self, depth: usize) -> Self {
         self.max_depth = depth;
         self
@@ -243,6 +252,7 @@ impl Pipeline for PipelineStub {
         self.middlewares.push(middleware);
     }
 
+    #[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
     fn execute(&self, cx: &mut PipelineContext) -> Result<InterceptDecision, PipelineError> {
         let matching: Vec<Arc<dyn PipelineMiddleware>> = self
             .middlewares
@@ -270,8 +280,7 @@ impl Pipeline for PipelineStub {
         ) -> Result<InterceptDecision, PipelineError> {
             if depth > max_depth {
                 return Err(PipelineError::RecursionLimitExceeded(format!(
-                    "Pipeline stack depth {} exceeded maximum allowed {}",
-                    depth, max_depth
+                    "Pipeline stack depth {depth} exceeded maximum allowed {max_depth}"
                 )));
             }
 
@@ -319,44 +328,6 @@ impl Pipeline for PipelineStub {
             timeout_opt,
             start_time,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pipeline_noop_contract() {
-        let mut pipeline = PipelineStub::new();
-        pipeline.use_middleware(Arc::new(NoopPipelineMiddleware::new("noop")));
-
-        let mut cx = PipelineContext::new("s1", "t1", PipelinePhase::TurnStart, Value::Null);
-        let decision = pipeline.execute(&mut cx).expect("execute ok");
-        assert_eq!(decision, InterceptDecision::Pass);
-        assert!(decision.is_pass());
-    }
-
-    #[test]
-    fn test_decision_variants() {
-        let block = InterceptDecision::Block {
-            reason: "blocked by policy".to_string(),
-            code: Some("E_BLOCKED".to_string()),
-        };
-        assert!(block.is_blocked());
-
-        let mutate = InterceptDecision::Mutate {
-            patch: serde_json::json!({"arg": "rewritten"}),
-        };
-        assert!(mutate.is_mutate());
-
-        let approval = InterceptDecision::ApprovalRequired {
-            request_id: "req-1".to_string(),
-            prompt: "Allow tool run?".to_string(),
-            context: None,
-            timeout: Some(Duration::from_secs(30)),
-        };
-        assert!(approval.is_approval_required());
     }
 }
 
@@ -542,5 +513,43 @@ impl HookExecutor for PipelineMiddlewareAdapter {
                 })
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pipeline_noop_contract() {
+        let mut pipeline = PipelineStub::new();
+        pipeline.use_middleware(Arc::new(NoopPipelineMiddleware::new("noop")));
+
+        let mut cx = PipelineContext::new("s1", "t1", PipelinePhase::TurnStart, Value::Null);
+        let decision = pipeline.execute(&mut cx).expect("execute ok");
+        assert_eq!(decision, InterceptDecision::Pass);
+        assert!(decision.is_pass());
+    }
+
+    #[test]
+    fn test_decision_variants() {
+        let block = InterceptDecision::Block {
+            reason: "blocked by policy".to_string(),
+            code: Some("E_BLOCKED".to_string()),
+        };
+        assert!(block.is_blocked());
+
+        let mutate = InterceptDecision::Mutate {
+            patch: serde_json::json!({"arg": "rewritten"}),
+        };
+        assert!(mutate.is_mutate());
+
+        let approval = InterceptDecision::ApprovalRequired {
+            request_id: "req-1".to_string(),
+            prompt: "Allow tool run?".to_string(),
+            context: None,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        assert!(approval.is_approval_required());
     }
 }

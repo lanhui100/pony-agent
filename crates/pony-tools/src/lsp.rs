@@ -35,6 +35,7 @@ pub enum LspClientError {
     NotConnected,
 }
 
+#[derive(Debug)]
 pub struct LspClient {
     child: Child,
     stdin: Mutex<Option<ChildStdin>>,
@@ -180,6 +181,7 @@ impl LspClient {
         Ok(())
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn notify(&self, method: &str, params: Value) -> Result<(), LspClientError> {
         self.write_message(&json!({
             "jsonrpc": "2.0",
@@ -188,6 +190,7 @@ impl LspClient {
         }))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn request(&self, method: &str, params: Value) -> Result<Value, LspClientError> {
         let _lock = self.request_lock.lock().map_err(|_| LspClientError::NotConnected)?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -219,6 +222,7 @@ impl LspClient {
         Err(LspClientError::Timeout(format!("LSP `{method}` request timed out")))
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn goto_definition(&self, uri: &str, pos: LspPosition) -> Result<Vec<LspLocation>, LspClientError> {
         let resp = self.request(
             "textDocument/definition",
@@ -245,6 +249,7 @@ impl LspClient {
         Ok(locations)
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn hover(&self, uri: &str, pos: LspPosition) -> Result<String, LspClientError> {
         let resp = self.request(
             "textDocument/hover",
@@ -264,6 +269,8 @@ impl LspClient {
         Ok(String::new())
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn document_symbols(&self, uri: &str) -> Result<Vec<LspSymbolItem>, LspClientError> {
         let resp = self.request(
             "textDocument/documentSymbol",
@@ -402,7 +409,7 @@ pub fn validate_and_resolve_file_in_workspace(
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(format!("Access outside workspace rejected: {}", file_path));
+        return Err(format!("Access outside workspace rejected: {file_path}"));
     }
     let ws_root = if let Some(session_root) = session_workspace_root {
         let canonical_session = session_root.canonicalize().map_err(|e| e.to_string())?;
@@ -430,11 +437,11 @@ pub fn validate_and_resolve_file_in_workspace(
 
     let full_path = ws_root.join(file_path);
     if !full_path.exists() {
-        return Err(format!("File does not exist: {}", file_path));
+        return Err(format!("File does not exist: {file_path}"));
     }
     let canonical_file = full_path.canonicalize().map_err(|e| e.to_string())?;
     if !canonical_file.starts_with(&canonical_ws) {
-        return Err(format!("Access outside workspace rejected: {}", file_path));
+        return Err(format!("Access outside workspace rejected: {file_path}"));
     }
 
     Ok((canonical_ws, canonical_file))
@@ -464,16 +471,17 @@ fn extract_word_at_pos(content: &str, line_idx: usize, char_idx: usize) -> Optio
     Some(chars[start..end].iter().collect())
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_definition(args: LspDefinitionArgs) -> Result<LspDefinitionResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
 
     let mut locations = Vec::new();
     if let Some(target_ident) = extract_word_at_pos(&content, args.line, args.character) {
-        let pattern_fn = format!("fn {} ", target_ident);
-        let pattern_fn_par = format!("fn {}(", target_ident);
-        let pattern_struct = format!("struct {} ", target_ident);
-        let pattern_let = format!("let {} ", target_ident);
+        let pattern_fn = format!("fn {target_ident} ");
+        let pattern_fn_par = format!("fn {target_ident}(");
+        let pattern_struct = format!("struct {target_ident} ");
+        let pattern_let = format!("let {target_ident} ");
 
         for (l_idx, line) in content.lines().enumerate() {
             if line.contains(&pattern_fn) || line.contains(&pattern_fn_par) || line.contains(&pattern_struct) || line.contains(&pattern_let) {
@@ -496,6 +504,7 @@ pub fn lsp_definition(args: LspDefinitionArgs) -> Result<LspDefinitionResult, St
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_references(args: LspReferencesArgs) -> Result<LspReferencesResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -521,12 +530,13 @@ pub fn lsp_references(args: LspReferencesArgs) -> Result<LspReferencesResult, St
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_hover(args: LspHoverArgs) -> Result<LspHoverResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
 
     let contents = if let Some(ident) = extract_word_at_pos(&content, args.line, args.character) {
-        format!("Symbol: `{}` (analyzed via local LSP AST/heuristic)", ident)
+        format!("Symbol: `{ident}` (analyzed via local LSP AST/heuristic)")
     } else {
         String::new()
     };
@@ -537,6 +547,7 @@ pub fn lsp_hover(args: LspHoverArgs) -> Result<LspHoverResult, String> {
     })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn lsp_diagnostics(args: LspDiagnosticsArgs) -> Result<LspDiagnosticsResult, String> {
     let (_ws, file) = validate_and_resolve_file(&args.file_path, args.cwd.as_deref())?;
     let _content = fs::read_to_string(&file).map_err(|e| e.to_string())?;

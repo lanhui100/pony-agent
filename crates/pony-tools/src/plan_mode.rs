@@ -18,7 +18,7 @@
 //! - **退出（审核）**：模型调用 `ExitPlanMode`（primitive `plan_control`）提交 Markdown 方案；
 //!   该工具走宿主 Ask 通道（`WaitingHost`），用户批准后由
 //!   [`resolve_review`] 关闭模式并记录已批准方案；「继续规划」则保持激活。
-//! - **退出（直接）**：宿主 `/plan off` → [`request_toggle(false)`]。
+//! - **退出（直接）**：宿主 `/plan off` → `request_toggle(false)`。
 //!
 //! ## 持久化
 //!

@@ -7,7 +7,7 @@ use crate::agent::telemetry::{ProviderCallCacheRecord, TurnToolActivity, TurnTra
 use serde_json::Value;
 
 // ── Tool loop outcome collected during execution ──
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ToolLoopOutcome {
     pub assistant_message: String,
     pub provider_native_transcript: Option<Vec<Value>>,
@@ -26,6 +26,7 @@ pub struct ToolLoopOutcome {
 
 // ── Helper utilities ──
 
+#[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
 pub fn update_execution_checkpoint(
     control: &ExecutionControlRegistry,
     turn_id: &str,

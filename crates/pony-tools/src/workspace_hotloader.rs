@@ -99,7 +99,9 @@ impl FileFingerprint {
     ///
     /// B234：`take(limit)` 会把长度 > `limit` 的文件**恰好读满 `limit` 字节**，末尾多字节
     /// 字符可能被切裂 —— 因此「是否超限」是按真实 `file_size` 判定的，截断必须按
-    /// [`utf8_safe_prefix_len`] 的边界回退结果执行（不得因 `bytes.len() == limit` 跳过回退）。
+    /// `utf8_safe_prefix_len` 的边界回退结果执行（不得因 `bytes.len() == limit` 跳过回退）。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     pub fn compute_bounded<P: AsRef<Path>>(path: P, limit: usize) -> Option<(Self, String)> {
         let path = path.as_ref();
         let metadata = fs::metadata(path).ok()?;
@@ -129,10 +131,10 @@ impl FileFingerprint {
 }
 
 pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for &byte in bytes {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3u64);
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3_u64);
     }
     hash
 }
@@ -206,13 +208,12 @@ impl SkillOmission {
         let name = sanitize_manifest_token(&self.name);
         let name = if name.is_empty() {
             sanitize_manifest_token(
-                &self
+                self
                     .path
                     .parent()
                     .and_then(|directory| directory.file_name())
                     .and_then(|folder| folder.to_str())
-                    .unwrap_or_default()
-                    .to_string(),
+                    .unwrap_or_default(),
             )
         } else {
             name
@@ -307,12 +308,13 @@ struct ConstitutionSourceSnapshot {
 impl ConstitutionSourceSnapshot {
     /// 有界读取来源：最多读 `max_source_bytes + 1` 字节以判定是否超限，
     /// 避免超大文件整份进入内存。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn capture(scope: AgentScope, path: &Path, max_source_bytes: usize) -> Self {
         let metadata = fs::metadata(path).ok();
         let mtime = metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok());
-        let file_size = metadata.map(|metadata| metadata.len()).unwrap_or(0);
+        let file_size = metadata.map_or(0, |metadata| metadata.len());
 
         let mut read_ok = false;
         let mut oversized = false;
@@ -570,6 +572,7 @@ impl SkillCacheRegistry {
     }
 
     /// 写入（或更新）桶并做 LRU 淘汰，返回被淘汰的 workspace 列表（供调用方清理逐文件缓存）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn store(&mut self, workspace: PathBuf, skills: Vec<HotloadedSkill>) -> Vec<PathBuf> {
         let now = self.tick();
         self.entries.insert(
@@ -924,7 +927,7 @@ impl WorkspaceHotloader {
             let guard = self
                 .constitution
                 .read()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard
                 .as_ref()
                 .filter(|cached| {
@@ -961,7 +964,7 @@ impl WorkspaceHotloader {
         let layers: Vec<ConstitutionLayer> = snapshots
             .iter()
             .filter(|snapshot| snapshot.read_ok)
-            .map(|snapshot| snapshot.to_layer())
+            .map(ConstitutionSourceSnapshot::to_layer)
             .collect();
         if layers.is_empty() {
             return (snapshots, layers, false);
@@ -975,7 +978,7 @@ impl WorkspaceHotloader {
         *self
             .constitution
             .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(cache);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cache);
         (snapshots, layers, false)
     }
 
@@ -990,7 +993,7 @@ impl WorkspaceHotloader {
     /// 可注入全局根目录的 Skills 扫描变体。
     ///
     /// **签名与语义保持不变**（wave-58 F2-6）：仍返回 `(技能清单, 是否完全命中缓存未变动)`，
-    /// 内部委托 [`Self::scan_skills_internal`]。扫描与加载共用同一信任谓词（D1），
+    /// 内部委托 `Self::scan_skills_internal`。扫描与加载共用同一信任谓词（D1），
     /// 去重键为 frontmatter `name`（D3）；被跳过的候选只体现在报告的 `omitted` 里，
     /// 不改变本方法的返回值形状。
     pub fn scan_skills_with_globals<P: AsRef<Path>>(
@@ -1028,7 +1031,7 @@ impl WorkspaceHotloader {
 
     /// 技能扫描（带省略诊断），可注入全局根（wave-58 契约 F2-6 / D2）。
     ///
-    /// 与 [`Self::scan_skills_with_globals`] 同源（都走 [`Self::scan_skills_internal`]），
+    /// 与 [`Self::scan_skills_with_globals`] 同源（都走 `Self::scan_skills_internal`），
     /// 区别只在本方法返回被跳过候选的诊断明细。
     pub fn scan_skills_report_with_globals<P: AsRef<Path>>(
         &self,
@@ -1064,6 +1067,7 @@ impl WorkspaceHotloader {
     /// 4. **确定性**：目录项按名字排序后遍历；`omitted` 按 (name, reason, path) 排序去重。
     /// 5. **P2-3**：同一物理技能根经不同路径到达（`<ws>/.claude/skills -> .agents/skills`）
     ///    只扫描一次（canonical 根去重），避免重复 IO。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
     fn scan_skills_internal(
         &self,
         workspace_root: &Path,
@@ -1127,7 +1131,7 @@ impl WorkspaceHotloader {
             };
             let mut entries: Vec<fs::DirEntry> = read_dir.flatten().collect();
             // 确定性：不依赖 read_dir 顺序。
-            entries.sort_by_key(|entry| entry.file_name());
+            entries.sort_by_key(std::fs::DirEntry::file_name);
 
             for entry in entries {
                 let path = entry.path();
@@ -1194,16 +1198,13 @@ impl WorkspaceHotloader {
                     }
                 };
 
-                let metadata = match fs::metadata(&skill_file) {
-                    Ok(m) => m,
-                    Err(_) => {
-                        omitted.push(SkillOmission {
-                            name: folder_name,
-                            reason: SkillOmissionReason::NotAFile,
-                            path: skill_file,
-                        });
-                        continue;
-                    }
+                let metadata = if let Ok(m) = fs::metadata(&skill_file) { m } else {
+                    omitted.push(SkillOmission {
+                        name: folder_name,
+                        reason: SkillOmissionReason::NotAFile,
+                        path: skill_file,
+                    });
+                    continue;
                 };
                 let mtime = metadata.modified().ok();
                 let file_size = metadata.len();
@@ -1221,7 +1222,7 @@ impl WorkspaceHotloader {
                     let read_guard = self
                         .skill_files
                         .read()
-                        .unwrap_or_else(|poison| poison.into_inner());
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     read_guard.get(&cache_key).cloned()
                 };
 
@@ -1233,7 +1234,7 @@ impl WorkspaceHotloader {
                             && existing.fingerprint.path == skill_file
                             && existing.path == skill_file
                             // 修复 B071: 增加 mtime 比对的容差（±1s），防止文件系统精度抖动导致缓存失效
-                            && existing.fingerprint.mtime.map(|t| mtime.map(|mt| t.duration_since(mt).map(|d| d.as_secs() < 1).unwrap_or(false) || mt.duration_since(t).map(|d| d.as_secs() < 1).unwrap_or(false)).unwrap_or(false)).unwrap_or(false)
+                            && existing.fingerprint.mtime.is_some_and(|t| mtime.is_some_and(|mt| t.duration_since(mt).map(|d| d.as_secs() < 1).unwrap_or(false) || mt.duration_since(t).map(|d| d.as_secs() < 1).unwrap_or(false)))
                             && existing.fingerprint.file_size == file_size =>
                     {
                         existing
@@ -1241,40 +1242,37 @@ impl WorkspaceHotloader {
                     _ => {
                         any_changed = true;
                         // B7：只为解析 frontmatter 读取有界前缀。
-                        match FileFingerprint::compute_bounded(
+                        if let Some((fingerprint, content)) = FileFingerprint::compute_bounded(
                             &skill_file,
                             SKILL_FRONTMATTER_READ_LIMIT,
                         ) {
-                            Some((fingerprint, content)) => {
-                                let (
-                                    parsed_name,
-                                    description,
-                                    user_invocable,
-                                    allowed_tools,
-                                    disable_model_invocation,
-                                    model_invocable,
-                                ) = parse_skill_metadata(&content, &folder_name);
-                                HotloadedSkill {
-                                    name: parsed_name,
-                                    description,
-                                    user_invocable,
-                                    allowed_tools,
-                                    path: skill_file.clone(),
-                                    fingerprint,
-                                    scope,
-                                    rank,
-                                    disable_model_invocation,
-                                    model_invocable,
-                                }
+                            let (
+                                parsed_name,
+                                description,
+                                user_invocable,
+                                allowed_tools,
+                                disable_model_invocation,
+                                model_invocable,
+                            ) = parse_skill_metadata(&content, &folder_name);
+                            HotloadedSkill {
+                                name: parsed_name,
+                                description,
+                                user_invocable,
+                                allowed_tools,
+                                path: skill_file.clone(),
+                                fingerprint,
+                                scope,
+                                rank,
+                                disable_model_invocation,
+                                model_invocable,
                             }
-                            None => {
-                                omitted.push(SkillOmission {
-                                    name: folder_name,
-                                    reason: SkillOmissionReason::NotAFile,
-                                    path: skill_file,
-                                });
-                                continue;
-                            }
+                        } else {
+                            omitted.push(SkillOmission {
+                                name: folder_name,
+                                reason: SkillOmissionReason::NotAFile,
+                                path: skill_file,
+                            });
+                            continue;
                         }
                     }
                 };
@@ -1334,13 +1332,13 @@ impl WorkspaceHotloader {
         };
         // 合并结果按 canonical workspace root 分桶（BLOCKING-1：单例不得跨工作区共享）。
         let workspace_bucket = canonical_workspace
-            .clone()
+
             .unwrap_or_else(|| workspace_root.to_path_buf());
         {
             let mut guard = self
                 .skills
                 .write()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !any_changed && guard.touch(&workspace_bucket).as_ref() == Some(&report.skills) {
                 return (report, true);
             }
@@ -1350,14 +1348,14 @@ impl WorkspaceHotloader {
         let evicted_workspaces = self
             .skills
             .write()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .store(workspace_bucket, report.skills.clone());
 
         {
             let mut guard = self
                 .skill_files
                 .write()
-                .unwrap_or_else(|poison| poison.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // 只替换本工作区的缓存切片，其他工作区的条目保持不变。
             let prefix = format!("{workspace_label}:");
             guard.retain(|key, _| !key.starts_with(&prefix));
@@ -1626,7 +1624,7 @@ impl WorkspaceHotloader {
                 baseline_key.clone(),
                 baseline,
                 catalog_budget,
-                report.omitted.clone(),
+                report.omitted,
                 static_prefix.clone(),
             );
         }
@@ -1699,6 +1697,7 @@ impl WorkspaceHotloader {
         )
     }
 
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     fn render_prompt_prefix_with_budget_for_primitives(
         &self,
         constitution_content: Option<&str>,
@@ -1863,7 +1862,7 @@ impl WorkspaceHotloader {
                     for marker in &markers {
                         prefix.push_str(marker);
                     }
-                    prefix.push_str("\n");
+                    prefix.push('\n');
                     return prefix;
                 }
                 // 超限收缩：先收缩 short_line，再将 full_line 降级为 short_line
@@ -1884,7 +1883,7 @@ impl WorkspaceHotloader {
                         for marker in &fallback {
                             prefix.push_str(marker);
                         }
-                        prefix.push_str("\n");
+                        prefix.push('\n');
                     }
                     return prefix;
                 }
@@ -2091,6 +2090,7 @@ fn apply_skill_injection_budget(
 }
 
 /// 会话中途变更 notice 的唯一拼装实现（wave-42 Append-Only 语义，逐字保持既有文案）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn build_session_delta_notice(
     baseline: &SessionBaselineSnapshot,
     current_skills: &[HotloadedSkill],
@@ -2125,10 +2125,10 @@ fn build_session_delta_notice(
             .filter(|n| !new_names.contains(n))
             .collect();
         if !added.is_empty() {
-            delta_notice.push_str(&format!("- Newly installed skills: {:?}\n", added));
+            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Newly installed skills: {added:?}\n"));
         }
         if !removed.is_empty() {
-            delta_notice.push_str(&format!("- Removed skills: {:?}\n", removed));
+            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Removed skills: {removed:?}\n"));
         }
     }
     delta_notice
@@ -2283,10 +2283,12 @@ pub fn enumerate_skill_roots(
 /// 全局（用户级）技能根：全局根 `skills/` + `~/.dsh/skills` + 自定义技能根。
 ///
 /// - 全局根来自调用方给出的 `global_homes`（默认入口为 [`resolve_global_agent_homes`]），
-///   rank 由 [`GlobalRootIdentity::rank`] 决定；
+///   rank 由 `GlobalRootIdentity::rank` 决定；
 /// - `~/.dsh/skills` 在此单独补齐：它只作为**技能根**参与发现（rank=500，兑现声明表），
 ///   不进入宪法分层，避免既有提示词基线因新增全局指令层而漂移；
 /// - 自定义根（[`PONY_AGENT_SKILL_DIRS_ENV`]）按用户自有域处理（允许符号链接逃逸），rank 落 450+。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn enumerate_global_skill_roots(
     global_homes: &[PathBuf],
     custom_skill_dirs: &[PathBuf],
@@ -2352,7 +2354,7 @@ pub fn enumerate_project_skill_roots(workspace_root: &Path) -> Vec<SkillRootSpec
 
 /// 由 `start` 向上探测最近的 `.git`（目录或文件形态）。
 ///
-/// 上探上限 [`SKILL_GIT_ROOT_MAX_ANCESTORS`] 层；未命中返回 `None`。
+/// 上探上限 `SKILL_GIT_ROOT_MAX_ANCESTORS` 层；未命中返回 `None`。
 pub fn find_git_root(start: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     let mut hops = 0usize;
@@ -2416,6 +2418,8 @@ impl GlobalRootIdentity {
     }
 
     /// 基于本次快照计算单个全局根的注入 rank（越小越优先）；不再读取环境状态。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
     fn rank(&self, home: &Path, index: usize) -> u16 {
         if let Some(env) = self.env_home.as_deref() {
             if home == env {
@@ -2505,11 +2509,10 @@ fn render_constitution(layers: &[&ConstitutionLayer]) -> String {
             AgentScope::Global => "Global user-level instructions",
             AgentScope::Project => "Project instructions",
         };
-        rendered.push_str(&format!(
-            "## {} ({})\n",
-            heading,
-            layer.source_path.display()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut rendered,
+            format_args!("## {} ({})\n", heading, layer.source_path.display()),
+        );
         rendered.push_str(layer.content.trim_end());
     }
     rendered
@@ -2622,10 +2625,10 @@ fn compose_constitution(candidates: &[BudgetCandidate]) -> String {
         if !rendered.is_empty() {
             rendered.push('\n');
         }
-        rendered.push_str(&format!(
-            "omitted {}",
-            candidate.layer.source_path.display()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut rendered,
+            format_args!("omitted {}", candidate.layer.source_path.display()),
+        );
     }
     rendered
 }
@@ -2653,8 +2656,7 @@ fn render_constitution_with_budget(
                 .unwrap_or(0);
             let oversized = snapshots
                 .get(index)
-                .map(|snapshot| snapshot.oversized)
-                .unwrap_or(false);
+                .is_some_and(|snapshot| snapshot.oversized);
             BudgetCandidate {
                 source_index: index,
                 layer,
@@ -2694,7 +2696,7 @@ fn render_constitution_with_budget(
         .filter(|candidate| candidate.oversized && candidate.source_index != top_source_index)
         .map(|candidate| candidate.layer.source_path.clone())
         .collect();
-    for candidate in candidates.iter_mut() {
+    for candidate in &mut candidates {
         if candidate.oversized && candidate.source_index != top_source_index {
             candidate.kept = false;
         }
@@ -2853,14 +2855,12 @@ fn strip_indent(line: &str, indent: usize) -> &str {
     if indent == 0 {
         return line;
     }
-    let mut removed = 0usize;
     let mut byte_index = 0usize;
-    for (position, character) in line.char_indices() {
+    for (removed, (position, character)) in line.char_indices().enumerate() {
         if removed >= indent || (character != ' ' && character != '\t') {
             byte_index = position;
             break;
         }
-        removed += 1;
         byte_index = position + character.len_utf8();
     }
     &line[byte_index..]
@@ -2922,7 +2922,7 @@ fn read_block_scalar(lines: &[&str], start: usize, header: BlockScalarHeader) ->
     let common_indent = collected
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start_matches(|c| c == ' ' || c == '\t').len())
+        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
         .min()
         .unwrap_or(0);
     let dedented: Vec<&str> = collected
@@ -3003,6 +3003,7 @@ fn unquote_scalar(value: &str) -> String {
 /// 缺陷背景：`bool::from_str` 只认小写 `true`/`false`，因此 `disable-model-invocation: True`
 /// 会被 `unwrap_or(false)` 静默吃掉 ⇒ 策略闸门 fail-open（大写首字母即可绕过）。
 /// 口径：大小写不敏感，接受 `true/yes/on/1` 与 `false/no/off/0`；其余（含空值）回退 `default`。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn parse_frontmatter_bool(raw: &str, default: bool) -> bool {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => true,
@@ -3152,7 +3153,7 @@ fn flatten_single_line(text: &str) -> String {
 /// - **块标量** `|` `|-` `|+` / `>` `>-` `>+`：字面以换行连接、折叠以空格连接并合并空行，
 ///   自动剥离公共缩进，`description` 不再退化为字面量 `"|"` / `">"`；
 /// - `allowed-tools` 三形态：块列表（`- item`）、行内数组（`[a, b]`）、逗号分隔；
-/// - `description` 超过 [`MAX_SKILL_DESCRIPTION_CHARS`] 字符时按字符边界截断。
+/// - `description` 超过 `MAX_SKILL_DESCRIPTION_CHARS` 字符时按字符边界截断。
 pub fn parse_skill_metadata(
     content: &str,
     fallback_name: &str,
@@ -3474,7 +3475,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
 
         assert!(!hit);
@@ -3499,7 +3500,7 @@ mod tests {
         );
 
         let (cached, cached_hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(cached_hit);
         assert_eq!(cached, content);
@@ -3517,7 +3518,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(!hit);
         assert!(content.contains("# User Rules v1"));
@@ -3526,7 +3527,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&global_md, "# User Rules v2").unwrap();
         let (content2, hit2) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(!hit2, "全局层文件变更必须使缓存失效");
         assert!(content2.contains("# User Rules v2"));
@@ -3545,7 +3546,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, _) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(content.contains("# Claude Global"));
         assert!(content.contains(".claude/CLAUDE.md"));
@@ -3568,7 +3569,7 @@ mod tests {
         .unwrap();
 
         let hotloader = WorkspaceHotloader::new();
-        let (skills, hit) = hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+        let (skills, hit) = hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
 
         assert!(!hit);
         assert_eq!(skills.len(), 2);
@@ -3582,7 +3583,7 @@ mod tests {
         assert_eq!(by_name("project-one").scope, AgentScope::Project);
 
         let (again, hit_again) =
-            hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+            hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
         assert!(hit_again, "未变更时第二次扫描必须命中缓存");
         assert_eq!(again, skills);
 
@@ -3604,7 +3605,7 @@ mod tests {
         .unwrap();
 
         let hotloader = WorkspaceHotloader::new();
-        let (skills, _) = hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+        let (skills, _) = hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
 
         assert_eq!(skills.len(), 1, "同名技能只保留一个");
         assert_eq!(skills[0].description, "Project review skill");
@@ -3673,7 +3674,7 @@ allowed-tools: Bash, Read
         let mut content = String::from("---\nname: split-multibyte\ndescription: b234\n---\n\n");
         // 调整前缀长度，使 `SKILL_FRONTMATTER_READ_LIMIT` 落在 3 字节字符 `中` 的中间。
         while content.len() < SKILL_FRONTMATTER_READ_LIMIT
-            && (SKILL_FRONTMATTER_READ_LIMIT - content.len()) % 3 == 0
+            && (SKILL_FRONTMATTER_READ_LIMIT - content.len()).is_multiple_of(3)
         {
             content.push(' ');
         }

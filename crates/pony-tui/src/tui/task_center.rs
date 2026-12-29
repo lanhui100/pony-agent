@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 
 use super::session_history::HistoryTeammateRow;
-use super::*;
+use super::{Span, Style, theme, TuiState, GoalPhase, severity_for_goal_stop, severity_style, goal_panel, TuiGoal, GLYPH_PAUSED, GLYPH_BLOCKED, GLYPH_CHECK, SessionHistorySnapshot, TuiTask, TuiTaskStatus, GLYPH_CROSS, AgentRosterEntry, agent_running_frame, format_user_facing_error_line, SubagentViewRow, AcpDelegateRow, jobs_panel, Modifier, Line, wrap_line, RAIL, Rect, blank, Frame, hairline, Paragraph, status_bar, str_width};
 
 /// 抽屉页签（顺序即展示顺序：从「远处目标」到「近处执行」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,7 @@ impl TaskCenterTab {
         }
     }
 
+    #[must_use]
     pub fn next(self) -> Self {
         match self {
             TaskCenterTab::Goal => TaskCenterTab::Tasks,
@@ -52,6 +53,7 @@ impl TaskCenterTab {
         }
     }
 
+    #[must_use]
     pub fn prev(self) -> Self {
         match self {
             TaskCenterTab::Goal => TaskCenterTab::Jobs,
@@ -1179,8 +1181,10 @@ const CHROME_ROWS: u16 = 2 + TAB_CONTENT_GAP;
 pub(crate) const DEFAULT_CONTENT_WIDTH: usize = 100;
 
 /// 抽屉高度上限：正文区的 2/3（留 1/3 给最新消息），至少 4 行。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn height_cap(available_height: u16) -> u16 {
-    let two_thirds = (available_height as u32 * 2 / 3) as u16;
+    let two_thirds = (u32::from(available_height) * 2 / 3) as u16;
     two_thirds.max(4)
 }
 
@@ -1200,6 +1204,8 @@ fn prefix_rail(line: Line<'static>) -> Line<'static> {
 }
 
 /// 抽屉高度（渲染与布局共用的**唯一**口径）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub(crate) fn height_for_width(state: &TuiState, available_height: u16, width: usize) -> u16 {
     if state.task_center.is_none() {
         return 0;

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize, Value, tool_error_from_output, CapabilityFailureKind, canonical_tool_name, ProviderReasoningEffort, TurnHistoryMessage, TurnInputImage, BuildContextObservation, TurnTraceStep, TraceTimelineEntry, TurnToolActivity, ProviderCallCacheRecord, HookTraceRecord, ToolCall, ModelHopTraceContent, ProviderResponse, ProviderDecision, GraphDecision, PendingControlRequest};
 
 pub(super) fn is_out_of_scope_tool_result(tool_result: &crate::agent::tools::ToolResult) -> bool {
     let parsed = serde_json::from_str::<Value>(&tool_result.output).unwrap_or(Value::Null);
@@ -74,7 +74,7 @@ pub(super) fn is_registry_tool_search_name(name: &str) -> bool {
 
 // wave-56：补 `Serialize`（additive）——契约快照门禁需要把入参形状纳入序列化校验；
 // 反序列化语义（camelCase + 各字段 `#[serde(default)]`）保持不变。
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnInput {
     pub message: String,
@@ -100,7 +100,7 @@ pub struct TurnInput {
 }
 
 
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnResult {
     pub event_id: Option<String>,
@@ -207,6 +207,7 @@ pub(crate) struct PlannerDispatchOutcome {
 }
 
 
+#[derive(Debug)]
 pub struct PlannerGraphDecisionDispatchOutcome {
     pub decision: GraphDecision,
     pub trace_records: Vec<HookTraceRecord>,

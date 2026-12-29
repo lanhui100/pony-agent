@@ -22,7 +22,7 @@
 //! - **失败不静默**：解析错误 / 未命中模型 / 落盘失败一律留在面板里显示，不关面板、不谎报成功。
 //! - 面板渲染只读 `state`（窗口与能力在列表构建时一次读盘），不在每帧访问文件系统。
 
-use super::*;
+use super::{ModelItem, ProviderRegistryStore, TuiState, model_panel_item_at, resolve_active_provider_id, InteractionMode, KeyCode, KeyModifiers, model_panel_index_of_qualified, Rect, Span, Style, theme, faint, CARET, Line, GLYPH_CHECK, GLYPH_CROSS, ink, Frame, draw_panel, muted, blank, str_width, truncate_width, Paragraph, Modifier};
 use pony_agent_core::agent::config::{
     normalize_model_alias, normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS,
     MODEL_ALIAS_MAX_CHARS, MODEL_NOTE_MAX_CHARS,
@@ -129,9 +129,7 @@ impl ModelWindowEditState {
     /// 「当前生效窗口」的人读文案（含来源）：`200K（声明）` / `256K（预设）`。
     pub fn effective_label(&self) -> String {
         let value = self
-            .effective
-            .map(format_context_window)
-            .unwrap_or_else(|| "—".to_string());
+            .effective.map_or_else(|| "—".to_string(), format_context_window);
         if self.declared.is_some() {
             format!("{value}（声明）")
         } else {
@@ -576,9 +574,7 @@ impl TuiState {
             && !alias_changed
         {
             let window = edit
-                .effective
-                .map(format_context_window)
-                .unwrap_or_else(|| "—".to_string());
+                .effective.map_or_else(|| "—".to_string(), format_context_window);
             self.model_window_edit = None;
             self.end_overlay();
             let display_name = desired_alias.as_deref().unwrap_or(&model_name);
@@ -626,9 +622,7 @@ impl TuiState {
         }
 
         let window = entry
-            .effective
-            .map(format_context_window)
-            .unwrap_or_else(|| "—".to_string());
+            .effective.map_or_else(|| "—".to_string(), format_context_window);
         let display_name = entry.alias.as_deref().unwrap_or(&model_name);
         let notice = format!(
             "模型设置已更新 · {display_name} · 上下文 {window} · 多模态 {}",
@@ -689,7 +683,7 @@ fn field_label_span(
 }
 
 fn caret_span(tick: usize, active: CapabilityFocus, target: CapabilityFocus) -> Span<'static> {
-    let text = if tick % 2 == 0 && active == target {
+    let text = if tick.is_multiple_of(2) && active == target {
         CARET
     } else {
         ""
@@ -752,7 +746,8 @@ fn render_preset_row(presets: &[u32], current: Option<u32>) -> Line<'static> {
 }
 
 /// 编辑器面板渲染（独立于 `ui()`，只在 `EditingModelWindow` 时被调用）。
-pub fn render(f: &mut Frame, state: &TuiState) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+pub(super) fn render(f: &mut Frame<'_>, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };
@@ -805,9 +800,7 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         Span::styled(
             format!(
                 "跟随预设（{}）",
-                edit.effective
-                    .map(format_context_window)
-                    .unwrap_or_else(|| "—".to_string())
+                edit.effective.map_or_else(|| "—".to_string(), format_context_window)
             ),
             faint(),
         )

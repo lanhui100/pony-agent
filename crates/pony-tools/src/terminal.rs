@@ -146,11 +146,7 @@ impl RingBuffer {
         if offset >= total {
             return (Vec::new(), total);
         }
-        let start_idx = if offset <= self.head_cursor {
-            0
-        } else {
-            offset - self.head_cursor
-        };
+        let start_idx = offset.saturating_sub(self.head_cursor);
         let mut slice = Vec::with_capacity(self.data.len().saturating_sub(start_idx));
         for i in start_idx..self.data.len() {
             slice.push(self.data[i]);
@@ -161,7 +157,7 @@ impl RingBuffer {
 
 /// Active terminal session handle.
 struct TerminalSession {
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "保留供跨平台、测试或后续特性接入使用的内部定义")]
     terminal_id: String,
     pid: u32,
     stdin: Mutex<Option<ChildStdin>>,
@@ -170,7 +166,6 @@ struct TerminalSession {
     is_alive: Arc<AtomicBool>,
     exit_code: Mutex<Option<i32>>,
     #[cfg(windows)]
-    #[allow(dead_code)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 
@@ -198,6 +193,9 @@ impl TerminalSession {
         }
     }
 
+    #[cfg_attr(unix, expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性"))]
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn send_signal(&self, signal: TerminalSignal) -> Result<(), String> {
         let alive = self.check_alive();
         if !alive {
@@ -217,9 +215,11 @@ impl TerminalSession {
             if pgid <= 1 {
                 return Err(format!("Refusing to signal invalid terminal pid {pgid}"));
             }
+            // SAFETY: `pgid > 1` is validated above; `killpg` only delivers a signal without accessing memory.
             let ret = unsafe { libc::killpg(pgid, sig_num) };
             if ret != 0 {
                 // Fallback to single process kill
+                // SAFETY: `pgid > 1` is validated above; `kill` only delivers a signal without accessing memory.
                 let ret2 = unsafe { libc::kill(pgid, sig_num) };
                 if ret2 != 0 {
                     return Err(format!("Failed to send signal: {}", std::io::Error::last_os_error()));
@@ -233,7 +233,8 @@ impl TerminalSession {
             match signal {
                 TerminalSignal::Sigint | TerminalSignal::Break => {
                     use windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent;
-                    let event = if signal == TerminalSignal::Sigint { 0 } else { 1 };
+                    let event = u32::from(signal != TerminalSignal::Sigint);
+                    // SAFETY: `GenerateConsoleCtrlEvent` sends a Win32 console control event to `self.pid` with no memory preconditions.
                     let ret = unsafe { GenerateConsoleCtrlEvent(event, self.pid) };
                     if ret == 0 {
                         // fallback to terminate if event fails
@@ -254,6 +255,10 @@ impl TerminalSession {
         }
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+    #[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+    #[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
     fn close(&self, force: bool) -> Result<Option<i32>, String> {
         let _ = force;
         // CONC-01: First send kill/term signal to process so any pending blocked stdin writes abort/unblock
@@ -262,10 +267,14 @@ impl TerminalSession {
             let pgid = self.pid as i32;
             if pgid > 1 {
                 if force {
+                    // SAFETY: `pgid > 1` is validated above; `killpg` only delivers SIGKILL without accessing memory.
                     let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                    // SAFETY: `pgid > 1` is validated above; `kill` only delivers SIGKILL without accessing memory.
                     let _ = unsafe { libc::kill(pgid, libc::SIGKILL) };
                 } else {
+                    // SAFETY: `pgid > 1` is validated above; `killpg` only delivers SIGTERM without accessing memory.
                     let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
+                    // SAFETY: `pgid > 1` is validated above; `kill` only delivers SIGTERM without accessing memory.
                     let _ = unsafe { libc::kill(pgid, libc::SIGTERM) };
                 }
             }
@@ -449,6 +458,8 @@ pub fn terminal_open(args: TerminalOpenArgs) -> Result<TerminalOpenResult, Strin
 
 /// Session-anchored variant (TASK-2-WIRE target): `workspace_root=Some(ws)` pins the default
 /// cwd and the boundary check to the session workspace root.
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_open_with_workspace_root(
     args: TerminalOpenArgs,
     workspace_root: Option<&Path>,
@@ -492,12 +503,18 @@ pub fn terminal_open_with_workspace_root(
     crate::plugin_host::capability::apply_child_env(&mut command, &extra_env);
 
     #[cfg(unix)]
-    unsafe {
-        command.pre_exec(|| {
-            // Put child in its own process group to reap descendants cleanly
-            libc::setpgid(0, 0);
+    {
+        let pre_exec_cb = || {
+            // SAFETY: `setpgid(0, 0)` is async-signal-safe and places the child in its own process group.
+            unsafe {
+                libc::setpgid(0, 0);
+            }
             Ok(())
-        });
+        };
+        // SAFETY: `pre_exec_cb` runs between `fork` and `exec` and only invokes async-signal-safe `setpgid(0, 0)`.
+        unsafe {
+            command.pre_exec(pre_exec_cb);
+        }
     }
 
     #[cfg(windows)]
@@ -508,6 +525,7 @@ pub fn terminal_open_with_workspace_root(
             CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
+        // SAFETY: Passing null pointers creates an anonymous Job Object with default security attributes.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() || raw == INVALID_HANDLE_VALUE {
             return Err(format!(
@@ -515,15 +533,20 @@ pub fn terminal_open_with_workspace_root(
                 std::io::Error::last_os_error()
             ));
         }
+        // SAFETY: `raw` is a newly created, non-null, exclusively owned Job handle.
         let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct where zeroing is valid.
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let info_len = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .expect("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size fits in u32");
+        // SAFETY: `raw` is a valid Job handle and `info` is an initialized POD struct matching the info class.
         let ok = unsafe {
             SetInformationJobObject(
                 raw,
                 JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::from_ref(&info).cast(),
+                info_len,
             )
         };
         if ok == 0 {
@@ -541,6 +564,7 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     if let Some(job_handle) = &job {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: `job_handle` and `child` are both valid live handles owned in this scope.
         let assigned = unsafe {
             AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle())
         };
@@ -619,6 +643,7 @@ pub fn terminal_open_with_workspace_root(
     Ok(TerminalOpenResult { terminal_id, pid })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -641,6 +666,7 @@ pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, Strin
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -684,6 +710,7 @@ pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, Strin
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -697,6 +724,7 @@ pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult,
     Ok(TerminalSignalResult { success: true })
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 pub fn terminal_close(args: TerminalCloseArgs) -> Result<TerminalCloseResult, String> {
     let session = {
         let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);

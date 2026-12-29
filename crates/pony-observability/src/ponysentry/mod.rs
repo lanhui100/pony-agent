@@ -66,12 +66,13 @@ pub fn capture_payload(payload: IngestPayload) {
 
 pub use client::should_ignore_telemetry_error;
 
-pub fn capture_panic(info: &PanicHookInfo) {
+pub fn capture_panic(info: &PanicHookInfo<'_>) {
     if let Ok(client) = get_global().read() {
         client.capture_panic(info);
     }
 }
 
+#[expect(clippy::implicit_hasher, reason = "内部工具函数固定使用标准默认 Hasher 无需额外泛型噪声")]
 pub fn add_breadcrumb(
     category: &str,
     message: &str,
@@ -99,6 +100,7 @@ static REPORTED_FAILURE_TURNS: LazyLock<Mutex<HashSet<String>>> =
 const REPORTED_TURN_CAPACITY: usize = 1024;
 
 /// 打开/关闭「turn 失败上报」（仅 CLI/TUI 引导调用；桌面端保持关闭）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn enable_turn_failure_capture(enabled: bool) {
     TURN_FAILURE_CAPTURE.store(enabled, Ordering::SeqCst);
 }
@@ -123,7 +125,7 @@ pub fn mark_turn_failure_expected(turn_id: &str) {
     }
     let mut guard = EXPECTED_FAILURE_TURNS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() > 256 {
         guard.clear();
     }
@@ -134,7 +136,7 @@ pub fn mark_turn_failure_expected(turn_id: &str) {
 fn take_turn_failure_expected(turn_id: &str) -> bool {
     let mut guard = EXPECTED_FAILURE_TURNS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.remove(turn_id)
 }
 
@@ -190,7 +192,7 @@ pub fn capture_turn_failure(turn_id: &str, error: &str, model: Option<&str>) {
 fn claim_turn_failure_report(turn_id: &str) -> bool {
     let mut guard = REPORTED_FAILURE_TURNS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.len() >= REPORTED_TURN_CAPACITY {
         guard.clear();
     }
@@ -217,7 +219,7 @@ pub fn capture_governance_fault(kind: &str, policy_version: &str, detail: &str) 
     {
         let mut guard = REPORTED_GOVERNANCE_FAULTS
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !guard.insert((kind.to_string(), policy_version.to_string())) {
             return; // 已上报过 ⇒ 去重
         }
@@ -254,7 +256,7 @@ pub fn capture_governance_fault(kind: &str, policy_version: &str, detail: &str) 
 pub fn governance_fault_fingerprint_count() -> usize {
     REPORTED_GOVERNANCE_FAULTS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .len()
 }
 

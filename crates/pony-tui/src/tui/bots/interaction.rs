@@ -680,8 +680,8 @@ mod tests {
 
     #[test]
     fn localized_chinese_teammate_name_matches_mention_picker_and_dispatch() {
-        let mut state = TuiState::default();
-        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        let state = TuiState {
+            agent_roster_state: Some(AgentRosterState::new(vec![AgentRosterEntry {
             target: "frontend".into(),
             name: "frontend".into(),
             role: "ui".into(),
@@ -693,7 +693,9 @@ mod tests {
             started_at_ms: None,
             finished_at_ms: None,
             last_error: None,
-        }]));
+        }])),
+            ..Default::default()
+        };
         assert_eq!(matching_mention_targets(&state, "前"), vec!["frontend"]);
         assert_eq!(
             parse_teammate_mention_command("@前端 修一下配色", &state),

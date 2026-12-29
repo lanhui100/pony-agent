@@ -46,9 +46,9 @@ fn current_goal(session: &str) -> pony_agent_core::agent::goal::GoalData {
         .unwrap_or_else(|| panic!("Arrange：session={session} 应存在 active+Armed 目标"))
 }
 
-fn ctx_with_kind(workspace: &PathBuf, session: &str, kind: TurnKind) -> ToolExecutionContext {
+fn ctx_with_kind(workspace: &std::path::Path, session: &str, kind: TurnKind) -> ToolExecutionContext {
     ToolExecutionContext {
-        workspace_root: Some(workspace.clone()),
+        workspace_root: Some(workspace.to_path_buf()),
         session_id: Some(session.to_string()),
         dispatch_context: Some(DispatchContext {
             session_id: Some(session.to_string()),

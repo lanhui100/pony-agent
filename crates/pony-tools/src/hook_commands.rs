@@ -269,7 +269,7 @@ impl RawHookSpec {
                 if argv.is_empty() {
                     return Err(format!("hook `{name}` 的 argv 不能是空数组。"));
                 }
-                if argv.iter().any(|arg| arg.is_empty()) {
+                if argv.iter().any(std::string::String::is_empty) {
                     return Err(format!(
                         "hook `{name}` 的 argv 不允许空字符串元素（argv[0] 是可执行文件路径）。"
                     ));
@@ -330,6 +330,7 @@ impl CommandHookSpec {
 }
 
 /// 按 hook 名索引的命令钩子执行器。
+#[derive(Debug)]
 pub struct CommandHookExecutor {
     specs: BTreeMap<String, HookSpec>,
     /// 构造期绑定的会话工作区根（cwd 限定基准，不随执行期 env/cwd 漂移）。
@@ -339,6 +340,7 @@ pub struct CommandHookExecutor {
 
 impl CommandHookExecutor {
     /// 从 legacy shell spec 表构造（存量调用方零改动）。
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn new(specs: BTreeMap<String, CommandHookSpec>) -> Self {
         Self::from_specs(specs.iter().map(|(name, spec)| (name.clone(), spec.into())).collect())
     }
@@ -511,6 +513,8 @@ struct HookProcessOutput {
 }
 
 /// 等待 hook 子进程退出并收集输出：超时/等待失败/管道未关闭均有界返回并对进程组补杀。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn collect_hook_process_output(
     child: &mut std::process::Child,
     child_pid: u32,
@@ -805,6 +809,8 @@ fn join_reader_until(
 ///
 /// 已知遗留：Windows 分支只杀直接子进程，孙进程可能残留并继续持有 stdout/stderr 管道写端
 /// （见 [`join_reader_until`]：超时路径因此使用有界等待，不被残留管道阻塞）。
+#[cfg_attr(unix, expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换"))]
+#[cfg_attr(unix, expect(clippy::cast_possible_wrap, reason = "SQLite 整数列或 POSIX 进程号边界转换在业务值域内不会回绕"))]
 fn kill_process_tree(child: &mut std::process::Child, pid: u32) {
     #[cfg(unix)]
     {
@@ -861,11 +867,12 @@ fn workspace_hooks_path() -> std::path::PathBuf {
 fn workspace_hooks_enabled() -> bool {
     matches!(
         std::env::var("PONY_HOOKS_ENABLE").ok().as_deref(),
-        Some("1") | Some("true") | Some("TRUE") | Some("yes")
+        Some("1" | "true" | "TRUE" | "yes")
     )
 }
 
 /// 解析 hook point 文本（支持 snake_case 与 PascalCase）。
+#[expect(clippy::items_after_statements, reason = "局部常量/辅助项紧邻使用点定义以保持上下文集中")]
 fn parse_hook_point(value: &str) -> Result<TurnHookPoint, String> {
     let normalized: String = value
         .chars()
@@ -953,7 +960,7 @@ pub fn build_hooks_from_json_str_with_workspace_root(
         }
 
         let failure_policy = match raw.on_failure.as_deref() {
-            None | Some("fail_turn") | Some("failTurn") => HookFailurePolicy::FailTurn,
+            None | Some("fail_turn" | "failTurn") => HookFailurePolicy::FailTurn,
             Some("ignore") => HookFailurePolicy::Ignore,
             Some("degrade") => HookFailurePolicy::Degrade,
             Some(other) => return Err(format!("hook `{name}` 的 onFailure=`{other}` 不受支持。")),
@@ -1393,13 +1400,11 @@ mod tests {
         let both = CommandHookExecutor::from_json_str(
             r#"{"hooks":{"guard":{"command":"echo hi","argv":["/bin/true"]}}}"#,
         )
-        .err()
-        .expect("command 与 argv 同时出现必须拒绝");
+        .expect_err("command 与 argv 同时出现必须拒绝");
         assert!(both.contains("互斥") || both.contains("不得同时"), "{both}");
 
         let empty_argv = CommandHookExecutor::from_json_str(r#"{"hooks":{"guard":{"argv":[]}}}"#)
-            .err()
-            .expect("空 argv 必须拒绝");
+            .expect_err("空 argv 必须拒绝");
         assert!(empty_argv.contains("argv"), "{empty_argv}");
     }
 

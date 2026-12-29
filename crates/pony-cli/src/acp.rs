@@ -297,14 +297,16 @@ fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs,
                         parsed.timeout = Some(Duration::from_secs(secs));
                     }
                     Ok(secs) => {
-                        return Err(acp_usage_error(program_name, &format!(
+                        let msg = format!(
                             "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}（无上限的预算不可兑现）"
-                        )))
+                        );
+                        return Err(acp_usage_error(program_name, &msg));
                     }
                     Err(_) => {
-                        return Err(acp_usage_error(program_name, &format!(
+                        let msg = format!(
                             "--timeout-secs 需要 0..={MAX_TIMEOUT_SECS} 的整数，实际 `{value}`"
-                        )))
+                        );
+                        return Err(acp_usage_error(program_name, &msg));
                     }
                 }
             }

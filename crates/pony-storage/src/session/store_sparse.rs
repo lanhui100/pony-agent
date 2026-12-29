@@ -18,7 +18,7 @@
 //! 5. 后端不具备定向能力（`supports_targeted_session_load() == false`）⇒ 直接回退
 //!    `with_backend` 全量语义（内存/文件后端写路径是整包覆盖，稀疏快照会丢会话）。
 
-use super::*;
+use super::{SessionMap, HashMap, DEFAULT_SESSION_ID, SessionState, DEFAULT_SESSION_TITLE, DEFAULT_SESSION_SUMMARY, TraceMigrationState, now_timestamp_ms, HistoryCursor, SessionStore, Path, Arc, default_attachment_root, NoopMemoryWriteHookExecutor, NoopHistoryStateHookExecutor, ensure_history_graph, sanitize_attachment_references, backfill_attachment_reference_assets, SessionOverview, session_is_persistable, session_is_continuation_fragment, SessionSnapshot, default_snapshot_for_session, session_attachment_entry};
 use crate::session::{
     SessionBackend, SessionMetaEntry, SessionVersion, TargetedSessionLoad,
 };
@@ -432,6 +432,7 @@ impl SessionStore {
     }
 
     /// 未装载读取（`get_session` 等只读入口）的显式拒绝日志。
+    #[expect(clippy::unused_self, reason = "保持方法接收者签名以维持模块接口一致性")]
     pub(super) fn warn_unloaded_read(&self, session_id: &str, reader: &str) {
         eprintln!(
             "[pony-agent][session] session_read_unloaded_denied: session={session_id} reader={reader} — 返回 None（未装载 ≠ 不存在）"
@@ -439,6 +440,7 @@ impl SessionStore {
     }
 
     /// 元数据索引里的 workspace 归属兜底（未装载会话也能回答归属，不返回伪 None）。
+    #[expect(clippy::option_option, reason = "保留双层 Option 以区分未提供与显式清空语义")]
     pub(super) fn lazy_meta_workspace_owner(
         &self,
         session_id: &str,

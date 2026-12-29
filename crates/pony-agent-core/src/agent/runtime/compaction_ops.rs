@@ -7,7 +7,7 @@
 //   （半开连接也会按时返回 Err，TUI 不会永久卡在「正在压缩上下文…」）；真流式 provider
 //   同时把同一 deadline 接进 `ProviderStreamGuard`，可协作取消。
 // - **空摘要**（审查 F3）：摘要为空/仅空白一律 `Err`，绝不用空摘要替换历史报成功。
-use super::*;
+use super::{Serialize, ToolDefinition, Arc, RwLock, SessionStore, AgentRuntime, ProviderManager, runtime_log, TurnHistoryMessage, SessionSnapshot, Value, ProviderRequest, ProviderMessage};
 use crate::agent::capability_bridge::SkillDescriptor;
 use crate::agent::compression::{
     apply_compression_with_transcript, build_compression_system_prompt, build_summary_prefix,
@@ -27,16 +27,16 @@ use std::time::Duration;
 /// 缺省流式上界（`ProviderStreamGuard::DEFAULT_MAX_ELAPSED` = 30min）；provider 侧建连预算
 /// 15s、读空闲 180s，60s 既覆盖正常摘要生成（`max_output_tokens = 2048`），又不让半开连接
 /// 把 TUI 挂在「正在压缩上下文…」。
-pub const COMPACTION_TIMEOUT_SECS: u64 = 60;
+pub(super) const COMPACTION_TIMEOUT_SECS: u64 = 60;
 
 /// 超时错误码（调用方可按前缀辨识；不是静默截断，也不谎报成功）。
-pub const COMPACTION_TIMEOUT_ERROR_CODE: &str = "compaction_deadline_exceeded";
+pub(super) const COMPACTION_TIMEOUT_ERROR_CODE: &str = "compaction_deadline_exceeded";
 
 /// 空摘要错误码（审查 F3：摘要为空 ⇒ 中止，不得改写历史）。
-pub const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
+pub(super) const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
 
 /// 历史在压缩期间被并发改写（非同源追加）时的错误码：放弃写入而不是覆盖丢数据。
-pub const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
+pub(super) const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
 
 /// 压缩摘要调用意外返回工具调用（含「前言 + tool_call」）时的错误码：拒绝写入以免静默丢历史。
 pub(crate) const COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE: &str = "compaction_unexpected_tool_call";
@@ -244,6 +244,7 @@ pub(super) enum CompactionMode {
 ///
 /// 三段式：短读快照 → 无锁摘要 → 短写回写。控制面只在解析 provider 与前缀上下文时持短读锁，
 /// 之后带着 `sessions` 的 `Arc` 直接调用本函数（审查 F2a：网络调用期间零持锁）。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub(crate) fn compact_session_with_sessions_and_context(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
@@ -312,6 +313,10 @@ pub(super) fn compact_session_with_retain_override(
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+#[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
 fn compact_session_with_options(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
@@ -380,7 +385,7 @@ fn compact_session_with_options(
     //    同样不改写历史（也**零 LLM 调用**）。provider 未声明窗口时退回「当前体积 × retain_ratio」。
     let retain_tokens = retain_override.unwrap_or_else(|| {
         retain_tokens_for(effective_threshold_provider, &config)
-            .unwrap_or_else(|| (before_tokens as f64 * config.retain_ratio) as usize)
+            .unwrap_or((before_tokens as f64 * config.retain_ratio) as usize)
     });
     let (to_compress, to_keep) =
         split_history_with_transcript(&base_history, &base_transcript, retain_tokens);
@@ -1068,6 +1073,8 @@ fn is_context_overflow_error(err: &str) -> bool {
 
 /// 仅当最近一次已结算的 turn trace 与当前压缩 `provider`/`model` 匹配时才采信其 `context_input_tokens`，
 /// 避免跨模型切换后将旧模型的 token 计数误用于新模型预算判定。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn measured_input_for_provider(
     snapshot: &crate::agent::session::SessionSnapshot,
     provider: &ProviderManager,

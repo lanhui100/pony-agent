@@ -286,6 +286,7 @@ impl GovernedPolicyEvaluator {
         self
     }
 
+    #[must_use]
     pub fn with_authorize_store(mut self, authorize_store: Arc<crate::path_permission::AuthorizeStore>) -> Self {
         self.authorize_store = Some(authorize_store);
         self
@@ -1092,6 +1093,8 @@ pub fn build_governed_executor_with_capabilities(
     )
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn build_governed_executor_inner(
     workspace_root: Option<PathBuf>,
     authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
@@ -1105,7 +1108,7 @@ fn build_governed_executor_inner(
         None => ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
     });
     let clock: Arc<dyn RuntimeClock> = Arc::new(SystemClock);
-    let dispatcher = GovernedDispatcher::new(registry.clone(), clock);
+    let dispatcher = GovernedDispatcher::new(Arc::clone(&registry), clock);
     
 
     // 默认工作区分叉收敛：None 兜底取 compute_default_workspace_root()
@@ -1196,7 +1199,7 @@ fn build_governed_executor_inner(
     // ── workspace_read_document: local office document → Markdown via anydoc, workspace-scoped,
     // with explicit output/input byte budgets and truncated evidence. ──
     let read_document_handler = Arc::new(
-        ReadDocumentHandler::new(workspace.clone()).with_authorizations(Arc::clone(&shared_authorizations)),
+        ReadDocumentHandler::new(workspace).with_authorizations(Arc::clone(&shared_authorizations)),
     );
 
     // Register every primitive handler (composites are registered separately below).
@@ -1557,7 +1560,7 @@ mod tests {
             .as_any()
             .and_then(|any| any.downcast_ref::<GovernedToolExecutor>())
             .expect("default governed executor must downcast to GovernedToolExecutor");
-        assert!(governed.dispatcher().registry().descriptors.len() > 0);
+        assert!(!governed.dispatcher().registry().descriptors.is_empty());
         // A non-governed executor exposes nothing (backward-compatible default).
         struct PlainExecutor;
         impl ToolExecutor for PlainExecutor {
@@ -1642,7 +1645,7 @@ mod tests {
         let workspace = temp_workspace();
         write_minimal_png(&workspace.join("photo.png"), 64, 64);
         let full_len =
-            std::fs::metadata(&workspace.join("photo.png")).unwrap().len();
+            std::fs::metadata(workspace.join("photo.png")).unwrap().len();
 
         let governed = build_governed_executor(Some(workspace.clone()), None);
         // includeBytes=true with a small maxBytes → capped, truncated.

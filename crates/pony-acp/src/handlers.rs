@@ -70,6 +70,7 @@ const CONTROLLED_TMP_DIR: &str = ".tmp";
 /// - **错误**：治理拒绝 → `Denied`（保留 `permission_error.code`）；不存在 → `NotFound`；
 ///   I/O 失败 → `Internal`（不向 agent 泄漏宿主绝对路径细节）。
 /// - **禁用面**：不绕过 `PathPermissionChecker`；不跟随符号链接逃逸（由 canonicalize 收口）。
+#[derive(Debug)]
 pub struct WorkspaceFsHandler {
     /// 会话 workspace root（canonical，来自 `ToolExecutionContext.workspace_root`）。
     workspace_root: PathBuf,
@@ -162,9 +163,7 @@ impl WorkspaceFsHandler {
             Ok(relative) => format!("<workspace>/{}", relative.display()),
             // 外部路径只给文件名，绝不给宿主绝对目录结构。
             Err(_) => path
-                .file_name()
-                .map(|name| format!("<external>/{}", name.to_string_lossy()))
-                .unwrap_or_else(|| "<external>".to_string()),
+                .file_name().map_or_else(|| "<external>".to_string(), |name| format!("<external>/{}", name.to_string_lossy())),
         }
     }
 }
@@ -283,6 +282,7 @@ impl FsHandler for WorkspaceFsHandler {
 }
 
 /// `classify` 的治理拒绝 → `AcpHandlerError::Denied`（保留真源码 `permission_denied` 等）。
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
 fn map_permission_error(error: PermissionError) -> AcpHandlerError {
     AcpHandlerError::Denied(format!("{}: {}", error.code.as_str(), error.message))
 }
@@ -298,6 +298,8 @@ enum SliceReadError {
 ///
 /// 语义：既不因为文件整体很大而拒绝合法的分片请求，也不会把整文件读进内存；
 /// 返回内容逐字节保留原行（含行尾换行），不做行尾归一。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn read_slice(
     file: std::fs::File,
     line: Option<u32>,
@@ -309,7 +311,7 @@ fn read_slice(
     // 这里绝不再按路径重开，否则校验与读取又会被中间替换切开。
     let mut reader = std::io::BufReader::new(file);
     let skip = line.unwrap_or(1).max(1) as usize - 1;
-    let take = limit.map(|value| value as usize).unwrap_or(usize::MAX);
+    let take = limit.map_or(usize::MAX, |value| value as usize);
     let mut selected = String::new();
     let mut index = 0usize;
     let mut collected = 0usize;
@@ -377,6 +379,7 @@ impl TerminalBuffer {
     /// - 一旦某流被截断，`*_truncated` 永久置真，后续分片**不再**累加该流（既不会
     ///   「重复累积已丢弃字节」，也不会把缓冲顶破上限）；
     /// - 截断点按 UTF-8 字符边界回退，绝不切出非法字符串（不会 panic）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn append(&mut self, limit: usize, chunk: &str, upstream_truncated: bool, stderr: bool) {
         if chunk.is_empty() {
             return;
@@ -457,6 +460,12 @@ pub struct ManagedTerminalHandler {
     /// 缺省 [`ACP_DEFAULT_TURN_BUDGET`]（120s）。旧实现把 120s 写死在 `wait_for_exit` 里，
     /// 于是 `AcpAgentSession::set_turn_budget(300s)` 对长命令的等待毫无作用——预算被两处各说各话。
     turn_budget: Mutex<Duration>,
+}
+
+impl std::fmt::Debug for ManagedTerminalHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedTerminalHandler").finish_non_exhaustive()
+    }
 }
 
 impl ManagedTerminalHandler {
@@ -708,8 +717,7 @@ impl TerminalHandler for ManagedTerminalHandler {
             if Instant::now() >= deadline {
                 // 有界等待：不无限阻塞；超时明确报错（仍可 kill/release）。
                 return Err(AcpHandlerError::Internal(format!(
-                    "terminal/wait_for_exit 超过 {:?} 仍未退出（terminalId 仍可 kill/release）。",
-                    budget
+                    "terminal/wait_for_exit 超过 {budget:?} 仍未退出（terminalId 仍可 kill/release）。"
                 )));
             }
             std::thread::sleep(TERMINAL_POLL_INTERVAL);

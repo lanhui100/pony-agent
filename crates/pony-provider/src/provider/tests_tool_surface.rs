@@ -356,8 +356,8 @@ fn phase2_anthropic_request_options_places_single_ephemeral_breakpoint_on_histor
     );
     let blocks2 = body2["messages"][0]["content"].as_array().expect("blocks");
     assert_eq!(blocks2[0]["cache_control"]["type"], "ephemeral");
-    for idx in 1..blocks2.len() {
-        assert!(blocks2[idx].get("cache_control").is_none());
+    for block in blocks2.iter().skip(1) {
+        assert!(block.get("cache_control").is_none());
     }
 }
 

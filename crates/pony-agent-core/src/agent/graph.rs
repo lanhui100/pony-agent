@@ -61,9 +61,7 @@ where
             let mut queues: AskInjectionQueues = BTreeMap::new();
             while let Some((key, value)) = access.next_entry::<String, Value>()? {
                 let outer = key
-                    .split_once(ASK_INJECTION_KEY_SEP)
-                    .map(|(outer, _)| outer.to_string())
-                    .unwrap_or_else(|| key.clone());
+                    .split_once(ASK_INJECTION_KEY_SEP).map_or_else(|| key.clone(), |(outer, _)| outer.to_string());
                 let injections: Vec<GraphAskResumeInjection> = match value {
                     Value::Array(items) => items
                         .into_iter()
@@ -146,7 +144,6 @@ pub enum GraphRunStopReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum GraphStepKind {
     Turn,
 }
@@ -176,7 +173,6 @@ pub enum GraphDecisionReason {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphStep {
     pub id: String,
     pub kind: GraphStepKind,
@@ -198,7 +194,6 @@ pub struct GraphDecision {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphRun {
     pub id: String,
     pub goal: String,
@@ -373,7 +368,6 @@ pub struct GraphRunCheckpoint {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct GraphTurnHandoff {
     pub contract_version: String,
     pub turn_id: Option<String>,
@@ -401,10 +395,12 @@ pub struct GraphTurnHandoff {
     pub provider_model: String,
 }
 
+#[derive(Debug)]
 pub struct GraphEngine {
     name: &'static str,
 }
 
+#[derive(Debug)]
 pub struct GraphRunStore {
     runs: GraphRunMap,
     /// Pending Ask wait bindings keyed by run id (design.md Decision 5). Persisted alongside the
@@ -420,6 +416,7 @@ pub struct GraphRunStore {
     storage_path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
 pub struct GraphRunner;
 
 impl GraphEngine {
@@ -435,7 +432,6 @@ impl GraphEngine {
         GRAPH_CONTRACT_VERSION
     }
 
-    #[allow(dead_code)]
     pub fn start_run(
         &self,
         run_id: impl Into<String>,
@@ -461,7 +457,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn build_turn_handoff(
         &self,
         turn_id: Option<&str>,
@@ -499,7 +494,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn decide_after_turn(&self, handoff: &GraphTurnHandoff) -> GraphDecision {
         if handoff
             .checkpoint_status
@@ -540,7 +534,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn decide_after_turn_with_planner(
         &self,
         run: &GraphRun,
@@ -562,7 +555,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn pause_decision(&self, summary: impl Into<String>) -> GraphDecision {
         GraphDecision {
             kind: GraphDecisionKind::Pause,
@@ -572,7 +564,6 @@ impl GraphEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn complete_decision(&self, summary: impl Into<String>) -> GraphDecision {
         GraphDecision {
             kind: GraphDecisionKind::Complete,
@@ -580,6 +571,12 @@ impl GraphEngine {
             summary: summary.into(),
             target_phase: GraphRunPhase::Completed,
         }
+    }
+}
+
+impl Default for GraphRunStore {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -661,8 +658,7 @@ impl GraphRunStore {
         };
         let matches = queue
             .front()
-            .map(|queued| queued.request_id == request_id)
-            .unwrap_or(false);
+            .is_some_and(|queued| queued.request_id == request_id);
         if !matches {
             return false;
         }
@@ -717,8 +713,7 @@ impl GraphRunStore {
         };
         let matches = queue
             .front()
-            .map(|queued| queued.request_id == request_id)
-            .unwrap_or(false);
+            .is_some_and(|queued| queued.request_id == request_id);
         if !matches {
             return false;
         }
@@ -755,6 +750,12 @@ impl GraphRunStore {
             return;
         };
         let _ = fs::write(storage_path, serialized);
+    }
+}
+
+impl Default for GraphRunner {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -813,6 +814,7 @@ impl GraphRunner {
         })
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub fn apply_turn_result(
         &self,
         store: &mut GraphRunStore,
@@ -852,7 +854,7 @@ impl GraphRunner {
             .or_else(|| Some(handoff.conversation_id.clone()));
         run.phase = effective_decision.target_phase.clone();
         run.active_turn_id = None;
-        run.last_completed_turn_id = handoff.turn_id.clone();
+        run.last_completed_turn_id.clone_from(&handoff.turn_id);
         run.last_handoff = Some(handoff.clone());
         run.stop_reason = match effective_decision.kind {
             GraphDecisionKind::Pause => run.stop_reason.or(Some(GraphRunStopReason::UserStop)),
@@ -1011,8 +1013,7 @@ impl GraphRunner {
                 "Ask `{}` awaits a host answer before the run resumes.",
                 waits
                     .last()
-                    .map(|item| item.request_id.as_str())
-                    .unwrap_or("request")
+                    .map_or("request", |item| item.request_id.as_str())
             ),
             target_phase: GraphRunPhase::WaitingUser,
         });
@@ -1122,7 +1123,7 @@ impl GraphRunner {
                 "requestId": binding.request_id,
                 "version": binding.expected_version,
                 "kind": "waiting_user",
-                "answer": answer.clone(),
+                "answer": answer,
             },
         });
         // Persist the one-shot injection the next turn consumes so the model sees the terminal
@@ -1156,11 +1157,9 @@ pub(crate) fn has_unresolved_ask_waits(store: &GraphRunStore, run_id: &str) -> b
     store
         .ask_waits
         .get(run_id)
-        .map(|waits| !waits.is_empty())
-        .unwrap_or(false)
+        .is_some_and(|waits| !waits.is_empty())
 }
 
-#[allow(dead_code)]
 fn normalize_handoff_phase(handoff: &GraphTurnHandoff) -> &str {
     let result_phase = normalize_phase_label(&handoff.turn_phase);
     match result_phase {
@@ -1253,7 +1252,7 @@ fn looks_like_task_id(token: &str) -> bool {
         && number.chars().all(|ch| ch.is_ascii_digit())
 }
 
-#[allow(dead_code)]
+#[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
 fn normalize_phase_label(value: &str) -> &str {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "completed" => "completed",
@@ -1270,7 +1269,8 @@ fn normalize_phase_label(value: &str) -> &str {
     }
 }
 
-#[allow(dead_code)]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_timestamp_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1430,14 +1430,12 @@ fn build_graph_step_title(user_message: &str) -> String {
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
     truncated
 }
@@ -2107,8 +2105,10 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn ask_descriptor() -> ToolDescriptor {
-        let mut declaration = ToolPermissionDeclaration::default();
-        declaration.host_mediated = true;
+        let declaration = ToolPermissionDeclaration {
+            host_mediated: true,
+            ..Default::default()
+        };
         ToolDescriptor {
             identity: ToolIdentity {
                 descriptor_id: "builtin:ask".to_string(),

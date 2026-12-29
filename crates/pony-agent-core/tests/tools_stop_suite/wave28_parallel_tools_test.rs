@@ -14,7 +14,7 @@
 //!   3) executor panic 被隔离为该调用的 `status=="error"` + `error.code=="tool_panicked"`；
 //!   4) 空输入 → 空 results 且 `max_observed_concurrency==0`；
 //!   5) `max_observed_concurrency` 真实反映峰值并发；
-//!   `concurrent_safe` 与 `calls` 长度不等 → `Err(String)`。
+//!      `concurrent_safe` 与 `calls` 长度不等 → `Err(String)`。
 //! - 另：`tools::tool_is_concurrent_safe(name)` —— Read/workspace_read_file/Search 为 true，
 //!   Write/workspace_write_file/Run 为 false。
 //!

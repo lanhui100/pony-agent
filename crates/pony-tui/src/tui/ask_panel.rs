@@ -4,11 +4,11 @@
 //! [`ask_question_lines`] / [`ask_option_rows`] / [`ask_custom_input_rows`] / [`ask_key_hint`]，
 //! 行数不会分叉。
 
-use super::*;
+use super::{char_width, is_no_line_start, decode_escaped_newlines, AskUserQuestion, AskUserState, Span, Line, theme, Style, wrap_line, line_display_width, Modifier, CARET, TuiState, InteractionMode, RAIL, Frame, Rect, fill, hairline, blank, muted, faint, Paragraph, PlanReviewIntent, paste_to_single_line};
 
 /// Ask 面板的呼吸节奏：2 帧交替（每帧约 450ms），只在问答等待期生效。
 pub fn ask_pulse_glyph(tick: usize) -> &'static str {
-    if tick % 2 == 0 {
+    if tick.is_multiple_of(2) {
         "◆"
     } else {
         "◇"
@@ -127,12 +127,10 @@ pub fn ask_key_hint(ask: &AskUserState) -> &'static str {
     }
     let has_options = ask
         .current_question()
-        .map(|question| !question.options.is_empty())
-        .unwrap_or(false);
+        .is_some_and(|question| !question.options.is_empty());
     let multi = ask
         .current_question()
-        .map(|question| question.multi_select)
-        .unwrap_or(false);
+        .is_some_and(|question| question.multi_select);
     if !has_options {
         "输入回答 · ↵ 提交 · esc 忽略此提问"
     } else if ask.is_custom_input_active {
@@ -156,6 +154,7 @@ pub enum AskRowFocus {
 }
 
 impl AskRowFocus {
+    #[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
     fn from_bool(focused: bool) -> Self {
         if focused {
             Self::Focused
@@ -233,6 +232,7 @@ fn ask_rows_from_content(
 ///
 /// 行结构 ` 轨标 标记 标签  说明`；续行按 [`ASK_OPTION_INDENT`] 缩进对齐标签列，焦点行整块
 /// `SURFACE_SEL` 铺底（含续行），让「当前焦点」在折行后仍是一个完整色块而不是半行。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn ask_option_rows(
     focused: bool,
     marker: &str,
@@ -313,6 +313,8 @@ pub fn ask_custom_input_rows(
 /// 结构自上而下：发丝线 1 + 上内边距 1 + 标题 1 + 问题正文(≥1) + 问答间距 1 +
 /// 选项行(可折行) + 键位提示 1 + 下内边距 1。上限只防极端长文本吞掉整屏：`ui()` 仍会按
 /// 消息区几何二次收缩（不得越过 header / composer）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
     if state.mode != InteractionMode::AskUserQuestion {
         return 0;
@@ -339,7 +341,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
     let question_rows = ask_question_lines(prompt, question_width).len().max(1);
     let option_rows = ask
         .current_question()
-        .map(|question| {
+        .map_or(0, |question| {
             let mut rows = 0usize;
             for (index, option) in question.options.iter().enumerate() {
                 let focused = index == ask.selected_option_index;
@@ -360,8 +362,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
                 width,
             )
             .len()
-        })
-        .unwrap_or(0);
+        });
     let needed = 6 + question_rows + option_rows;
     let cap = if width >= 60 { 40 } else { 24 };
     (needed as u16).min(cap).max(4)
@@ -383,7 +384,8 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
 ///   ↑↓ 移动 · space 勾选 · ↵ 提交 · esc 忽略此提问
 ///
 /// ```
-pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+pub fn render_ask_inline(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let Some(ask) = &state.ask_user_state else {
         return;
     };
@@ -518,48 +520,6 @@ pub fn ask_timed_pending_hint(timeout_seconds: Option<i64>) -> Option<String> {
     match timeout_seconds {
         Some(secs) if secs >= 0 => Some(format!("待答（{secs}s 超时后保留可随时作答）")),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod timed_pending_hint_tests {
-    use super::*;
-    use crate::tui::protocol::{AskUserQuestion, AskUserState};
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    #[test]
-    fn render_ask_inline_displays_timed_pending_hint_only_when_non_negative() {
-        assert_eq!(
-            ask_timed_pending_hint(Some(120)).as_deref(),
-            Some("待答（120s 超时后保留可随时作答）")
-        );
-        assert_eq!(ask_timed_pending_hint(Some(-1)), None);
-        assert_eq!(ask_timed_pending_hint(None), None);
-
-        let mut state = TuiState::default();
-        let q = AskUserQuestion {
-            id: "q1".to_string(),
-            header: Some("确认".to_string()),
-            question: "是否继续？".to_string(),
-            options: vec![],
-            multi_select: false,
-            plan_review: None,
-        };
-        state.ask_user_state = Some(AskUserState::new("req-1".to_string(), vec![q]).with_timed_timeout(Some(120)));
-        let backend = TestBackend::new(80, 12);
-        let mut terminal = Terminal::new(backend).expect("test terminal");
-        terminal
-            .draw(|f| render_ask_inline(f, Rect::new(0, 0, 80, 12), &state))
-            .expect("draw ask inline");
-        let rendered: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(rendered.contains("120s"), "TUI 渲染应包含 timed 待答提示: {rendered}");
     }
 }
 
@@ -782,5 +742,47 @@ impl TuiState {
         }
         self.insert_paste(text);
         false
+    }
+}
+
+#[cfg(test)]
+mod timed_pending_hint_tests {
+    use super::*;
+    use crate::tui::protocol::{AskUserQuestion, AskUserState};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn render_ask_inline_displays_timed_pending_hint_only_when_non_negative() {
+        assert_eq!(
+            ask_timed_pending_hint(Some(120)).as_deref(),
+            Some("待答（120s 超时后保留可随时作答）")
+        );
+        assert_eq!(ask_timed_pending_hint(Some(-1)), None);
+        assert_eq!(ask_timed_pending_hint(None), None);
+
+        let mut state = TuiState::default();
+        let q = AskUserQuestion {
+            id: "q1".to_string(),
+            header: Some("确认".to_string()),
+            question: "是否继续？".to_string(),
+            options: vec![],
+            multi_select: false,
+            plan_review: None,
+        };
+        state.ask_user_state = Some(AskUserState::new("req-1".to_string(), vec![q]).with_timed_timeout(Some(120)));
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render_ask_inline(f, Rect::new(0, 0, 80, 12), &state))
+            .expect("draw ask inline");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("120s"), "TUI 渲染应包含 timed 待答提示: {rendered}");
     }
 }

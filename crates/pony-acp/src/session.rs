@@ -58,6 +58,7 @@ pub const ACP_TOOL_CANCELLED: &str = "tool_cancelled";
 /// - `has_fs` / `has_terminal` 表示 connect **之前**已构造好、握手后一定会装配的 handler；
 ///   没有真实 handler 承载的能力不得声明（谎报会让外部 agent 发来无法治理的反向请求）；
 /// - `initialize` 是握手第一条 ⇒ 本函数必须在 `connect_with_capabilities` **之前**调用。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 pub fn capabilities_for(
     spec: &AcpAgentSpec,
     has_fs: bool,
@@ -112,6 +113,8 @@ pub enum AcpTurnOutcome {
 /// 只有 `capabilities_hint` 为 true 才构造真实 handler（hint 是上限；handler 存在性参与
 /// [`capabilities_for`] 推导 ⇒ hint=false 时 initialize 不声明）；permission 不在此处
 ///（CLI 无 Ask 面板 ⇒ 恒 `FailClosedPermissionHandler`）。
+#[expect(clippy::type_complexity, reason = "explicit nested type preserves test/internal callback or tuple clarity")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 fn cli_capability_handlers(
     spec: &AcpAgentSpec,
     cwd: &Path,
@@ -208,7 +211,6 @@ impl PermissionHandler for FailClosedPermissionHandler {
 ///      `{outcome:{outcome:"selected",optionId}}`；`optionId` **必须 ∈ options**，不得越界编造；
 ///    - 取消 / 拒绝 / 超时 / dispatcher 不可用 ⇒ `{outcome:{outcome:"cancelled"}}`；
 /// 3. **绝不默认 allow**：没有宿主响应（无面板/无回答）⇒ `cancelled`（§6 风险表第一条）。
-#[allow(dead_code)]
 pub struct DispatcherPermissionHandler {
     /// 既有治理往返面（与 ask/approval 共用同一 dispatcher）。
     dispatcher: Arc<GovernedDispatcher>,
@@ -330,6 +332,7 @@ fn register_approval(
 ///
 /// 终态语义：`Consumed` ⇒ `selected`（optionId 只从 `request.options` 里取）；
 /// `Cancelled/Expired`、请求消失、`is_cancelled()`、超时 ⇒ `cancelled`（fail-closed）。
+#[expect(clippy::single_match_else, reason = "保持 match 分支结构以清晰区分主路径与回退路径")]
 fn await_approval(
     dispatcher: &GovernedDispatcher,
     authorization: Option<&ControlRequestAuthorization>,
@@ -448,6 +451,12 @@ pub struct AcpAgentSession {
     /// `tool_call` / `tool_call_update` 经 `acp::delegate_events::emit_parent_tool_activity`
     /// 以父 session/turn 落 `turn:tool`（C1.1/C1.5）。`None` ⇒ 只走本地 sink（C1.3 静默跳过）。
     parent_turn: Mutex<Option<ParentTurnRef>>,
+}
+
+impl std::fmt::Debug for AcpAgentSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcpAgentSession").finish_non_exhaustive()
+    }
 }
 
 impl AcpAgentSession {
@@ -644,7 +653,7 @@ impl AcpAgentSession {
     ///    `session_id()` 为空串（未建会话占位），仅可安全用于不依赖会话 id 的方法
     ///    （`list_sessions` / 将来的 `close_session` 显式传 id）；
     /// 4. 供 CLI `pony acp --list-sessions` 使用：只 connect → `session/list` → 输出 JSONL。
-    #[allow(unused_variables)]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn connect_for_cli(
         spec: &AcpAgentSpec,
         cwd: &Path,
@@ -698,6 +707,7 @@ impl AcpAgentSession {
     /// 5. **失败面（绝不静默新建）**：agent 回 `-32601` 或 `initialize.agentCapabilities.loadSession
     ///    == false` ⇒ `AcpTransportError::Unsupported`（能力降级）；协议/版本不符 ⇒ `Protocol`；
     ///    任何失败都不得回落 `session/new` 或返回一个"新"会话。
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn spawn_for_cli_resume(
         spec: &AcpAgentSpec,
         cwd: &Path,
@@ -751,7 +761,7 @@ impl AcpAgentSession {
         // 5) session_id 同步：响应带 sessionId ⇒ 用响应值；缺失沿用请求 id（client 已写 stderr 诊断）。
         let session_id = response
             .session_id
-            .clone()
+
             .unwrap_or_else(|| session_id.to_string());
         Ok(Self {
             client,
@@ -907,6 +917,8 @@ impl AcpAgentSession {
     ///   `session/cancel`，仍须 < 预算返回 `aborted` + `tool_cancelled`（不改变取消语义）。
     /// - 归约口径：`ok` / `truncated` 仍为成功；`refused` → error `acp_agent_refused`；
     ///   `cancelled` → aborted `tool_cancelled`（与 B162 前逐字段一致）。
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     pub fn prompt(&self, blocks: Vec<ContentBlock>, sink: &dyn TurnEventSink) -> ToolResult {
         let started = Instant::now();
         // §3.2.1 串行闸：同一 session 的并发 prompt 必须排队（不并发打同一 session）。
@@ -1311,6 +1323,7 @@ impl AcpAgentSession {
     ///   `running|done|failed|aborted`（父 turn 据此判 ToolCall/ToolResult）；
     /// - 无父上下文（未注入 / 三要素不完整）⇒ 直接返回，静默跳过（C1.3）；
     /// - 文本 chunk 不走本方法（C1.2：外部正文不得混入父 assistant 正文流）。
+    #[expect(clippy::too_many_arguments, reason = "explicit parameter list preserves stable internal/public call-site contract")]
     fn relay_parent_tool_activity(
         &self,
         tool_call_id: &str,
@@ -1523,8 +1536,11 @@ struct Labels {
 ///
 /// 键面 = 既有成功键（`ok/tool/agent/sessionId/stopReason/truncated/updates/warnings/summary`）
 /// + `finalText`（string）+ `finalTextTruncated`（bool）+ 有 `usage_update` 时的 `usage`。
-/// `finalTextTruncated` 语义 = **正文不完整**：本侧 32k 截断，或外部 agent 因输出/轮次上限提前收尾。
-/// 空正文时 `summary.text` 必须明示「未返回文本正文」，不得复用「已完成本轮任务」让调用方误判。
+///   `finalTextTruncated` 语义 = **正文不完整**：本侧 32k 截断，或外部 agent 因输出/轮次上限提前收尾。
+///   空正文时 `summary.text` 必须明示「未返回文本正文」，不得复用「已完成本轮任务」让调用方误判。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn build_ok_result_with_final_text(
     labels: &Labels,
     final_text: &DelegateFinalText,
@@ -1579,6 +1595,9 @@ fn build_ok_result_with_final_text(
     }
 }
 
+#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn build_failure_result(
     labels: &Labels,
     status: &str,
@@ -1623,7 +1642,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
     let cas = ControlRequestAuthorization {
         session_id: current.session_id.clone(),
         expected_version: current.version,
-        nonce: current.nonce.clone(),
+        nonce: current.nonce,
         ..Default::default()
     };
     if let Err(error) = dispatcher.cancel_control_request(request_id, &cas) {
@@ -1634,7 +1653,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
             None,
             &[
                 ("request_id", json!(request_id)),
-                ("error", json!(error.to_string())),
+                ("error", json!(error)),
             ],
         );
     }
@@ -1642,6 +1661,7 @@ fn settle_cancel(dispatcher: &GovernedDispatcher, request_id: &str) {
 
 /// 批准 → `selected`：optionId 优先取宿主 answer 里的显式选择，否则取第一个 allow_* 选项。
 /// **绝不**凭空构造 options 之外的 optionId。
+#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
 fn selected_response(
     request: &RequestPermissionRequest,
     authorization: Option<&ControlRequestAuthorization>,
@@ -1687,6 +1707,8 @@ fn cancelled_response() -> RequestPermissionResponse {
     }
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1729,7 +1751,7 @@ fn tool_activity(
         tool_call_id,
         title,
         kind,
-        status.map(tool_status_str).unwrap_or("pending"),
+        status.map_or("pending", tool_status_str),
         locations,
         raw_input,
         raw_output,
@@ -1764,6 +1786,7 @@ fn tool_activity_with_status(
     }
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn tool_status_str(status: &ToolCallStatus) -> &'static str {
     match status {
         ToolCallStatus::Pending => "pending",
@@ -1786,7 +1809,7 @@ fn describe_tool_call(
 ) -> String {
     let mut description = title.to_string();
     if let Some(kind) = kind {
-        description.push_str(&format!("（{}）", tool_kind_str(kind)));
+        let _ = std::fmt::Write::write_fmt(&mut description, format_args!("（{}）", tool_kind_str(kind)));
     }
     if let Some(locations) = locations.filter(|locations| !locations.is_empty()) {
         let paths = locations
@@ -1794,11 +1817,12 @@ fn describe_tool_call(
             .map(|location| location.path.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        description.push_str(&format!(" @ {paths}"));
+        let _ = std::fmt::Write::write_fmt(&mut description, format_args!(" @ {paths}"));
     }
     description
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "保持既有引用参数签名以维持调用点一致")]
 fn tool_kind_str(kind: &ToolKind) -> &'static str {
     match kind {
         ToolKind::Read => "read",

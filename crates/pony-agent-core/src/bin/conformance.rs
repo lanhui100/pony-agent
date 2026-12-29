@@ -157,6 +157,7 @@ struct CaseOutcome {
     detail: String,
 }
 
+#[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
 fn run() -> Result<u8, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse_args(&raw)? {
@@ -296,11 +297,9 @@ fn load_schemas(dir: &Path) -> Result<BTreeMap<String, SchemaDoc>, String> {
         if root.get("$id").and_then(Value::as_str).is_none() {
             return Err(format!("schema 缺少 $id 字段: {}", path.display()));
         }
-        let validator = Validator { root: &root };
-        validator
-            .check_supported_keywords(&root, "/")
+        Validator::check_supported_keywords(&root, "/")
             .map_err(|err| format!("{}: {err}", path.display()))?;
-        map.insert(contract.to_string(), SchemaDoc { version, root });
+        map.insert((*contract).to_string(), SchemaDoc { version, root });
     }
     Ok(map)
 }
@@ -319,7 +318,7 @@ fn load_cases(options: &Options) -> Result<Vec<Case>, String> {
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&options.kit)
         .map_err(|err| format!("读取 kit 目录失败 {}: {err}", options.kit.display()))?
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.is_file())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
@@ -337,6 +336,7 @@ fn load_cases(options: &Options) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn parse_case(path: &Path, value: &Value, strict: bool) -> Result<Case, String> {
     let object = value
         .as_object()
@@ -423,9 +423,10 @@ struct Validator<'a> {
     root: &'a Value,
 }
 
-impl<'a> Validator<'a> {
+impl Validator<'_> {
     /// fail-closed：schema 用了白名单外的关键字就直接报配置非法。
-    fn check_supported_keywords(&self, schema: &Value, path: &str) -> Result<(), String> {
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    fn check_supported_keywords(schema: &Value, path: &str) -> Result<(), String> {
         let object = match schema.as_object() {
             Some(object) => object,
             None => return Ok(()),
@@ -441,19 +442,19 @@ impl<'a> Validator<'a> {
                 "properties" | "definitions" | "$defs" => {
                     if let Some(map) = value.as_object() {
                         for (name, child) in map {
-                            self.check_supported_keywords(child, &format!("{child_path}/{name}"))?;
+                            Self::check_supported_keywords(child, &format!("{child_path}/{name}"))?;
                         }
                     }
                 }
                 "items" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" => {
                     if value.is_object() {
-                        self.check_supported_keywords(value, &child_path)?;
+                        Self::check_supported_keywords(value, &child_path)?;
                     }
                 }
                 "allOf" | "anyOf" | "oneOf" => {
                     if let Some(items) = value.as_array() {
                         for (index, child) in items.iter().enumerate() {
-                            self.check_supported_keywords(child, &format!("{child_path}/{index}"))?;
+                            Self::check_supported_keywords(child, &format!("{child_path}/{index}"))?;
                         }
                     }
                 }
@@ -468,6 +469,8 @@ impl<'a> Validator<'a> {
         self.root.pointer(pointer).cloned()
     }
 
+    #[expect(clippy::manual_let_else, reason = "保持既有控制流分支结构以提高错误与回退路径可读性")]
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
     fn validate(&self, schema: &Value, instance: &Value, path: &str, out: &mut Vec<Failure>) {
         let object = match schema.as_object() {
             Some(object) => object,
@@ -478,19 +481,15 @@ impl<'a> Validator<'a> {
         };
 
         if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
-            match self.resolve_ref(reference) {
-                Some(target) => {
-                    self.validate(&target, instance, path, out);
-                    return;
-                }
-                None => {
-                    out.push(Failure {
-                        path: path.to_string(),
-                        message: format!("unresolvable $ref {reference}"),
-                    });
-                    return;
-                }
+            if let Some(target) = self.resolve_ref(reference) {
+                self.validate(&target, instance, path, out);
+                return;
             }
+            out.push(Failure {
+                path: path.to_string(),
+                message: format!("unresolvable $ref {reference}"),
+            });
+            return;
         }
 
         if let Some(expected) = object.get("type") {
@@ -507,7 +506,7 @@ impl<'a> Validator<'a> {
             if !allowed.iter().any(|candidate| candidate == instance) {
                 let list = allowed
                     .iter()
-                    .map(|value| value.to_string())
+                    .map(std::string::ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
                 out.push(Failure {
@@ -612,7 +611,7 @@ impl<'a> Validator<'a> {
                     .map(|properties| properties.keys().collect())
                     .unwrap_or_default();
                 for (key, value) in map {
-                    if known.iter().any(|known_key| *known_key == key) {
+                    if known.contains(&key) {
                         continue;
                     }
                     match additional {
@@ -621,7 +620,7 @@ impl<'a> Validator<'a> {
                             message: format!("unexpected additional field '{key}'"),
                         }),
                         Value::Object(_) => {
-                            self.validate(additional, value, &format!("{path}{key}"), out)
+                            self.validate(additional, value, &format!("{path}{key}"), out);
                         }
                         _ => {}
                     }
@@ -761,7 +760,7 @@ fn describe_type(expected: &Value) -> String {
         Value::String(name) => name.clone(),
         Value::Array(names) => names
             .iter()
-            .map(|value| value.to_string())
+            .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join("|"),
         other => other.to_string(),
@@ -805,8 +804,7 @@ fn matches_single_type(name: &str, instance: &Value) -> bool {
         "null" => instance.is_null(),
         "integer" => instance
             .as_f64()
-            .map(|value| value.fract() == 0.0)
-            .unwrap_or(false),
+            .is_some_and(|value| value.fract() == 0.0),
         "number" => instance.is_number(),
         _ => true,
     }

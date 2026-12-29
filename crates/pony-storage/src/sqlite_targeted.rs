@@ -36,6 +36,7 @@ use super::SqliteSessionBackend;
 /// 为真、列表可见），稀疏列表若只认 blob 就会静默漏会话——真实库 227 行里恰有 7 行
 /// 属此类（blob 是内容为空的索引行）。老库没有规范化表 ⇒ 传 `false`，否则 `prepare`
 /// 整个失败会把元数据索引降级成空列表。
+#[expect(clippy::fn_params_excessive_bools, reason = "保持既有显式布尔开关参数签名以维持调用契约")]
 fn legacy_meta_sql(include_persisted_content: bool) -> String {
     let persisted_content = if include_persisted_content {
         "\n              OR EXISTS (SELECT 1 FROM normalized_messages m WHERE m.session_id = s.conversation_id)\
@@ -85,7 +86,7 @@ fn normalized_tables_available(conn: &Connection) -> bool {
 }
 
 /// 规范化库的元数据投影（`normalized_sessions` 本身就是元数据表，不再读 blob）。
-const NORMALIZED_META_SQL: &str = r#"
+const NORMALIZED_META_SQL: &str = r"
 SELECT session_id,
        COALESCE(title_override, title, '') AS effective_title,
        title_override,
@@ -101,7 +102,7 @@ SELECT session_id,
             THEN 1 ELSE 0 END AS has_content,
        last_referenced_file
   FROM normalized_sessions s
-"#;
+";
 
 /// 迁移相位（与 `load_index_store` 同口径；缺失/不可读按 legacy）。
 fn normalized_phase(conn: &Connection) -> bool {
@@ -149,6 +150,7 @@ impl SqliteSessionBackend {
     }
 
     /// B148：定向装载实作（trait 薄壳在下方）。
+    #[expect(clippy::match_same_arms, reason = "显式分列不同语义分支以保持模式匹配可读性与穷尽性")]
     pub fn load_session_targeted_impl(&self, session_id: &str) -> TargetedSessionLoad {
         // 连接锁不可重入：SQL 读取全部收在本作用域内，出作用域后再做日志 fold 与
         // trace / 历史补全（它们各自要重新取连接锁，嵌套加锁即死锁）。
@@ -301,12 +303,9 @@ fn materialize_node_traces(session: &mut SessionState, table_traces: &[TurnTrace
         let mut missing = 0usize;
         node.turn_trace_history = refs
             .iter()
-            .filter_map(|reference| match full_table_by_id.get(reference.turn_id.as_str()) {
-                Some(trace) => Some((*trace).clone()),
-                None => {
-                    missing += 1;
-                    None
-                }
+            .filter_map(|reference| if let Some(trace) = full_table_by_id.get(reference.turn_id.as_str()) { Some((*trace).clone()) } else {
+                missing += 1;
+                None
             })
             .collect();
         if missing > 0 {
@@ -325,6 +324,9 @@ impl SqliteSessionBackend {
         Some(self.persisted_store_tail(conn))
     }
 
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
+    #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
     pub fn load_session_meta_index_impl(&self) -> Option<Vec<SessionMetaEntry>> {
         let slot = self.connection().ok()?;
         let conn = slot.as_ref()?;
