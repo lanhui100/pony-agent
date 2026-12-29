@@ -73,14 +73,14 @@ pub fn default_rewind_root() -> PathBuf {
     }
     #[cfg(test)]
     {
-        return std::env::temp_dir().join(format!(
+        std::env::temp_dir().join(format!(
             "pony-agent-test-rewind-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
                 .unwrap_or_default()
-        ));
+        ))
     }
     #[cfg(not(test))]
     {

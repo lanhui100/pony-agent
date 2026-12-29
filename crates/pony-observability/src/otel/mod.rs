@@ -1830,10 +1830,7 @@ fn is_plaintext_remote(endpoint: &str) -> bool {
     if parsed.scheme() != "http" {
         return false;
     }
-    match parsed.host_str() {
-        Some("localhost") | Some("127.0.0.1") | Some("::1") => false,
-        _ => true,
-    }
+    !matches!(parsed.host_str(), Some("localhost") | Some("127.0.0.1") | Some("::1"))
 }
 
 /// 目标端点是否为远端主机（非本机/回环地址）。用于未配 token 时发起告警。
@@ -1841,10 +1838,7 @@ fn is_remote_endpoint(endpoint: &str) -> bool {
     let Ok(parsed) = url::Url::parse(endpoint) else {
         return true;
     };
-    match parsed.host_str() {
-        Some("localhost") | Some("127.0.0.1") | Some("::1") => false,
-        _ => true,
-    }
+    !matches!(parsed.host_str(), Some("localhost") | Some("127.0.0.1") | Some("::1"))
 }
 
 /// 有值才输出该键（A2：缺失值一律不输出键，禁止空串占位）。

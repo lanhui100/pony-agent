@@ -311,18 +311,18 @@ if out["has_contrast_ratio"]:
     ratio = module.contrast_ratio
     out["white_on_black"] = ratio((255, 255, 255), (0, 0, 0))
     out["black_on_white"] = ratio((0, 0, 0), (255, 255, 255))
-    out["same_color"] = ratio({faint}, {faint})
-    out["faint_on_canvas"] = ratio({faint}, {canvas})
-    out["ghost_on_canvas"] = ratio({ghost}, {canvas})
-    out["accent_dim_on_canvas"] = ratio({accent_dim}, {canvas})
+    out["same_color"] = ratio({faint:?}, {faint:?})
+    out["faint_on_canvas"] = ratio({faint:?}, {canvas:?})
+    out["ghost_on_canvas"] = ratio({ghost:?}, {canvas:?})
+    out["accent_dim_on_canvas"] = ratio({accent_dim:?}, {canvas:?})
 print(json.dumps(out, ensure_ascii=False))
 "#,
         checks = checks_py().to_string_lossy(),
         // 以 Rust 的 tuple 调试格式注入 Python 元组字面量（如 "(124, 118, 110)"）。
-        faint = format!("{:?}", THEME_FAINT),
-        ghost = format!("{:?}", THEME_GHOST),
-        accent_dim = format!("{:?}", THEME_ACCENT_DIM),
-        canvas = format!("{:?}", THEME_CANVAS),
+        faint = THEME_FAINT,
+        ghost = THEME_GHOST,
+        accent_dim = THEME_ACCENT_DIM,
+        canvas = THEME_CANVAS,
     );
     let value = python_json(&code);
 

@@ -204,7 +204,7 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: Vec::new(),
-        trace_migration_state: session.trace_migration_state.clone(),
+        trace_migration_state: session.trace_migration_state,
         turn_trace_refs: None,
         long_term_memory_entries: Vec::new(),
         memory_write_evidence: Vec::new(),

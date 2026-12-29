@@ -528,7 +528,7 @@ fn deleted_sessions_are_not_resurrected_by_rebuild() {
         report.rebuilt
     );
     assert!(
-        fixture.load_store().get(session_id).is_none(),
+        !fixture.load_store().contains_key(session_id),
         "已删除会话不得复活到索引里"
     );
 
@@ -579,7 +579,7 @@ fn deleted_sessions_are_not_resurrected_by_rebuild() {
         "墓碑会话不得重建"
     );
     assert!(
-        fixture.load_store().get(tombstone).is_none(),
+        !fixture.load_store().contains_key(tombstone),
         "墓碑会话不得出现在索引里"
     );
 }

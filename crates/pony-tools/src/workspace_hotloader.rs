@@ -2852,14 +2852,12 @@ fn strip_indent(line: &str, indent: usize) -> &str {
     if indent == 0 {
         return line;
     }
-    let mut removed = 0usize;
     let mut byte_index = 0usize;
-    for (position, character) in line.char_indices() {
+    for (removed, (position, character)) in line.char_indices().enumerate() {
         if removed >= indent || (character != ' ' && character != '\t') {
             byte_index = position;
             break;
         }
-        removed += 1;
         byte_index = position + character.len_utf8();
     }
     &line[byte_index..]
@@ -3473,7 +3471,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
 
         assert!(!hit);
@@ -3498,7 +3496,7 @@ mod tests {
         );
 
         let (cached, cached_hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(cached_hit);
         assert_eq!(cached, content);
@@ -3516,7 +3514,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, hit) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(!hit);
         assert!(content.contains("# User Rules v1"));
@@ -3525,7 +3523,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&global_md, "# User Rules v2").unwrap();
         let (content2, hit2) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(!hit2, "全局层文件变更必须使缓存失效");
         assert!(content2.contains("# User Rules v2"));
@@ -3544,7 +3542,7 @@ mod tests {
 
         let hotloader = WorkspaceHotloader::new();
         let (content, _) = hotloader
-            .resolve_constitution_with_globals(&workspace, &[global_home.clone()])
+            .resolve_constitution_with_globals(&workspace, std::slice::from_ref(&global_home))
             .unwrap();
         assert!(content.contains("# Claude Global"));
         assert!(content.contains(".claude/CLAUDE.md"));
@@ -3567,7 +3565,7 @@ mod tests {
         .unwrap();
 
         let hotloader = WorkspaceHotloader::new();
-        let (skills, hit) = hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+        let (skills, hit) = hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
 
         assert!(!hit);
         assert_eq!(skills.len(), 2);
@@ -3581,7 +3579,7 @@ mod tests {
         assert_eq!(by_name("project-one").scope, AgentScope::Project);
 
         let (again, hit_again) =
-            hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+            hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
         assert!(hit_again, "未变更时第二次扫描必须命中缓存");
         assert_eq!(again, skills);
 
@@ -3603,7 +3601,7 @@ mod tests {
         .unwrap();
 
         let hotloader = WorkspaceHotloader::new();
-        let (skills, _) = hotloader.scan_skills_with_globals(&workspace, &[global_home.clone()]);
+        let (skills, _) = hotloader.scan_skills_with_globals(&workspace, std::slice::from_ref(&global_home));
 
         assert_eq!(skills.len(), 1, "同名技能只保留一个");
         assert_eq!(skills[0].description, "Project review skill");

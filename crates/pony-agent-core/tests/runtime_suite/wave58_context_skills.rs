@@ -812,7 +812,7 @@ fn f3_4_constitution_source_paths_lists_injected_sources() {
     let global_root = global_home.canonical();
 
     // Act
-    let sources = constitution_source_paths(&workspace_root, &[global_root.clone()]);
+    let sources = constitution_source_paths(&workspace_root, std::slice::from_ref(&global_root));
 
     // Assert：必须包含两层实际会注入的指令文件
     let canonical_project = project_agents

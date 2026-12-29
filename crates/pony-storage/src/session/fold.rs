@@ -841,7 +841,7 @@ impl Folder {
                 if let Some(row) = self.traces.iter_mut().find(|row| row.turn_id == turn_id) {
                     row.trace
                         .hook_trace_records
-                        .extend(hook_trace_records.into_iter());
+                        .extend(hook_trace_records);
                     row.trace.updated_at = updated_at;
                 }
             }
@@ -1116,7 +1116,7 @@ pub fn apply_index_projection(indexed: &SessionState, mut state: SessionState) -
     if state.workspace_id.is_none() {
         state.workspace_id = indexed.workspace_id.clone();
     }
-    state.trace_migration_state = indexed.trace_migration_state.clone();
+    state.trace_migration_state = indexed.trace_migration_state;
     if state.turn_trace_refs.is_none() {
         // 字段继承保留（索引行是它唯一的载体）；但**不再用它过滤 trace**：ADR 0099
         // 阶段 2-D 停写 blob 后，这份 refs 可能来自陈旧整包行（或轻量行根本没有），

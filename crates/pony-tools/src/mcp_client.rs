@@ -143,9 +143,7 @@ pub fn is_denied_spec_env_key(key: &str) -> bool {
 /// 3. 含 `@` 但形状无法安全解析 ⇒ **整条丢弃**（调用方只把变量名打到 stderr，绝不打值）；
 ///    不含 `@` 且无 `://` 的值没有 userinfo 可泄漏，原样保留（不做无谓改写）。
 fn redact_proxy_userinfo(value: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
-    let Some(text) = value.to_str() else {
-        return None;
-    };
+    let text = value.to_str()?;
 
     if !text.contains("://") {
         return match text.rsplit_once('@') {

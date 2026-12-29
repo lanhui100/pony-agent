@@ -1390,10 +1390,10 @@ fn write_tar_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         out.extend_from_slice(&tar_header(path, bytes.len() as u64));
         out.extend_from_slice(bytes);
         let padding = (TAR_BLOCK - (bytes.len() % TAR_BLOCK)) % TAR_BLOCK;
-        out.extend(std::iter::repeat(0u8).take(padding));
+        out.extend(std::iter::repeat_n(0u8, padding));
     }
     // 两个全零块收尾。
-    out.extend(std::iter::repeat(0u8).take(TAR_BLOCK * 2));
+    out.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
     out
 }
 

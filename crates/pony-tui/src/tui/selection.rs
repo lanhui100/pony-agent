@@ -285,8 +285,7 @@ pub fn extract_selected_text(lines: &[String], anchor: TextCoord, head: TextCoor
         chars[start.col..=end_col].iter().collect()
     } else {
         let mut result = Vec::new();
-        for line_idx in start.line..=end_line {
-            let line = &lines[line_idx];
+        for (line_idx, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
             let chars: Vec<char> = line.chars().collect();
             if line_idx == start.line {
                 if !chars.is_empty() && start.col < chars.len() {
@@ -343,8 +342,7 @@ pub fn extract_selected_by_display_cols(
     }
     let end_line = end.line.min(lines.len() - 1);
     let mut out: Vec<String> = Vec::new();
-    for line_idx in start.line..=end_line {
-        let line = &lines[line_idx];
+    for (line_idx, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
         let col_from = if line_idx == start.line { start.col } else { 0 };
         let col_to = if line_idx == end.line {
             end.col

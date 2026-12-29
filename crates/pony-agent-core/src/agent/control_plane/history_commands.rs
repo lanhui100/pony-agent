@@ -614,7 +614,7 @@ impl HostControlPlane {
         // ADR 0074: a deleted session's pending Asks are orphaned by GC, so a restart cannot
         // resurrect a panel for a conversation that no longer exists.
         let now_ms = self.ask_dispatcher.clock().now_ms();
-        let reclaimed = self.gc_orphan_asks(&[command.session_id.clone()], now_ms);
+        let reclaimed = self.gc_orphan_asks(std::slice::from_ref(&command.session_id), now_ms);
         if reclaimed > 0 {
             eprintln!(
                 "[pony-agent] deleted session `{}` orphaned {reclaimed} pending Ask(s)",

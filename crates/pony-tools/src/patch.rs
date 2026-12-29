@@ -46,8 +46,8 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
 
     while i < lines.len() {
         let line = lines[i];
-        if line.starts_with("--- ") {
-            let old_file = line[4..].trim().to_string();
+        if let Some(stripped) = line.strip_prefix("--- ") {
+            let old_file = stripped.trim().to_string();
             i += 1;
             if i >= lines.len() || !lines[i].starts_with("+++ ") {
                 return Err("Expected +++ line after ---".to_string());

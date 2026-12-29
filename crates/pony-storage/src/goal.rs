@@ -516,7 +516,7 @@ pub fn goal_store_path() -> PathBuf {
 
     #[cfg(test)]
     {
-        return TEST_DEFAULT_PATH
+        TEST_DEFAULT_PATH
             .get_or_init(|| {
                 std::env::temp_dir().join(format!(
                     "pony-goal-test-{}-{}.json",
@@ -524,7 +524,7 @@ pub fn goal_store_path() -> PathBuf {
                     Uuid::new_v4()
                 ))
             })
-            .clone();
+            .clone()
     }
 
     #[cfg(not(test))]

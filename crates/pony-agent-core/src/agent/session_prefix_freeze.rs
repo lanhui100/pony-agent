@@ -298,7 +298,7 @@ mod tests {
             None,
             Some("pool-mutated-same-turn".to_string()),
             vec!["Long-term memory status: available. Retrieved 1 long-term memory entry for this session.".to_string()],
-            &[e1.clone()],
+            std::slice::from_ref(&e1),
         );
         assert_eq!(t0_repeat.delegation_pool.as_deref(), Some("pool-v1"));
         assert!(t0_repeat.memory.is_empty());
@@ -343,7 +343,7 @@ mod tests {
             Some("turn-compacted-1"),
             Some("pool-v3".to_string()),
             vec!["Long-term memory status: available. Retrieved 1 long-term memory entry for this session.".to_string()],
-            &[e2_updated.clone()],
+            std::slice::from_ref(&e2_updated),
         );
         assert_eq!(t3.delegation_pool.as_deref(), Some("pool-v2"));
         let d3 = t3.memory_delta_notice.expect("delta on update/remove");

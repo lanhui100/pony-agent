@@ -482,17 +482,18 @@ mod tests {
     /// 已注册原样、死 id/空白/控制字符/超长 → default，且不依赖注册表解析 default 保留字。
     #[test]
     fn f1_normalize_session_workspace_id_matrix() {
-        let mut records = Vec::new();
-        records.push(WorkspaceRecord {
-            id: DEFAULT_WORKSPACE_ID.to_string(),
-            name: "默认工作区".to_string(),
-            root_path: "/canonical/default".to_string(),
-        });
-        records.push(WorkspaceRecord {
-            id: "ws-custom".to_string(),
-            name: "Custom".to_string(),
-            root_path: "/canonical/custom".to_string(),
-        });
+        let records = vec![
+            WorkspaceRecord {
+                id: DEFAULT_WORKSPACE_ID.to_string(),
+                name: "默认工作区".to_string(),
+                root_path: "/canonical/default".to_string(),
+            },
+            WorkspaceRecord {
+                id: "ws-custom".to_string(),
+                name: "Custom".to_string(),
+                root_path: "/canonical/custom".to_string(),
+            },
+        ];
 
         // default id 原样。
         assert_eq!(

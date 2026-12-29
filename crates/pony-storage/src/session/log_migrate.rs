@@ -429,7 +429,7 @@ fn migrate_one(
     options: MigrateOptions,
 ) -> Result<MigrationOutcome, MigrationError> {
     let already_present = log_root
-        .join(super::log_store::normalize_cwd_segment(&cwd))
+        .join(super::log_store::normalize_cwd_segment(cwd))
         .join(
             super::log_store::encode_session_id_segment(session_id)
                 .map_err(|error| MigrationError::Failed {

@@ -422,7 +422,7 @@ impl FrontendDiagnosticsStore {
                     "name": event.name,
                     "cat": event.category,
                     "ph": phase,
-                    "ts": ((event.ts_wall_ms - trace_origin_wall_ms) * 1000) as i64,
+                    "ts": (event.ts_wall_ms - trace_origin_wall_ms) * 1000,
                     "dur": event.duration_ms.map(|value| (value * 1000.0).round() as i64),
                     "pid": 1,
                     "tid": event.turn_id.clone().unwrap_or_else(|| "frontend".to_string()),

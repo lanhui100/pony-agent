@@ -314,6 +314,12 @@ impl PersistedStore {
 /// PA-095 #2：从事件流物化"最近一个 turn"的消息文本（委托 `turn_commit`）。
 #[cfg_attr(not(test), expect(unused_imports, reason = "re-exported for session tests"))]
 pub(in crate::session) use turn_commit::{materialize_last_turn_messages, materialize_turn_messages};
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SessionStore {
     pub fn new() -> Self {
         Self::open_sqlite_at(&crate::sqlite_session::default_sqlite_path())
@@ -1079,7 +1085,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             let requested_mode = mode.clone();
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
@@ -1300,7 +1306,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             let target_branch_id = branch_id
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -1437,7 +1443,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::BranchForkStart,
@@ -1576,7 +1582,7 @@ impl SessionStore {
             let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
-            reject_stale_cursor_version(&session, expected_cursor_version)?;
+            reject_stale_cursor_version(session, expected_cursor_version)?;
             if let Some(start_envelope) = build_history_state_hook_envelope(
                 session,
                 HistoryStateHookPoint::BranchSwitchStart,
@@ -1931,7 +1937,7 @@ impl SessionStore {
                 AttachmentLifecycleStatus::Reclaimable => request.include_reclaimable,
                 AttachmentLifecycleStatus::Expired => {
                     request.include_expired
-                        && request.expire_before_ms.map_or(true, |cutoff| {
+                        && request.expire_before_ms.is_none_or(|cutoff| {
                             asset
                                 .expires_at_ms
                                 .map(|expires_at_ms| expires_at_ms <= cutoff)
@@ -4878,14 +4884,12 @@ fn normalize_title_candidate(text: &str) -> Option<String> {
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
     truncated
 }
@@ -5120,7 +5124,7 @@ fn attachment_assets_for_query(
             query
                 .session_id
                 .as_ref()
-                .map_or(true, |session_id| asset.session_id == *session_id)
+                .is_none_or(|session_id| asset.session_id == *session_id)
         })
         .map(|asset| {
             decorate_attachment_asset(
@@ -5131,12 +5135,12 @@ fn attachment_assets_for_query(
             )
         })
         .filter(|asset| {
-            requested_mime.as_ref().map_or(true, |mime| {
+            requested_mime.as_ref().is_none_or(|mime| {
                 asset.mime_type.to_ascii_lowercase().contains(mime)
             })
         })
         .filter(|asset| {
-            requested_name.as_ref().map_or(true, |name| {
+            requested_name.as_ref().is_none_or(|name| {
                 asset
                     .name
                     .as_deref()
@@ -5148,12 +5152,12 @@ fn attachment_assets_for_query(
         .filter(|asset| {
             query
                 .created_after_ms
-                .map_or(true, |after_ms| asset.created_at_ms >= after_ms)
+                .is_none_or(|after_ms| asset.created_at_ms >= after_ms)
         })
         .filter(|asset| {
             query
                 .created_before_ms
-                .map_or(true, |before_ms| asset.created_at_ms <= before_ms)
+                .is_none_or(|before_ms| asset.created_at_ms <= before_ms)
         })
         .filter(|asset| requested_statuses.is_empty() || requested_statuses.contains(&asset.status))
         .collect::<Vec<_>>();
@@ -5226,7 +5230,7 @@ fn decorate_attachment_asset(
         } else {
             AttachmentLifecycleStatus::MissingPayload
         }
-    } else if expires_at_ms.map_or(false, |deadline| now_ms >= deadline) {
+    } else if expires_at_ms.is_some_and(|deadline| now_ms >= deadline) {
         AttachmentLifecycleStatus::Expired
     } else {
         AttachmentLifecycleStatus::Reclaimable

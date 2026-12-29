@@ -1517,7 +1517,7 @@ mod b1796393376646_sync_trace_tests {
             turn_id,
             "run probe",
             Vec::new(),
-            &[activity.clone()],
+            std::slice::from_ref(&activity),
             &[],
             &[],
             &meta,

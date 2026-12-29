@@ -150,14 +150,12 @@ pub fn normalize_title_output(raw: &str) -> Option<String> {
         return None;
     }
     let mut out = String::new();
-    let mut count = 0;
-    for ch in collapsed.chars() {
+    for (count, ch) in collapsed.chars().enumerate() {
         if count >= AI_TITLE_MAX_CHARS {
             out.push('…');
             break;
         }
         out.push(ch);
-        count += 1;
     }
     let out = out.trim().trim_end_matches(['。', '.']).trim().to_string();
     if out.is_empty() {

@@ -746,7 +746,7 @@ impl SessionLogStore {
     pub fn find_log_path(&self, session_id: &str) -> Option<PathBuf> {
         let encoded = encode_session_id_segment(session_id).ok()?;
         // 快路径：进程 cwd 分组（写路径的常态）。
-        if let Some(cwd) = std::env::current_dir().ok() {
+        if let Ok(cwd) = std::env::current_dir() {
             let candidate = self
                 .root
                 .join(normalize_cwd_segment(&cwd.to_string_lossy()))

@@ -414,7 +414,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 if !matches!(reason, TurnEndReason::Completed) {
                     // 合成记录的结构化身份：终态决定 kind。在结构体字面量**之外**求值，
                     // 避免把展示语义的 match 埋到嵌套深处（也是 file-size 门禁要的形状）。
-                    let checkpoint_kind = checkpoint_kind_for(&reason);
+                    let checkpoint_kind = checkpoint_kind_for(reason);
                     if let Some(mut pending) = state.pending.take() {
                         if pending.turn_id == *turn_id {
                             // 失败原因随 turn/end 事件到达（写路径同源载体）；仅本轮采纳。
@@ -539,9 +539,7 @@ impl TraceProjectionState {
         }
         // 按 turn 起始 seq 排序（插入序近似；turn_id 字典序会错乱 turn-10 < turn-2）。
         let mut order: Vec<(u64, String)> = self
-            .by_turn
-            .iter()
-            .map(|(turn_id, _)| {
+            .by_turn.keys().map(|turn_id| {
                 let start = self.watermark.get(turn_id).copied().unwrap_or(u64::MAX);
                 (start, turn_id.clone())
             })
@@ -1244,7 +1242,7 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     let turn_agg = state
                         .by_turn
                         .entry(turn_id.clone())
-                        .or_insert_with(TurnUsageAggregate::default);
+                        .or_default();
                     turn_agg.input_tokens = turn_agg
                         .input_tokens
                         .saturating_sub(previous.aggregate.input_tokens)
@@ -1277,7 +1275,7 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     let turn_agg = state
                         .by_turn
                         .entry(turn_id.clone())
-                        .or_insert_with(TurnUsageAggregate::default);
+                        .or_default();
                     turn_agg.input_tokens =
                         turn_agg.input_tokens.saturating_add(aggregate.input_tokens);
                     turn_agg.cache_hit_input_tokens = turn_agg

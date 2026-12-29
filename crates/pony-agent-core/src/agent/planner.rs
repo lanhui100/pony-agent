@@ -1026,15 +1026,13 @@ fn build_next_action_summary(goal: &str, handoff: &GraphTurnHandoff) -> String {
 
 fn truncate_text(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
 
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
 
     truncated

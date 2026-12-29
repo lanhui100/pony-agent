@@ -1442,14 +1442,12 @@ fn build_graph_step_title(user_message: &str) -> String {
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut truncated = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             truncated.push_str("...");
             return truncated;
         }
         truncated.push(ch);
-        count += 1;
     }
     truncated
 }

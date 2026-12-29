@@ -17,18 +17,15 @@ use std::sync::{Mutex, OnceLock};
 /// 结算窗口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum PolicyWindow {
     /// 会话级（整个 session 的全部历史）。
+    #[default]
     Session,
     /// 天级（UTC 天桶）。
     Day,
 }
 
-impl Default for PolicyWindow {
-    fn default() -> Self {
-        Self::Session
-    }
-}
 
 /// 治理策略（持久化于 settings，camelCase 下发；见契约 G2.1）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

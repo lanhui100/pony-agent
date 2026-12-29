@@ -1619,36 +1619,34 @@ impl SqliteSessionBackend {
         if let pony_protocol::turn_event::TurnEvent::ContextObservation {
             turn_id,
             step,
-            observation,
+            observation: Some(payload),
             observation_ref,
         } = event
         {
-            if let Some(payload) = observation {
-                let resolved_ref = observation_ref
-                    .clone()
-                    .unwrap_or_else(|| format!("bco:{turn_id}:{seq}"));
-                let payload_json = serde_json::to_string(payload)
-                    .map_err(|e| format!("serialize context observation: {e}"))?;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                tx.execute(
-                    "INSERT OR REPLACE INTO build_context_observations
-                     (session_id, observation_ref, payload_json, created_at_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![session_id, resolved_ref, payload_json, now],
-                )
-                .map_err(|e| format!("store context observation: {e}"))?;
-                let ref_event = pony_protocol::turn_event::TurnEvent::ContextObservation {
-                    turn_id: turn_id.clone(),
-                    step: *step,
-                    observation: None,
-                    observation_ref: Some(resolved_ref),
-                };
-                return serde_json::to_string(&ref_event)
-                    .map_err(|e| format!("serialize context observation ref: {e}"));
-            }
+            let resolved_ref = observation_ref
+                .clone()
+                .unwrap_or_else(|| format!("bco:{turn_id}:{seq}"));
+            let payload_json = serde_json::to_string(payload)
+                .map_err(|e| format!("serialize context observation: {e}"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            tx.execute(
+                "INSERT OR REPLACE INTO build_context_observations
+                 (session_id, observation_ref, payload_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, resolved_ref, payload_json, now],
+            )
+            .map_err(|e| format!("store context observation: {e}"))?;
+            let ref_event = pony_protocol::turn_event::TurnEvent::ContextObservation {
+                turn_id: turn_id.clone(),
+                step: *step,
+                observation: None,
+                observation_ref: Some(resolved_ref),
+            };
+            return serde_json::to_string(&ref_event)
+                .map_err(|e| format!("serialize context observation ref: {e}"));
         }
         serde_json::to_string(event).map_err(|e| format!("serialize event: {e}"))
     }
@@ -2012,7 +2010,7 @@ impl SqliteSessionBackend {
                             reasoning_content.clone(),
                             status.clone(),
                             model_name.clone(),
-                            token_count.clone(),
+                            *token_count,
                             attachments_json.clone(),
                         )
                     },
@@ -3929,7 +3927,7 @@ mod tests {
         };
 
         assert!(matches!(
-            backend.append_turn_trace_hook_records("s1", "turn-1", &[hook.clone()], 101),
+            backend.append_turn_trace_hook_records("s1", "turn-1", std::slice::from_ref(&hook), 101),
             SessionBackendMutationResult::Succeeded
         ));
 

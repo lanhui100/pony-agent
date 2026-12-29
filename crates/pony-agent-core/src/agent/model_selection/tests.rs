@@ -80,9 +80,8 @@ impl LoopbackProvider {
         let address = listener.local_addr().expect("读取回环地址");
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let bodies_for_thread = Arc::clone(&bodies);
-        let expected_requests = responses.len();
         let handle = std::thread::spawn(move || {
-            for response_index in 0..expected_requests {
+            for response_body in &responses {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
@@ -93,7 +92,7 @@ impl LoopbackProvider {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(body);
-                let payload = responses[response_index].to_string();
+                let payload = response_body.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     payload.len(),
