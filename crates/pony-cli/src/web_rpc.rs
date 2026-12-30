@@ -47,6 +47,7 @@ const ADMIN_ONLY_COMMANDS: &[&str] = &[
 /// Tier C：仅 Tauri 原生桌面支持的命令（Web 模式返回 `501 unsupported_in_web`）。
 const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "open_url",
+    "fetch_latest_release_manifest",
     "plugin:updater|check",
     "plugin:updater|download_and_install",
     "plugin:process|restart",

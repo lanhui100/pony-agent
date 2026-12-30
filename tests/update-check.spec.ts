@@ -3,7 +3,8 @@ import {
   buildReleasePageUrl,
   describeUpdateCheckError,
   fetchLatestRelease,
-  FALLBACK_RELEASE_LATEST_URL,
+  MIRROR_RELEASE_LATEST_URL,
+  RELEASES_LATEST_URL,
   isNewerVersion,
   loadUpdateCache,
   loadUpdatePrefs,
@@ -124,13 +125,17 @@ describe("fetchLatestRelease", () => {
     vi.unstubAllGlobals();
   });
 
-  it("映射成功响应并携带无凭据请求选项", async () => {
+  it("首选 MinIO 镜像映射成功响应并携带无凭据请求选项", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse({
-        tag_name: "v0.2.0",
-        name: "Second Release",
-        published_at: "2026-08-24T00:00:00Z",
-        html_url: "https://github.com/lanhui100/pony-agent/releases/tag/v0.2.0"
+        version: "0.2.0",
+        pub_date: "2026-08-24T00:00:00Z",
+        platforms: {
+          "windows-x86_64": {
+            signature: "sig",
+            url: "https://s3.ponyjob.top/pony-agent/Pony.Agent_0.2.0_x64-setup.exe"
+          }
+        }
       })
     );
 
@@ -138,17 +143,17 @@ describe("fetchLatestRelease", () => {
 
     expect(release).toEqual({
       tagName: "v0.2.0",
-      name: "Second Release",
+      name: null,
       publishedAtMs: Date.parse("2026-08-24T00:00:00Z")
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(MIRROR_RELEASE_LATEST_URL);
     expect(init.method).toBe("GET");
     expect(init.credentials).toBe("omit");
     expect(init.cache).toBe("no-store");
-    expect((init.headers as Record<string, string>).Accept).toBe("application/vnd.github+json");
+    expect((init.headers as Record<string, string>).Accept).toBe("application/json");
     expect(init.signal).toBeInstanceOf(AbortSignal);
-    // html_url 即使返回也绝不进入映射结果
     expect(release).not.toHaveProperty("htmlUrl");
   });
 
@@ -167,7 +172,7 @@ describe("fetchLatestRelease", () => {
     [404, "unpublished"],
     [403, "rate-limited"],
     [500, "http-error"]
-  ])("HTTP %i 映射为 %s", async (status, code) => {
+  ])("双源均返回 HTTP %i 时映射为 %s", async (status, code) => {
     stubFetch(async () => new Response("nope", { status }));
 
     await expect(fetchLatestRelease()).rejects.toMatchObject({ code });
@@ -179,7 +184,7 @@ describe("fetchLatestRelease", () => {
     await expect(fetchLatestRelease()).rejects.toMatchObject({ code: "malformed" });
   });
 
-  it("tag_name 缺失或不可解析 → malformed", async () => {
+  it("tag_name / version 缺失或不可解析 → malformed", async () => {
     stubFetch(async () => jsonResponse({ name: "no tag here" }));
     await expect(fetchLatestRelease()).rejects.toMatchObject({ code: "malformed" });
 
@@ -195,18 +200,41 @@ describe("fetchLatestRelease", () => {
     await expect(fetchLatestRelease()).rejects.toMatchObject({ code: "network" });
   });
 
-  describe("MinIO Fallback (acceptance)", () => {
-    it("GitHub fetch 失败（DNS/TLS/network）时应自动回退到 MinIO endpoint 成功解析", async () => {
+  describe("MinIO Primary + GitHub Fallback (acceptance)", () => {
+    it("MinIO 首选可用时只请求 MinIO，不触达 GitHub", async () => {
       const fetchMock = stubFetch(async (input: unknown) => {
         const url = String(input);
-        if (url.includes("api.github.com")) {
-          throw new TypeError("GitHub fetch failed");
+        if (url === MIRROR_RELEASE_LATEST_URL) {
+          return jsonResponse({
+            version: "0.3.0",
+            pub_date: "2026-08-25T00:00:00Z"
+          });
         }
-        if (url === FALLBACK_RELEASE_LATEST_URL) {
+        throw new Error(`unexpected request: ${url}`);
+      });
+
+      const release = await fetchLatestRelease();
+
+      expect(release).toEqual({
+        tagName: "v0.3.0",
+        name: null,
+        publishedAtMs: Date.parse("2026-08-25T00:00:00Z")
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("MinIO fetch 失败（DNS/TLS/network）时自动回退到 GitHub endpoint 成功解析", async () => {
+      const fetchMock = stubFetch(async (input: unknown) => {
+        const url = String(input);
+        if (url === MIRROR_RELEASE_LATEST_URL) {
+          throw new TypeError("MinIO fetch failed");
+        }
+        if (url === RELEASES_LATEST_URL) {
           return jsonResponse({
             tag_name: "v0.3.0",
-            name: "Fallback Release v0.3.0",
-            published_at: "2026-08-25T00:00:00Z"
+            name: "GitHub Fallback Release v0.3.0",
+            published_at: "2026-08-25T00:00:00Z",
+            html_url: "https://github.com/lanhui100/pony-agent/releases/tag/v0.3.0"
           });
         }
         return new Response("not found", { status: 404 });
@@ -216,24 +244,24 @@ describe("fetchLatestRelease", () => {
 
       expect(release).toEqual({
         tagName: "v0.3.0",
-        name: "Fallback Release v0.3.0",
+        name: "GitHub Fallback Release v0.3.0",
         publishedAtMs: Date.parse("2026-08-25T00:00:00Z")
       });
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(FALLBACK_RELEASE_LATEST_URL);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(MIRROR_RELEASE_LATEST_URL);
+      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(RELEASES_LATEST_URL);
     });
 
-    it("GitHub 超时时应触发 MinIO 回退并成功获取版本", async () => {
+    it("MinIO 超时时触发 GitHub 兜底并成功获取版本", async () => {
       const fetchMock = stubFetch(async (input: unknown) => {
         const url = String(input);
-        if (url.includes("api.github.com")) {
-          // 模拟 GitHub 超时 AbortError
-          throw new DOMException("GitHub request timed out", "AbortError");
+        if (url === MIRROR_RELEASE_LATEST_URL) {
+          throw new DOMException("MinIO request timed out", "AbortError");
         }
-        if (url === FALLBACK_RELEASE_LATEST_URL) {
+        if (url === RELEASES_LATEST_URL) {
           return jsonResponse({
             tag_name: "v0.2.5",
-            name: "MinIO Release",
+            name: "GitHub Release",
             published_at: "2026-08-24T12:00:00Z"
           });
         }
@@ -243,17 +271,17 @@ describe("fetchLatestRelease", () => {
       const release = await fetchLatestRelease();
 
       expect(release.tagName).toBe("v0.2.5");
-      expect(release.name).toBe("MinIO Release");
+      expect(release.name).toBe("GitHub Release");
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    it("GitHub 失败后 MinIO 也失败（网络/非 2xx），最终抛出 UpdateCheckError", async () => {
+    it("MinIO 失败后 GitHub 也失败（网络/非 2xx），最终抛出 UpdateCheckError", async () => {
       stubFetch(async (input: unknown) => {
         const url = String(input);
-        if (url.includes("api.github.com")) {
-          throw new TypeError("GitHub unreachable");
+        if (url === MIRROR_RELEASE_LATEST_URL) {
+          throw new TypeError("MinIO unreachable");
         }
-        if (url === FALLBACK_RELEASE_LATEST_URL) {
+        if (url === RELEASES_LATEST_URL) {
           return new Response("Internal Server Error", { status: 500 });
         }
         return new Response("not found", { status: 404 });
@@ -262,13 +290,13 @@ describe("fetchLatestRelease", () => {
       await expect(fetchLatestRelease()).rejects.toThrow(UpdateCheckError);
     });
 
-    it("GitHub 失败后 MinIO 返回 malformed 数据（tag_name 缺失或非合法格式），应抛出 malformed UpdateCheckError", async () => {
+    it("MinIO 失败后 GitHub 返回 malformed 数据，应抛出 malformed UpdateCheckError", async () => {
       stubFetch(async (input: unknown) => {
         const url = String(input);
-        if (url.includes("api.github.com")) {
-          throw new TypeError("GitHub unreachable");
+        if (url === MIRROR_RELEASE_LATEST_URL) {
+          throw new TypeError("MinIO unreachable");
         }
-        if (url === FALLBACK_RELEASE_LATEST_URL) {
+        if (url === RELEASES_LATEST_URL) {
           return jsonResponse({
             tag_name: "invalid_format_tag",
             name: "Malformed Release"

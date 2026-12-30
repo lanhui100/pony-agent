@@ -1031,6 +1031,16 @@
         "crates/pony-tui/src/tui.rs"
       ]
     },
+    "PONY_UPDATE_MIRROR_BASE": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui/cli_commands.rs",
+        "crates/pony-tui/src/tui/tests/cli_self_update_tests.rs"
+      ]
+    },
     "PONY_UPDATE_DOWNLOAD_BUDGET_SECS": {
       "domain": "updater",
       "in_env_example": false,

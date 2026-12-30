@@ -27,7 +27,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com https://s3.local.ponyjob.top https://ponysentry.ponyjob.top; media-src 'none'; object-src 'none'; frame-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; worker-src 'none'; base-uri 'self'; form-action 'self'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://s3.ponyjob.top https://api.github.com https://s3.local.ponyjob.top https://ponysentry.ponyjob.top; media-src 'none'; object-src 'none'; frame-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; worker-src 'none'; base-uri 'self'; form-action 'self'",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ],
@@ -40,6 +40,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBMzQ0MEQ2MjEzOUFDQTEKUldTaHJEa2gxa0EwMnZBMkRqRDJmM24zUzl2T1R3U1RQSlg1VjMyM2xxM2lhd1JweTJ6L2NyWjQK",
       "endpoints": [
+        "https://s3.ponyjob.top/pony-agent/latest.json",
         "https://github.com/lanhui100/pony-agent/releases/latest/download/latest.json"
       ]
     }
