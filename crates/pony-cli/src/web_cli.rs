@@ -330,6 +330,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         print_web_help(program);
         return 0;
     }
+    pony_agent_core::agent::otel::set_client_surface("web");
 
     let Ok(host_ip) = parsed.host.parse::<IpAddr>() else {
         eprintln!(

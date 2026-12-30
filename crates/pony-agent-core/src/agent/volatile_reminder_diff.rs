@@ -25,6 +25,8 @@ use crate::agent::turn_prompt_content::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum StatefulSectionKey {
     Environment,
+    ClientSurface,
+    ActiveModel,
     FocusFile,
     ActiveGoal,
     Todos,
@@ -38,6 +40,8 @@ enum StatefulSectionKey {
 impl StatefulSectionKey {
     const ALL_PREFIXES: &'static [&'static str] = &[
         "Environment:",
+        "Client surface:",
+        "Active model:",
         "Focus file:",
         "Active goal:",
         "Todos:",
@@ -52,6 +56,10 @@ impl StatefulSectionKey {
         let trimmed = section.trim_start();
         if trimmed.starts_with("Environment:") {
             Some(Self::Environment)
+        } else if trimmed.starts_with("Client surface:") {
+            Some(Self::ClientSurface)
+        } else if trimmed.starts_with("Active model:") {
+            Some(Self::ActiveModel)
         } else if trimmed.starts_with("Focus file:") {
             Some(Self::FocusFile)
         } else if trimmed.starts_with("Active goal:") {
@@ -76,6 +84,8 @@ impl StatefulSectionKey {
     fn cleared_marker(self) -> &'static str {
         match self {
             Self::Environment => "Environment: none.",
+            Self::ClientSurface => "Client surface: none.",
+            Self::ActiveModel => "Active model: none.",
             Self::FocusFile => "Focus file: none.",
             Self::ActiveGoal => "Active goal: none.",
             Self::Todos => "Todos: none.",
@@ -238,6 +248,14 @@ pub(crate) fn diff_native_volatile_reminder(
             current_stateful.push((key, normalized));
         } else {
             current_ephemeral.push(normalized);
+        }
+    }
+    if prior_state.is_empty() {
+        if let Some(anchor) = volatile.initial_time_anchor() {
+            let normalized = normalize_section_text(anchor);
+            if !normalized.is_empty() {
+                current_ephemeral.push(normalized);
+            }
         }
     }
     if let Some(note) = truncation_note {

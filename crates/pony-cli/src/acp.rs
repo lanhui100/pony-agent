@@ -79,6 +79,7 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
     // `ObservabilityBootstrap` 的日志改道 ⇒ `jsonl/sse` 下 JSON 诊断会混入 stdout。
     // 必须在**任何** stdout 输出之前改道：包括 `--help` / 用法错误这类 parse 期输出。
     acp_early_log_redirection(args);
+    pony_agent_core::agent::otel::set_client_surface("acp");
 
     let parsed = match parse_acp_cli_args(args, program_name) {
         Ok(parsed) => parsed,
