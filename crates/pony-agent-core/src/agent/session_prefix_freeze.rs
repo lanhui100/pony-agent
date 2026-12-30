@@ -189,6 +189,19 @@ pub(crate) fn resolve_frozen_session_prefix(
     )
 }
 
+fn normalize_workspace_root(workspace_root: Option<&str>) -> Option<String> {
+    let raw = workspace_root.map(str::trim).filter(|s| !s.is_empty())?;
+    let path = std::path::Path::new(raw);
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let rendered = resolved.to_string_lossy();
+    let trimmed = rendered.trim_end_matches(['/', '\\']);
+    Some(if trimmed.is_empty() {
+        rendered.into_owned()
+    } else {
+        trimmed.to_string()
+    })
+}
+
 #[expect(clippy::too_many_arguments, reason = "workspace-scoped extension of session prefix freeze")]
 pub(crate) fn resolve_frozen_session_prefix_in_workspace(
     conversation_id: &str,
@@ -213,10 +226,7 @@ pub(crate) fn resolve_frozen_session_prefix_in_workspace(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let normalized_workspace = workspace_root
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let normalized_workspace = normalize_workspace_root(workspace_root);
     let live_keys: Vec<MemoryEntryKey> = live_memory_entries.iter().map(MemoryEntryKey::from).collect();
 
     let reg = active_frozen_prefix_registry();
