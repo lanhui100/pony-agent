@@ -1279,6 +1279,7 @@ fn image_capability_note(
     retrieved: &RetrievedContextState,
 ) -> Option<String> {
     let references_image = retrieved.turn_context.references_image;
+    let has_current_turn_images = !retrieved.turn_context.images.is_empty();
     let has_recent_image_attachments = retrieved
         .session_context
         .recent_history
@@ -1288,12 +1289,19 @@ fn image_capability_note(
         .any(|message| !message.attachments.is_empty());
 
     if provider.supports_image_input() {
+        if has_current_turn_images {
+            return Some(
+                "This model is image-capable, and image attachment(s) are included directly in the current user message. Inspect the attached image(s) directly to answer the user's request."
+                    .to_string(),
+            );
+        }
+
         if references_image {
             return Some(if has_recent_image_attachments {
                 "The user appears to reference image content. This model is image-capable, and the runtime may reattach recent session images for this turn. Only claim visual inspection when actual image payloads are present in the request."
                     .to_string()
             } else {
-                "The user appears to reference image content. This model is marked as image-capable, but this runtime only sends text unless image payloads are explicitly attached upstream. Do not claim to see pixels from a filename, path, or screenshot mention alone."
+                "The user appears to reference image content. This model is image-capable, but no image payload is attached to this turn yet. Do not claim to see pixels from a filename, path, or screenshot mention alone."
                     .to_string()
             });
         }

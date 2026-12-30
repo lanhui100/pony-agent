@@ -330,7 +330,7 @@ const primaryActionTitle = computed(() => {
 });
 
 const modelSupportsVision = computed(() => {
-  return currentModel.value?.capabilities?.supportsImageInput ?? false;
+  return currentModel.value?.capabilities?.supportsImageInput ?? true;
 });
 
 const attachNotice = ref<string | null>(null);
