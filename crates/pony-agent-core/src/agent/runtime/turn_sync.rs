@@ -135,7 +135,8 @@ impl AgentRuntime {
                     tool_result.status,
                     preview_text(&tool_result.output, 160)
                 ));
-                all_tools_ok &= tool_result.status == "ok";
+                let is_control_pending = tool_result_control_outcome_pending(&tool_result);
+                all_tools_ok &= tool_result.status == "ok" || is_control_pending;
                 // Wave43 task-8 挂载切片：实时路径「工具执行结束 → 产生 TurnToolActivity」单点。
                 // 一层工具执行 = 一个 tool.call span：只对顶层活动（parent_activity_id 为 None）记录，
                 // 子调用活动从属顶层活动，避免 span 基数爆炸。
@@ -184,12 +185,12 @@ impl AgentRuntime {
                             completed_hops, tool_call.name, super::turn_control::suspension_error_code(&unrecoverable_error)
                         ));
                         return Err(self.fail_sync_turn_result(
-                            Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                            Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(false),
                             tool_activities, hook_trace_records, unrecoverable_error,
                         ));
                     }
                     let suspended_result = self.build_suspended_turn_result(
-                        Some(provider_meta), display_message.clone(), self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                        Some(provider_meta), display_message.clone(), self.telemetry_builder.trace_tool_active(),
                         tool_activities.clone(), hook_trace_records, &suspension,
                     );
                     self.persist_pre_suspend_tool_hops(&PreSuspendHops {

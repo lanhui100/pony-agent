@@ -453,28 +453,59 @@ fn tool_activities_running(active_call: &ToolCall) -> Vec<TurnToolActivity> {
 
 #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+fn json_error_is_control_outcome_pending(err: &Value) -> bool {
+    err.get("code")
+        .or_else(|| err.get("kind"))
+        .and_then(Value::as_str)
+        == Some("control_outcome_pending")
+}
+
+fn is_control_outcome_pending(runtime_status: &str, parsed: &Value) -> bool {
+    runtime_status == "error"
+        && parsed
+            .get("error")
+            .is_some_and(json_error_is_control_outcome_pending)
+}
+
 fn tool_activities_after_result(
     active_call: &ToolCall,
     result: &ToolResult,
 ) -> Vec<TurnToolActivity> {
     let parsed = parse_tool_output(&result.output);
+    let control_pending = is_control_outcome_pending(result.status.as_str(), &parsed);
+    let status = if control_pending {
+        "running".to_string()
+    } else {
+        activity_status(result.status.as_str(), composite_result_status(&parsed))
+    };
+    let error = if control_pending {
+        None
+    } else {
+        tool_error_from_output(result.status.as_str(), &parsed)
+            .or_else(|| composite_error_from_children(&parsed))
+            .map(|error| serde_json::to_value(error).unwrap_or(Value::Null))
+    };
     let mut activities = vec![TurnToolActivity {
         id: tool_activity_id(active_call, None),
         name: product_visible_tool_name(&active_call.name),
         canonical_tool_name: Some(product_canonical_tool_name(&active_call.name).to_string()),
         display_name_zh: tool_display_metadata_for_name(&active_call.name).display_name_zh,
-        status: activity_status(result.status.as_str(), composite_result_status(&parsed)),
+        status,
         description: extract_llm_description(&active_call.arguments)
             .or_else(|| extract_description_from_result(&parsed))
-            .unwrap_or_else(|| completed_summary(active_call, result.status.as_str(), &parsed)),
+            .unwrap_or_else(|| {
+                if control_pending {
+                    running_summary(active_call)
+                } else {
+                    completed_summary(active_call, result.status.as_str(), &parsed)
+                }
+            }),
         arguments_text: Some(pretty_json(&active_call.arguments)),
         result_text: Some(parent_result_text(&parsed, &result.output)),
         duration_seconds: Some(result.duration_ms as f64 / 1000.0),
         parent_activity_id: None,
         artifacts: Some(extract_activity_artifacts(&parsed)),
-        error: tool_error_from_output(result.status.as_str(), &parsed)
-            .or_else(|| composite_error_from_children(&parsed))
-            .map(|error| serde_json::to_value(error).unwrap_or(Value::Null)),
+        error,
         capability_invocation: None,
     }];
 
@@ -488,6 +519,16 @@ fn composite_error_from_children(parsed: &Value) -> Option<ToolError> {
         let is_ok = entry.get("ok").and_then(Value::as_bool).unwrap_or(true);
         let agg_status = entry.get("aggregateStatus").and_then(Value::as_str).unwrap_or("ok");
         if !is_ok || agg_status != "ok" {
+            if entry
+                .get("error")
+                .is_some_and(json_error_is_control_outcome_pending)
+                || entry
+                    .get("output")
+                    .and_then(|o| o.get("error"))
+                    .is_some_and(json_error_is_control_outcome_pending)
+            {
+                continue;
+            }
             if let Some(err) = entry.get("error").filter(|e| !e.is_null()) {
                 let code = err.get("code").or_else(|| err.get("kind")).and_then(Value::as_str).unwrap_or("child_failed");
                 let message = err.get("message").and_then(Value::as_str).unwrap_or("子调用执行失败");
@@ -760,6 +801,12 @@ fn nested_result_to_activity(
         .get("durationMs")
         .and_then(Value::as_u64)
         .map(|ms| ms as f64 / 1000.0);
+    let child_control_pending = entry
+        .get("error")
+        .is_some_and(json_error_is_control_outcome_pending)
+        || output
+            .get("error")
+            .is_some_and(json_error_is_control_outcome_pending);
     let error_message = entry
         .get("error")
         .and_then(|error| error.get("message"))
@@ -770,10 +817,14 @@ fn nested_result_to_activity(
         name: product_visible_tool_name(tool_name),
         canonical_tool_name: Some(product_canonical_tool_name(tool_name).to_string()),
         display_name_zh: tool_display_metadata_for_name(tool_name).display_name_zh,
-        status: match aggregate_status {
-            "ok" => "done".to_string(),
-            "partial" | "error" | "aborted" => "error".to_string(),
-            _ => "done".to_string(),
+        status: if child_control_pending {
+            "running".to_string()
+        } else {
+            match aggregate_status {
+                "ok" => "done".to_string(),
+                "partial" | "error" | "aborted" => "error".to_string(),
+                _ => "done".to_string(),
+            }
         },
         description: extract_llm_description(&arguments).unwrap_or_else(|| {
             nested_summary(position, tool_name, aggregate_status, error_message)
@@ -783,7 +834,11 @@ fn nested_result_to_activity(
         duration_seconds,
         parent_activity_id: Some(tool_activity_id(active_call, None)),
         artifacts: Some(extract_activity_artifacts(&output)),
-        error: entry.get("error").cloned(),
+        error: if child_control_pending {
+            None
+        } else {
+            entry.get("error").cloned()
+        },
         capability_invocation: None,
     }
 }
@@ -1249,6 +1304,110 @@ mod tests {
             "pending",
             "P5：进行中的无工具轨迹仍应 pending（后续还可能调工具）"
         );
+    }
+
+    #[test]
+    fn control_outcome_pending_marks_activity_running_without_error() {
+        let call = ToolCall {
+            call_id: Some("call_ask_pending_1".to_string()),
+            name: "ask_user".to_string(),
+            arguments: json!({
+                "question": "是否推送并创建 PR？"
+            }),
+            plan: None,
+        };
+        let pending_result = ToolResult {
+            tool_name: "ask_user".to_string(),
+            status: "error".to_string(),
+            output: serde_json::to_string(&json!({
+                "ok": false,
+                "error": {
+                    "code": "control_outcome_pending",
+                    "kind": "control_outcome_pending",
+                    "message": "工具调用尚处于控制请求状态，尚未产生可供 provider 消费的终态结果。"
+                }
+            }))
+            .expect("pending payload"),
+            duration_ms: 6,
+        };
+
+        let activities = tool_activities_after_result(&call, &pending_result);
+        assert_eq!(activities.len(), 1);
+        assert_eq!(activities[0].status, "running");
+        assert!(activities[0].error.is_none());
+        assert_eq!(activities[0].description, "Tool call in progress.");
+        assert!(activities[0]
+            .result_text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("control_outcome_pending"));
+
+        let real_error_result = ToolResult {
+            tool_name: "ask_user".to_string(),
+            status: "error".to_string(),
+            output: serde_json::to_string(&json!({
+                "ok": false,
+                "error": {
+                    "code": "invalid_arguments",
+                    "kind": "invalid_arguments",
+                    "message": "question 不能为空"
+                }
+            }))
+            .expect("error payload"),
+            duration_ms: 2,
+        };
+        let err_activities = tool_activities_after_result(&call, &real_error_result);
+        assert_eq!(err_activities[0].status, "error");
+        assert!(err_activities[0].error.is_some());
+    }
+
+    #[test]
+    fn batch_result_with_control_outcome_pending_child_is_running_without_error() {
+        let call = ToolCall {
+            call_id: Some("call_batch_pending".to_string()),
+            name: "workspace_batch".to_string(),
+            arguments: json!({
+                "calls": [
+                    { "name": "ask_user", "arguments": { "question": "继续？" } }
+                ]
+            }),
+            plan: None,
+        };
+        let result = ToolResult {
+            tool_name: "workspace_batch".to_string(),
+            status: "ok".to_string(),
+            output: serde_json::to_string(&json!({
+                "ok": true,
+                "status": "partial",
+                "results": [
+                    {
+                        "index": 0,
+                        "tool": "ask_user",
+                        "canonicalTool": "ask_user",
+                        "arguments": { "question": "继续？" },
+                        "status": "error",
+                        "aggregateStatus": "aborted",
+                        "durationMs": 5,
+                        "output": {
+                            "ok": false,
+                            "error": {
+                                "code": "control_outcome_pending",
+                                "kind": "control_outcome_pending",
+                                "message": "子调用处于控制请求状态"
+                            }
+                        }
+                    }
+                ]
+            }))
+            .expect("batch pending payload"),
+            duration_ms: 8,
+        };
+
+        let activities = tool_activities_after_result(&call, &result);
+        assert_eq!(activities.len(), 2);
+        assert!(activities[0].error.is_none());
+        assert_eq!(activities[1].status, "running");
+        assert!(activities[1].error.is_none());
     }
 }
 

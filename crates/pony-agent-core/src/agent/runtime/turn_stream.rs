@@ -339,7 +339,7 @@ impl AgentRuntime {
                 let mut tool_result = tool_outcome.result;
                 let invocation_record = tool_outcome.invocation_record;
                 hook_trace_records.extend(tool_outcome.capability_hook_trace_records);
-                all_tools_ok &= tool_result.status == "ok";
+                let is_control_pending = tool_result_control_outcome_pending(&tool_result); all_tools_ok &= tool_result.status == "ok" || is_control_pending;
                 // Wave43 task-8 挂载切片：实时路径「工具执行结束 → 产生 TurnToolActivity」单点。
                 // 一层工具执行 = 一个 tool.call span：只对顶层活动（parent_activity_id 为 None）记录，
                 // 子调用活动从属顶层活动，避免 span 基数爆炸。
@@ -355,7 +355,7 @@ impl AgentRuntime {
                     otel_activity_batch,
                     invocation_record,
                 ));
-                let return_trace_steps = self.telemetry_builder.trace_return_active(all_tools_ok);
+                let return_trace_steps = if is_control_pending { self.telemetry_builder.trace_tool_active() } else { self.telemetry_builder.trace_return_active(all_tools_ok) };
                 self.update_execution_checkpoint(
                     control,
                     turn_id,
@@ -542,7 +542,7 @@ impl AgentRuntime {
                             persisted_display.as_str(),
                             Some(provider_meta),
                             Some(context_observation.clone()),
-                            self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                            self.telemetry_builder.failed_trace_after_tool(false),
                             tool_activities.clone(),
                             provider_call_records.clone(),
                             hook_trace_records.clone(),
@@ -558,7 +558,7 @@ impl AgentRuntime {
                         return;
                     }
                     let (assistant_message, session_summary) = Self::suspended_turn_texts(&suspension);
-                    let suspended_trace_steps = self.telemetry_builder.failed_trace_after_tool(all_tools_ok);
+                    let suspended_trace_steps = self.telemetry_builder.trace_tool_active();
                     if let Some(lease) = injection_lease {
                         self.ack_pending_ask_injection(lease, "suspended");
                     }

@@ -2568,6 +2568,52 @@ mod parity {
     }
 
     #[test]
+    fn control_outcome_pending_is_not_classified_as_invocation_failed() {
+        let tool_result = ToolResult {
+            tool_name: "ask_user".to_string(),
+            status: "error".to_string(),
+            output: json!({
+                "ok": false,
+                "error": {
+                    "code": "control_outcome_pending",
+                    "kind": "control_outcome_pending",
+                    "message": "工具调用尚处于控制请求状态，尚未产生可供 provider 消费的终态结果。"
+                }
+            })
+            .to_string(),
+            duration_ms: 6,
+        };
+        assert_eq!(tool_result_failure_kind(&tool_result), None);
+
+        let code_only = ToolResult {
+            tool_name: "ask_user".to_string(),
+            status: "error".to_string(),
+            output: json!({
+                "ok": false,
+                "error": { "code": "control_outcome_pending", "message": "pending" }
+            })
+            .to_string(),
+            duration_ms: 1,
+        };
+        assert_eq!(tool_result_failure_kind(&code_only), None);
+
+        let ok_status_with_pending = ToolResult {
+            tool_name: "ask_user".to_string(),
+            status: "ok".to_string(),
+            output: json!({
+                "ok": false,
+                "error": { "code": "control_outcome_pending", "message": "pending" }
+            })
+            .to_string(),
+            duration_ms: 1,
+        };
+        assert_eq!(
+            tool_result_failure_kind(&ok_status_with_pending),
+            Some(CapabilityFailureKind::InvocationFailed)
+        );
+    }
+
+    #[test]
     fn bug_b_ok_with_empty_string_error_is_none() {
         // B5（评审补测）：status="ok" 且 output 含 `"error": ""`（空串 error）→ None。
         // 与 tool_error_from_output 对 status="ok" 恒 None 的读侧语义一致；修复应把空串

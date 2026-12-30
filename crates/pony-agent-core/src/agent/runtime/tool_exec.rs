@@ -238,7 +238,9 @@ impl AgentRuntime {
         if tool_result.duration_ms == 0 {
             tool_result.duration_ms = started_at.elapsed().as_millis() as u64;
         }
-        let failure_kind = if let Some(failure_kind) = tool_result_failure_kind(&tool_result) {
+        let failure_kind = if super::stream_support::tool_result_control_outcome_pending(&tool_result) {
+            None
+        } else if let Some(failure_kind) = tool_result_failure_kind(&tool_result) {
             Some(failure_kind)
         } else if is_out_of_scope_tool_result(&tool_result) {
             Some(CapabilityFailureKind::OutOfScope)
@@ -912,15 +914,19 @@ impl AgentRuntime {
                     None,
                 )
             };
-            let capability_failure = tool_result_failure_kind(&tool_result).or_else(|| {
-                if is_out_of_scope_tool_result(&tool_result) {
-                    Some(CapabilityFailureKind::OutOfScope)
-                } else if tool_result.status == "ok" {
-                    None
-                } else {
-                    Some(CapabilityFailureKind::InvocationFailed)
-                }
-            });
+            let capability_failure = if super::stream_support::tool_result_control_outcome_pending(&tool_result) {
+                None
+            } else {
+                tool_result_failure_kind(&tool_result).or_else(|| {
+                    if is_out_of_scope_tool_result(&tool_result) {
+                        Some(CapabilityFailureKind::OutOfScope)
+                    } else if tool_result.status == "ok" {
+                        None
+                    } else {
+                        Some(CapabilityFailureKind::InvocationFailed)
+                    }
+                })
+            };
             if capability_failure.is_some() {
                 failure_layer = Some(SkillFailureLayer::UnderlyingCapabilityExecution);
             }

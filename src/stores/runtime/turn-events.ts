@@ -976,7 +976,9 @@ export const turnEventsActions = {
           canonicalToolName: tool.canonicalToolName ?? null,
           displayNameZh: tool.displayNameZh ?? null,
           detail: buildToolMessageDetail(tool),
-          durationSeconds: tool.durationSeconds ?? null
+          durationSeconds: tool.durationSeconds ?? null,
+          callId: tool.id ?? null,
+          argumentsText: tool.argumentsText ?? null
         }));
 
         // Pre-compute trace record patch
@@ -1051,7 +1053,9 @@ export const turnEventsActions = {
                     canonicalToolName: patch.canonicalToolName,
                     displayNameZh: patch.displayNameZh,
                     detail: patch.detail,
-                    durationSeconds: patch.durationSeconds
+                    durationSeconds: patch.durationSeconds,
+                    callId: patch.callId,
+                    argumentsText: patch.argumentsText
                   };
                 }
               } else {
@@ -1065,7 +1069,9 @@ export const turnEventsActions = {
                   canonicalToolName: patch.canonicalToolName,
                   displayNameZh: patch.displayNameZh,
                   detail: patch.detail,
-                  durationSeconds: patch.durationSeconds
+                  durationSeconds: patch.durationSeconds,
+                  callId: patch.callId,
+                  argumentsText: patch.argumentsText
                 });
               }
             }

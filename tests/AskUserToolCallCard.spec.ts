@@ -65,4 +65,76 @@ describe("AskUserToolCallCard typed input IME & Enter guard", () => {
     expect(answerSpy).toHaveBeenCalledTimes(1);
     expect(answerSpy).toHaveBeenCalledWith(expect.objectContaining({ requestId: "req-1" }), "生产");
   });
+
+  it("renders waiting instead of error when output carries control_outcome_pending sentinel", () => {
+    const tool: AskUserToolCall = {
+      ...createTool(),
+      status: "error",
+      output: JSON.stringify({
+        ok: false,
+        error: {
+          code: "control_outcome_pending",
+          kind: "control_outcome_pending",
+          message: "工具调用尚处于控制请求状态，尚未产生可供 provider 消费的终态结果。",
+        },
+      }),
+    };
+    const wrapper = mount(AskUserToolCallCard, { props: { tool } });
+    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-error"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("等待用户回答");
+    expect(wrapper.text()).not.toContain("提问失败");
+    wrapper.unmount();
+  });
+
+  it("still renders error when status is error with a real failure payload", () => {
+    const tool: AskUserToolCall = {
+      ...createTool(),
+      status: "error",
+      output: JSON.stringify({
+        ok: false,
+        error: {
+          code: "invalid_arguments",
+          message: "question 不能为空",
+        },
+      }),
+    };
+    const wrapper = mount(AskUserToolCallCard, { props: { tool } });
+    expect(wrapper.find('[data-testid="ask-user-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("提问失败");
+    wrapper.unmount();
+  });
+
+  it("renders settled done state instead of infinite spinner when turnActive is false", () => {
+    const tool: AskUserToolCall = {
+      ...createTool(),
+      status: "error",
+      result: {
+        ok: false,
+        error: { code: "control_outcome_pending", kind: "control_outcome_pending" },
+      },
+    };
+    const wrapper = mount(AskUserToolCallCard, { props: { tool, turnActive: false } });
+    expect(wrapper.find('[data-testid="ask-user-done"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="ask-user-error"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("prefers interactive controls when matchingPending exists alongside control_outcome_pending", () => {
+    seedPendingAsk();
+    const tool: AskUserToolCall = {
+      ...createTool(),
+      status: "error",
+      output: JSON.stringify({
+        ok: false,
+        error: { code: "control_outcome_pending", kind: "control_outcome_pending" },
+      }),
+    };
+    const wrapper = mount(AskUserToolCallCard, { props: { tool, turnActive: false } });
+    expect(wrapper.find('[data-testid="ask-user-typed-input"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-error"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
 });
