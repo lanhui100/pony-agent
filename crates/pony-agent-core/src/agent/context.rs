@@ -514,7 +514,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         };
         let (frozen_domain_profile, frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
             &retrieved.session_context, crate::agent::session_prefix_freeze::infer_domain_profile_prompt(&retrieved.turn_context, capability_snapshot),
-            if crate::agent::orchestration::delegation_bridge::allows_delegation_pool_context(capability_snapshot) { crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)) } else { None },
+            || if crate::agent::orchestration::delegation_bridge::allows_delegation_pool_context(capability_snapshot) { crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)) } else { None },
             build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &[], base_semistable_context.delta_notice.as_deref(),
         );
         TurnPromptContent {

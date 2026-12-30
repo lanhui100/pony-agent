@@ -107,9 +107,7 @@ impl StatefulSectionKey {
     }
 }
 
-/// 大小写无关且容忍 `>` 前空白地转义闭合 XML 标签（如 `</system-reminder>`、`</active_runtime_state>`），
-/// 防止不可信路径/命令/待办/目标正文提前闭合外层包装标签。
-pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) -> String {
+fn escape_xml_tag_prefix(text: &str, needle_lowercase_without_gt: &str, skip_len: usize) -> String {
     let lower = text.to_ascii_lowercase();
     if !lower.contains(needle_lowercase_without_gt) {
         return text.to_string();
@@ -121,16 +119,23 @@ pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) 
     let mut i = 0;
     while i < bytes.len() {
         if lower_bytes[i..].starts_with(needle_bytes) {
-            let mut j = i + needle_bytes.len();
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'>' {
-                out.push_str("<\\");
-                // 跳过 `<` 与 `/`，保留原大小写与 `>`
-                out.push_str(&text[i + 2..=j]);
-                i = j + 1;
-                continue;
+            let after_needle = i + needle_bytes.len();
+            // 要求标签名后紧跟 `>`、`/` 或 ASCII 空白，避免误伤 `<system-reminder-foo>` 等其他标签名。
+            if after_needle < bytes.len()
+                && (bytes[after_needle] == b'>'
+                    || bytes[after_needle] == b'/'
+                    || bytes[after_needle].is_ascii_whitespace())
+            {
+                let mut j = after_needle;
+                while j < bytes.len() && bytes[j] != b'>' && bytes[j] != b'<' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'>' {
+                    out.push_str("<\\");
+                    out.push_str(&text[i + skip_len..=j]);
+                    i = j + 1;
+                    continue;
+                }
             }
         }
         let ch = text[i..].chars().next().expect("valid utf-8 boundary");
@@ -140,9 +145,16 @@ pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) 
     out
 }
 
-/// 大小写无关地转义正文中的 `</system-reminder...>`，防止不可信路径/待办/目标正文提前闭合标签。
+/// 大小写无关且容忍属性/空白地转义闭合 XML 标签（如 `</system-reminder>`、`</active_runtime_state>`），
+/// 防止不可信路径/命令/待办/目标正文提前闭合外层包装标签。
+pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) -> String {
+    escape_xml_tag_prefix(text, needle_lowercase_without_gt, 2)
+}
+
+/// 大小写无关地转义正文中的 `</system-reminder...>` 与 `<system-reminder...>`，防止标签伪造或提前闭合。
 pub(crate) fn escape_closing_reminder_tag(text: &str) -> String {
-    escape_closing_tag(text, "</system-reminder")
+    let closed_escaped = escape_xml_tag_prefix(text, "</system-reminder", 2);
+    escape_xml_tag_prefix(&closed_escaped, "<system-reminder", 1)
 }
 
 /// 规范化单个段落文本：统一换行、折叠空行（保证 `\n\n` 是无歧义段落边界）并转义闭合标签。
@@ -685,4 +697,15 @@ mod tests {
         );
         assert!(ref_t2.is_empty(), "unchanged user-ref image note must deduplicate");
     }
+
+    #[test]
+    fn escape_closing_reminder_tag_hardens_opening_and_attributed_closing_variants() {
+        let input = "a <system-reminder> b <SYSTEM-REMINDER attr=\"1\"> c </system-reminder foo=bar> d <system-reminder-extra> e </system-reminder unclosed";
+        let escaped = escape_closing_reminder_tag(input);
+        assert_eq!(
+            escaped,
+            "a <\\system-reminder> b <\\SYSTEM-REMINDER attr=\"1\"> c <\\system-reminder foo=bar> d <system-reminder-extra> e </system-reminder unclosed"
+        );
+    }
+
 }

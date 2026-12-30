@@ -141,7 +141,9 @@ pub(crate) fn build_request_observation_from_layered_context(
         )
     };
     let semi_stable_context_text = if !context.native_project_instruction_messages.is_empty()
+        || !context.native_memory_messages.is_empty()
         || !context.native_conversation_carry_messages.is_empty()
+        || !context.native_volatile_context_messages.is_empty()
     {
         join_non_empty_sections(&[
             render_native_messages_for_observation(&context.native_project_instruction_messages),
@@ -173,5 +175,31 @@ pub(crate) fn build_request_observation_from_layered_context(
         conversation_carry_mode: context.conversation_carry_mode.clone(),
         prompt_cache_key: None,
         structured_output: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_request_observation_from_layered_context;
+    use crate::agent::context::LayeredTurnContext;
+    use crate::agent::provider::{ProviderMessage, ProviderRole};
+    use serde_json::json;
+
+    #[test]
+    fn observation_uses_native_branch_when_only_native_volatile_messages_present() {
+        let context = LayeredTurnContext {
+            volatile_context_messages: vec![ProviderMessage {
+                role: ProviderRole::Developer,
+                content: "normalized-volatile-should-not-win".to_string(),
+            }],
+            native_volatile_context_messages: vec![json!({
+                "role": "developer",
+                "content": "<system-reminder>\nEnvironment: cwd=/minimal\n</system-reminder>"
+            })],
+            ..Default::default()
+        };
+        let obs = build_request_observation_from_layered_context(&context);
+        assert!(obs.semi_stable_context_text.contains("Environment: cwd=/minimal"));
+        assert!(!obs.semi_stable_context_text.contains("normalized-volatile-should-not-win"));
     }
 }
