@@ -183,7 +183,8 @@ fn print_usage_headless_section(format: OutputFormat) {
     human!(format, "  --allowed-tools <csv>      Allowlist of exact tool names (comma-separated, repeatable; no wildcards)");
     human!(format, "  --disallowed-tools <csv>   Denylist of exact tool names (comma-separated, repeatable; no wildcards)");
     human!(format, "  --max-tool-hops <n>        Cap per-turn tool hops (1..=1000)");
-    human!(format, "  --timeout-secs <n>         Bound the turn (0..=86400); expiry exits with code 7 (Timeout)");
+    human!(format, "  --timeout <duration>       Bound the turn (e.g. 30s, 30m, 2h, 1d, 1h30m; max 30d); expiry exits with code 7 (Timeout)");
+    human!(format, "  --timeout-secs <n>         Alias for --timeout in whole seconds (0..=2592000); expiry exits with code 7 (Timeout)");
     human!(format, "                             jsonl/sse: a `headless:timeout` marker line is emitted on expiry");
     human!(format, "  -h, --help                 Show this help");
     human!(format, "");
@@ -356,7 +357,7 @@ fn print_usage_acp_section(format: OutputFormat, program_name: &str) {
     );
     human!(
         format,
-        "              [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]"
+        "              [--workspace <dir>] [--timeout <duration>] [--timeout-secs <n>] [--resume <session-id>]"
     );
     human!(
         format,
@@ -401,7 +402,11 @@ fn print_usage_acp_section(format: OutputFormat, program_name: &str) {
     );
     human!(
         format,
-        "  --timeout-secs <n>  Bound the delegated turn (1..=86400); expiry = exit 7"
+        "  --timeout <duration>  Bound the delegated turn (e.g. 30s, 30m, 2h, 1d; max 30d); expiry = exit 7"
+    );
+    human!(
+        format,
+        "  --timeout-secs <n>    Alias for --timeout in whole seconds (1..=2592000); expiry = exit 7"
     );
     human!(
         format,

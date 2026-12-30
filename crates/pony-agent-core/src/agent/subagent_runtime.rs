@@ -1198,6 +1198,13 @@ impl HostTurnEngine {
         let child_execution_policy = derive_child_execution_policy(
             request, effective_write_scopes.as_deref(), max_tool_followups, max_tokens,
         );
+        let effective_timeout_ms = match child_execution_policy.budget.remaining_ms_at(turn_started_at_ms) {
+            Some(rem_ms) => {
+                let bounded = rem_ms.max(1);
+                if request.timeout_ms > 0 { request.timeout_ms.min(bounded) } else { bounded }
+            }
+            None => request.timeout_ms,
+        };
         let subagent_recipe = if request.is_teammate {
             crate::agent::recipes::Recipe::for_teammate(request.role_preset, &child_execution_policy)
         } else {
@@ -1223,7 +1230,7 @@ impl HostTurnEngine {
         let outcome_res = self.await_subagent_worker_outcome(AwaitWorkerCtx {
             session_id: &session_id,
             turn_id: &turn_id,
-            timeout_ms: request.timeout_ms,
+            timeout_ms: effective_timeout_ms,
             control: &control,
             turn_cancel: &turn_cancel,
             child_token: child_token.as_ref(),
@@ -1342,10 +1349,6 @@ struct AwaitWorkerCtx<'a> {
     rx: &'a mpsc::Receiver<Result<crate::agent::runtime::TurnResult, String>>,
     worker: std::thread::JoinHandle<()>,
 }
-
-
-
-
 
 struct FinalizeSubagentCtx<'a> {
     session_id: &'a str,
@@ -2947,6 +2950,15 @@ pub fn derive_child_execution_policy(
         .allowed_tools
         .map(|items| items.iter().map(ToolSpecPattern::tool_name).collect());
 
+    let now_ms = now_unix_ms_subagent();
+    let (child_timeout_secs, child_deadline_unix_ms) = if request.timeout_ms > 0 {
+        (
+            Some(request.timeout_ms.div_ceil(1_000)),
+            Some(now_ms.saturating_add(request.timeout_ms)),
+        )
+    } else {
+        (None, None)
+    };
     let child = ExecutionPolicy {
         interaction: HostInteraction::NonInteractive,
         profile,
@@ -2956,7 +2968,8 @@ pub fn derive_child_execution_policy(
         disallowed_skills: request.preset.map(|p| p.disallowed_skills.clone()).unwrap_or_default(),
         allow_global_skill_symlink_escape: false,
         budget: ExecutionBudget {
-            timeout_secs: Some((request.timeout_ms / 1000).max(1)),
+            timeout_secs: child_timeout_secs,
+            deadline_unix_ms: child_deadline_unix_ms,
             max_tool_hops: None,
             max_tool_followups,
             max_tokens,
@@ -2971,8 +2984,13 @@ pub fn derive_child_execution_policy(
         parent_owned.as_ref()
     };
 
-    match parent_ref {
+    let mut narrowed = match parent_ref {
         Some(parent) => parent.narrow(&child),
         None => child,
-    }
+    };
+    narrowed.budget = narrowed
+        .budget
+        .with_anchored_deadline(now_ms)
+        .clamp_timeout_to_deadline(now_ms);
+    narrowed
 }

@@ -8,9 +8,50 @@
 //!   across OpenAI Chat Completions, OpenAI Responses API, and Anthropic Messages API.
 //! - Never hard-kills legitimate long turns; nudges batching and convergence instead.
 
+use pony_protocol::execution_policy::format_human_duration_secs;
 use pony_protocol::tool_contract::ToolResult;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
+
+/// Fixed tool-call interval for neutral time-budget status updates during normal execution.
+pub(super) const DEFAULT_TIME_STATUS_INTERVAL_HOPS: usize = 8;
+
+/// Maximum near-deadline window (seconds) in which time status switches to per-hop reporting.
+pub(super) const MAX_NEAR_DEADLINE_WINDOW_SECS: u64 = 120;
+
+/// Snapshot of a turn's active time budget (all durations in seconds) at a step boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TurnTimeBudgetSnapshot {
+    pub(super) elapsed: u64,
+    pub(super) total: u64,
+    pub(super) remaining: u64,
+}
+
+impl TurnTimeBudgetSnapshot {
+    /// Computes the near-deadline buffer window: `min(120s, total / 10)` for budgets >= 30s,
+    /// or `max(1s, total / 5)` for shorter budgets.
+    #[must_use]
+    pub(super) const fn near_deadline_window_secs(self) -> u64 {
+        if self.total >= 30 {
+            let tenth = self.total / 10;
+            if tenth > MAX_NEAR_DEADLINE_WINDOW_SECS {
+                MAX_NEAR_DEADLINE_WINDOW_SECS
+            } else if tenth == 0 {
+                1
+            } else {
+                tenth
+            }
+        } else {
+            let fifth = self.total / 5;
+            if fifth == 0 { 1 } else { fifth }
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn is_near_deadline(self) -> bool {
+        self.total > 0 && self.remaining <= self.near_deadline_window_secs()
+    }
+}
 
 /// Environment variable overriding the first hop at which a soft convergence reminder fires.
 /// Set to `0`, `off`, `false`, or `none` to disable.
@@ -83,11 +124,17 @@ pub(super) fn convergence_reminder_start_hop() -> Option<usize> {
 }
 
 /// Tracks per-turn soft convergence reminder cadence without hard-blocking execution.
+///
+/// When a turn has an active time budget ([`TurnTimeBudgetSnapshot`]), switches to neutral
+/// periodic time reporting (every fixed 8 tool calls, and every hop once inside the
+/// near-deadline buffer) instead of step-count convergence nudging.
 #[derive(Debug, Clone)]
 pub(super) struct ConvergenceReminderTracker {
     next_trigger_hop: Option<usize>,
     interval: usize,
     triggered_count: usize,
+    next_time_status_hop: usize,
+    time_status_interval: usize,
 }
 
 impl ConvergenceReminderTracker {
@@ -103,7 +150,53 @@ impl ConvergenceReminderTracker {
             next_trigger_hop: start_hop.filter(|&n| n > 0),
             interval: interval.max(1),
             triggered_count: 0,
+            next_time_status_hop: DEFAULT_TIME_STATUS_INTERVAL_HOPS,
+            time_status_interval: DEFAULT_TIME_STATUS_INTERVAL_HOPS,
         }
+    }
+
+    /// Builds a neutral `<system-reminder>` reporting elapsed/total/remaining time when a turn
+    /// carries an explicit time budget:
+    /// - Normal phase: fires every fixed `time_status_interval` (8) tool calls with objective time
+    ///   facts only (no premature convergence nagging, no task-type assumptions).
+    /// - Near-deadline phase (`remaining <= min(120s, total/10)`): fires on every hop, objectively
+    ///   noting the approaching deadline while leaving all wrap-up and tool decisions to the model.
+    pub(super) fn maybe_build_time_status(
+        &mut self,
+        completed_hops: usize,
+        snapshot: TurnTimeBudgetSnapshot,
+    ) -> Option<String> {
+        if snapshot.total == 0 || completed_hops == 0 {
+            return None;
+        }
+        let elapsed = format_human_duration_secs(snapshot.elapsed);
+        let budget = format_human_duration_secs(snapshot.total);
+        let remaining = format_human_duration_secs(snapshot.remaining);
+        if snapshot.is_near_deadline() {
+            // Advance periodic threshold so leaving near-deadline (if ever) stays monotonic.
+            if completed_hops >= self.next_time_status_hop {
+                self.next_time_status_hop =
+                    completed_hops.saturating_add(self.time_status_interval);
+            }
+            return Some(format!(
+                "<system-reminder>\n\
+[Turn Time Status — Approaching Deadline] Elapsed: {elapsed} / Budget: {budget} \
+(Remaining: {remaining}; tool calls so far: {completed_hops}). \
+The time budget deadline is approaching; decide how best to wrap up your current task \
+and deliver your final response before the hard timeout is reached.\n\
+</system-reminder>"
+            ));
+        }
+        if completed_hops < self.next_time_status_hop {
+            return None;
+        }
+        self.next_time_status_hop = completed_hops.saturating_add(self.time_status_interval);
+        Some(format!(
+            "<system-reminder>\n\
+[Turn Time Status] Elapsed: {elapsed} / Budget: {budget} \
+(Remaining: {remaining}; tool calls so far: {completed_hops}).\n\
+</system-reminder>"
+        ))
     }
 
     /// Returns a gentle or escalating `<system-reminder>` when `completed_hops` reaches
@@ -144,14 +237,35 @@ Consolidate any final necessary verification into at most 1-2 targeted calls, or
 
     /// Injects the reminder into the trailing `ToolResult` if triggered.
     /// Does not consume the trigger when `results` is empty.
+    #[cfg_attr(not(test), expect(dead_code, reason = "兼容测试直调入口；运行时统一走 maybe_inject_into_tool_results_with_time"))]
     pub(super) fn maybe_inject_into_tool_results(
         &mut self,
         results: &mut [ToolResult],
         completed_hops: usize,
         hard_limit: usize,
     ) -> bool {
+        self.maybe_inject_into_tool_results_with_time(results, completed_hops, hard_limit, None)
+    }
+
+    /// Unified step-boundary injector:
+    /// - When `time_budget` is `Some(...)`: emits neutral periodic / near-deadline time status.
+    /// - When `time_budget` is `None`: preserves legacy hop-based soft convergence reminders.
+    pub(super) fn maybe_inject_into_tool_results_with_time(
+        &mut self,
+        results: &mut [ToolResult],
+        completed_hops: usize,
+        hard_limit: usize,
+        time_budget: Option<TurnTimeBudgetSnapshot>,
+    ) -> bool {
         if results.is_empty() {
             return false;
+        }
+        if let Some(snapshot) = time_budget {
+            let Some(reminder) = self.maybe_build_time_status(completed_hops, snapshot) else {
+                return false;
+            };
+            attach_reminder_to_last_result_with_key(results, "timeBudgetStatus", &reminder);
+            return true;
         }
         let Some(reminder) = self.maybe_build_reminder(completed_hops, hard_limit) else {
             return false;
@@ -317,5 +431,82 @@ mod tests {
         assert!(parsed2["convergenceReminder"]
             .as_str()
             .is_some_and(|s| s.contains("[Turn Convergence Escalation #2]")));
+    }
+
+    #[test]
+    fn time_budget_mode_reports_neutrally_every_8_hops_and_every_hop_near_deadline() {
+        let mut tracker = ConvergenceReminderTracker::new(Some(16), 8);
+        let normal_snap = TurnTimeBudgetSnapshot {
+            elapsed: 252, // 4m12s
+            total: 1_800, // 30m
+            remaining: 1_548, // 25m48s
+        };
+        assert!(!normal_snap.is_near_deadline());
+        assert_eq!(normal_snap.near_deadline_window_secs(), 120);
+
+        // Before hop 8: silent.
+        assert!(tracker.maybe_build_time_status(7, normal_snap).is_none());
+
+        // Hop 8: neutral time report only (no convergence nagging).
+        let msg8 = tracker
+            .maybe_build_time_status(8, normal_snap)
+            .expect("must report at hop 8");
+        assert!(msg8.contains("[Turn Time Status]"));
+        assert!(msg8.contains("Elapsed: 4m12s / Budget: 30m (Remaining: 25m48s; tool calls so far: 8)"));
+        assert!(!msg8.contains("stop exploring"));
+        assert!(!msg8.contains("Approaching Deadline"));
+
+        // Hop 9..15: silent.
+        assert!(tracker.maybe_build_time_status(15, normal_snap).is_none());
+
+        // Hop 16: neutral time report again.
+        let msg16 = tracker
+            .maybe_build_time_status(16, normal_snap)
+            .expect("must report at hop 16");
+        assert!(msg16.contains("[Turn Time Status]"));
+        assert!(msg16.contains("tool calls so far: 16"));
+
+        // Entering last 2 minutes of 30m budget: reports on EVERY hop.
+        let near_snap = TurnTimeBudgetSnapshot {
+            elapsed: 1_695,
+            total: 1_800,
+            remaining: 105, // 1m45s <= 120s
+        };
+        assert!(near_snap.is_near_deadline());
+        let near17 = tracker
+            .maybe_build_time_status(17, near_snap)
+            .expect("must report on hop 17 inside near-deadline buffer");
+        assert!(near17.contains("[Turn Time Status — Approaching Deadline]"));
+        assert!(near17.contains("Remaining: 1m45s"));
+
+        let near18 = tracker
+            .maybe_build_time_status(18, near_snap)
+            .expect("must also report on hop 18 inside near-deadline buffer");
+        assert!(near18.contains("tool calls so far: 18"));
+    }
+
+    #[test]
+    fn time_budget_injection_attaches_time_budget_status_key_even_when_step_reminder_disabled() {
+        let mut tracker = ConvergenceReminderTracker::new(None, 8);
+        let snap = TurnTimeBudgetSnapshot {
+            elapsed: 60,
+            total: 300, // 5m => near-deadline window = 30s
+            remaining: 240,
+        };
+        assert_eq!(snap.near_deadline_window_secs(), 30);
+        let mut json_results = vec![sample_result(r#"{"ok":true,"summary":{"text":"ok"}}"#)];
+        assert!(tracker.maybe_inject_into_tool_results_with_time(
+            &mut json_results,
+            8,
+            500,
+            Some(snap),
+        ));
+        let parsed: Value = serde_json::from_str(&json_results[0].output).expect("valid JSON");
+        assert!(parsed["timeBudgetStatus"]
+            .as_str()
+            .is_some_and(|s| s.contains("Elapsed: 1m / Budget: 5m (Remaining: 4m; tool calls so far: 8)")));
+        assert!(parsed["summary"]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("[Turn Time Status]")));
     }
 }

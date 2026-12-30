@@ -152,6 +152,7 @@ fn p1_b_orchestration_send_message_with_options_supports_silent_inject_and_deliv
         tier: None,
         required_capabilities: None,
         reasoning_effort: None, preset: None,
+        timeout: None,
     })
     .expect("spawn_teammate");
 
@@ -210,6 +211,7 @@ fn p1_b_concurrent_same_delivery_id_enqueues_exactly_once() {
         tier: None,
         required_capabilities: None,
         reasoning_effort: None, preset: None,
+        timeout: None,
     })
     .expect("spawn_teammate");
 

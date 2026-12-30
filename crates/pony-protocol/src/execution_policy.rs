@@ -7,6 +7,7 @@
 //! 本模块仅含纯值类型与纯函数，严禁反向依赖 `pony-tools` 或 `pony-agent-core`。
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -212,12 +213,154 @@ impl ToolSpecPattern {
     }
 }
 
-/// 执行预算：保留两个独立正交的步数上限门（`max_tool_hops` 与 `max_tool_followups`）。
+/// 人类可读时长上限（30 天 = 2,592,000 秒）：防止无上限预算形同虚设。
+pub const MAX_HUMAN_DURATION_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// 解析人类可读时长字符串为秒数（正整数，`1..=MAX_HUMAN_DURATION_SECS`）。
+///
+/// 支持格式：
+/// - 纯非负整数（向后兼容秒数，如 `"300"` / `"1800"`）；
+/// - 大小写不敏感的单位后缀：`s`/`sec`/`secs`/`second`/`seconds`、`m`/`min`/`mins`/`minute`/`minutes`、
+///   `h`/`hr`/`hrs`/`hour`/`hours`、`d`/`day`/`days`；
+/// - 组合写法（中间允许空格，同一单位不可重复）：如 `"30m"`、`"2h"`、`"1d"`、`"1h30m"`、`"1d 12h 30m"`。
+/// - 拒绝空串、0、负数、未知单位、重复单位、溢出或超过 `30d`。
+pub fn parse_human_duration_secs(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("时长不能为空（示例：30s、30m、2h、1d、1h30m）".to_string());
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let secs = trimmed.parse::<u64>().map_err(|_| {
+            format!("时长 `{trimmed}` 数值溢出（允许范围：1s..=30d）")
+        })?;
+        return validate_duration_bounds(trimmed, secs);
+    }
+
+    let bytes = trimmed.as_bytes();
+    let mut idx = 0usize;
+    let mut total_secs = 0u64;
+    let mut seen_units = 0u8;
+    let mut parsed_any = false;
+
+    while idx < bytes.len() {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() {
+            break;
+        }
+        let num_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx == num_start {
+            return Err(format!(
+                "无效的时长 `{trimmed}`：期望数字加单位（支持 s/m/h/d 及其组合，如 30m、1h30m、1d）"
+            ));
+        }
+        let num_str = &trimmed[num_start..idx];
+        let value = num_str
+            .parse::<u64>()
+            .map_err(|_| format!("时长 `{trimmed}` 数值溢出（允许范围：1s..=30d）"))?;
+
+        let unit_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_alphabetic() {
+            idx += 1;
+        }
+        if idx == unit_start {
+            return Err(format!(
+                "无效的时长 `{trimmed}`：数字 `{num_str}` 缺少单位（支持 s/m/h/d，例如 30m、1h30m）"
+            ));
+        }
+        let unit = trimmed[unit_start..idx].to_ascii_lowercase();
+        let (unit_bit, multiplier): (u8, u64) = match unit.as_str() {
+            "s" | "sec" | "secs" | "second" | "seconds" => (1 << 0, 1),
+            "m" | "min" | "mins" | "minute" | "minutes" => (1 << 1, 60),
+            "h" | "hr" | "hrs" | "hour" | "hours" => (1 << 2, 3_600),
+            "d" | "day" | "days" => (1 << 3, 86_400),
+            _ => {
+                return Err(format!(
+                    "无效的时长单位 `{}`（在 `{trimmed}` 中；仅支持 s/m/h/d）",
+                    &trimmed[unit_start..idx]
+                ));
+            }
+        };
+        if (seen_units & unit_bit) != 0 {
+            return Err(format!(
+                "无效的时长 `{trimmed}`：单位 `{}` 重复出现",
+                &trimmed[unit_start..idx]
+            ));
+        }
+        seen_units |= unit_bit;
+
+        let part = value
+            .checked_mul(multiplier)
+            .ok_or_else(|| format!("时长 `{trimmed}` 数值溢出（允许范围：1s..=30d）"))?;
+        total_secs = total_secs
+            .checked_add(part)
+            .ok_or_else(|| format!("时长 `{trimmed}` 数值溢出（允许范围：1s..=30d）"))?;
+        parsed_any = true;
+    }
+
+    if !parsed_any {
+        return Err(format!(
+            "无效的时长 `{trimmed}`（示例：30s、30m、2h、1d、1h30m）"
+        ));
+    }
+    validate_duration_bounds(trimmed, total_secs)
+}
+
+fn validate_duration_bounds(raw: &str, secs: u64) -> Result<u64, String> {
+    if secs == 0 {
+        return Err(format!("时长 `{raw}` 必须大于 0（最小 1s）"));
+    }
+    if secs > MAX_HUMAN_DURATION_SECS {
+        return Err(format!(
+            "时长 `{raw}`（{secs}s）超出上限 {MAX_HUMAN_DURATION_SECS}s（30d）；请给出真实可兑现的预算"
+        ));
+    }
+    Ok(secs)
+}
+
+/// 将秒数格式化为紧凑人类可读时长（如 `45s`、`30m`、`1h30m`、`1d2h`；`0` 输出 `"0s"`）。
+#[must_use]
+pub fn format_human_duration_secs(total_secs: u64) -> String {
+    if total_secs == 0 {
+        return "0s".to_string();
+    }
+    let days = total_secs / 86_400;
+    let rem_d = total_secs % 86_400;
+    let hours = rem_d / 3_600;
+    let rem_h = rem_d % 3_600;
+    let mins = rem_h / 60;
+    let secs = rem_h % 60;
+
+    let mut out = String::new();
+    if days > 0 {
+        let _ = write!(out, "{days}d");
+    }
+    if hours > 0 {
+        let _ = write!(out, "{hours}h");
+    }
+    if mins > 0 {
+        let _ = write!(out, "{mins}m");
+    }
+    if secs > 0 {
+        let _ = write!(out, "{secs}s");
+    }
+    out
+}
+
+/// 执行预算：保留两个独立正交的步数上限门（`max_tool_hops` 与 `max_tool_followups`），
+/// 以及时间预算（`timeout_secs` + 共享绝对截止线 `deadline_unix_ms`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionBudget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// 共享绝对截止时间戳（Unix 毫秒）：用于父会话、子智能体与团队成员对齐同一时间预算截止线。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tool_hops: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,15 +370,50 @@ pub struct ExecutionBudget {
 }
 
 impl ExecutionBudget {
-    /// 单调收紧：四个数值字段各自独立取小（有界覆盖 `None`，双有界取 `min`）。
+    /// 单调收紧：各数值字段独立取小（有界覆盖 `None`，双有界取 `min`）。
     #[must_use]
     pub fn narrow(&self, child: &Self) -> Self {
         Self {
             timeout_secs: min_opt_u64(self.timeout_secs, child.timeout_secs),
+            deadline_unix_ms: min_opt_u64(self.deadline_unix_ms, child.deadline_unix_ms),
             max_tool_hops: min_opt_usize(self.max_tool_hops, child.max_tool_hops),
             max_tool_followups: min_opt_usize(self.max_tool_followups, child.max_tool_followups),
             max_tokens: min_opt_u64(self.max_tokens, child.max_tokens),
         }
+    }
+
+    /// 若设置了 `timeout_secs`（> 0）且尚未锚定 `deadline_unix_ms`，则以 `now_unix_ms` 锚定共享截止线。
+    #[must_use]
+    pub fn with_anchored_deadline(mut self, now_unix_ms: u64) -> Self {
+        if self.deadline_unix_ms.is_none() {
+            if let Some(secs) = self.timeout_secs.filter(|&s| s > 0) {
+                self.deadline_unix_ms =
+                    Some(now_unix_ms.saturating_add(secs.saturating_mul(1_000)));
+            }
+        }
+        self
+    }
+
+    /// 计算在 `now_unix_ms` 时刻距离共享截止线的剩余毫秒数；无截止线返回 `None`，已到期返回 `Some(0)`。
+    #[must_use]
+    pub const fn remaining_ms_at(&self, now_unix_ms: u64) -> Option<u64> {
+        match self.deadline_unix_ms {
+            Some(deadline) => Some(deadline.saturating_sub(now_unix_ms)),
+            None => None,
+        }
+    }
+
+    /// 若存在共享截止线，将 `timeout_secs` 收窄至不超过当前剩余秒数（保证子会话视角的总预算与剩余时间一致）。
+    #[must_use]
+    pub fn clamp_timeout_to_deadline(mut self, now_unix_ms: u64) -> Self {
+        if let Some(rem_ms) = self.remaining_ms_at(now_unix_ms) {
+            let rem_secs = rem_ms.div_ceil(1_000);
+            self.timeout_secs = Some(match self.timeout_secs {
+                Some(existing) => existing.min(rem_secs),
+                None => rem_secs,
+            });
+        }
+        self
     }
 }
 
@@ -551,6 +729,7 @@ mod tests {
             allow_global_skill_symlink_escape: false,
             budget: ExecutionBudget {
                 timeout_secs: Some(120),
+                deadline_unix_ms: Some(1_700_000_120_000),
                 max_tool_hops: Some(10),
                 max_tool_followups: None,
                 max_tokens: Some(50_000),
@@ -569,6 +748,7 @@ mod tests {
             allow_global_skill_symlink_escape: true,
             budget: ExecutionBudget {
                 timeout_secs: Some(300),
+                deadline_unix_ms: Some(1_700_000_300_000),
                 max_tool_hops: None,
                 max_tool_followups: Some(8),
                 max_tokens: Some(10_000),
@@ -580,6 +760,7 @@ mod tests {
         assert_eq!(narrowed.profile, PermissionProfile::ReadOnly);
         assert!(!narrowed.allow_global_skill_symlink_escape);
         assert_eq!(narrowed.budget.timeout_secs, Some(120));
+        assert_eq!(narrowed.budget.deadline_unix_ms, Some(1_700_000_120_000));
         assert_eq!(narrowed.budget.max_tool_hops, Some(10));
         assert_eq!(narrowed.budget.max_tool_followups, Some(8));
         assert_eq!(narrowed.budget.max_tokens, Some(10_000));
@@ -678,5 +859,81 @@ mod tests {
         assert_eq!(narrowed.allowed_skills, Some(vec![]));
         assert!(!narrowed.is_skill_allowed("alpha"));
         assert!(!narrowed.is_skill_allowed("beta"));
+    }
+
+    #[test]
+    fn parse_human_duration_supports_units_combinations_and_bare_secs() {
+        assert_eq!(parse_human_duration_secs("30").unwrap(), 30);
+        assert_eq!(parse_human_duration_secs("1800").unwrap(), 1_800);
+        assert_eq!(parse_human_duration_secs("45s").unwrap(), 45);
+        assert_eq!(parse_human_duration_secs("30m").unwrap(), 1_800);
+        assert_eq!(parse_human_duration_secs("30M").unwrap(), 1_800);
+        assert_eq!(parse_human_duration_secs("2h").unwrap(), 7_200);
+        assert_eq!(parse_human_duration_secs("1d").unwrap(), 86_400);
+        assert_eq!(parse_human_duration_secs("1h30m").unwrap(), 5_400);
+        assert_eq!(parse_human_duration_secs("1d 2h 3m 4s").unwrap(), 93_784);
+        assert_eq!(parse_human_duration_secs("2mins").unwrap(), 120);
+        assert_eq!(parse_human_duration_secs("30d").unwrap(), MAX_HUMAN_DURATION_SECS);
+
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "0s",
+            "0m",
+            "-5m",
+            "+10s",
+            "30mm",
+            "1h30",
+            "1m2m",
+            "1.5h",
+            "31d",
+            "2592001",
+            "99999999999999999999999d",
+            "abc",
+        ] {
+            assert!(
+                parse_human_duration_secs(invalid).is_err(),
+                "expected `{invalid}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn format_human_duration_roundtrips_with_parser() {
+        assert_eq!(format_human_duration_secs(0), "0s");
+        assert_eq!(format_human_duration_secs(45), "45s");
+        assert_eq!(format_human_duration_secs(120), "2m");
+        assert_eq!(format_human_duration_secs(125), "2m5s");
+        assert_eq!(format_human_duration_secs(1_800), "30m");
+        assert_eq!(format_human_duration_secs(5_400), "1h30m");
+        assert_eq!(format_human_duration_secs(86_400), "1d");
+        assert_eq!(format_human_duration_secs(90_061), "1d1h1m1s");
+        for sample in [1, 30, 60, 125, 1_800, 3_600, 5_400, 86_400, 93_784, MAX_HUMAN_DURATION_SECS]
+        {
+            let formatted = format_human_duration_secs(sample);
+            assert_eq!(parse_human_duration_secs(&formatted).unwrap(), sample);
+        }
+    }
+
+    #[test]
+    fn execution_budget_deadline_anchor_and_clamp() {
+        let now = 1_700_000_000_000u64;
+        let anchored = ExecutionBudget {
+            timeout_secs: Some(1_800),
+            ..ExecutionBudget::default()
+        }
+        .with_anchored_deadline(now);
+        assert_eq!(anchored.deadline_unix_ms, Some(now + 1_800_000));
+        assert_eq!(anchored.remaining_ms_at(now + 600_000), Some(1_200_000));
+        assert_eq!(anchored.remaining_ms_at(now + 2_000_000), Some(0));
+
+        // Child starting 25 minutes later inherits remaining 5 minutes as its budget.
+        let child_started = now + 1_500_000;
+        let narrowed = anchored
+            .narrow(&ExecutionBudget::default())
+            .clamp_timeout_to_deadline(child_started);
+        assert_eq!(narrowed.deadline_unix_ms, Some(now + 1_800_000));
+        assert_eq!(narrowed.timeout_secs, Some(300));
     }
 }

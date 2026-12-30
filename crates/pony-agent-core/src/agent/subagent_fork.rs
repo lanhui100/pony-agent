@@ -962,6 +962,7 @@ mod tests {
                 allowed_tools: None,
                 use_worktree: use_wt,
                 timeout_ms: None,
+                timeout: None,
             };
 
             // 1) fork_from="parent"

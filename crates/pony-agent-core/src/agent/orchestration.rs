@@ -46,7 +46,10 @@ pub struct SubagentArgs {
     /// 阶段 ③：可选为写型子智能体创建独立 Git Worktree 隔离目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
-    /// 可选壁钟超时（毫秒）；`None` 或 `Some(0)` 表示不设壁钟硬超时，由取消令牌与步数/Token 预算控制。
+    /// 可选人类可读时间预算（如 `"5m"`、`"1h30m"`、`"1d"`）；与正数 `timeout_ms` 互斥。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+    /// 可选壁钟超时（毫秒）；`None` 或 `Some(0)` 表示不设单独壁钟硬超时（仍继承父会话剩余时间预算）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +159,9 @@ pub struct SpawnTeammateArgs {
     pub description: String,
     pub prompt: String,
     pub context: Option<String>, // fresh | fork
+    /// 可选人类可读时间预算（如 `"15m"`、`"2h"`、`"1d"`），受父会话剩余时间单调约束。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
     /// W2（additive）：可选 provider 覆盖；`None` = 继承宿主 provider。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
@@ -1061,6 +1067,7 @@ fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runti
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
 pub(crate) use write_scope::peer_write_scopes_for_session;
 use write_scope::{
+    apply_teammate_timeout_to_policy, resolve_delegated_timeout_ms,
     set_teammate_allowed_tools, set_teammate_parent_policy, set_teammate_use_worktree,
     set_teammate_write_scopes, should_requeue_on_drive_error, teammate_allowed_tools,
     teammate_parent_policy, teammate_use_worktree, teammate_write_scopes, touch_teammate_activity,
@@ -1237,7 +1244,7 @@ pub fn subagent_in_workspace_with_cancellation(
     } else {
         (None, Some(crate::agent::subagent_runtime::subagent_gate_enter(&args.prompt)?))
     };
-    let effective_timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_SUBAGENT_TURN_TIMEOUT_MS);
+    let effective_timeout_ms = resolve_delegated_timeout_ms(args.timeout.as_deref(), args.timeout_ms)?;
     let is_bg = args.run_in_background.unwrap_or(false);
     let fork_context = fork_from_session_id.is_some();
     // TUI Agents 页签的可见性来源：预分配 id 之后立即登记「运行中」，两条路径收尾时更新终态。
@@ -1563,7 +1570,10 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
     let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
-    let captured_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
+    let captured_parent_policy = apply_teammate_timeout_to_policy(
+        crate::agent::subagent_runtime::current_parent_execution_policy(),
+        args.timeout.as_deref(),
+    )?;
     let declared_use_worktree = if merged.use_worktree { Some(true) } else { args.use_worktree };
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());

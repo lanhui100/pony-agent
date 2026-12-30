@@ -306,6 +306,7 @@ fn host_control_plane_shares_runtime_team_registry_and_isolates_from_default() {
                 allowed_tools: None,
                 use_worktree: None,
                 preset: None,
+                timeout: None,
             },
             None,
             None,
