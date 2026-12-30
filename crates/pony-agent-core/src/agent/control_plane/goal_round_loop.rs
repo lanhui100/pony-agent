@@ -78,6 +78,7 @@ pub(crate) fn after_goal_round<F>(
     response: &GraphRunTurnResponse,
     state: &mut ContinuationState,
     inherited_authorization_mode: Option<&str>,
+    inherited_workspace_mode: Option<&str>,
     pending: F,
 ) -> Advance
 where
@@ -174,6 +175,7 @@ where
         &updated_goal,
         updated_goal.rounds_started.saturating_add(1),
         inherited_authorization_mode,
+        inherited_workspace_mode,
     )))
 }
 
@@ -185,6 +187,7 @@ pub(crate) fn build_continuation_input(
     goal: &GoalData,
     round: u32,
     inherited_authorization_mode: Option<&str>,
+    inherited_workspace_mode: Option<&str>,
 ) -> TurnInput {
     TurnInput {
         message: goal::build_goal_round_message(&goal.objective, round, goal.max_goal_rounds),
@@ -196,7 +199,7 @@ pub(crate) fn build_continuation_input(
         node_id: None,
         history: Vec::new(),
         images: Vec::new(),
-        workspace_mode: None,
+        workspace_mode: inherited_workspace_mode.map(str::to_string),
         provider_id: None,
         model_id: None,
         reasoning_effort: None,

@@ -29,6 +29,8 @@ pub struct TurnCapabilitySnapshot {
     pub rendered_preset_persona: Option<Arc<str>>,
     /// 轮初冻结的执行策略（供技能目录后置过滤，不污染全局 hotloader）。
     pub execution_policy: Option<Arc<pony_protocol::execution_policy::ExecutionPolicy>>,
+    /// 是否由宿主通过 `immutable_system_prompt` 锁定系统提示词（为 true 时跳过默认 domain profile 注入）。
+    pub has_immutable_system_prompt: bool,
 }
 
 impl std::fmt::Debug for TurnCapabilitySnapshot {
@@ -44,6 +46,7 @@ impl std::fmt::Debug for TurnCapabilitySnapshot {
             .field("has_team_policy", &self.rendered_team_policy.is_some())
             .field("has_preset_persona", &self.rendered_preset_persona.is_some())
             .field("has_execution_policy", &self.execution_policy.is_some())
+            .field("has_immutable_system_prompt", &self.has_immutable_system_prompt)
             .finish()
     }
 }
@@ -60,6 +63,10 @@ impl TurnCapabilitySnapshot {
                 return true;
             }
         }
-        self.model_tools.iter().any(|def| def.name == tool_name)
+        let target_canon = crate::agent::tools::canonical_tool_name(tool_name).unwrap_or(tool_name);
+        self.model_tools.iter().any(|def| {
+            def.name == tool_name
+                || crate::agent::tools::canonical_tool_name(def.name) == Some(target_canon)
+        })
     }
 }

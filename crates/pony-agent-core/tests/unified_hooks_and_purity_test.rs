@@ -685,6 +685,15 @@ fn end_to_end_turn_honors_immutable_system_prompt_and_before_model_call_hook() {
         !system_msg.contains("You are Pony Agent"),
         "outbound system message must not leak coding-agent base prompt"
     );
+    let has_domain_profile = messages.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Active domain profile:"))
+    });
+    assert!(
+        !has_domain_profile,
+        "immutable_system_prompt must not leak default domain profile: {messages:?}"
+    );
     let has_hook_msg = messages.iter().any(|m| {
         m["content"]
             .as_str()
