@@ -4,7 +4,7 @@
  * 覆盖口径：
  * - 清单结构完整性：每个 section 有非空 title 与非空 items，条目 keys/description 均非空。
  * - 无重复组合键（keys.join("+") 唯一），避免帮助面板出现两条相同快捷键。
- * - 必须覆盖 handler 真实绑定的全部组合键（Mod+G/H/Z/T/B、Alt+S、Alt+↑/↓、Esc+Esc、Enter、Shift+Enter）。
+ * - 必须覆盖 handler 真实绑定的全部组合键（Mod+G/H/Z/T/B、Alt+↑/↓、Esc+Esc、Enter、Shift+Enter）。
  * - 平台解析：Mod → ⌘ / Ctrl，其余 token 原样；isMacPlatform 判定。
  * - 「帮助面板列出的 Mod 组合键 ⊆ handler 实际处理的键」这一机器约束。
  */
@@ -22,7 +22,6 @@ const REQUIRED_COMBOS = [
   "Mod+Z",
   "Mod+T",
   "Mod+B",
-  "Alt+S",
   "Alt+↑",
   "Alt+↓",
   "Esc+Esc",

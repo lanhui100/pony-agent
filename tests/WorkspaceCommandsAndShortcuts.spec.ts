@@ -84,6 +84,8 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
       runtimeStore,
       isSubmitting,
       draftMessage,
+      activeTurnId,
+      phase,
       showShortcutsModal,
       handleUndoLastTurn,
       setAutoFollowEnabled,
@@ -93,14 +95,20 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
     };
   }
 
-  it("steers active turn optimistically on Enter while submitting, matching primary action", async () => {
-    const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, draft: "follow up" });
+  it("steers active turn optimistically on Enter while submitting even when queueDeliveryMode is queue", async () => {
+    const { api, runtimeStore, draftMessage, setAutoFollowEnabled } = setup({
+      isSubmitting: true,
+      draft: "follow up",
+    });
+    runtimeStore.queueDeliveryMode = "queue";
     const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
     api.handleComposerKeydown(event);
     await Promise.resolve();
     await Promise.resolve();
     expect(steerRuntimeTurn).toHaveBeenCalledWith("turn-1", "follow up");
+    expect(runtimeStore.enqueueMessage).not.toHaveBeenCalled();
     expect(draftMessage.value).toBe("");
+    expect(setAutoFollowEnabled).toHaveBeenCalledTimes(1);
     expect(runtimeStore.messages).toHaveLength(1);
     expect(runtimeStore.messages[0]).toMatchObject({ role: "user", content: "follow up", turnId: "turn-1", status: "done" });
   });
@@ -168,36 +176,89 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
     api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, cancelable: true }));
     expect(handleNavigateTurn).toHaveBeenCalledWith(1);
 
-    api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true }));
-    expect(runtimeStore.toggleQueueDeliveryMode).toHaveBeenCalledTimes(1);
-
     api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(runtimeStore.stopTurn).not.toHaveBeenCalled();
     api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(runtimeStore.stopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("enqueues message in queue mode and catches steerRuntimeTurn rejection without losing draft", async () => {
-    const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, mode: "responding" });
+  it("always steers directly while submitting, migrates pre-steer buckets safely, and handles guards/errors", async () => {
+    const { api, runtimeStore, draftMessage, activeTurnId, phase, setAutoFollowEnabled } = setup({
+      isSubmitting: true,
+      mode: "responding",
+    });
 
-    api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true }));
-    expect(runtimeStore.queueDeliveryMode).toBe("queue");
-    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith(
-      "已切换为排队模式（运行中发送将进入队列）"
+    // 1. Pre-steer migration: non-empty assistant + tool message migrated with unique ids; empty assistant pruned
+    runtimeStore.queueDeliveryMode = "queue";
+    runtimeStore.messages.push(
+      { id: "user-turn-1", role: "user", content: "initial", turnId: "turn-1", status: "done" },
+      { id: "tool-turn-1-call1", role: "tool", content: "ok", turnId: "turn-1", status: "done" },
+      { id: "assistant-turn-1", role: "assistant", content: "partial answer", turnId: "turn-1", status: "streaming" }
     );
-
-    draftMessage.value = "排队发送内容";
+    draftMessage.value = "运行中直接插队内容";
     await api.handlePrimaryAction();
-    expect(runtimeStore.enqueueMessage).toHaveBeenCalledWith("排队发送内容", "queue");
+    expect(steerRuntimeTurn).toHaveBeenCalledWith("turn-1", "运行中直接插队内容");
+    expect(runtimeStore.enqueueMessage).not.toHaveBeenCalled();
     expect(draftMessage.value).toBe("");
-    expect(steerRuntimeTurn).not.toHaveBeenCalled();
+    expect(setAutoFollowEnabled).toHaveBeenCalledTimes(1);
+    expect(runtimeStore.messages).toHaveLength(4);
+    expect(String(runtimeStore.messages[0]?.turnId)).toMatch(/^turn-1-pre-steer-/);
+    expect(String(runtimeStore.messages[1]?.id)).toMatch(/^tool-turn-1-call1-pre-steer-/);
+    expect(String(runtimeStore.messages[2]?.id)).toMatch(/^assistant-turn-1-pre-steer-/);
+    expect(runtimeStore.messages[2]?.status).toBe("done");
+    expect(runtimeStore.messages[3]).toMatchObject({
+      role: "user",
+      content: "运行中直接插队内容",
+      turnId: "turn-1",
+      status: "done",
+    });
 
-    api.handleWindowKeydown(new KeyboardEvent("keydown", { key: "s", altKey: true, cancelable: true }));
-    expect(runtimeStore.queueDeliveryMode).toBe("steer");
+    // 2. Empty assistant placeholder is spliced out on subsequent steer
+    runtimeStore.messages.push({
+      id: "assistant-turn-1",
+      role: "assistant",
+      content: "   ",
+      reasoningContent: "",
+      turnId: "turn-1",
+      status: "streaming",
+    });
+    draftMessage.value = "第二次插队";
+    await api.handlePrimaryAction();
+    expect(runtimeStore.messages.some((m) => m.id === "assistant-turn-1")).toBe(false);
+    expect(runtimeStore.messages[runtimeStore.messages.length - 1]).toMatchObject({
+      role: "user",
+      content: "第二次插队",
+      turnId: "turn-1",
+      status: "done",
+    });
+
+    // 3. Backend accepted=false preserves draft and notifies
+    vi.mocked(steerRuntimeTurn).mockResolvedValueOnce({ turnId: "turn-1", accepted: false });
+    draftMessage.value = "收口竞态草稿";
+    await api.handlePrimaryAction();
+    expect(draftMessage.value).toBe("收口竞态草稿");
+    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith("本轮正在收口，请稍候再发送");
+
+    // 4. IPC rejection preserves draft and notifies
     vi.mocked(steerRuntimeTurn).mockRejectedValueOnce(new Error("ipc timeout"));
     draftMessage.value = "插队失败应保留草稿";
     await api.handlePrimaryAction();
     expect(draftMessage.value).toBe("插队失败应保留草稿");
     expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith("插队发送失败，请稍后重试");
+
+    // 5. Missing activeTurnId guard
+    activeTurnId.value = null;
+    draftMessage.value = "无活跃轮次";
+    await api.handlePrimaryAction();
+    expect(draftMessage.value).toBe("无活跃轮次");
+    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith("本轮正在收口，请稍候再发送");
+
+    // 6. Stopping phase guard
+    activeTurnId.value = "turn-1";
+    phase.value = "stopping";
+    draftMessage.value = "停止中草稿";
+    await api.handlePrimaryAction();
+    expect(draftMessage.value).toBe("停止中草稿");
+    expect(runtimeStore.setSessionNotice).toHaveBeenCalledWith("正在停止本轮，请稍候再发送");
   });
 });
