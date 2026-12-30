@@ -53,6 +53,10 @@ pub(crate) fn import_attachment(
         })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command 参数反序列化与 State 注入要求按值传入"
+)]
 #[tauri::command]
 pub(crate) fn load_attachment_image_data_url(
     control_plane: State<'_, HostControlPlane>,
