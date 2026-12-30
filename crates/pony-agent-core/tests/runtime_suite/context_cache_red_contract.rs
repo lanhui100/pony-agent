@@ -655,9 +655,9 @@ fn phase4_mid_session_memory_addition_keeps_prefix_frozen_and_emits_volatile_del
     );
     let tail1 = req1.input.last().map(|m| m.content.as_str()).unwrap_or("");
     assert!(
-        tail1.contains("[Session Memory Delta]")
-            && tail1.contains("+ [user_preference] Always answer in concise Chinese."),
-        "新增记忆必须通过尾部 volatile <system-reminder> 交付给模型，实际={tail1}"
+        !tail1.contains("[Session Memory Delta]")
+            && !tail1.contains("Always answer in concise Chinese."),
+        "停注后会话中途新增长期记忆不得注入 prompt 或尾部 volatile <system-reminder>，实际={tail1}"
     );
     let native_tail1 = req1
         .native_messages
@@ -666,17 +666,17 @@ fn phase4_mid_session_memory_addition_keeps_prefix_frozen_and_emits_volatile_del
         .and_then(|v| v.as_str())
         .unwrap_or("");
     assert!(
-        native_tail1.contains("[Session Memory Delta]")
-            && native_tail1.contains("+ [user_preference] Always answer in concise Chinese."),
-        "native_messages 尾部同样必须交付新增记忆 delta，实际={native_tail1}"
+        !native_tail1.contains("[Session Memory Delta]")
+            && !native_tail1.contains("Always answer in concise Chinese."),
+        "停注后 native_messages 尾部不得注入长期记忆 delta，实际={native_tail1}"
     );
 
-    // 发生压缩（last_compacted_trace_turn_id 变更）-> 前缀刷新包含长期记忆，尾部 delta 清空
+    // 发生压缩（last_compacted_trace_turn_id 变更）-> 停注后压缩刷新仍不注入长期记忆，尾部 delta 仍为空
     session.turn_count = 2;
     session.last_compacted_trace_turn_id = Some("turn-compact-1".to_string());
     let r2 = builder.retrieve_context_state("after compact", &[], None, &session, None, None);
     let req2 = builder.build_request("main", &provider, &r2, &[]);
-    assert!(req2.observation.semi_stable_context_text.contains("Long-term memory status: available."));
+    assert!(!req2.observation.semi_stable_context_text.contains("Long-term memory status: available."));
     let tail2 = req2.input.last().map(|m| m.content.as_str()).unwrap_or("");
     assert!(!tail2.contains("[Session Memory Delta]"));
 }

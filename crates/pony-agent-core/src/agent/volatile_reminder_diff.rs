@@ -50,6 +50,8 @@ impl StatefulSectionKey {
         "Run goal:",
         "Available executable skills",
         "supportsImageInput=",
+        "This model is marked as image-capable.",
+        "The user appears to reference image content",
     ];
 
     fn classify(section: &str) -> Option<Self> {
@@ -74,7 +76,10 @@ impl StatefulSectionKey {
             Some(Self::RunGoal)
         } else if trimmed.starts_with("Available executable skills") {
             Some(Self::PlannerSkills)
-        } else if trimmed.starts_with("supportsImageInput=") {
+        } else if trimmed.starts_with("supportsImageInput=")
+            || trimmed.starts_with("This model is marked as image-capable.")
+            || trimmed.starts_with("The user appears to reference image content")
+        {
             Some(Self::ImageCapability)
         } else {
             None
@@ -624,5 +629,60 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Active background jobs: none."));
+    }
+    #[test]
+    fn image_capability_deduplicates_visual_model_and_avoids_double_emit_on_switch() {
+        let visual_note = "This model is marked as image-capable. Only claim visual inspection when actual image content is present in the request; do not pretend to inspect screenshots or images that were not attached.";
+        let non_visual_note = "supportsImageInput=false for this model. If image inspection becomes necessary, ask for OCR or textual details instead of claiming visual inspection.";
+        let user_ref_note = "The user appears to reference image content, and this model supports image input, but no image attachment is present in the current request. Ask the user to attach or re-send the image instead of claiming visual inspection.";
+
+        // 1. Visual model normal note is stateful and deduplicated on turn 2
+        let t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(t1.len(), 1, "turn 1 emits visual note");
+        assert!(t1[0]["content"].as_str().unwrap().contains(visual_note));
+        let t2 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &t1,
+        );
+        assert!(t2.is_empty(), "unchanged visual note must not resend on turn 2");
+
+        // 2. Switching from non-visual to visual replaces cleanly without cleared_marker duplication
+        let non_vis_t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![non_visual_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(non_vis_t1.len(), 1, "non-visual turn 1 emits");
+        let switched = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &non_vis_t1,
+        );
+        assert_eq!(switched.len(), 1, "model switch emits new visual note");
+        let switched_text = switched[0]["content"].as_str().unwrap();
+        assert!(switched_text.contains(visual_note));
+        assert!(
+            !switched_text.contains("supportsImageInput=true for this model."),
+            "must not emit redundant cleared marker alongside new visual note: {switched_text}"
+        );
+
+        // 3. User-referenced-image branch is also classified as ImageCapability and deduplicated
+        let ref_t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![user_ref_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(ref_t1.len(), 1);
+        let ref_t2 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![user_ref_note.to_string()], None),
+            None,
+            &ref_t1,
+        );
+        assert!(ref_t2.is_empty(), "unchanged user-ref image note must deduplicate");
     }
 }
