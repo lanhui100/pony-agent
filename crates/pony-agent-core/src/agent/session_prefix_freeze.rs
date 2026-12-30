@@ -45,6 +45,7 @@ struct FrozenPrefixEntry {
     memory: Vec<String>,
     memory_entries: Vec<MemoryEntryKey>,
     last_compacted_trace_turn_id: Option<String>,
+    workspace_root: Option<String>,
     last_seen_turn_count: usize,
     last_access_tick: u64,
 }
@@ -166,6 +167,7 @@ fn compute_structured_memory_delta(
 }
 
 /// 解析本轮应使用的会话级冻结 `delegation_pool`、`memory` 以及可选的尾部记忆增量提示。
+#[cfg(test)]
 pub(crate) fn resolve_frozen_session_prefix(
     conversation_id: &str,
     turn_count: usize,
@@ -175,11 +177,47 @@ pub(crate) fn resolve_frozen_session_prefix(
     live_memory: Vec<String>,
     live_memory_entries: &[LongTermMemoryEntry],
 ) -> FrozenSessionPrefixOutcome {
+    resolve_frozen_session_prefix_in_workspace(
+        conversation_id,
+        None,
+        turn_count,
+        last_compacted_trace_turn_id,
+        live_domain_profile_prompt,
+        || live_delegation_pool,
+        live_memory,
+        live_memory_entries,
+    )
+}
+
+fn normalize_workspace_root(workspace_root: Option<&str>) -> Option<String> {
+    let raw = workspace_root.map(str::trim).filter(|s| !s.is_empty())?;
+    let path = std::path::Path::new(raw);
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let rendered = resolved.to_string_lossy();
+    let trimmed = rendered.trim_end_matches(['/', '\\']);
+    Some(if trimmed.is_empty() {
+        rendered.into_owned()
+    } else {
+        trimmed.to_string()
+    })
+}
+
+#[expect(clippy::too_many_arguments, reason = "workspace-scoped extension of session prefix freeze")]
+pub(crate) fn resolve_frozen_session_prefix_in_workspace(
+    conversation_id: &str,
+    workspace_root: Option<&str>,
+    turn_count: usize,
+    last_compacted_trace_turn_id: Option<&str>,
+    live_domain_profile_prompt: &'static str,
+    build_live_delegation_pool: impl FnOnce() -> Option<String>,
+    live_memory: Vec<String>,
+    live_memory_entries: &[LongTermMemoryEntry],
+) -> FrozenSessionPrefixOutcome {
     let key = conversation_id.trim();
     if key.is_empty() {
         return FrozenSessionPrefixOutcome {
             domain_profile_prompt: live_domain_profile_prompt,
-            delegation_pool: live_delegation_pool,
+            delegation_pool: build_live_delegation_pool(),
             memory: live_memory,
             memory_delta_notice: None,
         };
@@ -188,15 +226,42 @@ pub(crate) fn resolve_frozen_session_prefix(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let normalized_workspace = normalize_workspace_root(workspace_root);
     let live_keys: Vec<MemoryEntryKey> = live_memory_entries.iter().map(MemoryEntryKey::from).collect();
 
     let reg = active_frozen_prefix_registry();
+    // Pass 1：锁内快路径命中时直接复用，绝不触发磁盘 I/O（providers.json / subagent-presets.json）。
+    {
+        let mut guard = reg.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tick = guard.next_tick();
+        if let Some(existing) = guard.entries.get_mut(key) {
+            if existing.workspace_root == normalized_workspace
+                && existing.last_compacted_trace_turn_id == compaction_tag
+                && turn_count >= existing.last_seen_turn_count
+            {
+                existing.last_seen_turn_count = turn_count;
+                existing.last_access_tick = tick;
+                let memory_delta_notice =
+                    compute_structured_memory_delta(&existing.memory_entries, &live_keys);
+                return FrozenSessionPrefixOutcome {
+                    domain_profile_prompt: existing.domain_profile_prompt,
+                    delegation_pool: existing.delegation_pool.clone(),
+                    memory: existing.memory.clone(),
+                    memory_delta_notice,
+                };
+            }
+        }
+    }
+
+    // 锁外求值，避免在全局 Mutex 内执行文件 I/O 或引发锁顺序死锁。
+    let live_delegation_pool = build_live_delegation_pool();
+
+    // Pass 2：双检锁（first-writer-wins），防止并发首轮竞争导致前缀不一致。
     let mut guard = reg.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tick = guard.next_tick();
-
-    // 同压缩纪元且 turn_count 未回退（含同轮重复调用如 Prefix-Fork 压缩或重试）=> 复用冻结基线。
     if let Some(existing) = guard.entries.get_mut(key) {
-        if existing.last_compacted_trace_turn_id == compaction_tag
+        if existing.workspace_root == normalized_workspace
+            && existing.last_compacted_trace_turn_id == compaction_tag
             && turn_count >= existing.last_seen_turn_count
         {
             existing.last_seen_turn_count = turn_count;
@@ -212,7 +277,7 @@ pub(crate) fn resolve_frozen_session_prefix(
         }
     }
 
-    // 首次建基线、发生压缩（compaction_tag 变更）或发生回退（turn_count < last_seen_turn_count）=> 刷新基线。
+    // 首次建基线、切换工作区、发生压缩（compaction_tag 变更）或发生回退（turn_count < last_seen_turn_count）=> 刷新基线。
     guard.entries.insert(
         key.to_string(),
         FrozenPrefixEntry {
@@ -221,6 +286,7 @@ pub(crate) fn resolve_frozen_session_prefix(
             memory: live_memory.clone(),
             memory_entries: live_keys,
             last_compacted_trace_turn_id: compaction_tag,
+            workspace_root: normalized_workspace,
             last_seen_turn_count: turn_count,
             last_access_tick: tick,
         },
@@ -365,17 +431,18 @@ pub(crate) fn inherited_workspace_mode_for_child(
 pub(crate) fn freeze_prompt_memory_and_pool(
     session: &crate::agent::context::SessionContext,
     live_domain_profile_prompt: &'static str,
-    live_delegation_pool: Option<String>,
+    build_live_delegation_pool: impl FnOnce() -> Option<String>,
     live_memory: Vec<String>,
     live_memory_entries: &[LongTermMemoryEntry],
     semistable_delta: Option<&str>,
 ) -> (&'static str, Option<String>, Vec<String>, Option<String>) {
-    let out = resolve_frozen_session_prefix(
+    let out = resolve_frozen_session_prefix_in_workspace(
         &session.conversation_id,
+        session.env_info.as_ref().map(|e| e.cwd.as_str()),
         session.turn_count,
         session.last_compacted_trace_turn_id.as_deref(),
         live_domain_profile_prompt,
-        live_delegation_pool,
+        build_live_delegation_pool,
         live_memory,
         live_memory_entries,
     );
@@ -654,4 +721,64 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn workspace_rebind_refreshes_frozen_session_prefix_and_skips_closure_on_hit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let sid = format!("l3-m8-ws-{}", uuid::Uuid::new_v4());
+        let eval_count = AtomicUsize::new(0);
+        let first = resolve_frozen_session_prefix_in_workspace(
+            &sid,
+            Some("/ws/a"),
+            0,
+            None,
+            "profile-a",
+            || {
+                eval_count.fetch_add(1, Ordering::SeqCst);
+                Some("pool-a".to_string())
+            },
+            vec![],
+            &[],
+        );
+        assert_eq!(first.delegation_pool.as_deref(), Some("pool-a"));
+        assert_eq!(eval_count.load(Ordering::SeqCst), 1);
+
+        let same_ws = resolve_frozen_session_prefix_in_workspace(
+            &sid,
+            Some("/ws/a"),
+            1,
+            None,
+            "profile-b",
+            || {
+                eval_count.fetch_add(1, Ordering::SeqCst);
+                Some("pool-b".to_string())
+            },
+            vec![],
+            &[],
+        );
+        assert_eq!(same_ws.delegation_pool.as_deref(), Some("pool-a"));
+        assert_eq!(
+            eval_count.load(Ordering::SeqCst),
+            1,
+            "cache hit must skip lazy delegation_pool closure"
+        );
+
+        let rebound = resolve_frozen_session_prefix_in_workspace(
+            &sid,
+            Some("/ws/b"),
+            2,
+            None,
+            "profile-b",
+            || {
+                eval_count.fetch_add(1, Ordering::SeqCst);
+                Some("pool-b".to_string())
+            },
+            vec![],
+            &[],
+        );
+        assert_eq!(rebound.delegation_pool.as_deref(), Some("pool-b"));
+        assert_eq!(eval_count.load(Ordering::SeqCst), 2);
+    }
+
 }

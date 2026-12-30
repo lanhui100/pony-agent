@@ -76,12 +76,8 @@ fn retrieved_context_queries_flow_through_control_plane() {
         retrieved.session_context.conversation_id,
         "session-retrieved"
     );
-    assert_eq!(retrieved.long_term_memory.status, "available");
-    assert!(retrieved
-        .long_term_memory
-        .entries
-        .iter()
-        .any(|entry| entry.kind == "user_memory.explicit_note"));
+    assert_eq!(retrieved.long_term_memory.status, "empty");
+    assert!(retrieved.long_term_memory.entries.is_empty());
     server.finish();
 }
 
@@ -343,7 +339,7 @@ fn lifecycle_boundary_checkpoint_keeps_replay_required_when_latest_node_has_no_m
         session_id: Some("checkpoint-memory-evidence-stale".to_string()),
         ..SessionRuntimeViewQuery::default()
     });
-    assert!(!runtime_view.session.memory_write_evidence.is_empty());
+    assert!(runtime_view.session.memory_write_evidence.is_empty());
     let projected = runtime_view
         .checkpoint
         .expect("runtime view should expose lifecycle boundary checkpoint");

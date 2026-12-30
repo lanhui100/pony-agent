@@ -799,7 +799,7 @@ fn append_turn_characterization_snapshot() {
 /// PA-095 #2：物化选取逻辑——最近 turn 的 user/assistant 提取；
 /// failed turn（仅 user/message）assistant 缺席由调用方补占位。
 #[test]
-fn append_turn_persists_memory_write_evidence_for_explicit_note() {
+fn append_turn_does_not_persist_memory_write_evidence_when_auto_write_disabled() {
     let mut store = SessionStore::memory_only();
     store.append_turn(
         Some("memory-evidence"),
@@ -810,21 +810,8 @@ fn append_turn_persists_memory_write_evidence_for_explicit_note() {
     );
 
     let snapshot = store.snapshot(Some("memory-evidence"), &[]);
-    assert!(!snapshot.memory_write_evidence.is_empty());
-    let latest_node_id = snapshot
-        .history_cursor
-        .visible_node_id
-        .clone()
-        .expect("latest history node id");
-    assert!(snapshot.memory_write_evidence.iter().any(|evidence| {
-        evidence.effect_kind == "memory_write.long_term_memory"
-            && evidence.boundary == "session.update_long_term_memory_from_user_message"
-            && evidence.replay_required_if_missing
-            && evidence
-                .persistence_ref
-                .starts_with("long_term_memory_entries/")
-            && evidence.source_history_node_id.as_deref() == Some(latest_node_id.as_str())
-    }));
+    assert!(snapshot.long_term_memory_entries.is_empty());
+    assert!(snapshot.memory_write_evidence.is_empty());
 }
 
 #[test]
@@ -834,14 +821,31 @@ fn memory_write_evidence_roundtrip_through_store() {
     let mut store = SessionStore::with_backend(backend);
     store.append_turn(
         Some("memory-evidence-roundtrip"),
-        "请记住这个项目当前优先推进 PA-018。",
-        "我会记住这条信息。",
+        "seed session",
+        "ok",
+        None,
+        Vec::new(),
+    );
+    {
+        let session = store
+            .sessions
+            .get_mut("memory-evidence-roundtrip")
+            .expect("seeded session");
+        assert!(super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前优先推进 PA-018。",
+            &pony_protocol::hooks::NoopMemoryWriteHookExecutor,
+        ));
+    }
+    store.append_turn(
+        Some("memory-evidence-roundtrip"),
+        "commit seeded evidence",
+        "ok",
         None,
         Vec::new(),
     );
 
-    let reloaded = SessionStore::with_backend(Box::new(FileSessionBackend::new(path.clone())));
-    let mut reloaded = reloaded;
+    let mut reloaded = SessionStore::with_backend(Box::new(FileSessionBackend::new(path.clone())));
     let snapshot = reloaded.snapshot(Some("memory-evidence-roundtrip"), &[]);
     assert!(!snapshot.memory_write_evidence.is_empty());
     assert!(snapshot.memory_write_evidence.iter().all(|evidence| {
@@ -855,8 +859,7 @@ fn memory_write_evidence_roundtrip_through_store() {
 
 #[test]
 fn memory_write_guard_deny_blocks_persistence_and_memory_mutation() {
-    let mut store = SessionStore::memory_only();
-    store.set_memory_write_hook_executor_for_test(Box::new(StaticMemoryWriteHookExecutor {
+    let executor = StaticMemoryWriteHookExecutor {
         results: vec![pony_protocol::hooks::HookExecutionResult {
             hook_name: "memory.guard".to_string(),
             hook_class: pony_protocol::hooks::HookClass::Guard,
@@ -873,15 +876,17 @@ fn memory_write_guard_deny_blocks_persistence_and_memory_mutation() {
             persistence_evidence_ref: None,
             trace_summary: "memory write denied".to_string(),
         }],
-    }));
-
-    store.append_turn(
-        Some("memory-guard-deny"),
-        "请记住这个项目当前优先推进 PA-039。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
+    };
+    let mut store = SessionStore::memory_only();
+    store.append_turn(Some("memory-guard-deny"), "init", "ok", None, Vec::new());
+    {
+        let session = store.sessions.get_mut("memory-guard-deny").expect("session");
+        assert!(!super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前优先推进 PA-039。",
+            &executor,
+        ));
+    }
 
     let snapshot = store.snapshot(Some("memory-guard-deny"), &[]);
     assert!(snapshot.long_term_memory_entries.is_empty());
@@ -900,8 +905,7 @@ fn memory_write_guard_deny_blocks_persistence_and_memory_mutation() {
 
 #[test]
 fn memory_write_transform_patch_can_rewrite_persisted_memory_intent() {
-    let mut store = SessionStore::memory_only();
-    store.set_memory_write_hook_executor_for_test(Box::new(StaticMemoryWriteHookExecutor {
+    let executor = StaticMemoryWriteHookExecutor {
         results: vec![pony_protocol::hooks::HookExecutionResult {
             hook_name: "memory.transform".to_string(),
             hook_class: pony_protocol::hooks::HookClass::Transform,
@@ -923,15 +927,17 @@ fn memory_write_transform_patch_can_rewrite_persisted_memory_intent() {
             persistence_evidence_ref: None,
             trace_summary: "memory write transformed".to_string(),
         }],
-    }));
-
-    store.append_turn(
-        Some("memory-transform"),
-        "请记住这个项目当前优先推进 PA-039。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
+    };
+    let mut store = SessionStore::memory_only();
+    store.append_turn(Some("memory-transform"), "init", "ok", None, Vec::new());
+    {
+        let session = store.sessions.get_mut("memory-transform").expect("session");
+        assert!(super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前优先推进 PA-039。",
+            &executor,
+        ));
+    }
 
     let snapshot = store.snapshot(Some("memory-transform"), &[]);
     let active_task = snapshot
@@ -957,7 +963,7 @@ fn memory_write_hook_trace_records_roundtrip_through_store() {
     let path = temp_sessions_path();
     let backend = Box::new(FileSessionBackend::new(path.clone()));
     let mut store = SessionStore::with_backend(backend);
-    store.set_memory_write_hook_executor_for_test(Box::new(StaticMemoryWriteHookExecutor {
+    let executor = StaticMemoryWriteHookExecutor {
         results: vec![pony_protocol::hooks::HookExecutionResult {
             hook_name: "memory.transform".to_string(),
             hook_class: pony_protocol::hooks::HookClass::Transform,
@@ -979,11 +985,29 @@ fn memory_write_hook_trace_records_roundtrip_through_store() {
             persistence_evidence_ref: None,
             trace_summary: "memory write transformed".to_string(),
         }],
-    }));
+    };
     store.append_turn(
         Some("memory-hook-trace-roundtrip"),
-        "请记住这个项目当前优先推进 PA-039。",
-        "收到。",
+        "seed",
+        "ok",
+        None,
+        Vec::new(),
+    );
+    {
+        let session = store
+            .sessions
+            .get_mut("memory-hook-trace-roundtrip")
+            .expect("session");
+        assert!(super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前优先推进 PA-039。",
+            &executor,
+        ));
+    }
+    store.append_turn(
+        Some("memory-hook-trace-roundtrip"),
+        "commit",
+        "ok",
         None,
         Vec::new(),
     );
@@ -1006,7 +1030,7 @@ fn memory_write_hook_trace_records_roundtrip_through_store() {
 #[test]
 fn history_checkout_restores_memory_write_hook_trace_records_from_selected_node() {
     let mut store = SessionStore::memory_only();
-    store.set_memory_write_hook_executor_for_test(Box::new(StaticMemoryWriteHookExecutor {
+    let executor = StaticMemoryWriteHookExecutor {
         results: vec![pony_protocol::hooks::HookExecutionResult {
             hook_name: "memory.transform".to_string(),
             hook_class: pony_protocol::hooks::HookClass::Transform,
@@ -1028,37 +1052,38 @@ fn history_checkout_restores_memory_write_hook_trace_records_from_selected_node(
             persistence_evidence_ref: None,
             trace_summary: "memory write transformed".to_string(),
         }],
-    }));
-    store.append_turn(
-        Some("memory-hook-history"),
-        "请记住这个项目当前优先推进 PA-039。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-hook-history"),
-        "请记住这个项目当前风险是 trace reload 不稳定。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
+    };
+    store.append_turn(Some("memory-hook-history"), "init", "ok", None, Vec::new());
+    {
+        let session = store.sessions.get_mut("memory-hook-history").expect("session");
+        super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前优先推进 PA-039。",
+            &executor,
+        );
+    }
+    store.append_turn(Some("memory-hook-history"), "turn 1", "收到。", None, Vec::new());
+    {
+        let session = store.sessions.get_mut("memory-hook-history").expect("session");
+        super::store::update_long_term_memory_from_user_message(
+            session,
+            "请记住这个项目当前风险是 trace reload 不稳定。",
+            &executor,
+        );
+    }
+    store.append_turn(Some("memory-hook-history"), "turn 2", "收到。", None, Vec::new());
 
     let (nodes, _, _) = store.load_history_graph(Some("memory-hook-history"));
-    assert!(nodes.len() >= 3);
-    assert_eq!(
-        nodes[nodes.len() - 2].memory_write_hook_trace_records.len(),
-        1
-    );
-    assert_eq!(
-        nodes[nodes.len() - 1].memory_write_hook_trace_records.len(),
-        2
-    );
+    assert!(nodes.len() >= 4);
+    let node_with_one = &nodes[nodes.len() - 2];
+    let node_with_two = &nodes[nodes.len() - 1];
+    assert_eq!(node_with_one.memory_write_hook_trace_records.len(), 1);
+    assert_eq!(node_with_two.memory_write_hook_trace_records.len(), 2);
 
     let historical = store
         .checkout_history_node(
             Some("memory-hook-history"),
-            nodes[1].node_id.as_str(),
+            node_with_one.node_id.as_str(),
             HistoryCheckoutMode::TranscriptOnly,
             None,
         )
@@ -1072,6 +1097,7 @@ fn history_checkout_restores_memory_write_hook_trace_records_from_selected_node(
     let live = store.snapshot(Some("memory-hook-history"), &[]);
     assert_eq!(live.memory_write_hook_trace_records.len(), 1);
 }
+
 
 #[test]
 fn checkout_history_node_persists_history_state_hook_evidence() {
@@ -1761,348 +1787,33 @@ fn missing_history_state_evidence_does_not_reconstruct_restore_conclusion_after_
 }
 
 #[test]
-fn append_turn_extracts_explicit_user_preferences_into_long_term_memory() {
+fn append_turn_does_not_auto_extract_long_term_memory() {
     let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-write"),
+    for msg in [
         "请用中文回复，并尽量简洁。",
-        "好的，我会用中文并尽量简洁。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-write"),
-        "请用中文回复，并尽量简洁。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-write"), &[]);
-    assert_eq!(snapshot.long_term_memory_entries.len(), 2);
-    assert_eq!(
-        snapshot.long_term_memory_entries[0].kind,
-        "user_preference.response_language"
-    );
-    assert_eq!(
-        snapshot.long_term_memory_entries[0].source,
-        "explicit_user_message"
-    );
-    assert_eq!(
-        snapshot.long_term_memory_entries[1].kind,
-        "user_preference.response_style"
-    );
-}
-
-#[test]
-fn append_turn_extracts_explicit_memory_note_without_overwriting_preferences() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-note"),
-        "请用中文回复，并尽量简洁。",
-        "好的。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-note"),
         "请记住这个项目当前优先推进 PA-018。",
-        "我会记住这条信息。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-note"), &[]);
-    assert_eq!(snapshot.long_term_memory_entries.len(), 4);
-    assert!(snapshot
-        .long_term_memory_entries
-        .iter()
-        .any(|entry| entry.kind == "user_preference.response_language"));
-    assert!(snapshot
-        .long_term_memory_entries
-        .iter()
-        .any(|entry| entry.kind == "user_preference.response_style"));
-    assert!(snapshot.long_term_memory_entries.iter().any(|entry| {
-        entry.kind == "user_memory.explicit_note"
-            && entry.content == "这个项目当前优先推进 PA-018。"
-            && entry.source == "explicit_user_message"
-    }));
-    assert!(snapshot.long_term_memory_entries.iter().any(|entry| {
-        entry.kind == "project_focus.active_task"
-            && entry.content == "Current active task is PA-018."
-            && entry.source == "explicit_user_message"
-    }));
-}
-
-#[test]
-fn append_turn_extracts_explicit_file_reference_preference_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-path-style"),
         "引用文件时请使用绝对路径，不要使用相对路径。",
-        "好的，后续引用文件时我会使用绝对路径。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-path-style"),
-        "引用文件时请使用绝对路径，不要使用相对路径。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-path-style"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "user_preference.file_reference_style")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Use absolute paths when referencing workspace files."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_task_system_sync_preference_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-task-sync"),
-        "推进 PA-018 的同时记得更新任务文档，并同步任务系统。",
-        "好的，我会同步更新任务文档和任务系统。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-task-sync"),
-        "推进 PA-018 的同时记得更新任务文档，并同步任务系统。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-task-sync"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "user_preference.task_system_sync")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Keep task-system documents updated while progressing work."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_change_scope_preference_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-change-scope"),
-        "不要修改无关文件，也不要回滚无关改动。",
-        "好的，我会避免修改无关文件和无关改动。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-change-scope"),
-        "不要修改无关文件，也不要回滚无关改动。",
-        "收到。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-change-scope"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "user_preference.change_scope")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Avoid modifying unrelated existing changes."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_acceptance_gate_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-acceptance-gate"),
-        "现在开始 PA-018 任务，建立验收标准，确保执行成功完成交付，并更新任务文档。",
-        "收到，我会先建立验收标准并持续回写任务文档。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-acceptance-gate"),
-        "现在开始 PA-018 任务，建立验收标准，确保执行成功完成交付，并更新任务文档。",
-        "继续推进。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-acceptance-gate"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_workflow.acceptance_gate")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Establish acceptance criteria and run a closeout audit before claiming delivery."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_project_dependency_prerequisite_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-prerequisite"),
-        "先完成 PA-017，再做 PA-018。",
-        "收到，我会先确认前置任务。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-prerequisite"),
-        "先完成 PA-017，再做 PA-018。",
-        "继续推进。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-prerequisite"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_dependency.prerequisite")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(matching_entries[0].content, "PA-018 depends on PA-017.");
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_closeout_requirement_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-closeout"),
-        "完成后说明改了哪些文件、做了什么验证、还有什么未解决风险。",
-        "收到，我会按这个收口口径汇报。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-closeout"),
-        "完成后说明改了哪些文件、做了什么验证、还有什么未解决风险。",
-        "继续。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-closeout"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_workflow.closeout_requirement")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Summarize changed files, verification performed, and unresolved risks at closeout."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_task_boundary_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-task-boundary"),
-        "目标是 PA-018，不能越界到 PA-024、PA-025。",
-        "收到，我会控制范围。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-task-boundary"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_scope.task_boundary")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Do not expand scope into PA-024, PA-025."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_extracts_explicit_active_task_focus_into_long_term_memory() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-active-task"),
-        "现在开始 PA-018 任务，当前优先推进这个任务。",
-        "好的，我会优先推进 PA-018。",
-        None,
-        Vec::new(),
-    );
-
-    let snapshot = store.snapshot(Some("memory-active-task"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_focus.active_task")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Current active task is PA-018."
-    );
-    assert_eq!(matching_entries[0].source, "explicit_user_message");
-}
-
-#[test]
-fn append_turn_updates_active_task_focus_instead_of_accumulating_duplicates() {
-    let mut store = SessionStore::memory_only();
-    store.append_turn(
-        Some("memory-active-task-update"),
-        "现在开始 PA-018 任务，当前优先推进这个任务。",
-        "好的，我会优先推进 PA-018。",
-        None,
-        Vec::new(),
-    );
-    store.append_turn(
-        Some("memory-active-task-update"),
+        "每次任务开始前和结束后都需要同步任务系统。",
+        "改动尽量收敛，只改相关模块。",
+        "必须通过测试和验收后才能结束。",
+        "PA-018 依赖 PA-017 完成后才能推进。",
+        "本轮不要修改前端代码。",
         "现在开始 PA-020 任务，后续优先推进这个任务。",
-        "好的，我会切换到 PA-020。",
-        None,
-        Vec::new(),
-    );
+    ] {
+        store.append_turn(Some("memory-auto-write-off"), msg, "收到。", None, Vec::new());
+    }
 
-    let snapshot = store.snapshot(Some("memory-active-task-update"), &[]);
-    let matching_entries = snapshot
-        .long_term_memory_entries
-        .iter()
-        .filter(|entry| entry.kind == "project_focus.active_task")
-        .collect::<Vec<_>>();
-    assert_eq!(matching_entries.len(), 1);
-    assert_eq!(
-        matching_entries[0].content,
-        "Current active task is PA-020."
+    let snapshot = store.snapshot(Some("memory-auto-write-off"), &[]);
+    assert!(
+        snapshot.long_term_memory_entries.is_empty(),
+        "append_turn must not auto-extract long_term_memory_entries after L3 auto-write stop"
+    );
+    assert!(
+        snapshot.memory_write_evidence.is_empty(),
+        "append_turn must not emit memory_write_evidence after L3 auto-write stop"
     );
 }
+
 
 #[test]
 fn append_turn_does_not_extract_active_task_focus_from_incidental_task_mentions() {
