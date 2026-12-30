@@ -54,6 +54,20 @@ pub(crate) fn import_attachment(
 }
 
 #[tauri::command]
+pub(crate) fn load_attachment_image_data_url(
+    control_plane: State<'_, HostControlPlane>,
+    session_id: Option<String>,
+    relative_path: Option<String>,
+    asset_id: Option<String>,
+) -> Result<Option<String>, String> {
+    control_plane.load_attachment_image_data_url(
+        session_id.as_deref(),
+        relative_path.as_deref(),
+        asset_id.as_deref(),
+    )
+}
+
+#[tauri::command]
 pub(crate) fn workspace_list(
     control_plane: State<'_, HostControlPlane>,
 ) -> Vec<WorkspaceRecordView> {
