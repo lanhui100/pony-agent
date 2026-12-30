@@ -42,10 +42,9 @@ export const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
   {
     title: "对话与发送",
     items: [
-      { keys: ["Enter"], description: "发送消息（非中文输入法组合态）" },
+      { keys: ["Enter"], description: "发送消息（运行中直接插队注入当前轮次）" },
       { keys: ["Shift", "Enter"], description: "换行输入" },
-      { keys: ["↑"], description: "输入框为空时，回填上一条发送的消息" },
-      { keys: ["Alt", "S"], description: "切换普通排队 (Queue) 与插队 (Steer) 发送模式" }
+      { keys: ["↑"], description: "输入框为空时，回填上一条发送的消息" }
     ]
   },
   {

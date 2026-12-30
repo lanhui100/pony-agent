@@ -225,6 +225,8 @@ export function useWorkspaceCommandsAndShortcuts(
         if (msg.id === `assistant-${turnId}`) {
           msg.id = `assistant-${preSteerTurnId}`;
           msg.status = "done";
+        } else if (msg.role === "tool") {
+          msg.id = `${msg.id}-pre-steer-${stamp}`;
         }
       }
       runtimeStore.messages.push({
@@ -238,23 +240,6 @@ export function useWorkspaceCommandsAndShortcuts(
       return;
     }
     runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
-  }
-
-  async function deliverDuringActiveTurn(rawText: string) {
-    const trimmed = rawText.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (
-      runtimeStore.queueDeliveryMode === "queue" &&
-      typeof runtimeStore.enqueueMessage === "function"
-    ) {
-      runtimeStore.enqueueMessage(trimmed, "queue");
-      draftMessage.value = "";
-      runtimeStore.setSessionNotice("已加入发送队列，本轮结束后自动发送");
-      return;
-    }
-    await steerActiveTurn(trimmed);
   }
 
   function canStopByDoubleEscape(): boolean {
@@ -356,7 +341,7 @@ export function useWorkspaceCommandsAndShortcuts(
       }
       if (isSubmitting.value) {
         if (draftMessage.value.trim().length > 0) {
-          void deliverDuringActiveTurn(draftMessage.value);
+          void steerActiveTurn(draftMessage.value);
         }
         return;
       }
@@ -391,18 +376,6 @@ export function useWorkspaceCommandsAndShortcuts(
     if (isUndoShortcut && !isEditableTarget) {
       event.preventDefault();
       void handleUndoLastTurn();
-      return;
-    }
-
-    // 全局 Alt+S：切换排队 (Queue) 与插队 (Steer) 发送模式
-    if (event.altKey && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      runtimeStore.toggleQueueDeliveryMode();
-      runtimeStore.setSessionNotice(
-        runtimeStore.queueDeliveryMode === "queue"
-          ? "已切换为排队模式（运行中发送将进入队列）"
-          : "已切换为插队模式（运行中发送将立即插队）"
-      );
       return;
     }
 
@@ -537,9 +510,9 @@ export function useWorkspaceCommandsAndShortcuts(
     }
 
     if (isSubmitting.value) {
-      // 正在运行/忙碌时，如果用户在输入框有内容，按当前投递模式排队或插队注入当前轮次
+      // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车直接插队注入当前轮次（与 TUI 一致）
       if (draftMessage.value.trim().length > 0) {
-        await deliverDuringActiveTurn(draftMessage.value);
+        await steerActiveTurn(draftMessage.value);
         return;
       }
 
