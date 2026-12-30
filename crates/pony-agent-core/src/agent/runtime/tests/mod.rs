@@ -2614,6 +2614,69 @@ mod parity {
     }
 
     #[test]
+    fn composite_control_outcome_pending_matches_runtime_suspend() {
+        let composite_pending = ToolResult {
+            tool_name: "workspace_batch".to_string(),
+            status: "error".to_string(),
+            output: json!({
+                "ok": false,
+                "status": "error",
+                "errorCount": 0,
+                "abortedCount": 2,
+                "results": [
+                    {
+                        "index": 0,
+                        "tool": "ask_user",
+                        "status": "aborted",
+                        "aggregateStatus": "aborted",
+                        "error": {
+                            "code": "control_outcome_pending",
+                            "kind": "control_outcome_pending",
+                            "message": "pending"
+                        }
+                    },
+                    {
+                        "index": 1,
+                        "tool": "workspace_read_file",
+                        "status": "aborted",
+                        "aggregateStatus": "aborted",
+                        "error": { "code": "not_started", "message": "not started" }
+                    }
+                ]
+            })
+            .to_string(),
+            duration_ms: 8,
+        };
+        assert!(super::super::tool_result_control_outcome_pending(
+            &composite_pending
+        ));
+
+        let composite_with_real_error = ToolResult {
+            tool_name: "workspace_batch".to_string(),
+            status: "error".to_string(),
+            output: json!({
+                "ok": false,
+                "status": "error",
+                "errorCount": 1,
+                "abortedCount": 1,
+                "results": [
+                    {
+                        "index": 0,
+                        "tool": "ask_user",
+                        "status": "aborted",
+                        "error": { "code": "control_outcome_pending", "message": "pending" }
+                    }
+                ]
+            })
+            .to_string(),
+            duration_ms: 8,
+        };
+        assert!(!super::super::tool_result_control_outcome_pending(
+            &composite_with_real_error
+        ));
+    }
+
+    #[test]
     fn bug_b_ok_with_empty_string_error_is_none() {
         // B5（评审补测）：status="ok" 且 output 含 `"error": ""`（空串 error）→ None。
         // 与 tool_error_from_output 对 status="ok" 恒 None 的读侧语义一致；修复应把空串
