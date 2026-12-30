@@ -458,11 +458,33 @@ fn json_error_is_control_outcome_pending(err: &Value) -> bool {
         == Some("control_outcome_pending")
 }
 
+fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
+    let error_count = parsed.get("errorCount").and_then(Value::as_u64).unwrap_or(0);
+    if error_count > 0 {
+        return false;
+    }
+    parsed
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|results| {
+            results.iter().any(|entry| {
+                entry
+                    .get("error")
+                    .is_some_and(json_error_is_control_outcome_pending)
+                    || entry
+                        .get("output")
+                        .and_then(|o| o.get("error"))
+                        .is_some_and(json_error_is_control_outcome_pending)
+            })
+        })
+}
+
 fn is_control_outcome_pending(runtime_status: &str, parsed: &Value) -> bool {
     runtime_status == "error"
-        && parsed
+        && (parsed
             .get("error")
             .is_some_and(json_error_is_control_outcome_pending)
+            || composite_has_control_outcome_pending_child(parsed))
 }
 
 #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
@@ -1373,21 +1395,30 @@ mod tests {
             }),
             plan: None,
         };
-        let result = ToolResult {
+        // 真实生产形态（dispatcher_composites.rs）：仅含挂起子调用及未启动兄弟时，
+        // 根级 status="error"、ok=false、errorCount=0、abortedCount=2，且无顶层 error 字段。
+        let all_pending_result = ToolResult {
             tool_name: "workspace_batch".to_string(),
-            status: "ok".to_string(),
+            status: "error".to_string(),
             output: serde_json::to_string(&json!({
-                "ok": true,
-                "status": "partial",
+                "ok": false,
+                "status": "error",
+                "errorCount": 0,
+                "abortedCount": 2,
                 "results": [
                     {
                         "index": 0,
                         "tool": "ask_user",
                         "canonicalTool": "ask_user",
                         "arguments": { "question": "继续？" },
-                        "status": "error",
+                        "status": "aborted",
                         "aggregateStatus": "aborted",
                         "durationMs": 5,
+                        "error": {
+                            "code": "control_outcome_pending",
+                            "kind": "control_outcome_pending",
+                            "message": "子调用处于控制请求状态"
+                        },
                         "output": {
                             "ok": false,
                             "error": {
@@ -1396,6 +1427,23 @@ mod tests {
                                 "message": "子调用处于控制请求状态"
                             }
                         }
+                    },
+                    {
+                        "index": 1,
+                        "tool": "workspace_read_file",
+                        "canonicalTool": "workspace_read_file",
+                        "arguments": { "path": "README.md" },
+                        "status": "aborted",
+                        "aggregateStatus": "aborted",
+                        "durationMs": 0,
+                        "error": {
+                            "code": "not_started",
+                            "message": "not started"
+                        },
+                        "output": {
+                            "ok": false,
+                            "error": { "code": "not_started", "message": "not started" }
+                        }
                     }
                 ]
             }))
@@ -1403,8 +1451,9 @@ mod tests {
             duration_ms: 8,
         };
 
-        let activities = tool_activities_after_result(&call, &result);
-        assert_eq!(activities.len(), 2);
+        let activities = tool_activities_after_result(&call, &all_pending_result);
+        assert_eq!(activities.len(), 3);
+        assert_eq!(activities[0].status, "running");
         assert!(activities[0].error.is_none());
         assert_eq!(activities[1].status, "running");
         assert!(activities[1].error.is_none());
