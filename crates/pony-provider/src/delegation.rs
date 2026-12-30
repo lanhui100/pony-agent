@@ -342,8 +342,7 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
             .map(|n| format!(" | note={n}"))
             .unwrap_or_default();
         lines.push(format!(
-            "- `{}` | tier={} | caps={} | ctx={} | provider={}{}",
-            model, tier_label, caps_text, ctx, provider_name, note_suffix
+            "- `{model}` | tier={tier_label} | caps={caps_text} | ctx={ctx} | provider={provider_name}{note_suffix}"
         ));
     }
     lines.push(
