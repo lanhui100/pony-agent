@@ -222,19 +222,51 @@ pub(crate) fn composer_display_text(state: &TuiState) -> String {
         .display_text
 }
 
+#[derive(Clone, Copy)]
+enum ComposerHighlightKind {
+    PasteChip,
+    FileMention,
+    TeammateMention,
+}
+
+fn project_composer_highlights(
+    proj: &ComposerDisplayProjection,
+    mentions: &[crate::tui::mention::MentionSpan],
+) -> Vec<(usize, usize, ComposerHighlightKind)> {
+    let mut out: Vec<(usize, usize, ComposerHighlightKind)> = proj
+        .chip_ranges
+        .iter()
+        .map(|&(s, e)| (s, e, ComposerHighlightKind::PasteChip))
+        .collect();
+    for m in mentions {
+        let kind = match m.kind {
+            crate::tui::mention::MentionKind::Teammate(_) => ComposerHighlightKind::TeammateMention,
+            crate::tui::mention::MentionKind::File(_) => ComposerHighlightKind::FileMention,
+        };
+        if proj.segments.is_empty() {
+            out.push((m.start_char, m.end_char, kind));
+        } else if let Some(seg) = proj.segments.iter().find(|s| !s.is_chip && m.start_char >= s.buf_start && m.end_char <= s.buf_end) {
+            let ds = seg.disp_start + (m.start_char - seg.buf_start);
+            let de = seg.disp_start + (m.end_char - seg.buf_start);
+            out.push((ds, de, kind));
+        }
+    }
+    out.sort_by_key(|&(s, e, _)| (s, e));
+    out
+}
+
 fn push_styled_composer_slice(
     spans: &mut Vec<Span<'static>>,
     chars: &[char],
     start: usize,
     end: usize,
-    chip_ranges: &[(usize, usize)],
+    chip_ranges: &[(usize, usize, ComposerHighlightKind)],
 ) {
     if start >= end {
         return;
     }
-    let chip_style = Style::default().fg(theme::INK_SOFT).bg(theme::SURFACE_SEL);
     let mut pos = start;
-    for &(cs, ce) in chip_ranges {
+    for &(cs, ce, kind) in chip_ranges {
         if ce <= pos {
             continue;
         }
@@ -249,8 +281,13 @@ fn push_styled_composer_slice(
         let chip_start = pos.max(cs);
         let chip_end = end.min(ce);
         if chip_start < chip_end {
+            let style = match kind {
+                ComposerHighlightKind::PasteChip => Style::default().fg(theme::INK_SOFT).bg(theme::SURFACE_SEL),
+                ComposerHighlightKind::FileMention => Style::default().fg(theme::INK).bg(theme::SURFACE_SEL).add_modifier(Modifier::UNDERLINED),
+                ComposerHighlightKind::TeammateMention => Style::default().fg(theme::ACCENT).bg(theme::SURFACE_SEL).add_modifier(Modifier::BOLD),
+            };
             let chip: String = chars[chip_start..chip_end].iter().collect();
-            spans.push(Span::styled(chip, chip_style));
+            spans.push(Span::styled(chip, style));
             pos = chip_end;
         }
     }
@@ -339,6 +376,7 @@ pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) 
         state.input_cursor,
         &state.collapsed_pastes,
     );
+    let highlights = project_composer_highlights(&proj, &state.mention_spans);
     let chars: Vec<char> = proj.display_text.chars().collect();
     let cursor = proj.display_cursor.min(chars.len());
     // 提示符 2 列 + 右侧 1 列呼吸留白：正文永不贴边。
@@ -447,7 +485,7 @@ pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) 
                     &chars,
                     *s,
                     cursor.min(*e),
-                    &proj.chip_ranges,
+                    &highlights,
                 );
                 let on_char = cursor < *e;
                 let cursor_text = if on_char {
@@ -465,11 +503,11 @@ pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) 
                     &chars,
                     after_start.min(*e),
                     *e,
-                    &proj.chip_ranges,
+                    &highlights,
                 );
             }
         } else if !text.is_empty() {
-            push_styled_composer_slice(&mut spans, &chars, *s, *e, &proj.chip_ranges);
+            push_styled_composer_slice(&mut spans, &chars, *s, *e, &highlights);
         }
 
         lines.push(Line::from(spans));

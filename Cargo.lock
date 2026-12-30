@@ -4079,6 +4079,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "dirs 6.0.0",
+ "ignore",
  "libc",
  "mimalloc",
  "pony-agent-core",
