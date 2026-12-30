@@ -451,8 +451,6 @@ fn tool_activities_running(active_call: &ToolCall) -> Vec<TurnToolActivity> {
     activities
 }
 
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn json_error_is_control_outcome_pending(err: &Value) -> bool {
     err.get("code")
         .or_else(|| err.get("kind"))
@@ -467,6 +465,8 @@ fn is_control_outcome_pending(runtime_status: &str, parsed: &Value) -> bool {
             .is_some_and(json_error_is_control_outcome_pending)
 }
 
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 fn tool_activities_after_result(
     active_call: &ToolCall,
     result: &ToolResult,
