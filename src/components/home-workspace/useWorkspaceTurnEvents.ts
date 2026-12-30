@@ -3,6 +3,7 @@ import { computed, type ComputedRef, type Ref } from "vue";
 import type { ChatMessage, TraceTimelineEntry, TurnTraceRecord } from "@/types/runtime";
 import { extractErrorMessage } from "@/lib/error-utils";
 import { isSimpleTextContent } from "@/lib/markdown";
+import { isAskToolName } from "@/lib/runtime/ask-tools";
 import type {
   AgentTurnEvent,
   MergedToolCall,
@@ -17,6 +18,7 @@ export interface WorkspaceTurnEventsDeps {
   traceTimeline: Ref<TraceTimelineEntry[]>;
   activeTurnId: Ref<string | null>;
   showReasoningContent: Ref<boolean>;
+  hideProcess?: Ref<boolean>;
   streamingRenderOptimizationDisabled: Ref<boolean>;
   isLastTurn: ComputedRef<(turnId: string) => boolean>;
   lastTrustedTraceTimelineByTurnId: Map<string, TraceTimelineEntry[]>;
@@ -39,6 +41,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
     traceTimeline,
     activeTurnId: activeTurnIdRef,
     showReasoningContent,
+    hideProcess,
     streamingRenderOptimizationDisabled,
     isLastTurn,
     lastTrustedTraceTimelineByTurnId,
@@ -404,13 +407,14 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
     const assistantOrder = messageIndexInTurn(turn.assistant);
     const modelOrder = modelEntry?.sequence ?? assistantOrder;
     const toolTraceSequenceByMessageId = traceSequencesForToolMessages(turn.tools, turnTraceTimeline);
+    const processHidden = Boolean(hideProcess?.value);
     const events: AgentTurnEvent[] = [];
 
     if (turn.assistant && modelEntries.length > 0) {
       let entryIndex = 0;
       for (const entry of modelEntries) {
         const streaming = isStreamingModelEntry(turn, entry, modelEntries);
-        const reasoningContent = showReasoningContent.value
+        const reasoningContent = !processHidden && showReasoningContent.value
           ? modelEntryReasoningContent(turn, entry, modelEntries)
           : "";
         if (reasoningContent.trim()) {
@@ -438,7 +442,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
         }
         entryIndex++;
       }
-    } else if (turn.assistant && shouldShowReasoningBlock(turn.assistant)) {
+    } else if (!processHidden && turn.assistant && shouldShowReasoningBlock(turn.assistant)) {
       const fallbackReasoning = cleanHopText(assistantDisplayedReasoning(turn.assistant));
       if (fallbackReasoning.trim()) {
         // 无 model trace 时展示权重以 assistant 数组下标为锚点：
@@ -457,6 +461,9 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
 
     for (let toolIdx = 0; toolIdx < turn.tools.length; toolIdx++) {
       const tool = turn.tools[toolIdx]!;
+      if (processHidden && !isAskToolName(tool.toolName)) {
+        continue;
+      }
       const traceSequence = toolTraceSequenceByMessageId.get(tool.id) ?? null;
       let toolOrder: number;
 
@@ -586,6 +593,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
   function buildTurnEventSignature(
     turn: TurnBucket,
     showReasoning: boolean,
+    processHidden: boolean,
     activeTurnId: string | null,
     streamingRenderOptimized: boolean
   ) {
@@ -608,6 +616,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
       toolsPart,
       systemPart,
       `sr:${showReasoning}`,
+      `hp:${processHidden}`,
       `at:${activeTurnId ?? ""}`,
       `last:${isLastTurn.value(turn.turnId)}`,
       `opt:${streamingRenderOptimized}`
@@ -618,13 +627,14 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
     const eventsByTurnId = new Map<string, AgentTurnEvent[]>();
     const activeTurnId = activeTurnIdRef.value?.trim() || null;
     const showReasoning = showReasoningContent.value;
+    const processHidden = Boolean(hideProcess?.value);
     const streamingRenderOptimized = !streamingRenderOptimizationDisabled.value;
 
     for (const turn of turns.value) {
       const isActiveStreaming =
         activeTurnId === turn.turnId || turn.assistant?.status === "pending";
       if (!isActiveStreaming) {
-        const signature = buildTurnEventSignature(turn, showReasoning, activeTurnId, streamingRenderOptimized);
+        const signature = buildTurnEventSignature(turn, showReasoning, processHidden, activeTurnId, streamingRenderOptimized);
         const timeline = traceTimelineForTurn(turn.turnId);
         const cached = turnEventCache.get(turn.turnId);
         if (cached && cached.signature === signature && cached.timelineRef === timeline) {

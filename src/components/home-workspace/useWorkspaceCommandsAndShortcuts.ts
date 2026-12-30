@@ -45,6 +45,7 @@ export interface UseWorkspaceCommandsAndShortcutsOptions {
   handleTimelineScrollToTop: () => void;
   handleTimelineScrollToBottom: () => void;
   handleNavigateTurn: (delta: -1 | 1) => void;
+  toggleHideProcess?: () => void;
 }
 
 export function useWorkspaceCommandsAndShortcuts(
@@ -63,7 +64,8 @@ export function useWorkspaceCommandsAndShortcuts(
     setAutoFollowEnabled,
     handleTimelineScrollToTop,
     handleTimelineScrollToBottom,
-    handleNavigateTurn
+    handleNavigateTurn,
+    toggleHideProcess
   } = options;
 
   const planStore = usePlanStore();
@@ -415,7 +417,7 @@ export function useWorkspaceCommandsAndShortcuts(
 
       if (hasPrimaryModifier && !event.altKey && !event.shiftKey) {
         const key = event.key.toLowerCase();
-        // 可编辑区口径：Ctrl/Cmd+G / T / B 与上面的 Ctrl+Z 一致 —— 焦点在输入框内时
+        // 可编辑区口径：Ctrl/Cmd+G / T / B / O 与上面的 Ctrl+Z 一致 —— 焦点在输入框内时
         // 不劫持浏览器/输入法原生行为（如 Ctrl+G「查找下一个」）。
         // 唯一例外是 Ctrl/Cmd+H：帮助面板必须在**任何焦点**下都能呼出（用户需随时查快捷键），
         // 这是有意差异，勿按其它组合键口径「对齐」掉。
@@ -443,6 +445,11 @@ export function useWorkspaceCommandsAndShortcuts(
         if (key === "b") {
           event.preventDefault();
           handleTimelineScrollToBottom();
+          return;
+        }
+        if (key === "o") {
+          event.preventDefault();
+          toggleHideProcess?.();
           return;
         }
       }
