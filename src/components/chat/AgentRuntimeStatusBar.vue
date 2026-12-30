@@ -210,27 +210,33 @@ watch(displayLabel, (nextLabel, previousLabel) => {
         aria-hidden="true"
       />
       <!--
-        Wave-11 契约 §2.9：纯 CSS「轨道 + 卫星点」微动效，禁止 JS 定时器/rAF 驱动。
-        根节点 data-testid=agent-runtime-status-icon + 类 runtime-status-orbit，
-        两个直接子节点分别为虚线轨道（慢速反向自转）与卫星点（绕心公转 + 呼吸缩放）。
-        wave-11.2 F5：图标色提升为 stone-500 / dark:stone-300，环 1.5px 且不再降透明度，
-        使虚线环对底色的 WCAG 对比度由不足 3:1 提升到实测 4.11:1（背板 #f2ede6）。
+        纯 CSS 2×4 盲文点阵微动效（对齐 TUI `AGENT_RUNNING_FRAMES`：⣾ ⣽ ⣻ ⢿ ⡿ ⣟ ⣯ ⣷），
+        禁止 JS 定时器/rAF 驱动；14×14px SVG（h-3.5 w-3.5）与 lucide-vue-next 图标体系光学对齐，
+        配色沿用 stone-500 / dark:stone-300 保持 WCAG 对比度 ≥ 4.1:1。
       -->
       <span
         v-else
-        class="runtime-status-orbit relative inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center mr-1.5 text-stone-500 dark:text-stone-300"
+        class="runtime-status-braille relative inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center mr-1.5 text-stone-500 dark:text-stone-300"
         data-testid="agent-runtime-status-icon"
         :data-mode="displayedStatus.mode"
         aria-hidden="true"
       >
-        <span
-          class="runtime-status-orbit-ring"
-          data-testid="agent-runtime-status-orbit-ring"
-        />
-        <span
-          class="runtime-status-orbit-dot"
-          data-testid="agent-runtime-status-orbit-dot"
-        />
+        <svg
+          class="runtime-status-braille-svg h-3.5 w-3.5"
+          viewBox="0 0 14 14"
+          fill="currentColor"
+          aria-hidden="true"
+          data-testid="agent-runtime-status-braille-svg"
+        >
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-0" cx="4.75" cy="2.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-1" cx="4.75" cy="5.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-2" cx="4.75" cy="8.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-3" cx="4.75" cy="11.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-4" cx="9.25" cy="11.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-5" cx="9.25" cy="8.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-6" cx="9.25" cy="5.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+          <circle class="runtime-status-braille-dot runtime-status-braille-dot-7" cx="9.25" cy="2.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
+        </svg>
       </span>
       <div
         :class="labelToneClass"
@@ -271,131 +277,57 @@ watch(displayLabel, (nextLabel, previousLabel) => {
 </template>
 
 <style scoped>
-/* ── 轨道 + 卫星点动效（纯 CSS keyframes） ─────────────────────── */
-.runtime-status-orbit {
+/* ── 2×4 盲文点阵动效（纯 CSS keyframes，零 JS 定时器） ────────── */
+.runtime-status-braille {
+  --braille-duration: 960ms;
   overflow: visible;
 }
 
-.runtime-status-orbit-ring,
-.runtime-status-orbit-dot {
-  position: absolute;
-  inset: 0;
+.runtime-status-braille-svg {
   display: block;
-  border-radius: 9999px;
 }
 
-.runtime-status-orbit-ring {
-  /* wave-11.2 F5：1.5px 实心虚线（不再降 opacity），保证对底色对比度 ≥3:1 */
-  border: 1.5px dashed currentColor;
-  animation: runtime-status-orbit-ring-spin 1500ms linear infinite reverse;
+.runtime-status-braille-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: runtime-status-braille-wave var(--braille-duration, 960ms) linear infinite;
 }
 
-.runtime-status-orbit-dot {
-  animation: runtime-status-orbit-dot-orbit 1800ms linear infinite;
-}
+/* 按 TUI 盲文序列 ⣾→⣽→⣻→⢿→⡿→⣟→⣯→⣷ 依次轮转暗点相位 */
+.runtime-status-braille-dot-0 { animation-delay: calc(var(--braille-duration, 960ms) * -8 / 8); }
+.runtime-status-braille-dot-1 { animation-delay: calc(var(--braille-duration, 960ms) * -7 / 8); }
+.runtime-status-braille-dot-2 { animation-delay: calc(var(--braille-duration, 960ms) * -6 / 8); }
+.runtime-status-braille-dot-3 { animation-delay: calc(var(--braille-duration, 960ms) * -5 / 8); }
+.runtime-status-braille-dot-4 { animation-delay: calc(var(--braille-duration, 960ms) * -4 / 8); }
+.runtime-status-braille-dot-5 { animation-delay: calc(var(--braille-duration, 960ms) * -3 / 8); }
+.runtime-status-braille-dot-6 { animation-delay: calc(var(--braille-duration, 960ms) * -2 / 8); }
+.runtime-status-braille-dot-7 { animation-delay: calc(var(--braille-duration, 960ms) * -1 / 8); }
 
-.runtime-status-orbit-dot::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 50%;
-  width: 3px;
-  height: 3px;
-  margin-left: -1.5px;
-  border-radius: 9999px;
-  background: currentColor;
-  animation: runtime-status-orbit-dot-breathe 1800ms ease-in-out infinite;
-}
+/* data-mode 驱动的节奏差异：思考/等待更沉稳，工具执行更紧凑 */
+.runtime-status-braille[data-mode="connecting"] { --braille-duration: 1280ms; }
+.runtime-status-braille[data-mode="thinking"] { --braille-duration: 1120ms; }
+.runtime-status-braille[data-mode="responding"] { --braille-duration: 960ms; }
+.runtime-status-braille[data-mode="tool_drafting"] { --braille-duration: 880ms; }
+.runtime-status-braille[data-mode="executing_tool"] { --braille-duration: 800ms; }
+.runtime-status-braille[data-mode="waiting_approval"] { --braille-duration: 1280ms; }
+.runtime-status-braille[data-mode="retrying"] { --braille-duration: 800ms; }
 
-/* data-mode 驱动的节奏差异：思考/等待更慢，工具执行更快。
-   wave-11.2 F6：ring 各 mode 收紧到 1200–1600ms（虚线漂移可辨），
-   dot 保持 1200–2400ms；所有节点所有 mode 均落在 1200–2400ms 内。 */
-.runtime-status-orbit[data-mode="connecting"] .runtime-status-orbit-ring {
-  animation-duration: 1600ms;
-}
-
-.runtime-status-orbit[data-mode="connecting"] .runtime-status-orbit-dot {
-  animation-duration: 2200ms;
-}
-
-.runtime-status-orbit[data-mode="thinking"] .runtime-status-orbit-ring {
-  animation-duration: 1500ms;
-}
-
-.runtime-status-orbit[data-mode="thinking"] .runtime-status-orbit-dot {
-  animation-duration: 2000ms;
-}
-
-.runtime-status-orbit[data-mode="responding"] .runtime-status-orbit-ring {
-  animation-duration: 1400ms;
-}
-
-.runtime-status-orbit[data-mode="responding"] .runtime-status-orbit-dot {
-  animation-duration: 1600ms;
-}
-
-.runtime-status-orbit[data-mode="tool_drafting"] .runtime-status-orbit-ring {
-  animation-duration: 1300ms;
-}
-
-.runtime-status-orbit[data-mode="tool_drafting"] .runtime-status-orbit-dot {
-  animation-duration: 1300ms;
-}
-
-.runtime-status-orbit[data-mode="executing_tool"] .runtime-status-orbit-ring {
-  animation-duration: 1250ms;
-}
-
-.runtime-status-orbit[data-mode="executing_tool"] .runtime-status-orbit-dot {
-  animation-duration: 1200ms;
-}
-
-.runtime-status-orbit[data-mode="waiting_approval"] .runtime-status-orbit-ring {
-  animation-duration: 1600ms;
-}
-
-.runtime-status-orbit[data-mode="waiting_approval"] .runtime-status-orbit-dot {
-  animation-duration: 2200ms;
-}
-
-.runtime-status-orbit[data-mode="retrying"] .runtime-status-orbit-ring {
-  animation-duration: 1200ms;
-}
-
-.runtime-status-orbit[data-mode="retrying"] .runtime-status-orbit-dot {
-  animation-duration: 1200ms;
-}
-
-@keyframes runtime-status-orbit-ring-spin {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes runtime-status-orbit-dot-orbit {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes runtime-status-orbit-dot-breathe {
+@keyframes runtime-status-braille-wave {
   0%,
-  100% {
-    transform: scale(0.7);
-    opacity: 0.55;
+  10% {
+    opacity: 0.2;
+    transform: scale(0.75);
   }
 
-  50% {
-    transform: scale(1.15);
+  20%,
+  92% {
     opacity: 1;
+    transform: scale(1);
+  }
+
+  100% {
+    opacity: 0.2;
+    transform: scale(0.75);
   }
 }
 
@@ -521,13 +453,11 @@ watch(displayLabel, (nextLabel, previousLabel) => {
     animation: none !important;
   }
 
-  .runtime-status-orbit,
-  .runtime-status-orbit * {
+  .runtime-status-braille,
+  .runtime-status-braille * {
     animation: none !important;
-  }
-
-  .runtime-status-orbit *::after {
-    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   .runtime-status-shimmer {

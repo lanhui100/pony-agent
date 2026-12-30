@@ -1647,9 +1647,9 @@ watch(
   transform: translateY(2px);
 }
 
-/* wave-11.2 F6：隐藏态暂停 orbit 动效，避免不可见时仍持续消耗合成/重绘。 */
-.runtime-status-slot[data-visible="false"] :deep(.runtime-status-orbit),
-.runtime-status-slot[data-visible="false"] :deep(.runtime-status-orbit *) {
+/* wave-11.2 F6：隐藏态暂停 Braille 动效，避免不可见时仍持续消耗合成/重绘。 */
+.runtime-status-slot[data-visible="false"] :deep(.runtime-status-braille),
+.runtime-status-slot[data-visible="false"] :deep(.runtime-status-braille *) {
   animation-play-state: paused;
 }
 </style>

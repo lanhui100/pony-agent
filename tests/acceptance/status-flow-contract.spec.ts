@@ -18,6 +18,10 @@ import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import HomeWorkspace from "@/components/HomeWorkspace.vue";
 import statusBarSource from "@/components/chat/AgentRuntimeStatusBar.vue?raw";
+import homeWorkspaceSource from "@/components/HomeWorkspace.vue?raw";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+const stylesSource = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 import { resolveAgentRuntimeStatus } from "@/lib/runtime/status";
 import { useRuntimeStore } from "@/stores/runtime";
 
@@ -397,7 +401,7 @@ describe("Wave-11 状态条契约（组件级）", () => {
     expect(observed[0].length).toBeGreaterThan(0);
   });
 
-  it("契约 §2.8 错误态：保留 AlertCircle 图标且不带 orbit 动效类", async () => {
+  it("契约 §2.8 错误态：保留 AlertCircle 图标且不带 Braille 动效类", async () => {
     const { store, wrapper } = setupWorkspace();
 
     patchError(store);
@@ -406,16 +410,25 @@ describe("Wave-11 状态条契约（组件级）", () => {
     const icon = wrapper.find(ICON);
     expect(icon.exists()).toBe(true);
     expect(icon.classes().some((name) => /lucide-(alert-circle|circle-alert)/.test(name))).toBe(true);
-    expect(icon.classes()).not.toContain("runtime-status-orbit");
+    expect(icon.classes()).not.toContain("runtime-status-braille");
     expect(wrapper.find(LABEL).classes()).toContain("text-rose-600");
   });
 
-  it("契约 §2.6/§3 reduced-motion：样式表内存在 prefers-reduced-motion 覆盖且对 orbit 动效置 animation:none", () => {
+  it("契约 §2.6/§3 reduced-motion：样式表与全局双轨属性门控均覆盖 Braille 动效且隐藏态暂停动画", () => {
     const block = extractReducedMotionBlock(statusBarSource);
     expect(block).not.toBeNull();
     const normalized = (block ?? "").replace(/\s+/g, " ");
     expect(normalized).toMatch(/animation(-name)?:\s*none/);
-    expect(normalized).toContain("runtime-status-orbit");
+    expect(normalized).toContain("runtime-status-braille");
+
+    // 全局双轨（@media prefers-reduced-motion 与 [data-pds-reduce-motion="true"]）均需冻结 Braille 点阵
+    expect(stylesSource).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*?\.runtime-status-braille-dot/);
+    expect(stylesSource).toMatch(/\[data-pds-reduce-motion="true"\]\s*\.runtime-status-braille-dot/);
+
+    // HomeWorkspace 隐藏态暂停 Braille 动画，避免不可见时持续重绘
+    expect(homeWorkspaceSource).toMatch(
+      /\.runtime-status-slot\[data-visible="false"\]\s*:deep\(\.runtime-status-braille\)[\s\S]*?animation-play-state:\s*paused/
+    );
   });
 
   // 增量复审 T-e（F7）：F1 的 `mode !== "responding"` gate 过宽 —— 当 assistant 已落盘

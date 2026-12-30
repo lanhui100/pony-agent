@@ -24,12 +24,16 @@ describe("AgentRuntimeStatusBar", () => {
     const icon = wrapper.find('[data-testid="agent-runtime-status-icon"]');
     expect(icon.exists()).toBe(true);
     // Wave-11 契约（.dev-team/contracts/wave-11-status-flow.md §1 M5 / §2.9）：
-    // 旧 snake-spinner 由纯 CSS 动效图标 runtime-status-orbit（ring + dot 子节点）替换
-    expect(icon.classes()).toContain("runtime-status-orbit");
+    // 状态图标采用纯 CSS 2x4 Braille 点阵 SVG（runtime-status-braille，8 个点节点）
+    expect(icon.classes()).toContain("runtime-status-braille");
     expect(icon.classes()).not.toContain("snake-spinner");
     expect(icon.classes()).not.toContain("animate-spin");
-    expect(icon.find('[data-testid*="ring"]').exists()).toBe(true);
-    expect(icon.find('[data-testid*="dot"]').exists()).toBe(true);
+    expect(icon.find('[data-testid="agent-runtime-status-braille-svg"]').exists()).toBe(true);
+    const dots = icon.findAll('[data-testid="agent-runtime-status-braille-dot"]');
+    expect(dots).toHaveLength(8);
+    for (let i = 0; i < 8; i += 1) {
+      expect(dots[i].classes()).toContain(`runtime-status-braille-dot-${i}`);
+    }
   });
 
   it("handles executing tool mode", () => {
@@ -87,8 +91,26 @@ describe("AgentRuntimeStatusBar", () => {
 
     const icon = wrapper.find('[data-testid="agent-runtime-status-icon"]');
     expect(icon.exists()).toBe(true);
-    // 错误态保留 AlertCircle，不带 orbit 动效类，也不残留旧 snake-spinner
+    // 错误态保留 AlertCircle，不带 Braille 动效类，也不残留旧 snake-spinner
     expect(icon.classes()).not.toContain("snake-spinner");
-    expect(icon.classes()).not.toContain("runtime-status-orbit");
+    expect(icon.classes()).not.toContain("runtime-status-braille");
+  });
+
+  it("handles stopped mode with Pause icon and no Braille animation", () => {
+    const status: AgentRuntimeStatus = {
+      mode: "stopped",
+      label: "已停止",
+      startTime: null,
+    };
+
+    const wrapper = mount(AgentRuntimeStatusBar, {
+      props: { status },
+    });
+
+    const icon = wrapper.find('[data-testid="agent-runtime-status-icon"]');
+    expect(icon.exists()).toBe(true);
+    expect(icon.classes()).not.toContain("runtime-status-braille");
+    expect(icon.find('[data-testid="agent-runtime-status-braille-svg"]').exists()).toBe(false);
+    expect(icon.findAll('[data-testid="agent-runtime-status-braille-dot"]')).toHaveLength(0);
   });
 });
