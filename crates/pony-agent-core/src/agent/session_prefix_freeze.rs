@@ -427,6 +427,24 @@ pub(crate) fn inherited_workspace_mode_for_child(
     None
 }
 
+/// 解析会话工作区根，与 `context::resolve_session_instruction_root` 保持一致：
+/// 优先使用非空绝对路径 `env_info.cwd`，否则回退到进程 `current_dir()` 或 `.`。
+fn resolve_session_workspace_root(
+    session: &crate::agent::context::SessionContext,
+) -> std::path::PathBuf {
+    let session_root = session
+        .env_info
+        .as_ref()
+        .map(|env_info| env_info.cwd.trim())
+        .filter(|cwd| !cwd.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute());
+    if let Some(root) = session_root {
+        return root;
+    }
+    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
 /// 一次性应用会话级冻结前缀并合并 delta_notice，避免撑大 `context.rs` 主装配函数。
 pub(crate) fn freeze_prompt_memory_and_pool(
     session: &crate::agent::context::SessionContext,
@@ -436,9 +454,11 @@ pub(crate) fn freeze_prompt_memory_and_pool(
     live_memory_entries: &[LongTermMemoryEntry],
     semistable_delta: Option<&str>,
 ) -> (&'static str, Option<String>, Vec<String>, Option<String>) {
+    let workspace_root = resolve_session_workspace_root(session);
+    let workspace_root_str = workspace_root.to_string_lossy();
     let out = resolve_frozen_session_prefix_in_workspace(
         &session.conversation_id,
-        session.env_info.as_ref().map(|e| e.cwd.as_str()),
+        Some(workspace_root_str.as_ref()),
         session.turn_count,
         session.last_compacted_trace_turn_id.as_deref(),
         live_domain_profile_prompt,
