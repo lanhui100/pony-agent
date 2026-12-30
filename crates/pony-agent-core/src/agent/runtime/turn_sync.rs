@@ -373,7 +373,7 @@ impl AgentRuntime {
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
             let _ = flush_step_boundary_events(session_id);
             self.drain_sync_step_settlements(session_id, &mut executed_results);
-            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops())); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
+            convergence_reminder.maybe_inject_into_tool_results_with_time(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops()), self.turn_time_budget_snapshot(governed_context)); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
             let (mut response, pure_call_window) = match self.run_sync_tool_followup_with_rescue(
                 input, ask_injection, &prior_batches, provider, &mut planning_request,
                 &mut active_provider_meta, &mut context_observation, tools,

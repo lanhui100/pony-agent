@@ -22,6 +22,7 @@ import {
   isRetryablePonyExit,
   loadRedlinePatterns,
   matchRedlinePaths,
+  parseHumanDurationSecs,
   parseMaxToolHops,
   parseNonNegativeInt,
   parseSingleResultEnvelopeFromStdout,
@@ -217,17 +218,33 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   }
 }
 
-// 5. --timeout-secs 边界校验
+// 5. --timeout / --timeout-secs 边界校验
 {
   assert.equal(parseTimeoutSecs("300"), 300);
   assert.equal(parseTimeoutSecs("1800"), 1800);
-  assert.match(spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" }).stdout, /--timeout-secs 1800/);
   assert.equal(parseTimeoutSecs(86400), 86400);
+  assert.equal(parseTimeoutSecs(2592000), 2592000);
+  const helpOut = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" }).stdout;
+  assert.match(helpOut, /--timeout 30m \| --timeout-secs 1800/);
   assert.throws(() => parseTimeoutSecs("abc"), /整数/);
   assert.throws(() => parseTimeoutSecs("10abc"), /整数/);
   assert.throws(() => parseTimeoutSecs("0"), /超出允许范围/);
   assert.throws(() => parseTimeoutSecs("-5"), /整数/);
-  assert.throws(() => parseTimeoutSecs("86401"), /超出允许范围/);
+  assert.throws(() => parseTimeoutSecs("2592001"), /超出允许范围/);
+
+  assert.equal(parseHumanDurationSecs("30m"), 1800);
+  assert.equal(parseHumanDurationSecs("30M"), 1800);
+  assert.equal(parseHumanDurationSecs("2h"), 7200);
+  assert.equal(parseHumanDurationSecs("1d"), 86400);
+  assert.equal(parseHumanDurationSecs("1h30m"), 5400);
+  assert.equal(parseHumanDurationSecs("1d 2h 3m 4s"), 93784);
+  assert.equal(parseHumanDurationSecs("300"), 300);
+  assert.equal(parseHumanDurationSecs("30d"), 2592000);
+  assert.throws(() => parseHumanDurationSecs(""), /不能为空/);
+  assert.throws(() => parseHumanDurationSecs("0s"), /超出允许范围/);
+  assert.throws(() => parseHumanDurationSecs("31d"), /超出允许范围/);
+  assert.throws(() => parseHumanDurationSecs("1m2m"), /重复/);
+  assert.throws(() => parseHumanDurationSecs("10w"), /无效单位/);
 }
 
 // 6. 红线路径命中检测（含递归目录、governed_executor、供应链与缺失/空文件 Fail-Closed）
@@ -304,9 +321,8 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.ok(gatewayArgs.includes("--no-persist"));
   assert.ok(!gatewayArgs.includes("--result-json"));
 
-  // 默认透传 --max-tool-hops 24，且支持自定义覆写与边界校验
-  const defaultHopsIdx = providerArgs.indexOf("--max-tool-hops");
-  assert.ok(defaultHopsIdx >= 0 && providerArgs[defaultHopsIdx + 1] === "24");
+  // 默认不再传 --max-tool-hops（由时间预算 + 运行时默认熔断控制）；显式传入时才透传并校验边界
+  assert.equal(providerArgs.indexOf("--max-tool-hops"), -1, "默认不应透传 --max-tool-hops");
   const customHopsArgs = buildPonyArgs({
     provider: "ponyllm",
     model: "deepseek-free",

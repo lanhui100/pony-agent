@@ -192,6 +192,60 @@ pub(crate) fn peer_write_scopes_for_session(
     peers.into_iter().collect()
 }
 
+/// 解析子智能体的时间预算（人类可读 `timeout` 优先，兼容毫秒 `timeout_ms`；两者同传非零时 fail-closed）。
+pub(super) fn resolve_delegated_timeout_ms(
+    timeout: Option<&str>,
+    timeout_ms: Option<u64>,
+) -> Result<u64, String> {
+    let trimmed_timeout = timeout.map(str::trim).filter(|s| !s.is_empty());
+    match (trimmed_timeout, timeout_ms) {
+        (Some(_), Some(ms)) if ms > 0 => Err(
+            "invalid_arguments: 不能同时传入 `timeout` 与非零 `timeout_ms`，请择一指定时间预算"
+                .to_string(),
+        ),
+        (Some(raw), _) => {
+            let secs = pony_protocol::execution_policy::parse_human_duration_secs(raw)
+                .map_err(|err| format!("invalid_arguments: 无效的 timeout `{raw}`：{err}"))?;
+            Ok(secs.saturating_mul(1_000))
+        }
+        (None, Some(ms)) => Ok(ms),
+        (None, None) => Ok(0),
+    }
+}
+
+/// 将队友声明的 `timeout` 锚定并单调收紧进父策略，使队友跨轮共享同一截止线且不超过父会话剩余时间。
+pub(super) fn apply_teammate_timeout_to_policy(
+    parent_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    timeout: Option<&str>,
+) -> Result<Option<pony_protocol::execution_policy::ExecutionPolicy>, String> {
+    let Some(raw) = timeout.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(parent_policy);
+    };
+    let secs = pony_protocol::execution_policy::parse_human_duration_secs(raw)
+        .map_err(|err| format!("invalid_arguments: 无效的 timeout `{raw}`：{err}"))?;
+    let now = now_unix_ms();
+    let time_budget = pony_protocol::execution_policy::ExecutionBudget {
+        timeout_secs: Some(secs),
+        deadline_unix_ms: Some(now.saturating_add(secs.saturating_mul(1_000))),
+        ..pony_protocol::execution_policy::ExecutionBudget::default()
+    };
+    let updated = match parent_policy {
+        Some(mut p) => {
+            p.budget = p
+                .budget
+                .with_anchored_deadline(now)
+                .narrow(&time_budget)
+                .clamp_timeout_to_deadline(now);
+            p
+        }
+        None => pony_protocol::execution_policy::ExecutionPolicy {
+            budget: time_budget,
+            ..pony_protocol::execution_policy::ExecutionPolicy::interactive_default()
+        },
+    };
+    Ok(Some(updated))
+}
+
 /// 仅对执行前瞬时排队类错误保留 `requeue_messages`（fail-closed 白名单）。
 ///
 /// `subagent_timeout`、`subagent_cancelled`、`write_scope_violation`、panic、策略拒绝等
@@ -199,4 +253,64 @@ pub(crate) fn peer_write_scopes_for_session(
 pub(super) fn should_requeue_on_drive_error(err: &str) -> bool {
     let t = err.trim();
     t.starts_with("subagent_busy") || t.starts_with("subagent_queue_full")
+}
+
+#[cfg(test)]
+mod time_budget_delegation_tests {
+    use super::*;
+    use pony_protocol::execution_policy::{ExecutionBudget, ExecutionPolicy};
+
+    #[test]
+    fn resolve_delegated_timeout_ms_supports_human_duration_and_rejects_conflict() {
+        assert_eq!(resolve_delegated_timeout_ms(None, None).unwrap(), 0);
+        assert_eq!(resolve_delegated_timeout_ms(None, Some(0)).unwrap(), 0);
+        assert_eq!(
+            resolve_delegated_timeout_ms(None, Some(45_000)).unwrap(),
+            45_000
+        );
+        assert_eq!(
+            resolve_delegated_timeout_ms(Some("5m"), None).unwrap(),
+            300_000
+        );
+        assert_eq!(
+            resolve_delegated_timeout_ms(Some("1h30m"), Some(0)).unwrap(),
+            5_400_000
+        );
+        assert!(resolve_delegated_timeout_ms(Some("5m"), Some(60_000)).is_err());
+        assert!(resolve_delegated_timeout_ms(Some("0s"), None).is_err());
+        assert!(resolve_delegated_timeout_ms(Some("31d"), None).is_err());
+    }
+
+    #[test]
+    fn apply_teammate_timeout_narrows_parent_deadline_monotonically() {
+        let now = now_unix_ms();
+        let parent = ExecutionPolicy {
+            budget: ExecutionBudget {
+                timeout_secs: Some(300),
+                deadline_unix_ms: Some(now.saturating_add(120_000)), // 2m remaining
+                ..ExecutionBudget::default()
+            },
+            ..ExecutionPolicy::interactive_default()
+        };
+
+        // Teammate asking for 10m must stay capped at parent's remaining 2m deadline.
+        let narrowed = apply_teammate_timeout_to_policy(Some(parent.clone()), Some("10m"))
+            .unwrap()
+            .expect("policy");
+        assert_eq!(narrowed.budget.deadline_unix_ms, parent.budget.deadline_unix_ms);
+        assert!(narrowed.budget.timeout_secs.unwrap() <= 120);
+
+        // Teammate asking for 30s narrows tighter than parent's 2m remaining.
+        let tighter = apply_teammate_timeout_to_policy(Some(parent), Some("30s"))
+            .unwrap()
+            .expect("policy");
+        assert!(tighter.budget.timeout_secs.unwrap() <= 30);
+
+        // Teammate with no parent policy gets its own anchored deadline.
+        let standalone = apply_teammate_timeout_to_policy(None, Some("15m"))
+            .unwrap()
+            .expect("policy");
+        assert_eq!(standalone.budget.timeout_secs, Some(900));
+        assert!(standalone.budget.deadline_unix_ms.is_some());
+    }
 }

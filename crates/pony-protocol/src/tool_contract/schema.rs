@@ -889,7 +889,8 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "fork_from": { "type": "string", "description": "可选：分叉既有会话前缀创建新子智能体。传 \"parent\" 从当前父会话分叉（同模型可复用前缀缓存），或传既有 <subagent_id> 从其既有进度分叉（含异常中断后切换模型接力）。与 resume_subagent_id 互斥。" },
                     "resume_subagent_id": { "type": "string", "description": "可选：原地续跑某个既有子智能体会话，沿用其完整历史与状态。与 fork_from / fork_context 互斥。" },
                     "fork_context": { "type": "boolean", "description": "兼容别名：true 等价于 fork_from=\"parent\"；新调用优先使用 fork_from。" },
-                    "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
+                    "timeout": { "type": "string", "description": "可选人类可读时间预算（支持 s/m/h/d 及组合，如 \"5m\"、\"30m\"、\"1h30m\"、\"1d\"，上限 30d）；子智能体自动受父会话剩余时间约束，不能超过父截止线。与正数 timeout_ms 互斥。" },
+                    "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒，向后兼容；新调用优先使用人类可读的 timeout）。省略或传 0 表示不设单独壁钟硬超时（仍继承父会话剩余时间预算）；传入正整数时达到上限即以 subagent_timeout 取消。" },
                     "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
                     "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" },
@@ -927,6 +928,7 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                         "description": "队友系统角色提示词与初始任务"
                     },
                     "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
+                    "timeout": { "type": "string", "description": "可选人类可读时间预算（支持 s/m/h/d 及组合，如 \"15m\"、\"2h\"、\"1d\"，上限 30d）；队友自动受父会话剩余时间约束，不能超过父截止线。" },
                     "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" },
                     "use_worktree": { "type": "boolean", "description": "可选：为写型队友创建独立 Git Worktree 隔离工作目录（并行编译/测试互不干扰，改动留在 worktree 内待审查合入）。同一队友跨轮复用同一目录；省略或 false 表示共享工作区" },

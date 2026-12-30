@@ -69,8 +69,8 @@ impl SlashCommand {
     }
 }
 
-/// `--timeout-secs` 上限（24h）。超出即用法错误（exit 2）：无上限的预算不可兑现。
-pub const MAX_TIMEOUT_SECS: u64 = 86_400;
+/// `--timeout` / `--timeout-secs` 上限（30d = 2,592,000s）。超出即用法错误（exit 2）：无上限的预算不可兑现。
+pub const MAX_TIMEOUT_SECS: u64 = pony_protocol::execution_policy::MAX_HUMAN_DURATION_SECS;
 /// `--max-tool-hops` CLI 上限（1000，位于核心 `pony_agent_core::agent::runtime::limits::MAX_ALLOWED_TOOL_HOPS_PER_TURN` (4096) 上限之内）。
 pub const MAX_CLI_TOOL_HOPS: usize = 1_000;
 
@@ -266,8 +266,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 config.result_json_path = Some(PathBuf::from(&args[idx]));
             }
-            "--permission-mode" | "--timeout-secs" | "--non-interactive" | "--allowed-tools"
-            | "--disallowed-tools" | "--max-tool-hops" => {
+            "--permission-mode" | "--timeout" | "--timeout-secs" | "--non-interactive"
+            | "--allowed-tools" | "--disallowed-tools" | "--max-tool-hops" => {
                 parse_policy_and_budget_flag(args, &mut idx, &mut config)?;
             }
             "--harness-mode" => {
@@ -448,6 +448,19 @@ fn parse_policy_and_budget_flag(
             config.permission_mode = PermissionMode::from_str(&args[*idx])?;
             config.permission_mode_explicit = true;
         }
+        "--timeout" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err(
+                    "--timeout requires a duration (e.g. 30s, 30m, 2h, 1d, 1h30m, or seconds)"
+                        .to_string(),
+                );
+            }
+            let raw = &args[*idx];
+            let secs = pony_protocol::execution_policy::parse_human_duration_secs(raw)
+                .map_err(|err| format!("invalid value `{raw}` for --timeout: {err}"))?;
+            config.timeout_secs = Some(secs);
+        }
         "--timeout-secs" => {
             *idx += 1;
             if *idx >= args.len() {
@@ -462,7 +475,7 @@ fn parse_policy_and_budget_flag(
             // v5 B-ADV7：无上限的“有界”预算形同虚设（可填 u64::MAX 让 exit 7 永不发生）。
             if secs > MAX_TIMEOUT_SECS {
                 return Err(format!(
-                    "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}s（24h）；请给出真实可兑现的预算"
+                    "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}s（30d）；请给出真实可兑现的预算"
                 ));
             }
             config.timeout_secs = Some(secs);
@@ -708,5 +721,28 @@ mod json_quiet_no_persist_tests {
         let err_r = parse_cli_args(&to_args(&["pony", "--no-persist", "-r", "sess-1"]))
             .expect_err("--no-persist -r must fail closed");
         assert!(err_r.contains("--no-persist"));
+    }
+
+    #[test]
+    fn parse_cli_args_supports_human_readable_timeout_and_preserves_timeout_secs() {
+        let p_min = parse_cli_args(&to_args(&["pony", "--timeout", "30m"])).expect("30m");
+        assert_eq!(p_min.timeout_secs, Some(1_800));
+
+        let p_combo = parse_cli_args(&to_args(&["pony", "--timeout", "1h30m"])).expect("1h30m");
+        assert_eq!(p_combo.timeout_secs, Some(5_400));
+
+        let p_day = parse_cli_args(&to_args(&["pony", "--timeout", "1d"])).expect("1d");
+        assert_eq!(p_day.timeout_secs, Some(86_400));
+
+        let p_bare = parse_cli_args(&to_args(&["pony", "--timeout", "45"])).expect("bare secs");
+        assert_eq!(p_bare.timeout_secs, Some(45));
+
+        let p_legacy =
+            parse_cli_args(&to_args(&["pony", "--timeout-secs", "1800"])).expect("timeout-secs");
+        assert_eq!(p_legacy.timeout_secs, Some(1_800));
+
+        assert!(parse_cli_args(&to_args(&["pony", "--timeout", "0"])).is_err());
+        assert!(parse_cli_args(&to_args(&["pony", "--timeout", "31d"])).is_err());
+        assert!(parse_cli_args(&to_args(&["pony", "--timeout", "abc"])).is_err());
     }
 }
