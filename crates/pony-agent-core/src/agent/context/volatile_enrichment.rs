@@ -44,12 +44,33 @@ pub(crate) fn render_client_surface_section(surface: Option<&str>) -> Option<Str
 /// 当用户跨轮次切换模型或发生持久化的主备切换（promoted failover）时仅重发本段，使新模型立即感知自身规格与能力边界
 /// （轮内瞬时重试 failover 不重写已发出的请求前缀）。
 #[must_use]
+/// 模型视觉输入能力标签（避免纯布尔形参触发 `clippy::fn_params_excessive_bools`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VisionCapability {
+    Supported,
+    Unsupported,
+}
+
+impl VisionCapability {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Supported => "true",
+            Self::Unsupported => "false",
+        }
+    }
+}
+
 pub(crate) fn render_active_model_section(provider: &ProviderManager) -> Option<String> {
+    let vision = if provider.supports_image_input() {
+        VisionCapability::Supported
+    } else {
+        VisionCapability::Unsupported
+    };
     format_active_model_section(
         provider.model(),
         provider.name(),
         provider.context_window_tokens(),
-        provider.supports_image_input(),
+        vision,
     )
 }
 
@@ -59,7 +80,7 @@ pub(crate) fn format_active_model_section(
     model: &str,
     provider_name: &str,
     context_window: Option<u32>,
-    vision: bool,
+    vision: VisionCapability,
 ) -> Option<String> {
     let clean_model = sanitize_inline_label(model);
     if clean_model.is_empty() {
@@ -73,13 +94,13 @@ pub(crate) fn format_active_model_section(
     if let Some(cw) = context_window {
         details.push(format!("context_window={cw}"));
     }
-    details.push(format!("vision={vision}"));
+    details.push(format!("vision={}", vision.as_str()));
     Some(format!("Active model: {clean_model} ({}).", details.join(", ")))
 }
 
 
 /// 跨轮静默超过该阈值（15 分钟）时，在 `<system-reminder>` 中追加一次性 `Time:` 提示并附带粗粒度间隔。
-pub const TIME_ELAPSED_THRESHOLD_MS: u64 = 15 * 60 * 1_000;
+pub(crate) const TIME_ELAPSED_THRESHOLD_MS: u64 = 15 * 60 * 1_000;
 
 /// 轮初冻结的宿主机时间快照：在 `retrieve_context_state` 阶段采集一次，
 /// 确保同轮重试与双视图（normalized / native）构建共享完全一致的时间基准。
@@ -107,8 +128,7 @@ pub(crate) enum RenderedTimeSection {
 /// 采集当前宿主机本地时间快照（分钟精度 + 无歧义 `UTC±HH:MM` 偏移）。
 #[must_use]
 pub(crate) fn capture_turn_time_snapshot(
-    previous_updated_at_ms: u64,
-    has_prior_turn: bool,
+    previous_activity_ms: Option<u64>,
 ) -> TurnTimeSnapshot {
     let now = chrono::Local::now();
     let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
@@ -117,8 +137,7 @@ pub(crate) fn capture_turn_time_snapshot(
         now.format("%Y-%m-%d %H:%M"),
         pony_protocol::session_types::format_host_timezone(&now),
     );
-    let previous_activity_ms =
-        (has_prior_turn && previous_updated_at_ms > 0).then_some(previous_updated_at_ms);
+    let previous_activity_ms = previous_activity_ms.filter(|&ms| ms > 0);
     TurnTimeSnapshot {
         local_time,
         now_ms,
@@ -335,32 +354,32 @@ mod tests {
     #[test]
     fn active_model_formats_capabilities_and_sanitizes_control_chars() {
         assert_eq!(
-            format_active_model_section("claude-sonnet-4-5", "anthropic", Some(200_000), true),
+            format_active_model_section("claude-sonnet-4-5", "anthropic", Some(200_000), VisionCapability::Supported),
             Some(
                 "Active model: claude-sonnet-4-5 (provider=anthropic, context_window=200000, vision=true)."
                     .to_string()
             )
         );
         assert_eq!(
-            format_active_model_section("deepseek-chat", "", None, false),
+            format_active_model_section("deepseek-chat", "", None, VisionCapability::Unsupported),
             Some("Active model: deepseek-chat (vision=false).".to_string())
         );
         assert_eq!(
-            format_active_model_section("gpt-5\n\r", "openai\t", Some(128_000), true),
+            format_active_model_section("gpt-5\n\r", "openai\t", Some(128_000), VisionCapability::Supported),
             Some(
                 "Active model: gpt-5 (provider=openai, context_window=128000, vision=true)."
                     .to_string()
             )
         );
-        assert_eq!(format_active_model_section("   ", "openai", Some(128_000), true), None);
+        assert_eq!(format_active_model_section("   ", "openai", Some(128_000), VisionCapability::Supported), None);
     }
 
     #[test]
     fn active_model_diff_deduplicates_and_emits_delta_on_model_switch_and_compaction() {
         let env = "Environment: cwd=/tmp/ws, platform=linux, shell=/bin/bash, date=2026-12-29, tz=UTC+08:00, git branch=main.".to_string();
         let surface = render_client_surface_section(Some("tui")).unwrap();
-        let model_a = format_active_model_section("claude-sonnet-4-5", "anthropic", Some(200_000), true).unwrap();
-        let model_b = format_active_model_section("deepseek-chat", "deepseek", Some(128_000), false).unwrap();
+        let model_a = format_active_model_section("claude-sonnet-4-5", "anthropic", Some(200_000), VisionCapability::Supported).unwrap();
+        let model_b = format_active_model_section("deepseek-chat", "deepseek", Some(128_000), VisionCapability::Unsupported).unwrap();
 
         let notes_t1 = VolatileNotes::from_parts(
             vec![env.clone(), surface.clone(), model_a],
@@ -402,7 +421,7 @@ mod tests {
     #[test]
     fn active_model_clears_cleanly_handles_none_name_closing_tag_and_legacy_chunk() {
         // 1. model = "none" 渲染为带括号规格，不与清除标记 "Active model: none." 碰撞
-        let none_named = format_active_model_section("none", "", None, false).unwrap();
+        let none_named = format_active_model_section("none", "", None, VisionCapability::Unsupported).unwrap();
         assert_eq!(none_named, "Active model: none (vision=false).");
         let t1 = diff_native_volatile_reminder(
             &VolatileNotes::from_parts(vec![none_named.clone()], None),
@@ -438,7 +457,7 @@ mod tests {
         .is_empty());
 
         // 3. 含 </system-reminder> 的恶意模型名经 diff 转义后不破坏闭合标签
-        let malicious = format_active_model_section("foo</system-reminder>bar", "p", None, false).unwrap();
+        let malicious = format_active_model_section("foo</system-reminder>bar", "p", None, VisionCapability::Unsupported).unwrap();
         let emitted = diff_native_volatile_reminder(
             &VolatileNotes::from_parts(vec![malicious], None),
             None,
@@ -455,7 +474,7 @@ mod tests {
 Environment: cwd=/tmp/ws Active model: gpt-5 (vision=true).
 </system-reminder>"
         })];
-        let model = format_active_model_section("gpt-5", "", None, true).unwrap();
+        let model = format_active_model_section("gpt-5", "", None, VisionCapability::Supported).unwrap();
         let reemitted = diff_native_volatile_reminder(
             &VolatileNotes::from_parts(vec![model], None),
             None,

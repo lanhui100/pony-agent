@@ -752,8 +752,8 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 execution_boundary_summary: None,
                 client_surface: crate::agent::otel::get_client_surface(),
                 turn_time_snapshot: Some(volatile_enrichment::capture_turn_time_snapshot(
-                    query.session.updated_at_ms,
-                    query.session.turn_count > 0 || !recent_history.is_empty(),
+                    (query.session.turn_count > 0 || !recent_history.is_empty())
+                        .then_some(query.session.updated_at_ms),
                 )),
             },
             session_context: SessionContext {
