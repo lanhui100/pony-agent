@@ -608,7 +608,7 @@ function shouldShowAgentArticle(turn: TurnBucket) {
   // 该状态不渲染空 agent 壳（无 article、无 workspace-agent-actions），等待指示只在底部状态条。
   // wave-64 §2 F2：错误态不再是文章渲染条件（「错误详情」面板已移除，空正文不再渲染空壳）。
   const hasVisibleTools = hideProcess.value
-    ? turn.tools.some((tool) => isAskToolName(tool.toolName))
+    ? turn.tools.some((tool) => isAskToolName(tool.toolName ?? ""))
     : turn.tools.length > 0;
   if (hasVisibleTools || (turn.systemNotices?.length ?? 0) > 0) {
     return true;

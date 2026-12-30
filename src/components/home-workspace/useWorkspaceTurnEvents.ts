@@ -461,7 +461,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
 
     for (let toolIdx = 0; toolIdx < turn.tools.length; toolIdx++) {
       const tool = turn.tools[toolIdx]!;
-      if (processHidden && !isAskToolName(tool.toolName)) {
+      if (processHidden && !isAskToolName(tool.toolName ?? "")) {
         continue;
       }
       const traceSequence = toolTraceSequenceByMessageId.get(tool.id) ?? null;
