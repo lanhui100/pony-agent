@@ -1,3 +1,4 @@
+import { rememberAttachmentImagePreview } from "@/lib/runtime/image-preview";
 // 跨域事务入口（0 键 / 0 getters / 21 actions，事实图 §4）
 //
 // 实现自 `2f11dc2f:src/stores/runtime.ts` **逐字搬迁**，语义零改动。键清单与签名真源见 `./types.ts`，
@@ -613,13 +614,18 @@ export const orchestrationActions = {
 
     const optionsImages = (options?.images ?? []).map((image) => ({ ...image }));
     const readyAttachments = this.pendingAttachments.filter((attachment) => attachment.status === "ok");
-    const pendingImages: TurnInputImage[] = readyAttachments
-      .filter((attachment) => attachment.route === "image" && attachment.dataUrl != null)
-      .map((attachment) => ({
-        dataUrl: attachment.dataUrl as string,
-        mimeType: attachment.mimeType,
-        name: attachment.relativePath ?? attachment.name
-      }));
+    const readyImageAttachments = readyAttachments.filter(
+      (attachment) => attachment.route === "image" && attachment.dataUrl != null
+    );
+    const pendingImages: TurnInputImage[] = readyImageAttachments.map((attachment) => ({
+      dataUrl: attachment.dataUrl as string,
+      mimeType: attachment.mimeType,
+      name: attachment.relativePath ?? attachment.name
+    }));
+    const imageRelativePaths: Array<string | null> = [
+      ...readyImageAttachments.map((attachment) => attachment.relativePath ?? null),
+      ...optionsImages.map(() => null)
+    ];
     const images = [...pendingImages, ...optionsImages];
     const message = this.draftMessage.trim();
     const attachmentBlocks = buildAttachmentMessageBlocks(readyAttachments);
@@ -695,14 +701,22 @@ export const orchestrationActions = {
       role: "user",
       content: displayMessage,
       attachments: [
-        ...images.map((image, index) => ({
-          id: `pending-${requestId}-${index + 1}`,
-          name: image.name ?? null,
-          mimeType: image.mimeType,
-          relativePath: null,
-          sizeBytes: image.dataUrl.length,
-          createdAtMs: Date.now()
-        })),
+        ...images.map((image, index) => {
+          const pendingId = `pending-${requestId}-${index + 1}`;
+          const relativePath = imageRelativePaths[index] ?? null;
+          rememberAttachmentImagePreview(
+            { id: pendingId, relativePath },
+            image.dataUrl
+          );
+          return {
+            id: pendingId,
+            name: image.name ?? null,
+            mimeType: image.mimeType,
+            relativePath,
+            sizeBytes: image.dataUrl.length,
+            createdAtMs: Date.now()
+          };
+        }),
         ...buildAttachmentMetas(readyAttachments, requestId)
       ],
       status: "done",

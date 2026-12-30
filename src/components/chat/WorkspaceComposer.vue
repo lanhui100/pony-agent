@@ -13,6 +13,7 @@ import { useAskStore } from "@/stores/ask";
 import { pickFiles } from "@/lib/runtime/file-attachments";
 import { recordFrontendInstant } from "@/lib/frontend-flight-recorder";
 import { isImeComposingEvent } from "@/lib/ime";
+import { isMacPlatform, resolveShortcutKey, SHORTCUT_MODIFIER_TOKEN } from "@/lib/chat/keyboard-shortcuts";
 import Button from "@/components/ui/Button.vue";
 import Switch from "@/components/ui/Switch.vue";
 import {
@@ -39,6 +40,7 @@ const props = defineProps<{
    */
   readOnlySubSession?: boolean;
   showReasoningContent: boolean;
+  hideProcess?: boolean;
   canUndoLastTurn: boolean;
   undoShortcutLabel: string;
   handleComposerKeydown: (event: KeyboardEvent) => void;
@@ -49,6 +51,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: "update:showReasoningContent", value: boolean): void;
+  (event: "update:hideProcess", value: boolean): void;
 }>();
 
 const runtimeStore = useRuntimeStore();
@@ -330,7 +333,7 @@ const primaryActionTitle = computed(() => {
 });
 
 const modelSupportsVision = computed(() => {
-  return currentModel.value?.capabilities?.supportsImageInput ?? false;
+  return currentModel.value?.capabilities?.supportsImageInput ?? true;
 });
 
 const attachNotice = ref<string | null>(null);
@@ -515,7 +518,14 @@ function selectReasoningEffort(value: ProviderReasoningEffort | null) {
   reasoningMenuOpen.value = false;
 }
 
+const hideProcessShortcutLabel = computed(() => {
+  const platform = typeof navigator !== "undefined" ? navigator.platform : undefined;
+  const mod = resolveShortcutKey(SHORTCUT_MODIFIER_TOKEN, isMacPlatform(platform));
+  return `${mod}+O`;
+});
+
 function toggleReasoningVisibility() {
+  if (props.hideProcess) return;
   emit("update:showReasoningContent", !props.showReasoningContent);
   modelMenuOpen.value = false;
   reasoningMenuOpen.value = false;
@@ -523,13 +533,30 @@ function toggleReasoningVisibility() {
 
 /** IME 组合态（选词确认）回车不得切换「显示思考」，否则会误触菜单项。 */
 function toggleReasoningVisibilityOnEnter(event: KeyboardEvent) {
-  if (isImeComposingEvent(event)) return;
+  if (isImeComposingEvent(event) || props.hideProcess) return;
   event.preventDefault();
   toggleReasoningVisibility();
 }
 
 function handleShowReasoningSwitch(value: boolean) {
+  if (props.hideProcess) return;
   emit("update:showReasoningContent", value);
+}
+
+function toggleHideProcessVisibility() {
+  emit("update:hideProcess", !props.hideProcess);
+  modelMenuOpen.value = false;
+  reasoningMenuOpen.value = false;
+}
+
+function toggleHideProcessVisibilityOnEnter(event: KeyboardEvent) {
+  if (isImeComposingEvent(event)) return;
+  event.preventDefault();
+  toggleHideProcessVisibility();
+}
+
+function handleHideProcessSwitch(value: boolean) {
+  emit("update:hideProcess", value);
 }
 
 function handleClickOutside(event: MouseEvent) {
@@ -1406,6 +1433,31 @@ onBeforeUnmount(() => {
                   class="composer-menu-item"
                   role="menuitem"
                   tabindex="0"
+                  data-testid="hide-process-toggle"
+                  @click="toggleHideProcessVisibility"
+                  @keydown.enter="toggleHideProcessVisibilityOnEnter($event)"
+                >
+                  <div class="flex min-w-0 flex-col">
+                    <span>极简过程</span>
+                    <span class="composer-menu-item-hint">
+                      {{ hideProcess ? `仅显示状态与回复 (${hideProcessShortcutLabel})` : `显示工具调用过程 (${hideProcessShortcutLabel})` }}
+                    </span>
+                  </div>
+                  <span class="shrink-0" @click.stop>
+                    <Switch
+                      :model-value="Boolean(hideProcess)"
+                      data-testid="hide-process-switch"
+                      @update:model-value="handleHideProcessSwitch"
+                    />
+                  </span>
+                </div>
+
+                <div
+                  class="composer-menu-item"
+                  :class="{ 'opacity-60 cursor-not-allowed': hideProcess }"
+                  role="menuitem"
+                  :tabindex="hideProcess ? -1 : 0"
+                  :aria-disabled="hideProcess ? 'true' : undefined"
                   data-testid="reasoning-visibility-toggle"
                   @click="toggleReasoningVisibility"
                   @keydown.enter="toggleReasoningVisibilityOnEnter($event)"
@@ -1413,12 +1465,13 @@ onBeforeUnmount(() => {
                   <div class="flex min-w-0 flex-col">
                     <span>显示思考</span>
                     <span class="composer-menu-item-hint">
-                      {{ showReasoningContent ? "已开启" : "已关闭" }}
+                      {{ hideProcess ? "极简过程下已隐藏" : (showReasoningContent ? "已开启" : "已关闭") }}
                     </span>
                   </div>
                   <span class="shrink-0" @click.stop>
                     <Switch
-                      :model-value="showReasoningContent"
+                      :model-value="showReasoningContent && !hideProcess"
+                      :disabled="Boolean(hideProcess)"
                       data-testid="reasoning-visibility-switch"
                       @update:model-value="handleShowReasoningSwitch"
                     />

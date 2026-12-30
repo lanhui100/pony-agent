@@ -224,13 +224,17 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
     transform: none !important;
   }
 
-  /* `.runtime-status-*`（状态行族）同样纳入降级：扫光/轨道/交接动画一律停（两轨对齐）。 */
+  /* `.runtime-status-*`（状态行族）同样纳入降级：扫光/Braille/交接动画一律停（两轨对齐）。 */
   .runtime-status-shimmer,
-  .runtime-status-orbit,
-  .runtime-status-orbit *,
-  .runtime-status-orbit *::after,
+  .runtime-status-braille,
+  .runtime-status-braille *,
   .runtime-status-label-fall {
     animation: none !important;
+  }
+
+  .runtime-status-braille-dot {
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   /* 交接相位（shimmer 与 rise 并列声明，特异度更高）必须按同一批选择器关掉。 */
@@ -278,14 +282,18 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
   transform: none !important;
 }
 
-/* R-B2：属性轨必须与媒体轨对齐 —— `.runtime-status-orbit *::after` 是 1800ms 的卫星点呼吸，
+/* R-B2：属性轨必须与媒体轨对齐 —— `.runtime-status-braille-dot` 是纯 CSS Braille 点阵轮转，
    此前只有媒体轨关掉了它（属性轨漏掉即"只在一轨降级"的真遗漏）。 */
 [data-pds-reduce-motion="true"] .runtime-status-shimmer,
-[data-pds-reduce-motion="true"] .runtime-status-orbit,
-[data-pds-reduce-motion="true"] .runtime-status-orbit *,
-[data-pds-reduce-motion="true"] .runtime-status-orbit *::after,
+[data-pds-reduce-motion="true"] .runtime-status-braille,
+[data-pds-reduce-motion="true"] .runtime-status-braille *,
 [data-pds-reduce-motion="true"] .runtime-status-label-fall {
   animation: none !important;
+}
+
+[data-pds-reduce-motion="true"] .runtime-status-braille-dot {
+  opacity: 1 !important;
+  transform: none !important;
 }
 
 /* 交接相位（`data-pds-status="enter"/"enter-b"`）把 shimmer 与 rise 并列在同一条 animation 里，

@@ -70,7 +70,7 @@ const FOLLOW_LAG_HARD_MAX_PX = 200;
 const FOLLOW_OVERSHOOT_BUDGET_FRAMES = 4;
 const FOLLOW_OVERSHOOT_SLACK_PX = 8;
 const SHOW_HIDE_TRANSITION_BUDGET_MS = 400;
-const ICON_ANIMATION_DURATION_RANGE_MS = [1200, 2400] as const;
+const ICON_ANIMATION_DURATION_RANGE_MS = [800, 1400] as const; // 8-frame Braille cycle (800-1280ms across modes)
 
 interface StreamFrame {
   t: number;
@@ -648,7 +648,7 @@ test.describe("Wave-11 状态条布局稳定性（真实浏览器）", () => {
     expect(consoleErrors, "浏览器 Console Error 必须为 0").toEqual([]);
   });
 
-  test("M5：orbit 纯 CSS 动效图标契约，且 prefers-reduced-motion 下 animation-name 为 none", async ({ page }) => {
+  test("M5：Braille 纯 CSS 动效图标契约，且 prefers-reduced-motion 下 animation-name 为 none", async ({ page }) => {
     const consoleErrors = collectConsoleErrors(page);
     await openHome(page);
 
@@ -691,19 +691,18 @@ test.describe("Wave-11 状态条布局稳定性（真实浏览器）", () => {
       const descendants = Array.from(root.querySelectorAll("*")) as HTMLElement[];
       const nodes = [root, ...descendants];
       const animated = nodes.filter((node) => getComputedStyle(node).animationName !== "none");
-      const dotByTestId = root.querySelector('[data-testid*="dot"]') as HTMLElement | null;
-      const ringByTestId = root.querySelector('[data-testid*="ring"]') as HTMLElement | null;
-      const dot = dotByTestId ?? animated[0] ?? null;
+      const brailleSvg = root.querySelector('[data-testid="agent-runtime-status-braille-svg"]') as SVGElement | null;
+      const brailleDots = Array.from(root.querySelectorAll('[data-testid="agent-runtime-status-braille-dot"]')) as SVGElement[];
+      const dot = brailleDots[0] ?? animated[0] ?? null;
       const bar = root.closest('[data-testid="agent-runtime-status-bar"]') as HTMLElement | null;
       const barNodes = bar ? ([bar, ...Array.from(bar.querySelectorAll("*"))] as HTMLElement[]) : [];
       return {
         classes: Array.from(root.classList),
-        directChildCount: root.children.length,
+        brailleSvgExists: brailleSvg !== null,
+        brailleDotCount: brailleDots.length,
         descendantCount: descendants.length,
         animatedCount: animated.length,
         animatedDurations: animated.map((node) => getComputedStyle(node).animationDuration),
-        dotTestId: dotByTestId ? dotByTestId.getAttribute("data-testid") : null,
-        ringTestId: ringByTestId ? ringByTestId.getAttribute("data-testid") : null,
         dotAnimationName: dot ? getComputedStyle(dot).animationName : null,
         iconHasLegacyClass: nodes.some(
           (node) => node.classList.contains("snake-spinner") || node.classList.contains("animate-spin")
@@ -714,8 +713,9 @@ test.describe("Wave-11 状态条布局稳定性（真实浏览器）", () => {
       };
     });
 
-    expect(probe.classes, "M5 图标必须携带 runtime-status-orbit").toContain("runtime-status-orbit");
-    expect(probe.directChildCount, "M5 orbit 图标必须包含 ring/dot 两个子节点").toBeGreaterThanOrEqual(2);
+    expect(probe.classes, "M5 图标必须携带 runtime-status-braille").toContain("runtime-status-braille");
+    expect(probe.brailleSvgExists, "M5 Braille 图标必须包含 2x4 点阵 SVG 节点").toBe(true);
+    expect(probe.brailleDotCount, "M5 Braille 图标必须包含 8 个点阵圆点").toBe(8);
     expect(probe.iconHasLegacyClass, "M5 不得残留 snake-spinner/animate-spin").toBe(false);
     expect(probe.barHasLegacyClass, "M5 状态条内不得残留 snake-spinner/animate-spin").toBe(false);
     expect(probe.animatedCount, "M5 必须存在真实运行的 CSS 动画").toBeGreaterThanOrEqual(1);
@@ -733,7 +733,7 @@ test.describe("Wave-11 状态条布局稳定性（真实浏览器）", () => {
       expect(seconds).toBeLessThanOrEqual(ICON_ANIMATION_DURATION_RANGE_MS[1] / 1000);
     }
 
-    await page.screenshot({ path: path.join(EVIDENCE_DIR, "status-flow-orbit-icon.png") });
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, "status-flow-braille-icon.png") });
 
     // reduced-motion：所有图标动画必须为 none（前置已证明存在非 none 动画，故本断言非空转）
     await page.emulateMedia({ reducedMotion: "reduce" });

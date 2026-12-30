@@ -22,6 +22,7 @@ const REQUIRED_COMBOS = [
   "Mod+Z",
   "Mod+T",
   "Mod+B",
+  "Mod+O",
   "Alt+↑",
   "Alt+↓",
   "Esc+Esc",
