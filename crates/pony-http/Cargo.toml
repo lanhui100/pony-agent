@@ -1,6 +1,6 @@
 [package]
 name = "pony-http"
-version = "0.1.191"
+version = "0.1.192"
 edition = "2021"
 description = "Mountable Axum HTTP router for pony-agent runtime turns and pony-workflow runs"
 
