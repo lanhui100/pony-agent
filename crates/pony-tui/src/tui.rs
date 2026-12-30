@@ -205,6 +205,7 @@ pub use self::projection::*;
 
 #[path = "tui/input.rs"]
 pub mod input;
+pub mod mention;
 pub use self::input::*;
 #[path = "tui/queue.rs"]
 mod queue;
@@ -988,3 +989,10 @@ mod ask_timed_degrade_tests;
 #[cfg(test)]
 #[path = "tui/tests/history_agents_backfill_tests.rs"]
 mod history_agents_backfill_tests;
+
+#[cfg(test)]
+#[path = "tui/tests/mention_phase1_tests.rs"]
+mod mention_phase1_tests;
+#[cfg(test)]
+#[path = "tui/tests/mention_phase2_disambiguation_tests.rs"]
+mod mention_phase2_disambiguation_tests;

@@ -700,6 +700,16 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         }
     }
 
+    if match_cmds.is_empty() && state.mode == InteractionMode::Normal && state.mention_popup.is_active() {
+        state.sync_mention_popup_if_index_updated();
+        let load_state = if state.workspace_file_index.is_loading() {
+            crate::tui::mention::render::IndexLoadState::Loading
+        } else {
+            crate::tui::mention::render::IndexLoadState::Ready
+        };
+        crate::tui::mention::render::render_mention_popup(f, band, chat_rect, content, &state.mention_popup, load_state);
+    }
+
     // ── 模态面板（会话 / 提供商 / 模型 / 新增提供商）──────────────────────
     let max_rows = usize::from(area.height.saturating_sub(8).max(3));
     let panel_rect = |w: u16, h: u16| -> Rect {

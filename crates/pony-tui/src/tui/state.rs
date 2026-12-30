@@ -501,6 +501,12 @@ pub struct TuiState {
     pub input_buffer: String,
     /// 长文本粘贴的折叠展示区间（纯展示元数据，不修改 `input_buffer` 原文）。
     pub collapsed_pastes: Vec<CollapsedPasteSpan>,
+    /// `@` 结构化引用区间（Phase 1 文件引用 / Phase 2 队友引用）。
+    pub mention_spans: Vec<super::mention::MentionSpan>,
+    /// `@` 补全浮层状态。
+    pub mention_popup: super::mention::MentionPopupState,
+    /// 工作区文件异步索引（供 `@` 补全模糊搜索）。
+    pub workspace_file_index: super::mention::WorkspaceFileIndex,
     /// 输入光标（按 char 计数的插入点），与 input_buffer 严格同步。
     pub input_cursor: usize,
     /// Up/Down 垂直移动时保留的目标显示列；任何水平移动或编辑都会清空。
@@ -822,6 +828,9 @@ impl Default for TuiState {
             messages: Vec::new(),
             input_buffer: String::new(),
             collapsed_pastes: Vec::new(),
+            mention_spans: Vec::new(),
+            mention_popup: super::mention::MentionPopupState::default(),
+            workspace_file_index: super::mention::WorkspaceFileIndex::new(canonical_workspace.clone()),
             input_cursor: 0,
             input_desired_col: None,
             is_streaming: false,
@@ -1653,6 +1662,8 @@ impl TuiState {
         self.add_provider_form = AddProviderForm::default();
         self.input_buffer.clear();
         self.collapsed_pastes.clear();
+        self.mention_spans.clear();
+        self.mention_popup.clear();
         self.input_cursor = 0;
         self.input_desired_col = None;
     }
@@ -1663,6 +1674,8 @@ impl TuiState {
         self.add_provider_form = AddProviderForm::default();
         self.input_buffer.clear();
         self.collapsed_pastes.clear();
+        self.mention_spans.clear();
+        self.mention_popup.clear();
         self.input_cursor = 0;
         self.input_desired_col = None;
     }
@@ -2400,7 +2413,7 @@ impl TuiState {
         }
     }
 
-    fn remove_collapsed_paste_at(&mut self, span_index: usize) {
+    pub(crate) fn remove_collapsed_paste_at(&mut self, span_index: usize) {
         let span = self.collapsed_pastes.remove(span_index);
         let removed_chars = span.end_char.saturating_sub(span.start_char);
         let start_byte = self.input_byte_index(span.start_char);
@@ -2412,14 +2425,18 @@ impl TuiState {
                 rest.end_char -= removed_chars;
             }
         }
+        super::mention::shift_spans_on_delete(&mut self.mention_spans, span.start_char, span.end_char);
         self.input_cursor = span.start_char;
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     /// 整体替换输入内容，并把光标移到末尾（命令补全/回填专用）。
     pub fn set_input(&mut self, text: &str) {
         self.input_buffer = text.to_string();
         self.collapsed_pastes.clear();
+        self.mention_spans.clear();
+        self.mention_popup.clear();
         self.input_cursor = self.input_buffer.chars().count();
         self.input_desired_col = None;
         self.splash_recent_selected = None;
@@ -2430,9 +2447,11 @@ impl TuiState {
         let byte = self.input_byte_index(cursor);
         self.input_buffer.insert(byte, c);
         self.shift_collapsed_pastes_on_insert(cursor, 1);
+        super::mention::shift_spans_on_insert(&mut self.mention_spans, cursor, 1);
         self.input_cursor = cursor + 1;
         self.input_desired_col = None;
         self.splash_recent_selected = None;
+        self.refresh_mention_popup();
     }
 
     pub fn insert_newline(&mut self) {
@@ -2454,6 +2473,7 @@ impl TuiState {
         let inserted_chars = normalized.chars().count();
         self.input_buffer.insert_str(byte, &normalized);
         self.shift_collapsed_pastes_on_insert(cursor, inserted_chars);
+        super::mention::shift_spans_on_insert(&mut self.mention_spans, cursor, inserted_chars);
         if self.mode == InteractionMode::Normal {
             if let Some(display_label) =
                 super::render::composer::format_collapsed_paste_label(&normalized)
@@ -2474,6 +2494,7 @@ impl TuiState {
         self.input_cursor = cursor + inserted_chars;
         self.input_desired_col = None;
         self.splash_recent_selected = None;
+        self.refresh_mention_popup();
     }
 
     pub fn backspace(&mut self) {
@@ -2499,8 +2520,10 @@ impl TuiState {
                 span.end_char -= 1;
             }
         }
+        super::mention::shift_spans_on_delete(&mut self.mention_spans, del_char, del_char + 1);
         self.input_cursor = del_char;
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     pub fn delete_forward(&mut self) {
@@ -2524,7 +2547,9 @@ impl TuiState {
                 span.end_char -= 1;
             }
         }
+        super::mention::shift_spans_on_delete(&mut self.mention_spans, cursor, cursor + 1);
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     pub fn move_cursor_left(&mut self) {
@@ -2539,6 +2564,7 @@ impl TuiState {
             self.input_cursor = cursor - 1;
         }
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     pub fn move_cursor_right(&mut self) {
@@ -2554,6 +2580,7 @@ impl TuiState {
             self.input_cursor = cursor + 1;
         }
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     /// ↑/↓：输入框内跨可视行移动光标（列对齐见 [`vertical_cursor_target`]）。
@@ -2579,6 +2606,7 @@ impl TuiState {
         );
         self.input_cursor = proj.display_to_buffer_cursor_with_bias(disp_cursor, Some(direction));
         self.input_desired_col = desired_col;
+        self.refresh_mention_popup();
     }
 
     pub fn cursor_line_home(&mut self) {
@@ -2594,6 +2622,7 @@ impl TuiState {
         }
         self.input_cursor = proj.display_to_buffer_cursor(idx);
         self.input_desired_col = None;
+        self.refresh_mention_popup();
     }
 
     pub fn cursor_line_end(&mut self) {
@@ -2609,51 +2638,7 @@ impl TuiState {
         }
         self.input_cursor = proj.display_to_buffer_cursor(idx);
         self.input_desired_col = None;
-    }
-
-    /// Ctrl+W：向左删除一个词（光标紧跟在折叠粘贴块之后时整块删除）。
-    pub fn delete_word_backward(&mut self) {
-        let cursor = self.input_cursor.min(self.input_char_len());
-        if let Some(span_idx) = self
-            .collapsed_pastes
-            .iter()
-            .position(|span| cursor > span.start_char && cursor <= span.end_char)
-        {
-            self.remove_collapsed_paste_at(span_idx);
-            return;
-        }
-        let chars: Vec<char> = self.input_buffer.chars().collect();
-        let mut idx = cursor;
-        while idx > 0 && chars[idx - 1].is_whitespace() {
-            if self
-                .collapsed_pastes
-                .iter()
-                .any(|span| idx > span.start_char && idx <= span.end_char)
-            {
-                break;
-            }
-            self.backspace();
-            idx -= 1;
-        }
-        if let Some(span_idx) = self
-            .collapsed_pastes
-            .iter()
-            .position(|span| idx > span.start_char && idx <= span.end_char)
-        {
-            self.remove_collapsed_paste_at(span_idx);
-            return;
-        }
-        while idx > 0 && !chars[idx - 1].is_whitespace() {
-            if self
-                .collapsed_pastes
-                .iter()
-                .any(|span| idx > span.start_char && idx <= span.end_char)
-            {
-                break;
-            }
-            self.backspace();
-            idx -= 1;
-        }
+        self.refresh_mention_popup();
     }
 
     pub fn clear_input(&mut self) {
@@ -2665,6 +2650,8 @@ impl TuiState {
         }
         self.input_buffer.clear();
         self.collapsed_pastes.clear();
+        self.mention_spans.clear();
+        self.mention_popup.clear();
         self.input_cursor = 0;
     }
 

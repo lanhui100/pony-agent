@@ -184,6 +184,7 @@ pub fn sync_mention_picker(state: &mut TuiState) {
         query,
         selected: prev_selected.min(candidates.len().saturating_sub(1)),
     });
+    state.mention_popup.clear();
 }
 
 /// 将光标处的 `@query` 替换为 `@{target} `，并按字符下标精确回写 `state.input_cursor`。
@@ -192,15 +193,41 @@ fn apply_mention_completion(state: &mut TuiState, target: &str) -> bool {
         extract_active_mention_query(&state.input_buffer, state.input_cursor)
     else {
         state.bots.mention_picker = None;
+        state.mention_popup.clear();
         return false;
     };
-    let replacement = format!("@{target} ");
+    let at_char = state.input_buffer[..at_byte].chars().count();
+    let old_end_char = state.input_buffer[..cursor_byte].chars().count();
+    let literal = format!("@{target}");
+    let replacement = format!("{literal} ");
+    let replacement_chars = replacement.chars().count();
     state
         .input_buffer
         .replace_range(at_byte..cursor_byte, &replacement);
     let new_cursor_byte = at_byte + replacement.len();
     state.input_cursor = state.input_buffer[..new_cursor_byte].chars().count();
+    let removed_chars = old_end_char.saturating_sub(at_char);
+    state
+        .collapsed_pastes
+        .retain(|p| p.end_char <= at_char || p.start_char >= old_end_char);
+    for paste in &mut state.collapsed_pastes {
+        if paste.start_char >= old_end_char {
+            paste.start_char = paste.start_char - removed_chars + replacement_chars;
+            paste.end_char = paste.end_char - removed_chars + replacement_chars;
+        }
+    }
+    crate::tui::mention::shift_spans_on_delete(&mut state.mention_spans, at_char, old_end_char);
+    crate::tui::mention::shift_spans_on_insert(&mut state.mention_spans, at_char, replacement_chars);
+    let literal_chars = literal.chars().count();
+    state.mention_spans.push(crate::tui::mention::MentionSpan {
+        start_char: at_char,
+        end_char: at_char + literal_chars,
+        kind: crate::tui::mention::MentionKind::Teammate(target.to_string()),
+        literal,
+    });
+    state.mention_spans.sort_by_key(|span| span.start_char);
     state.bots.mention_picker = None;
+    state.mention_popup.clear();
     true
 }
 
@@ -240,7 +267,7 @@ pub fn parse_teammate_mention_command(input: &str, state: &TuiState) -> Option<(
 
 /// 检测仅输入了 `@<搭档target>`（无正文）的裸提及其规范 target。
 #[must_use]
-fn parse_bare_teammate_mention(input: &str, state: &TuiState) -> Option<String> {
+pub(crate) fn parse_bare_teammate_mention(input: &str, state: &TuiState) -> Option<String> {
     let trimmed = input.trim();
     let rest = trimmed.strip_prefix('@')?;
     if rest.chars().any(char::is_whitespace) {
@@ -261,10 +288,12 @@ pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> b
     let Some((target, body)) = parse_teammate_mention_command(raw_input, state) else {
         return false;
     };
+    let (formatted_body, _) =
+        crate::tui::mention::apply_file_mentions_to_prompt(&body, &[], &state.workspace);
     let host_sid = effective_host_session_id(state).to_string();
     let args = SendMessageArgs {
         target: target.clone(),
-        message: body.clone(),
+        message: formatted_body,
         mode: Some(MessageDeliveryMode::Steer),
     };
     match state.with_team_registry(|| {
