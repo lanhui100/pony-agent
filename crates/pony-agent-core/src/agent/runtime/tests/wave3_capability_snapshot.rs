@@ -652,3 +652,92 @@ fn headless_readonly_and_auditor_execute_git_diff_and_git_read_extensions_end_to
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn wave3_minimal_mode_preserves_immutable_system_prompt_and_compaction_prefix() {
+    let pinned = "You are Pony Agent (host-pinned minimal benchmark contract).";
+    let rt = AgentRuntimeBuilder::new()
+        .system_prompt(pinned)
+        .build();
+    let mut input = sample_turn_input(Some("wave3-minimal-immutable"), "run check");
+    input.harness_mode = Some(HarnessMode::Minimal);
+    let prepared = rt.prepare_turn(&input, true, None).expect("prepare_turn");
+    assert_eq!(
+        prepared.planning_request.input.first().map(|m| m.content.as_str()),
+        Some(pinned),
+        "HarnessMode::Minimal must preserve host-pinned immutable_system_prompt"
+    );
+
+    let prefix_ctx = rt.compaction_prefix_context(
+        &prepared.provider,
+        HarnessMode::Minimal,
+        input.workspace_mode.as_deref(),
+    );
+    let session_snapshot = rt
+        .sessions
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot_at(input.session_id.as_deref(), None, &[]);
+    let (stable_input_prefix, _stable_native_prefix, stable_obs, _semi_obs) =
+        stable_compaction_prefix_with_snapshot(
+            &prefix_ctx.graph_name,
+            &prepared.provider,
+            &session_snapshot,
+            prefix_ctx.harness_mode,
+            &prefix_ctx.planner_skills,
+            prefix_ctx.workspace_mode.as_deref(),
+            prefix_ctx.capability_snapshot.as_ref(),
+        );
+    assert_eq!(
+        stable_input_prefix.first().map(|m| m.content.as_str()),
+        Some(pinned),
+        "Prefix-Fork compaction in Minimal mode must also preserve immutable_system_prompt"
+    );
+    assert_eq!(
+        prepared.planning_request.observation.stable_prefix_text,
+        stable_obs
+    );
+}
+
+#[test]
+fn wave3_teammate_recipes_inject_teammate_policy_template() {
+    use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+    // 1. teammate_worker: gets full 5-bullet TEAMMATE_POLICY_TEMPLATE including write/CAS guidance.
+    let worker_recipe = Recipe::for_teammate(
+        None,
+        &ExecutionPolicy::non_interactive(PermissionProfile::WorkspaceWrite),
+    );
+    let worker_rt = test_runtime_for_recipe(worker_recipe);
+    let input = sample_turn_input(Some("wave3-teammate-worker"), "implement slice");
+    let worker_prepared = worker_rt.prepare_turn(&input, true, None).expect("prepare_turn");
+    let worker_policy = worker_prepared
+        .capability_snapshot
+        .rendered_team_policy
+        .as_deref()
+        .expect("teammate_worker should inject TEAMMATE_POLICY_TEMPLATE");
+    assert!(worker_policy.starts_with("You are a teammate in an Agent Team"));
+    assert!(worker_policy.contains("Read/Edit/Write"));
+    assert!(worker_policy.contains("team_task_list"));
+    assert!(worker_policy.contains("send_message"));
+    assert!(!worker_policy.contains("Agent Teams is available"));
+    assert!(!worker_policy.contains("{{"));
+
+    // 2. teammate_readonly_auditor: gets TEAMMATE_POLICY_TEMPLATE with write/CAS bullet pruned.
+    let ro_recipe = Recipe::for_teammate(
+        None,
+        &ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly),
+    );
+    let ro_rt = test_runtime_for_recipe(ro_recipe);
+    let ro_prepared = ro_rt.prepare_turn(&input, true, None).expect("prepare_turn");
+    let ro_policy = ro_prepared
+        .capability_snapshot
+        .rendered_team_policy
+        .as_deref()
+        .expect("teammate_readonly_auditor should inject TEAMMATE_POLICY_TEMPLATE");
+    assert!(ro_policy.starts_with("You are a teammate in an Agent Team"));
+    assert!(!ro_policy.contains("cas_conflict"));
+    assert!(ro_policy.contains("team_task_list"));
+    assert!(ro_policy.contains("send_message"));
+    assert!(!ro_policy.contains("{{"));
+}

@@ -1119,6 +1119,7 @@ impl AgentRuntime {
             rendered_base_prompt,
             rendered_team_policy,
             rendered_preset_persona,
+            immutable_system_prompt: self.immutable_system_prompt.clone(),
             execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 
