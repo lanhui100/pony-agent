@@ -985,6 +985,13 @@ fn batch3_client_surface_emits_langfuse_trace_tags() {
     let _guard = gate_lock();
     otel::set_reporting_enabled(false);
     otel::shutdown();
+    struct SurfaceResetGuard;
+    impl Drop for SurfaceResetGuard {
+        fn drop(&mut self) {
+            otel::set_client_surface("");
+        }
+    }
+    let _surface_guard = SurfaceResetGuard;
     otel::set_client_surface("desktop");
 
     let (port, sink) = spawn_otlp_sink(Duration::from_millis(1_500));

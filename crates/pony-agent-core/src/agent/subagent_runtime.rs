@@ -1198,6 +1198,13 @@ impl HostTurnEngine {
         let child_execution_policy = derive_child_execution_policy(
             request, effective_write_scopes.as_deref(), max_tool_followups, max_tokens,
         );
+        let effective_timeout_ms = match child_execution_policy.budget.remaining_ms_at(turn_started_at_ms) {
+            Some(rem_ms) => {
+                let bounded = rem_ms.max(1);
+                if request.timeout_ms > 0 { request.timeout_ms.min(bounded) } else { bounded }
+            }
+            None => request.timeout_ms,
+        };
         let subagent_recipe = if request.is_teammate {
             crate::agent::recipes::Recipe::for_teammate(request.role_preset, &child_execution_policy)
         } else {
@@ -1212,6 +1219,7 @@ impl HostTurnEngine {
             workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe, turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
             max_tool_followups, max_tokens, cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent, prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
             execution_policy: child_execution_policy, preset_persona: request.preset.and_then(crate::agent::subagent_preset::format_preset_persona_prompt),
+            workspace_mode: crate::agent::session_prefix_freeze::inherited_workspace_mode_for_child(request.parent_session_id, request.is_teammate.then_some(request.session_id).flatten()),
             isolation_scope: inherited_isolation.clone(),
             team_registry: Arc::clone(&inherited_team),
         };
@@ -1223,7 +1231,7 @@ impl HostTurnEngine {
         let outcome_res = self.await_subagent_worker_outcome(AwaitWorkerCtx {
             session_id: &session_id,
             turn_id: &turn_id,
-            timeout_ms: request.timeout_ms,
+            timeout_ms: effective_timeout_ms,
             control: &control,
             turn_cancel: &turn_cancel,
             child_token: child_token.as_ref(),
@@ -1343,10 +1351,6 @@ struct AwaitWorkerCtx<'a> {
     worker: std::thread::JoinHandle<()>,
 }
 
-
-
-
-
 struct FinalizeSubagentCtx<'a> {
     session_id: &'a str,
     turn_result: crate::agent::runtime::TurnResult,
@@ -1378,6 +1382,7 @@ struct SubagentWorkerSpec {
     history: Vec<crate::agent::session::TurnHistoryMessage>,
     forked_native_transcript: Vec<serde_json::Value>,
     workspace_id: Option<String>,
+    workspace_mode: Option<String>,
     execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
     preset_persona: Option<String>,
     isolation_scope: Option<Arc<crate::agent::runtime_isolation::RuntimeIsolationScope>>,
@@ -1578,7 +1583,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
                 provider_id: None,
                 model_id: None,
                 reasoning_effort: selection_effort,
-                workspace_mode: None,
+                workspace_mode: spec.workspace_mode,
                 session_id: Some(spec.session_id),
                 node_id: None,
                 history: turn_history,
@@ -2947,6 +2952,15 @@ pub fn derive_child_execution_policy(
         .allowed_tools
         .map(|items| items.iter().map(ToolSpecPattern::tool_name).collect());
 
+    let now_ms = now_unix_ms_subagent();
+    let (child_timeout_secs, child_deadline_unix_ms) = if request.timeout_ms > 0 {
+        (
+            Some(request.timeout_ms.div_ceil(1_000)),
+            Some(now_ms.saturating_add(request.timeout_ms)),
+        )
+    } else {
+        (None, None)
+    };
     let child = ExecutionPolicy {
         interaction: HostInteraction::NonInteractive,
         profile,
@@ -2956,7 +2970,8 @@ pub fn derive_child_execution_policy(
         disallowed_skills: request.preset.map(|p| p.disallowed_skills.clone()).unwrap_or_default(),
         allow_global_skill_symlink_escape: false,
         budget: ExecutionBudget {
-            timeout_secs: Some((request.timeout_ms / 1000).max(1)),
+            timeout_secs: child_timeout_secs,
+            deadline_unix_ms: child_deadline_unix_ms,
             max_tool_hops: None,
             max_tool_followups,
             max_tokens,
@@ -2971,8 +2986,13 @@ pub fn derive_child_execution_policy(
         parent_owned.as_ref()
     };
 
-    match parent_ref {
+    let mut narrowed = match parent_ref {
         Some(parent) => parent.narrow(&child),
         None => child,
-    }
+    };
+    narrowed.budget = narrowed
+        .budget
+        .with_anchored_deadline(now_ms)
+        .clamp_timeout_to_deadline(now_ms);
+    narrowed
 }

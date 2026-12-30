@@ -123,6 +123,7 @@ fn spawn_args(name: &str, prompt: &str) -> SpawnTeammateArgs {
         tier: None,
         required_capabilities: None,
         reasoning_effort: None, preset: None,
+        timeout: None,
     }
 }
 

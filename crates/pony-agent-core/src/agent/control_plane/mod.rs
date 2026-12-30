@@ -1351,6 +1351,7 @@ impl HostControlPlane {
     ) -> Result<GraphRunTurnResponse, String> {
         // T7：本 run 的授权事实来自原始输入，续轮必须继承它（不能丢成 None）。
         let inherited_authorization_mode = prepared.input.tool_authorization_mode.clone();
+        let inherited_workspace_mode = prepared.input.workspace_mode.clone();
         let mut state = goal_round_loop::ContinuationState::new();
         loop {
             let response = self.execute_tracked_graph_run_stream_step(sink, prepared)?;
@@ -1360,6 +1361,7 @@ impl HostControlPlane {
                 &response,
                 &mut state,
                 inherited_authorization_mode.as_deref(),
+                inherited_workspace_mode.as_deref(),
                 move || {
                     pending_session.as_deref().map_or((0, 0), |session| {
                         goal_round_loop::pending_host_request_counts(self, session)
@@ -2210,6 +2212,7 @@ impl HostControlPlane {
         self.note_user_message_entry(&input);
         // T7：同上——续轮/推进继承原会话授权事实（无事实时按 read_only 兜底）。
         let inherited_authorization_mode = input.tool_authorization_mode.clone();
+        let inherited_workspace_mode = input.workspace_mode.clone();
         // O2（2026-11-27）：与 `execute_graph_run_stream` 同一套判据（`goal_round_loop` 模块头注释）。
         let mut state = goal_round_loop::ContinuationState::new();
         // O4：首轮沿用调用方声明（人类直发轮为 `None` ⇒ 文案嗅探兜底）；一旦进入自动续轮，
@@ -2226,6 +2229,7 @@ impl HostControlPlane {
                 &response,
                 &mut state,
                 inherited_authorization_mode.as_deref(),
+                inherited_workspace_mode.as_deref(),
                 move || {
                     pending_session.as_deref().map_or((0, 0), |session| {
                         goal_round_loop::pending_host_request_counts(self, session)

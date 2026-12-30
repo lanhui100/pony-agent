@@ -25,8 +25,7 @@ const DEFAULT_PROVIDER = process.env.PONY_REVIEW_PROVIDER || "ponyllm";
 const DEFAULT_MODEL = process.env.PONY_REVIEW_MODEL || "deepseek-free";
 const DEFAULT_REDLINE_FILE = ".github/redline-paths.txt";
 const DEFAULT_TIMEOUT_SECS = 1800;
-const MAX_TIMEOUT_SECS = 86400;
-const DEFAULT_MAX_TOOL_HOPS = 24;
+const MAX_TIMEOUT_SECS = 30 * 24 * 60 * 60; // 30d = 2,592,000s（与 pony-protocol 对齐）
 const MAX_TOOL_HOPS_CAP = 1000;
 const DEFAULT_MAX_RETRIES = 2;
 const MAX_RETRIES_CAP = 5;
@@ -102,6 +101,87 @@ export function matchRedlinePaths(changedFiles, patterns) {
     }
   }
   return matched;
+}
+
+const DURATION_UNIT_MULTIPLIERS = {
+  s: { bit: 1, mult: 1 },
+  sec: { bit: 1, mult: 1 },
+  secs: { bit: 1, mult: 1 },
+  second: { bit: 1, mult: 1 },
+  seconds: { bit: 1, mult: 1 },
+  m: { bit: 2, mult: 60 },
+  min: { bit: 2, mult: 60 },
+  mins: { bit: 2, mult: 60 },
+  minute: { bit: 2, mult: 60 },
+  minutes: { bit: 2, mult: 60 },
+  h: { bit: 4, mult: 3600 },
+  hr: { bit: 4, mult: 3600 },
+  hrs: { bit: 4, mult: 3600 },
+  hour: { bit: 4, mult: 3600 },
+  hours: { bit: 4, mult: 3600 },
+  d: { bit: 8, mult: 86400 },
+  day: { bit: 8, mult: 86400 },
+  days: { bit: 8, mult: 86400 },
+};
+
+export function parseHumanDurationSecs(rawValue) {
+  if (typeof rawValue === "number") {
+    if (!Number.isInteger(rawValue) || rawValue < 1 || rawValue > MAX_TIMEOUT_SECS) {
+      throw new Error(`--timeout 必须是 1..${MAX_TIMEOUT_SECS}s（30d）的时长，实际为 ${rawValue}`);
+    }
+    return rawValue;
+  }
+  const str = String(rawValue ?? "").trim();
+  if (!str) {
+    throw new Error("--timeout 不能为空（示例：30s、30m、2h、1d、1h30m）");
+  }
+  if (/^\d+$/.test(str)) {
+    const parsed = Number.parseInt(str, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TIMEOUT_SECS) {
+      throw new Error(`--timeout 超出允许范围（1s..30d），实际为 ${JSON.stringify(rawValue)}`);
+    }
+    return parsed;
+  }
+  let idx = 0;
+  let total = 0;
+  let seen = 0;
+  let parsedAny = false;
+  while (idx < str.length) {
+    while (idx < str.length && /\s/.test(str[idx])) idx += 1;
+    if (idx >= str.length) break;
+    const numStart = idx;
+    while (idx < str.length && str[idx] >= "0" && str[idx] <= "9") idx += 1;
+    if (idx === numStart) {
+      throw new Error(`--timeout 格式非法（支持 s/m/h/d 及组合，如 30m、1h30m、1d），实际为 ${JSON.stringify(rawValue)}`);
+    }
+    const num = Number.parseInt(str.slice(numStart, idx), 10);
+    const unitStart = idx;
+    while (idx < str.length && /[A-Za-z]/.test(str[idx])) idx += 1;
+    if (idx === unitStart) {
+      throw new Error(`--timeout 缺少单位（支持 s/m/h/d，如 30m、1h30m），实际为 ${JSON.stringify(rawValue)}`);
+    }
+    const unitRaw = str.slice(unitStart, idx);
+    const entry = DURATION_UNIT_MULTIPLIERS[unitRaw.toLowerCase()];
+    if (!entry) {
+      throw new Error(`--timeout 包含无效单位 ${JSON.stringify(unitRaw)}（仅支持 s/m/h/d）`);
+    }
+    if ((seen & entry.bit) !== 0) {
+      throw new Error(`--timeout 单位 ${JSON.stringify(unitRaw)} 重复出现，实际为 ${JSON.stringify(rawValue)}`);
+    }
+    seen |= entry.bit;
+    if (!Number.isSafeInteger(num) || num > Math.floor(MAX_TIMEOUT_SECS / entry.mult)) {
+      throw new Error(`--timeout 超出允许范围（1s..30d），实际为 ${JSON.stringify(rawValue)}`);
+    }
+    total += num * entry.mult;
+    if (total > MAX_TIMEOUT_SECS) {
+      throw new Error(`--timeout 超出允许范围（1s..30d），实际为 ${JSON.stringify(rawValue)}`);
+    }
+    parsedAny = true;
+  }
+  if (!parsedAny || total < 1) {
+    throw new Error(`--timeout 超出允许范围（1s..30d），实际为 ${JSON.stringify(rawValue)}`);
+  }
+  return total;
 }
 
 export function parseTimeoutSecs(rawValue) {
@@ -501,7 +581,6 @@ export function extractReviewTextFromEnvelope(envelope) {
 
 export function buildPonyArgs(opts) {
   const timeoutSecs = parseTimeoutSecs(opts.timeoutSecs);
-  const maxToolHops = parseMaxToolHops(opts.maxToolHops ?? DEFAULT_MAX_TOOL_HOPS);
   const args = [];
   if (opts.gateway) {
     args.push("-g", opts.gateway);
@@ -521,11 +600,12 @@ export function buildPonyArgs(opts) {
     "deny",
     "--timeout-secs",
     String(timeoutSecs),
-    "--max-tool-hops",
-    String(maxToolHops),
-    "-p",
-    opts.prompt,
   );
+  if (opts.maxToolHops !== undefined && opts.maxToolHops !== null) {
+    const maxToolHops = parseMaxToolHops(opts.maxToolHops);
+    args.push("--max-tool-hops", String(maxToolHops));
+  }
+  args.push("-p", opts.prompt);
   return args;
 }
 
@@ -669,7 +749,7 @@ function parseArgs(argv) {
     timeoutSecs: DEFAULT_TIMEOUT_SECS,
     maxToolHops: process.env.PONY_REVIEW_MAX_TOOL_HOPS
       ? parseMaxToolHops(process.env.PONY_REVIEW_MAX_TOOL_HOPS)
-      : DEFAULT_MAX_TOOL_HOPS,
+      : null,
     maxRetries: DEFAULT_MAX_RETRIES,
     retryBaseDelaySecs: DEFAULT_RETRY_BASE_DELAY_SECS,
     outJson: "",
@@ -697,6 +777,7 @@ function parseArgs(argv) {
       case "--gateway": opts.gateway = next(); break;
       case "--redline-file": opts.redlineFile = next(); break;
       case "--pony-bin": opts.ponyBin = next(); break;
+      case "--timeout": opts.timeoutSecs = parseHumanDurationSecs(next()); break;
       case "--timeout-secs": opts.timeoutSecs = parseTimeoutSecs(next()); break;
       case "--max-tool-hops": opts.maxToolHops = parseMaxToolHops(next()); break;
       case "--max-retries": opts.maxRetries = parseNonNegativeInt("--max-retries", next(), MAX_RETRIES_CAP); break;
@@ -711,7 +792,7 @@ function parseArgs(argv) {
         console.log(
           "Usage: node scripts/pr-review.mjs [--base origin/main] [--head HEAD] [-w <dir>]\n" +
           "  [--provider ponyllm] [-m deepseek-free] [-g <gateway-url>]\n" +
-          "  [--timeout-secs 1800] [--max-tool-hops 24] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
+          "  [--timeout 30m | --timeout-secs 1800] [--max-tool-hops <n>] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
           "  [--out-json <path>] [--out-markdown <path>]\n" +
           "  [--check-redline-only] [--validate-json <path>]",
         );

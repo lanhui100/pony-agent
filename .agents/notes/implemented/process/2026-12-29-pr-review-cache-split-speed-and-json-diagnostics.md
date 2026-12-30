@@ -20,7 +20,7 @@ Status: implemented
    - 在 `scripts/pr-review.spec.mjs` Section 12 机械断言两端缓存 key 表达式逐字一致、`pr-review.yml` 纯只读、`warm-pony-review-cache` 不进入 `verify.needs`。
 2. **只读 Git 扩展放开可选 `description` 与跳数收敛护栏**：
    - `crates/pony-tools/src/capabilities/git_read_extensions.rs` 为 `GitLog`/`GitShow`/`GitStatus`/`GitRevParse`/`GitMergeBase` 全部加入可选 `description` 属性（保持 `additionalProperties: false`）；`build_safe_git_args` 跳过纯展示键 `description`（绝不写入 git argv，也不因说明文本含 `-c`/`--config` 误报），并补齐单测。
-   - `scripts/pr-review.mjs` 新增 `--max-tool-hops`（默认 24，支持 CLI 与 `PONY_REVIEW_MAX_TOOL_HOPS` 覆写）透传给 `pony`，激活运行时收敛提醒；更新 `buildReviewPrompt` 与 `.agents/skills/pr-review/SKILL.md`，明确直接通过 `GitDiff`/`GitShow` 取证、≤ 10 文件优先单路速审、派发子智能体须附带已查明 diff 摘要。
+   - `scripts/pr-review.mjs` 新增 `--max-tool-hops`（默认 24，支持 CLI 与 `PONY_REVIEW_MAX_TOOL_HOPS` 覆写）透传给 `pony`，激活运行时收敛提醒；更新 `buildReviewPrompt` 与 `.agents/skills/pr-review/SKILL.md`，明确直接通过 `GitDiff`/`GitShow` 取证、≤ 10 文件优先单路速审、派发子智能体须附带已查明 diff 摘要。（注：默认 24 跳硬顶已由 [2026-12-30-generalized-time-budget-and-pr-review-hops.md](../architecture/2026-12-30-generalized-time-budget-and-pr-review-hops.md) 取代，改为泛化时间预算与中性耗时汇报，`--max-tool-hops` 仅显式传入时生效。）
 3. **Fail-Closed JSON 报错脱敏摘要（`scripts/pr-review.mjs`）**：
    - 保持严格单一 JSON 对象契约不变，在 `extractJsonPayload` 细分失败形态（空输出 / 多代码块 / 围栏外夹杂文本 / 首字符非 `{` / 尾字符非 `}` 截断 / JSON 语法错误），并附加 `formatReplyDiagExcerpt`（自动脱敏常见令牌、Bearer、邮箱并转义三反引号，超长仅保留前后 300 字）。
    - `renderFailClosedMarkdown` 在封套解析后异常时附带 `turn_id`、总耗时与原始回复脱敏摘要，并补齐 `scripts/pr-review.spec.mjs` Section 13 正负样本测试。

@@ -79,6 +79,7 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
     // `ObservabilityBootstrap` 的日志改道 ⇒ `jsonl/sse` 下 JSON 诊断会混入 stdout。
     // 必须在**任何** stdout 输出之前改道：包括 `--help` / 用法错误这类 parse 期输出。
     acp_early_log_redirection(args);
+    pony_agent_core::agent::otel::set_client_surface("acp");
 
     let parsed = match parse_acp_cli_args(args, program_name) {
         Ok(parsed) => parsed,
@@ -281,6 +282,21 @@ fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs,
                 Ok(value) => parsed.workspace = Some(PathBuf::from(value)),
                 Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
+            "--timeout" => {
+                let value = match next_value(args, &mut idx) {
+                    Ok(value) => value,
+                    Err(message) => return Err(acp_usage_error(program_name, &message)),
+                };
+                match pony_protocol::execution_policy::parse_human_duration_secs(&value) {
+                    Ok(secs) => parsed.timeout = Some(Duration::from_secs(secs)),
+                    Err(err) => {
+                        return Err(acp_usage_error(
+                            program_name,
+                            &format!("--timeout 参数非法：{err}"),
+                        ))
+                    }
+                }
+            }
             "--timeout-secs" => {
                 let value = match next_value(args, &mut idx) {
                     Ok(value) => value,
@@ -438,7 +454,7 @@ fn acp_list_sessions(
 fn acp_usage_error(program_name: &str, message: &str) -> i32 {
     eprintln!("\x1b[31mArgument Error:\x1b[0m {message}");
     eprintln!(
-        "用法：{prog} acp [--agent <id>] [--list] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]",
+        "用法：{prog} acp [--agent <id>] [--list] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout <duration>] [--timeout-secs <n>] [--resume <session-id>]",
         prog = program_label(program_name)
     );
     ExitCode::Usage.code()
@@ -671,7 +687,8 @@ fn print_acp_usage(program_name: &str) {
     println!("  -p, --prompt <text>        Run a single delegated turn with the given prompt");
     println!("  --output-format <fmt>      text | jsonl | sse (default: text; jsonl/sse: stdout = events only)");
     println!("  --workspace <dir>          Absolute workspace root for session/new (default: current dir)");
-    println!("  --timeout-secs <n>         Bound the delegated turn (1..=86400); expiry exits with code 7");
+    println!("  --timeout <duration>       Bound the delegated turn (e.g. 30s, 30m, 2h, 1d, 1h30m; max 30d); expiry exits with code 7");
+    println!("  --timeout-secs <n>         Alias for --timeout in whole seconds (1..=2592000); expiry exits with code 7");
     println!("  --resume <session-id>      Resume an existing ACP session; unsupported agents fail");
     println!("                             closed with acp_unavailable (never silently starts a new session)");
     println!("  --list-sessions            List this agent's sessions as JSONL (one JSON object per line)");

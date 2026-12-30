@@ -43,6 +43,7 @@ async function stubReleaseEndpoints(page: Page) {
       body: payload
     });
   await page.route("**/api.github.com/**", fulfillStub);
+  await page.route("**/s3.ponyjob.top/**", fulfillStub);
   await page.route("**/s3.local.ponyjob.top/**", fulfillStub);
 }
 

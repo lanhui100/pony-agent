@@ -12,9 +12,8 @@ pub mod turn_task_registry;
 use crate::commands::diagnostics::StreamDebugMetricsState;
 use crate::commands::settings::load_app_settings;
 use crate::commands::{
-    jobs,
-    acp, ask, capability, diagnostics, goal, history, host, model, plan, session, settings, system,
-    team, turn, workspace,
+    acp, ask, capability, diagnostics, goal, history, host, jobs, model, plan, session, settings,
+    system, team, turn, update, workspace,
 };
 use crate::turn_task_registry::TurnTaskRegistry;
 use tauri::Manager;
@@ -197,6 +196,7 @@ pub fn run() {
             system::open_url,
             system::ponysentry_capture,
             system::usage_governance_summary,
+            update::fetch_latest_release_manifest,
             acp::acp_list_agents,
             acp::acp_delegate_start,
             acp::acp_delegate_cancel

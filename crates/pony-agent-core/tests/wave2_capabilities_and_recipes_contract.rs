@@ -561,4 +561,31 @@ fn subagent_budget_narrows_monotonically_under_parent_policy() {
     let child = derive_child_execution_policy(&req, None, Some(12), Some(50_000));
     assert_eq!(child.budget.max_tool_followups, Some(3));
     assert_eq!(child.budget.max_tokens, Some(4_096));
+    assert_eq!(child.budget.timeout_secs, Some(30));
+    assert!(child.budget.deadline_unix_ms.is_some());
+
+    // Untimed subagent under untimed parent must NOT invent a 1s timeout.
+    let untimed_req = SubagentRunRequest::new("no timeout", 0);
+    let untimed_child = derive_child_execution_policy(&untimed_req, None, None, None);
+    assert_eq!(untimed_child.budget.timeout_secs, None);
+    assert_eq!(untimed_child.budget.deadline_unix_ms, None);
+
+    // Untimed subagent under a parent with an anchored deadline inherits parent's remaining time.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let timed_parent = ExecutionPolicy {
+        budget: ExecutionBudget {
+            timeout_secs: Some(1_800),
+            deadline_unix_ms: Some(now_ms + 180_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut inherited_req = SubagentRunRequest::new("inherit parent deadline", 0);
+    inherited_req.parent_execution_policy = Some(&timed_parent);
+    let inherited_child = derive_child_execution_policy(&inherited_req, None, None, None);
+    assert_eq!(inherited_child.budget.deadline_unix_ms, Some(now_ms + 180_000));
+    assert!(inherited_child.budget.timeout_secs.is_some_and(|s| s > 0 && s <= 180));
 }

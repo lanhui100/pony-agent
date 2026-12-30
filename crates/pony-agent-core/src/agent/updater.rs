@@ -23,7 +23,10 @@ pub const CLI_MANIFEST_ASSET: &str = "pony-cli-latest.json";
 /// 默认更新源仓库（`owner/repo`）；可由 `PONY_UPDATE_REPO` 覆盖。
 pub const DEFAULT_UPDATE_REPO: &str = "lanhui100/pony-agent";
 
-/// 默认 GitHub API 基址；可由 `PONY_UPDATE_API_BASE` 覆盖（必须 `https://` 开头）。
+/// 默认 MinIO 镜像基址（首选）；可由 `PONY_UPDATE_MIRROR_BASE` 覆盖（`off`/`none` 可禁用镜像直走 GitHub）。
+pub const DEFAULT_UPDATE_MIRROR_BASE: &str = "https://s3.ponyjob.top/pony-agent";
+
+/// 默认 GitHub API 基址（兜底）；可由 `PONY_UPDATE_API_BASE` 覆盖（必须 `https://` 开头）。
 pub const DEFAULT_UPDATE_API_BASE: &str = "https://api.github.com";
 
 /// 制品下载总预算默认值（秒）：300s。
@@ -36,6 +39,7 @@ pub const MAX_ALLOWED_DOWNLOAD_BUDGET_SECS: u64 = 1800;
 pub const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 
 // ── 环境变量名（契约 C1 表；全部「非法值回退默认」，禁止静默取 0/空） ──────────
+const MIRROR_BASE_ENV: &str = "PONY_UPDATE_MIRROR_BASE";
 const API_BASE_ENV: &str = "PONY_UPDATE_API_BASE";
 const REPO_ENV: &str = "PONY_UPDATE_REPO";
 const MANIFEST_URL_ENV: &str = "PONY_UPDATE_MANIFEST_URL";
@@ -59,8 +63,9 @@ const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECT_HOPS: usize = 5;
 /// 列表 / 清单请求失败后的唯一一次重试退避。
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);
-/// 生产受信 host（scheme 必须 https）。
-const PRODUCTION_ALLOWED_HOSTS: [&str; 4] = [
+/// 生产受信 host（scheme 必须 https）：MinIO 镜像首选 + GitHub 兜底。
+const PRODUCTION_ALLOWED_HOSTS: [&str; 5] = [
+    "s3.ponyjob.top",
     "api.github.com",
     "github.com",
     "release-assets.githubusercontent.com",
@@ -1062,6 +1067,7 @@ fn phase_log(phase: &str, status: &str, detail: &str) {
 /// 进程内更新配置（由环境变量解析；非法值一律回退默认，见契约 C1 表）。
 #[derive(Debug, Clone)]
 struct UpdateConfig {
+    mirror_base: Option<String>,
     api_base: String,
     repo: String,
     manifest_url: Option<String>,
@@ -1077,32 +1083,71 @@ impl UpdateConfig {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        let mirror_base_raw = std::env::var(MIRROR_BASE_ENV)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let allow_insecure_requested = std::env::var(ALLOW_INSECURE_ENV)
             .map(|value| value.trim() == "1")
             .unwrap_or(false);
-        // 逃生舱需**同时**满足：设置 MANIFEST_URL 且 ALLOW_INSECURE=1（fail-closed，见 C4）。
-        let allow_insecure = allow_insecure_requested && manifest_url_raw.is_some();
+        // 逃生舱需同时满足：ALLOW_INSECURE=1 且显式给出本地 loopback 清单/镜像地址（fail-closed，见 C4）。
+        let manifest_escape = allow_insecure_requested
+            && manifest_url_raw
+                .as_deref()
+                .is_some_and(is_local_http_url);
+        let mirror_escape = allow_insecure_requested
+            && mirror_base_raw
+                .as_deref()
+                .is_some_and(is_local_http_url);
+        let allow_insecure = manifest_escape || mirror_escape;
+
         let manifest_url = manifest_url_raw.filter(|url| {
             url.starts_with("https://") || (allow_insecure && is_local_http_url(url))
         });
-        let allow_insecure = allow_insecure && manifest_url.is_some();
-        let api_base = std::env::var(API_BASE_ENV)
+        let api_base_raw = std::env::var(API_BASE_ENV)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| {
-                value.starts_with("https://") || (allow_insecure && value.starts_with("http://"))
-            }).map_or_else(|| DEFAULT_UPDATE_API_BASE.to_string(), |value| value.trim_end_matches('/').to_string());
+                value.starts_with("https://") || (allow_insecure && is_local_http_url(value))
+            });
+        let custom_api_base = api_base_raw.is_some();
+        let api_base = api_base_raw.map_or_else(
+            || DEFAULT_UPDATE_API_BASE.to_string(),
+            |value| value.trim_end_matches('/').to_string(),
+        );
         let repo = std::env::var(REPO_ENV)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| is_valid_repo_slug(value))
             .unwrap_or_else(|| DEFAULT_UPDATE_REPO.to_string());
+        let mirror_base = match mirror_base_raw {
+            Some(raw) if raw.eq_ignore_ascii_case("none") || raw.eq_ignore_ascii_case("off") => {
+                None
+            }
+            Some(raw)
+                if raw.starts_with("https://") || (allow_insecure && is_local_http_url(&raw)) =>
+            {
+                Some(raw.trim_end_matches('/').to_string())
+            }
+            _ => {
+                // 仅默认仓库与默认 API 基址时默认走官方 MinIO 镜像；显式切仓或自定义 API 时不串源。
+                if !custom_api_base && repo == DEFAULT_UPDATE_REPO {
+                    Some(DEFAULT_UPDATE_MIRROR_BASE.to_string())
+                } else {
+                    None
+                }
+            }
+        };
         let download_budget = std::env::var(DOWNLOAD_BUDGET_ENV)
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|seconds| (1..=MAX_ALLOWED_DOWNLOAD_BUDGET_SECS).contains(seconds))
-            .map_or(Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS), Duration::from_secs);
+            .map_or(
+                Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS),
+                Duration::from_secs,
+            );
         Self {
+            mirror_base,
             api_base,
             repo,
             manifest_url,
@@ -1113,11 +1158,18 @@ impl UpdateConfig {
     }
 
     fn escape_hatch(&self) -> bool {
-        self.allow_insecure && self.manifest_url.is_some()
+        self.allow_insecure && (self.manifest_url.is_some() || self.mirror_base.is_some())
     }
 
     fn manifest_host(&self) -> Option<String> {
         self.manifest_url
+            .as_deref()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().map(str::to_string))
+    }
+
+    fn mirror_host(&self) -> Option<String> {
+        self.mirror_base
             .as_deref()
             .and_then(|url| reqwest::Url::parse(url).ok())
             .and_then(|url| url.host_str().map(str::to_string))
@@ -1155,15 +1207,19 @@ fn url_allowed(url: &reqwest::Url, config: &UpdateConfig) -> bool {
         return false;
     };
     let manifest_host = config.manifest_host();
+    let mirror_host = config.mirror_host();
     match url.scheme() {
         "https" => {
             PRODUCTION_ALLOWED_HOSTS.contains(&host)
-                || (config.escape_hatch() && manifest_host.as_deref() == Some(host))
+                || (config.escape_hatch()
+                    && (manifest_host.as_deref() == Some(host)
+                        || mirror_host.as_deref() == Some(host)))
         }
         "http" => {
             config.escape_hatch()
                 && (LOOPBACK_ALLOWED_HOSTS.contains(&host)
-                    || manifest_host.as_deref() == Some(host))
+                    || manifest_host.as_deref() == Some(host)
+                    || mirror_host.as_deref() == Some(host))
         }
         _ => false,
     }
@@ -1337,11 +1393,13 @@ struct ReleaseInfo {
     assets: BTreeMap<String, String>,
 }
 
-/// 已定位的发布：清单本体 + 清单 URL + 同 release 的资产表（逃生舱模式下资产表为空，按基址拼）。
+/// 已定位的发布：清单本体 + 清单 URL + 同 release 的资产表（镜像/逃生舱模式下按基址拼）。
 struct ResolvedRelease {
     manifest: CliManifest,
     manifest_url: String,
     assets: BTreeMap<String, String>,
+    /// 镜像模式下所有制品均位于同一基址下（如 `https://s3.ponyjob.top/pony-agent`）。
+    asset_base_url: Option<String>,
 }
 
 /// C4-1/2：拉取 releases 列表（过滤 draft / prerelease，按 `published_at` 降序）。
@@ -1405,7 +1463,7 @@ async fn fetch_manifest(
         manifest_url,
         "清单",
         config,
-        Some("application/vnd.github+json"),
+        Some("application/json"),
     )
     .await?;
     parse_cli_manifest(&body)
@@ -1418,8 +1476,56 @@ fn version_matches_pin(version: &str, pin: &str) -> bool {
     }
 }
 
+/// 从 MinIO 首选镜像定位清单：无 `--pin` 时直读 `{mirror_base}/pony-cli-latest.json`；
+/// 有 `--pin` 时先查版本归档清单 `{mirror_base}/manifests/pony-cli-<X.Y.Z>.json`，未命中再查最新清单是否恰好匹配。
+async fn resolve_manifest_from_mirror(
+    client: &reqwest::Client,
+    config: &UpdateConfig,
+    mirror_base: &str,
+    pin: Option<&str>,
+) -> Result<ResolvedRelease, UpdateError> {
+    let base = mirror_base.trim_end_matches('/');
+    if let Some(pin) = pin {
+        if let Some((major, minor, patch)) = parse_semver_triple(pin) {
+            let archived_url = format!("{base}/manifests/pony-cli-{major}.{minor}.{patch}.json");
+            if let Ok(manifest) = fetch_manifest(client, config, &archived_url).await {
+                if version_matches_pin(&manifest.version, pin) {
+                    return Ok(ResolvedRelease {
+                        manifest,
+                        manifest_url: archived_url,
+                        assets: BTreeMap::new(),
+                        asset_base_url: Some(base.to_string()),
+                    });
+                }
+            }
+        }
+        let latest_url = format!("{base}/{CLI_MANIFEST_ASSET}");
+        let manifest = fetch_manifest(client, config, &latest_url).await?;
+        if version_matches_pin(&manifest.version, pin) {
+            return Ok(ResolvedRelease {
+                manifest,
+                manifest_url: latest_url,
+                assets: BTreeMap::new(),
+                asset_base_url: Some(base.to_string()),
+            });
+        }
+        return Err(UpdateError::MissingAsset(format!(
+            "MinIO 镜像未找到 --pin `{pin}` 对应的 CLI 版本清单"
+        )));
+    }
+
+    let manifest_url = format!("{base}/{CLI_MANIFEST_ASSET}");
+    let manifest = fetch_manifest(client, config, &manifest_url).await?;
+    Ok(ResolvedRelease {
+        manifest,
+        manifest_url,
+        assets: BTreeMap::new(),
+        asset_base_url: Some(base.to_string()),
+    })
+}
+
 /// C4-1~4：定位清单。逃生舱（`PONY_UPDATE_MANIFEST_URL`）直接用它并跳过发现；
-/// `--pin` 时在列表中遍历匹配**清单 version**（绝不用 tag 拼 URL）。
+/// 常规路径首选 MinIO 镜像，失败自动回退 GitHub Releases 列表（`--pin` 仍按清单 version 匹配）。
 async fn resolve_manifest(
     client: &reqwest::Client,
     config: &UpdateConfig,
@@ -1439,7 +1545,21 @@ async fn resolve_manifest(
             manifest,
             manifest_url,
             assets: BTreeMap::new(),
+            asset_base_url: None,
         });
+    }
+
+    if let Some(mirror_base) = config.mirror_base.as_deref() {
+        match resolve_manifest_from_mirror(client, config, mirror_base, pin).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                phase_log(
+                    "discover",
+                    "fallback",
+                    &format!("mirror_code={} target=github", error.code()),
+                );
+            }
+        }
     }
 
     let releases = fetch_releases(client, config).await?;
@@ -1457,6 +1577,7 @@ async fn resolve_manifest(
             manifest,
             manifest_url,
             assets: release.assets,
+            asset_base_url: None,
         });
     }
     if let Some(pin) = pin {
@@ -1469,7 +1590,8 @@ async fn resolve_manifest(
     )))
 }
 
-/// 资产下载 URL：优先用**同一 release** 的 `browser_download_url`；逃生舱模式按清单基址拼资产名。
+/// 资产下载 URL：优先用同一 release 的 `browser_download_url`；镜像模式按 `asset_base_url/<asset>` 拼接；
+/// 逃生舱模式沿用按清单基址根拼资产名。
 fn asset_download_url(
     resolved: &ResolvedRelease,
     config: &UpdateConfig,
@@ -1484,10 +1606,13 @@ fn asset_download_url(
         )));
     }
     let _ = config;
+    let file_name = asset.rsplit('/').next().unwrap_or(asset);
+    if let Some(asset_base) = resolved.asset_base_url.as_deref() {
+        return Ok(format!("{}/{file_name}", asset_base.trim_end_matches('/')));
+    }
     let base = reqwest::Url::parse(&resolved.manifest_url).map_err(|error| {
         UpdateError::Network(format!("清单地址非法：{}（{error}）", resolved.manifest_url))
     })?;
-    let file_name = asset.rsplit('/').next().unwrap_or(asset);
     let joined = base.join(&format!("/{file_name}")).map_err(|error| {
         UpdateError::Network(format!("资产地址拼装失败：{asset}（{error}）"))
     })?;
@@ -1840,61 +1965,64 @@ pub struct ReleaseCheckOutcome {
     pub release_url: Option<String>,
 }
 
-/// 执行远端发布检查（支持 GitHub Releases API，失败时回退 MinIO/S3）。
+/// 从远端 JSON（兼容 MinIO `latest.json` 与 GitHub Releases API）解析 `(version, notes, release_url)`。
+fn parse_release_check_payload(
+    json: &serde_json::Value,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let raw_version = json
+        .get("version")
+        .or_else(|| json.get("tag_name"))
+        .and_then(|v| v.as_str())?;
+    let clean = raw_version.trim().trim_start_matches(['v', 'V']);
+    parse_semver_triple(clean)?;
+    let notes = json
+        .get("notes")
+        .or_else(|| json.get("body"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string);
+    Some((clean.to_string(), notes, release_url))
+}
+
+/// 执行远端发布检查（首选 MinIO `latest.json`，失败自动回退 GitHub Releases API）。
 pub async fn perform_release_check(current_version: &str) -> Result<ReleaseCheckOutcome, String> {
     let client = reqwest::Client::builder()
         .user_agent("pony-tui")
-        .timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
 
+    let mirror_url = format!("{DEFAULT_UPDATE_MIRROR_BASE}/latest.json");
     let gh_url = format!("{DEFAULT_UPDATE_API_BASE}/repos/{DEFAULT_UPDATE_REPO}/releases/latest");
-    let gh_res = client.get(&gh_url).send().await;
+    let mut parsed: Option<(String, Option<String>, Option<String>)> = None;
 
-    let mut latest_version_opt = None;
-    let mut notes_opt = None;
-    let mut release_url_opt = None;
-
-    if let Ok(resp) = gh_res {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
-                    let clean_tag = tag
-                        .trim()
-                        .trim_start_matches(['v', 'V'])
-                        .to_string();
-                    latest_version_opt = Some(clean_tag);
-                    notes_opt = json
-                        .get("body")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-                    release_url_opt = json
-                        .get("html_url")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-                }
-            }
-        }
-    }
-
-    if latest_version_opt.is_none() {
-        let fallback_url = "https://s3.local.ponyjob.top/pony-agent-releases/latest.json";
-        if let Ok(resp) = client.get(fallback_url).send().await {
+    for url in [&mirror_url, &gh_url] {
+        if let Ok(resp) = client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
-                        let clean_tag = tag
-                            .trim()
-                            .trim_start_matches(['v', 'V'])
-                            .to_string();
-                        latest_version_opt = Some(clean_tag);
+                    if let Some(hit) = parse_release_check_payload(&json) {
+                        parsed = Some(hit);
+                        break;
                     }
                 }
             }
         }
     }
 
-    let Some(latest_version) = latest_version_opt else {
+    let Some((latest_version, notes_opt, mut release_url_opt)) = parsed else {
         return Err("无法获取最新版本信息，请检查网络连接。".to_string());
     };
 
@@ -1911,6 +2039,141 @@ pub async fn perform_release_check(current_version: &str) -> Result<ReleaseCheck
         has_update,
         release_notes: notes_opt,
         release_url: release_url_opt,
+    })
+}
+
+/// 桌面端清单拉取单次超时（覆盖连接与 body 读取，对齐 pony-speak 8s 契约）。
+const DESKTOP_MANIFEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// 桌面端单端点最大尝试次数（瞬态网络/超时/5xx 才重试）。
+const DESKTOP_MANIFEST_MAX_ATTEMPTS: u32 = 3;
+/// 桌面端重试线性退避基准（400ms × attempt）。
+const DESKTOP_MANIFEST_RETRY_DELAY: Duration = Duration::from_millis(400);
+
+struct ManifestFetchFailure {
+    code: &'static str,
+    detail: String,
+    retryable: bool,
+}
+
+impl ManifestFetchFailure {
+    fn into_message(self) -> String {
+        format!("{}: {}", self.code, self.detail)
+    }
+}
+
+fn classify_manifest_status(status: reqwest::StatusCode) -> ManifestFetchFailure {
+    let code = if status == reqwest::StatusCode::NOT_FOUND {
+        "unpublished"
+    } else if status == reqwest::StatusCode::FORBIDDEN
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        "rate-limited"
+    } else {
+        "http-error"
+    };
+    ManifestFetchFailure {
+        code,
+        detail: format!("unexpected status {}", status.as_u16()),
+        retryable: status.is_server_error(),
+    }
+}
+
+fn classify_manifest_send_error(error: &reqwest::Error) -> ManifestFetchFailure {
+    if error.is_timeout() {
+        ManifestFetchFailure {
+            code: "timeout",
+            detail: describe_error_chain(error),
+            retryable: true,
+        }
+    } else {
+        ManifestFetchFailure {
+            code: "network",
+            detail: describe_error_chain(error),
+            retryable: true,
+        }
+    }
+}
+
+async fn fetch_manifest_endpoint_once(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<String, ManifestFetchFailure> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|error| classify_manifest_send_error(&error))?;
+
+    if !response.status().is_success() {
+        return Err(classify_manifest_status(response.status()));
+    }
+
+    response
+        .text()
+        .await
+        .map_err(|error| classify_manifest_send_error(&error))
+}
+
+async fn fetch_manifest_endpoint_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<String, ManifestFetchFailure> {
+    let mut attempt = 1u32;
+    loop {
+        match fetch_manifest_endpoint_once(client, url).await {
+            Ok(body) => return Ok(body),
+            Err(failure) if failure.retryable && attempt < DESKTOP_MANIFEST_MAX_ATTEMPTS => {
+                let delay = DESKTOP_MANIFEST_RETRY_DELAY.saturating_mul(attempt);
+                tokio::time::sleep(delay).await;
+                attempt = attempt.saturating_add(1);
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+/// 按配置顺序（MinIO 镜像优先、GitHub 兜底）拉取桌面端更新清单原文（`latest.json`）。
+///
+/// 由 `src-tauri` 薄壳命令调用，复用 core 网络栈与系统代理；返回原始文本由前端按不可信输入校验。
+/// 错误串采用 `<code>: <detail>` 形态，其中 `code` ∈ `{unpublished, rate-limited, http-error,
+/// timeout, network, malformed}`。
+///
+/// # Errors
+/// 当 `endpoints` 为空、含非 `https://` 地址或所有端点均拉取失败时返回 `<code>: <detail>`。
+pub async fn fetch_release_manifest_from_endpoints(endpoints: &[String]) -> Result<String, String> {
+    if endpoints.is_empty() {
+        return Err("malformed: updater endpoint is not configured".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(format!("pony-agent-desktop/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(DESKTOP_MANIFEST_TIMEOUT)
+        .timeout(DESKTOP_MANIFEST_TIMEOUT)
+        .build()
+        .map_err(|error| format!("network: {error}"))?;
+
+    let mut last_failure: Option<ManifestFetchFailure> = None;
+    for url in endpoints {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://") {
+            last_failure = Some(ManifestFetchFailure {
+                code: "malformed",
+                detail: format!("updater endpoint must use https: {trimmed}"),
+                retryable: false,
+            });
+            continue;
+        }
+        match fetch_manifest_endpoint_with_retry(&client, trimmed).await {
+            Ok(body) => return Ok(body),
+            Err(failure) => {
+                last_failure = Some(failure);
+            }
+        }
+    }
+
+    Err(match last_failure {
+        Some(failure) => failure.into_message(),
+        None => "malformed: updater endpoint is not configured".to_string(),
     })
 }
 
@@ -2560,5 +2823,116 @@ mod tests {
             "error decoding response body：operation timed out",
             "外层摘要必须带上 source 链，否则用户拿不到可诊断结论"
         );
+    }
+
+    // ── MinIO 首选 + GitHub 兜底（白名单 / 资产基址拼装 / 发布检查解析） ──
+
+    #[test]
+    fn production_allowlist_includes_minio_mirror_and_rejects_plaintext_or_foreign() {
+        let config = UpdateConfig {
+            mirror_base: Some(DEFAULT_UPDATE_MIRROR_BASE.to_string()),
+            api_base: DEFAULT_UPDATE_API_BASE.to_string(),
+            repo: DEFAULT_UPDATE_REPO.to_string(),
+            manifest_url: None,
+            download_budget: Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS),
+            allow_insecure: false,
+            user_agent: "pony-update/test".to_string(),
+        };
+        let minio_https = reqwest::Url::parse("https://s3.ponyjob.top/pony-agent/pony-cli-latest.json")
+            .expect("valid url");
+        assert!(url_allowed(&minio_https, &config), "MinIO HTTPS 镜像必须在受信白名单内");
+
+        let minio_http = reqwest::Url::parse("http://s3.ponyjob.top/pony-agent/pony-cli-latest.json")
+            .expect("valid url");
+        assert!(!url_allowed(&minio_http, &config), "生产模式不得放行明文 HTTP");
+
+        let foreign = reqwest::Url::parse("https://evil.example/pony-cli-latest.json")
+            .expect("valid url");
+        assert!(!url_allowed(&foreign, &config), "未知域名必须拒绝");
+    }
+
+    #[test]
+    fn asset_download_url_preserves_mirror_bucket_prefix() {
+        let sha = sha256_hex(b"payload");
+        let manifest = parse_cli_manifest(&manifest_json(
+            "0.1.219",
+            "linux-x86_64",
+            "pony-tui_0.1.219_linux-x86_64",
+            &sha,
+            7,
+        ))
+        .expect("manifest");
+        let config = UpdateConfig {
+            mirror_base: Some(DEFAULT_UPDATE_MIRROR_BASE.to_string()),
+            api_base: DEFAULT_UPDATE_API_BASE.to_string(),
+            repo: DEFAULT_UPDATE_REPO.to_string(),
+            manifest_url: None,
+            download_budget: Duration::from_secs(DEFAULT_DOWNLOAD_BUDGET_SECS),
+            allow_insecure: false,
+            user_agent: "pony-update/test".to_string(),
+        };
+        let resolved = ResolvedRelease {
+            manifest,
+            manifest_url: "https://s3.ponyjob.top/pony-agent/manifests/pony-cli-0.1.219.json"
+                .to_string(),
+            assets: BTreeMap::new(),
+            asset_base_url: Some("https://s3.ponyjob.top/pony-agent".to_string()),
+        };
+        let url = asset_download_url(&resolved, &config, "pony-tui_0.1.219_linux-x86_64")
+            .expect("asset url");
+        assert_eq!(
+            url,
+            "https://s3.ponyjob.top/pony-agent/pony-tui_0.1.219_linux-x86_64",
+            "即使清单来自 manifests/ 子路径，制品仍须拼接到镜像桶根目录下"
+        );
+    }
+
+    #[test]
+    fn parse_release_check_payload_supports_minio_latest_and_github_release() {
+        let minio = json!({
+            "version": "0.1.218",
+            "notes": "release notes",
+            "pub_date": "2026-12-29T11:07:12Z",
+            "platforms": {}
+        });
+        assert_eq!(
+            parse_release_check_payload(&minio),
+            Some(("0.1.218".to_string(), Some("release notes".to_string()), None))
+        );
+
+        let github = json!({
+            "tag_name": "v0.1.219",
+            "body": "github body",
+            "html_url": "https://github.com/lanhui100/pony-agent/releases/tag/v0.1.219"
+        });
+        assert_eq!(
+            parse_release_check_payload(&github),
+            Some((
+                "0.1.219".to_string(),
+                Some("github body".to_string()),
+                Some("https://github.com/lanhui100/pony-agent/releases/tag/v0.1.219".to_string()),
+            ))
+        );
+
+        assert_eq!(parse_release_check_payload(&json!({ "version": "bad" })), None);
+    }
+
+    #[test]
+    fn desktop_manifest_status_retries_only_server_errors() {
+        let not_found = classify_manifest_status(reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(not_found.code, "unpublished");
+        assert!(!not_found.retryable);
+
+        let rate_limited = classify_manifest_status(reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rate_limited.code, "rate-limited");
+        assert!(!rate_limited.retryable);
+
+        let client_err = classify_manifest_status(reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(client_err.code, "http-error");
+        assert!(!client_err.retryable);
+
+        let server_err = classify_manifest_status(reqwest::StatusCode::BAD_GATEWAY);
+        assert_eq!(server_err.code, "http-error");
+        assert!(server_err.retryable);
     }
 }

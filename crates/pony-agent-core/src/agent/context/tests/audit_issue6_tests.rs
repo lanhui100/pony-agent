@@ -42,7 +42,8 @@ fn audit_issue6_volatile_notes_include_execution_boundary_safety_and_active_jobs
             false,
         ),
     );
-    let notes = volatile_context_notes(&retrieved, &[], None, None);
+    let provider = provider_manager("gpt-test", 4096, ProviderModelCapabilities::default());
+    let notes = volatile_context_notes(&provider, &retrieved, &[], None, None);
     let env_line = notes
         .body
         .iter()

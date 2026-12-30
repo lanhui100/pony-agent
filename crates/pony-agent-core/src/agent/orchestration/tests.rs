@@ -596,6 +596,7 @@ pub(super) mod subagent_settlement_and_control_tests {
             tier: None,
             required_capabilities: None,
             reasoning_effort: None, preset: None,
+            timeout: None,
         };
         let _ = subagent_in_workspace_with_context(
             explicit_args,
@@ -923,6 +924,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 required_capabilities: None,
                 reasoning_effort: None,
                 preset: None,
+                timeout: None,
             },
             &TeamCaller::lead(),
         )
@@ -999,6 +1001,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     tier: None,
                     required_capabilities: None,
                     reasoning_effort: None, preset: None,
+                    timeout: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1062,6 +1065,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     tier: None,
                     required_capabilities: None,
                     reasoning_effort: None, preset: None,
+                    timeout: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1115,6 +1119,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 required_capabilities: None,
                 reasoning_effort: None,
                 preset: None,
+                timeout: None,
             },
             None,
             None,
@@ -1160,6 +1165,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 required_capabilities: None,
                 reasoning_effort: None,
                 preset: None,
+                timeout: None,
             },
             None,
             None,
@@ -2212,6 +2218,7 @@ mod adversarial_lifecycle_regression_tests {
                 required_capabilities: None,
                 reasoning_effort: None,
                 preset: None,
+                timeout: None,
             },
             &TeamCaller::lead(),
         )
@@ -2255,6 +2262,7 @@ mod adversarial_lifecycle_regression_tests {
                 required_capabilities: None,
                 reasoning_effort: None,
                 preset: None,
+                timeout: None,
             },
             &TeamCaller::lead(),
         )

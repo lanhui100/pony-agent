@@ -520,7 +520,7 @@ jobs:
             --workspace "$TRUSTED_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --pony-bin "$RUNNER_TEMP/pony-bin/pony" \
-            --timeout-secs 1800 \
+            --timeout 30m \
             --github-output "$GITHUB_OUTPUT" \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"

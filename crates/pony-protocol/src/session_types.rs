@@ -605,12 +605,18 @@ pub struct EnvironmentInfo {
     pub os_version: Option<String>,
     /// Current date in ISO 8601 format (YYYY-MM-DD).
     pub current_date: String,
-    /// Timezone abbreviation (e.g. "CST", "UTC").
+    /// Host local timezone as an unambiguous UTC offset (e.g. "UTC+08:00", "UTC-05:00", "UTC+00:00").
     pub timezone: Option<String>,
     /// Whether the working directory is inside a git repository.
     pub is_git_repo: bool,
     /// Current git branch name, if detectable.
     pub git_branch: Option<String>,
+}
+
+/// Formats the host's local timezone as an unambiguous UTC offset (e.g. `"UTC+08:00"`, `"UTC-05:00"`),
+/// avoiding ambiguous `%Z` abbreviations such as `"CST"` (`+08:00` vs `-06:00`) and locale-specific Windows names.
+pub fn format_host_timezone(now: &chrono::DateTime<chrono::Local>) -> String {
+    format!("UTC{}", now.format("%:z"))
 }
 
 /// Collects environment information at the current point in time.
@@ -638,7 +644,7 @@ pub fn collect_env_info() -> EnvironmentInfo {
             .or_else(|| std::env::var("ComSpec").ok()),
         os_version: None,
         current_date: now.format("%Y-%m-%d").to_string(),
-        timezone: Some(now.format("%Z").to_string()),
+        timezone: Some(format_host_timezone(&now)),
         is_git_repo,
         git_branch,
     }
@@ -1098,3 +1104,22 @@ impl std::fmt::Display for SessionError {
 }
 
 impl std::error::Error for SessionError {}
+
+#[cfg(test)]
+mod timezone_tests {
+    use super::*;
+
+    #[test]
+    fn collect_env_info_uses_unambiguous_host_utc_offset() {
+        let info = collect_env_info();
+        let tz = info.timezone.expect("timezone should be populated");
+        assert!(
+            tz.starts_with("UTC+") || tz.starts_with("UTC-"),
+            "timezone must use unambiguous UTC±HH:MM format, got {tz}"
+        );
+        assert_eq!(tz.len(), 9, "expected UTC±HH:MM (9 chars), got {tz}");
+        assert_eq!(&tz[6..7], ":", "expected colon separator in {tz}");
+        assert!(tz[4..6].chars().all(|c| c.is_ascii_digit()), "bad hours in {tz}");
+        assert!(tz[7..9].chars().all(|c| c.is_ascii_digit()), "bad minutes in {tz}");
+    }
+}

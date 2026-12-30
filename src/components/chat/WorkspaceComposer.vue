@@ -321,11 +321,11 @@ const primaryActionTitle = computed(() => {
       : "子智能体会话为只读视图（其轮次由主会话派发）";
   }
   if (isSubmitting.value) {
-    if (draftMessage.value.trim().length > 0) {
-      return "直接插队发送（实时注入当前轮次）";
-    }
     if (runtimeStore.phase === "stopping") {
       return "正在停止…（等待本轮安全边界收口）";
+    }
+    if (draftMessage.value.trim().length > 0) {
+      return "直接插队发送（实时注入当前轮次）";
     }
     return "请求在安全边界停止当前运行。";
   }

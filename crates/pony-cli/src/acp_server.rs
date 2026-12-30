@@ -1434,6 +1434,7 @@ fn parse_acp_cli_flag_value<'a>(
 
 fn run_acp_server_cli(args: &[String], program_name: &str) -> i32 {
     pony_agent_core::agent::otel::log::set_stderr_output(true);
+    pony_agent_core::agent::otel::set_client_surface("acp");
     let mut workspace: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut i = 0;

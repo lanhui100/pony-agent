@@ -455,8 +455,9 @@ fn compaction_max_output_tokens_respects_anthropic_reasoning_budget_and_provider
 #[test]
 fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
     let provider = make_test_provider(Some(128_000));
-    let session = crate::agent::session::SessionStore::memory_only()
-        .snapshot_at_readonly(Some("work-mode-prefix"), None, &[]);
+    let store = crate::agent::session::SessionStore::memory_only();
+    let coding_session = store.snapshot_at_readonly(Some("coding-mode-prefix"), None, &[]);
+    let work_session = store.snapshot_at_readonly(Some("work-mode-prefix"), None, &[]);
     let to_compress = vec![turn("user", "整理周报"), turn("assistant", "已整理")];
     let coding_ctx = CompactionPrefixContext {
         graph_name: "coding".to_string(),
@@ -472,9 +473,9 @@ fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
         ..coding_ctx.clone()
     };
     let (coding_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx, None, PrefixForkPruneMode::VerbatimFirst);
+        build_compaction_request(&provider, &coding_session, &to_compress, &[], &coding_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     let (work_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx, None, PrefixForkPruneMode::VerbatimFirst);
+        build_compaction_request(&provider, &work_session, &to_compress, &[], &work_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     assert_ne!(
         coding_req.observation.stable_prefix_text,
         work_req.observation.stable_prefix_text,

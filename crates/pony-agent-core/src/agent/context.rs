@@ -33,6 +33,12 @@ use serde_json::{json, Value};
 /// 测试与审计从 `context::base_system_prompt()` 读取，不直接引用模板常量。
 pub use crate::agent::system_prompt_template::base_system_prompt;
 
+/// 查询指定会话当前冻结的 `workspace_mode`（`"work"` / `"coding"`），供桌面端恢复与外部集成使用。
+#[must_use]
+pub fn frozen_workspace_mode_for_session(session_id: &str) -> Option<&'static str> {
+    crate::agent::session_prefix_freeze::frozen_workspace_mode_for_session(session_id)
+}
+
 // ==========================================================
 // Wave-61 C3：Agent Team 策略段（稳定层第二条 System 消息）
 // ==========================================================
@@ -93,18 +99,6 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-const CODING_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding.
-
-- Trace root causes from error output and call sites before proposing fixes.
-- Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
-- Preserve public signatures, serialization formats, and error contracts unless asked to change them.";
-const WORK_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: work.
-
-- Focus on writing, analysis, planning, research, and operations.
-- Gather evidence first; separate facts, inferences, and recommendations.
-- Prefer structured, action-oriented outputs over technical over-detail.
-- Cite or name sources when claims depend on external material.
-- Keep plans phased, concrete, and easy to scan.";
 const MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS: u32 = 8_192;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,6 +115,10 @@ pub struct TurnContext {
     pub meter_line: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_boundary_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_time_snapshot: Option<TurnTimeSnapshot>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -514,16 +512,17 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 }
                 texts
         };
-        let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
-            &retrieved.session_context, crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)),
+        let (frozen_domain_profile, frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
+            &retrieved.session_context, crate::agent::session_prefix_freeze::infer_domain_profile_prompt(&retrieved.turn_context, capability_snapshot),
+            crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)),
             build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
         );
         TurnPromptContent {
             base: base_texts,
-            domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
+            domain_profile: build_domain_profile_messages(provider, frozen_domain_profile).into_iter().map(|m| m.content).collect(),
             semistable: vec![base_semistable_context.note],
             memory: frozen_memory,
-            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
+            volatile: volatile_context_notes(provider, retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
         }.with_delegation_pool(frozen_pool)
     };
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
@@ -676,30 +675,16 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     }
 }
 
-fn infer_domain_profile_prompt(_graph_name: &str, turn_context: &TurnContext) -> &'static str {
-    if let Some(workspace_mode) = turn_context.workspace_mode.as_deref() {
-        match workspace_mode {
-            "work" => return WORK_DOMAIN_PROFILE_PROMPT,
-            "coding" => return CODING_DOMAIN_PROFILE_PROMPT,
-            other => {
-                eprintln!(
-                    "[pony-agent][context] unknown workspace_mode={other}; falling back to coding profile"
-                );
-            }
-        }
-    }
-
-    CODING_DOMAIN_PROFILE_PROMPT
-}
-
 fn build_domain_profile_messages(
     provider: &ProviderManager,
     domain_profile_prompt: &'static str,
 ) -> Vec<ProviderMessage> {
-    if matches!(
-        provider.context_window_tokens(),
-        Some(tokens) if tokens < MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS
-    ) {
+    if domain_profile_prompt.trim().is_empty()
+        || matches!(
+            provider.context_window_tokens(),
+            Some(tokens) if tokens < MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS
+        )
+    {
         return Vec::new();
     }
 
@@ -746,6 +731,11 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
                 execution_boundary_summary: None,
+                client_surface: crate::agent::otel::get_client_surface(),
+                turn_time_snapshot: Some(volatile_enrichment::capture_turn_time_snapshot(
+                    (query.session.turn_count > 0 || !recent_history.is_empty())
+                        .then_some(query.session.updated_at_ms),
+                )),
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -947,22 +937,7 @@ fn provider_semistable_context_note(
 
 
 
-/// 平台命令行口径（P1-2b）：真实 trace 里同一轮连续 3 次 `Run` 失败（exit 9009 即
-/// Windows「命令不存在」、255/128 为后续重试），根因是模型在 Windows 上沿用 POSIX 写法。
-///
-/// 环境事实里此前只给 `platform`，没给 `shell` 与语法口径；这里补一条最短指令，避免
-/// 把「该用什么语法」留给模型猜。未知平台返回空串（不编造口径）。
-fn shell_command_guidance(platform: &str) -> &'static str {
-    match platform.to_ascii_lowercase().as_str() {
-        "windows" => {
-            "命令语法：使用 Windows cmd/PowerShell 口径——列目录 dir、查命令 where、读文件 type、\
-文本搜索 findstr /s /n /i，禁止 ls/cat/which/grep，禁止 `VAR=value cmd` 内联赋值；\
-复杂脚本请整体改用 powershell -NoProfile -Command 执行。"
-        }
-        "linux" | "macos" => "命令语法：使用 POSIX shell（bash/sh）口径。",
-        _ => "",
-    }
-}
+use volatile_enrichment::{image_capability_note, shell_command_guidance};
 
 /// 易变上下文的**分段**形态：一次渲染，按视图组装。
 ///
@@ -976,13 +951,23 @@ pub(crate) struct VolatileNotes {
     body: Vec<String>,
     /// semistable 变更通知：恒在截断提示之后追加（Wave-58 F1-3）。
     delta: Option<String>,
+    /// 首轮或压缩后（`prior_state.is_empty()`）附带的一次性时间锚点；>= 15m 阈值时直接走 `body`。
+    initial_time_anchor: Option<String>,
 }
 
 impl VolatileNotes {
-    pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self { Self { body, delta } }
+    pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self {
+        Self { body, delta, initial_time_anchor: None }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_initial_time_anchor(mut self, anchor: Option<String>) -> Self {
+        self.initial_time_anchor = anchor;
+        self
+    }
     pub(crate) fn body_sections(&self) -> &[String] { &self.body }
     pub(crate) fn delta_section(&self) -> Option<&str> { self.delta.as_deref() }
-    /// 按视图渲染：`body… + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
+    pub(crate) fn initial_time_anchor(&self) -> Option<&str> { self.initial_time_anchor.as_deref() }
+    /// 按视图渲染：`body… + initial_time_anchor? + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
     pub(crate) fn render(&self, truncation_note: Option<&str>) -> String {
         let mut notes: Vec<String> = self
             .body
@@ -990,6 +975,12 @@ impl VolatileNotes {
             .map(|s| crate::agent::volatile_reminder_diff::normalize_section_text(s))
             .filter(|s| !s.is_empty())
             .collect();
+        if let Some(anchor) = self.initial_time_anchor.as_deref() {
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(anchor);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
+        }
         if let Some(note) = truncation_note {
             let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(note);
             if !normalized.is_empty() {
@@ -1007,6 +998,7 @@ impl VolatileNotes {
 }
 
 fn volatile_context_notes(
+    provider: &ProviderManager,
     retrieved: &RetrievedContextState,
     planner_skills: &[SkillDescriptor],
     image_note: Option<&str>,
@@ -1048,6 +1040,16 @@ fn volatile_context_notes(
             git_info,
             guidance_suffix,
         ));
+    }
+
+    if let Some(surface_note) = volatile_enrichment::render_client_surface_section(
+        retrieved.turn_context.client_surface.as_deref(),
+    ) {
+        body.push(surface_note);
+    }
+
+    if let Some(model_note) = volatile_enrichment::render_active_model_section(provider) {
+        body.push(model_note);
     }
 
     if let Some(path) = retrieved.session_context.last_referenced_file.as_deref() {
@@ -1109,6 +1111,16 @@ fn volatile_context_notes(
     if !planner_skills.is_empty() {
         body.push(render_planner_skills_note(planner_skills));
     }
+    let mut initial_time_anchor = None;
+    match volatile_enrichment::render_time_section(
+        retrieved.turn_context.turn_time_snapshot.as_ref(),
+    ) {
+        Some(volatile_enrichment::RenderedTimeSection::ElapsedAlert(line)) => body.push(line),
+        Some(volatile_enrichment::RenderedTimeSection::InitialAnchor(line)) => {
+            initial_time_anchor = Some(line);
+        }
+        None => {}
+    }
     if let Some(note) = image_note {
         body.push(note.to_string());
     }
@@ -1118,10 +1130,13 @@ fn volatile_context_notes(
         delta: semistable_delta_note
             .filter(|note| !note.trim().is_empty())
             .map(|note| note.trim_end().to_string()),
+        initial_time_anchor,
     }
 }
 
 mod runtime_state;
+mod volatile_enrichment;
+pub use volatile_enrichment::TurnTimeSnapshot;
 pub(crate) use runtime_state::{
     render_active_background_jobs_section, render_active_runtime_state_for_compaction,
 };
@@ -1273,57 +1288,7 @@ fn dedupe_prefix_mutation_reasons(reasons: Vec<PrefixMutationReason>) -> Vec<Pre
     deduped
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
-fn image_capability_note(
-    provider: &ProviderManager,
-    retrieved: &RetrievedContextState,
-) -> Option<String> {
-    let references_image = retrieved.turn_context.references_image;
-    let has_current_turn_images = !retrieved.turn_context.images.is_empty();
-    let has_recent_image_attachments = retrieved
-        .session_context
-        .recent_history
-        .iter()
-        .rev()
-        .take(4)
-        .any(|message| !message.attachments.is_empty());
 
-    if provider.supports_image_input() {
-        if has_current_turn_images {
-            return Some(
-                "This model is image-capable, and image attachment(s) are included directly in the current user message. Inspect the attached image(s) directly to answer the user's request."
-                    .to_string(),
-            );
-        }
-
-        if references_image {
-            return Some(if has_recent_image_attachments {
-                "The user appears to reference image content. This model is image-capable, and the runtime may reattach recent session images for this turn. Only claim visual inspection when actual image payloads are present in the request."
-                    .to_string()
-            } else {
-                "The user appears to reference image content. This model is image-capable, but no image payload is attached to this turn yet. Do not claim to see pixels from a filename, path, or screenshot mention alone."
-                    .to_string()
-            });
-        }
-
-        return Some(
-            "This model is marked as image-capable. Only claim visual inspection when actual image content is present in the request; otherwise treat image mentions as text-only references."
-                .to_string(),
-        );
-    }
-
-    if references_image {
-        return Some(
-            "The user appears to reference image content, but supportsImageInput=false for this model. Do not pretend to inspect screenshots or image files; ask for OCR, textual details, or an image-capable model when visual inspection is required."
-                .to_string(),
-        );
-    }
-
-    Some(
-        "supportsImageInput=false for this model. If image inspection becomes necessary, ask for OCR or textual details instead of claiming visual access."
-            .to_string(),
-    )
-}
 
 pub(crate) fn render_provider_messages_for_observation(messages: &[ProviderMessage]) -> String {
     messages
@@ -2541,7 +2506,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-small-window-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please write a planning memo for the next milestone",
@@ -2684,7 +2649,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-explicit-work-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please implement and debug this bug in the repo",
@@ -2721,7 +2686,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-default-coding-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please write a planning memo for the next milestone",

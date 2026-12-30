@@ -53,6 +53,7 @@ export const ALLOWED_EXTERNAL_HOSTS = [
   "github.com",
   "api.github.com",
   "exa.ai",
+  "s3.ponyjob.top",
   "s3.local.ponyjob.top",
 ] as const;
 

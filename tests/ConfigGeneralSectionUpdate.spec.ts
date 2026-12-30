@@ -202,6 +202,9 @@ describe("ConfigGeneralSection 软件更新卡片", () => {
       if (command === "open_url") {
         throw new Error("host refused");
       }
+      if (command === "fetch_latest_release_manifest") {
+        return JSON.stringify({ version: "99.0.0", pub_date: "2026-08-24T00:00:00Z" });
+      }
       return "";
     });
 
@@ -234,6 +237,9 @@ describe("ConfigGeneralSection 软件更新卡片", () => {
     tauriMocks.mockSafeInvoke.mockImplementation(async (command: string) => {
       if (command === "open_url") {
         throw new Error("url_allowlist_rejected:github.com");
+      }
+      if (command === "fetch_latest_release_manifest") {
+        return JSON.stringify({ version: "99.0.0", pub_date: "2026-08-24T00:00:00Z" });
       }
       return "";
     });

@@ -258,6 +258,32 @@ impl AgentRuntime {
         self.execution_policy.as_ref()
     }
 
+    /// 计算当前轮的时间预算快照（若本轮启用了时间预算）；用于步边界中性汇报耗时与剩余时间。
+    fn turn_time_budget_snapshot(
+        &self,
+        governed_context: Option<&DispatchContext>,
+    ) -> Option<convergence_reminder::TurnTimeBudgetSnapshot> {
+        let budget = governed_context
+            .and_then(|dc| dc.execution_policy.as_ref())
+            .or(self.execution_policy.as_ref())
+            .map(|p| p.budget)?;
+        let now_ms = runtime_now_ms();
+        if let Some(rem_ms) = budget.remaining_ms_at(now_ms) {
+            let remaining_secs = rem_ms.div_ceil(1_000);
+            let total_secs = budget.timeout_secs.filter(|&s| s > 0).unwrap_or(remaining_secs);
+            if total_secs == 0 {
+                return None;
+            }
+            let elapsed_secs = total_secs.saturating_sub(remaining_secs);
+            return Some(convergence_reminder::TurnTimeBudgetSnapshot {
+                elapsed: elapsed_secs,
+                total: total_secs,
+                remaining: remaining_secs,
+            });
+        }
+        None
+    }
+
     /// 当前运行时经 `Recipe` / `AgentAssembler` 装配的实例级能力包（Wave 3）。
     pub fn assembled_capabilities(
         &self,
@@ -663,6 +689,7 @@ impl AgentRuntime {
             if let Some(p) = mode_profile {
                 narrowed.profile = narrowed.profile.narrow(p);
             }
+            narrowed.budget = narrowed.budget.with_anchored_deadline(runtime_now_ms());
             narrowed
         } else {
             let mut policy = pony_protocol::execution_policy::ExecutionPolicy::interactive_default();

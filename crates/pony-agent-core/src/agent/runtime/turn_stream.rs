@@ -916,7 +916,7 @@ impl AgentRuntime {
                 turn_id,
                 &mut executed_results,
             );
-            convergence_reminder.maybe_inject_into_tool_results(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops())); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
+            convergence_reminder.maybe_inject_into_tool_results_with_time(&mut executed_results, completed_hops, self.effective_max_tool_followups().min(self.effective_max_tool_hops()), self.turn_time_budget_snapshot(governed_context)); super::turn_steer::sync_batch_tool_results_to_hop_records(&mut hop_records, &executed_calls, &executed_results);
             self.prepare_hop_boundary_compaction(hop_rebind.rebind_trim(), input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &executed_calls, &executed_results, &mut followup_compaction_state);
             let context_obs_snapshot = context_observation.clone();
             let response = loop {

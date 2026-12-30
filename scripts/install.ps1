@@ -10,7 +10,7 @@
   atomically inside the install directory. Never creates other binaries.
 
   Environment variables:
-    PONY_MANIFEST_URL      override manifest URL (default: GitHub releases https URL)
+    PONY_MANIFEST_URL      override manifest URL (default: MinIO mirror, GitHub fallback)
     PONY_INSTALL_DIR       install directory (default: %LOCALAPPDATA%\Programs\pony)
     PONY_INSTALL_PLATFORM  override platform (only windows-x86_64 is accepted)
 #>
@@ -22,7 +22,8 @@ if ($PSScriptRoot) {
     Invoke-PonyPosixTwin -Name 'install' -WindowsOnly
 }
 
-$defaultManifestUrl = 'https://github.com/lanhui100/pony-agent/releases/latest/download/pony-cli-latest.json'
+$defaultManifestUrl = 'https://s3.ponyjob.top/pony-agent/pony-cli-latest.json'
+$fallbackManifestUrl = 'https://github.com/lanhui100/pony-agent/releases/latest/download/pony-cli-latest.json'
 
 function Get-NormalizedDirPath {
     param([string]$Value)
@@ -87,7 +88,16 @@ if ([string]::IsNullOrWhiteSpace($installDir)) {
 
 # ---- Fetch and validate manifest ----
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
-$manifestResponse = Invoke-WebRequest -Uri $manifestUrl -UseBasicParsing -TimeoutSec 300
+try {
+    $manifestResponse = Invoke-WebRequest -Uri $manifestUrl -UseBasicParsing -TimeoutSec 300
+} catch {
+    if ($manifestIsDefault) {
+        $manifestUrl = $fallbackManifestUrl
+        $manifestResponse = Invoke-WebRequest -Uri $manifestUrl -UseBasicParsing -TimeoutSec 300
+    } else {
+        throw
+    }
+}
 $manifestRaw = $manifestResponse.Content
 if ($manifestRaw -is [byte[]]) {
     $manifestRaw = [System.Text.Encoding]::UTF8.GetString($manifestRaw)

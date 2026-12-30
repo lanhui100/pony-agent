@@ -216,6 +216,7 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         print_serve_help(program_name);
         return 0;
     }
+    pony_agent_core::agent::otel::set_client_surface("http");
 
     let config = HttpServerConfig {
         bind_addr: SocketAddr::new(parsed.host, parsed.port),

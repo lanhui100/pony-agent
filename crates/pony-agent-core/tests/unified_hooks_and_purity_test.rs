@@ -365,6 +365,7 @@ fn team_registry_isolates_real_orchestration_functions() {
             required_capabilities: None,
             reasoning_effort: None,
             preset: None,
+            timeout: None,
         })
         .expect("spawn in rt_a");
         team_task_create(TeamTaskCreateArgs {
@@ -683,6 +684,15 @@ fn end_to_end_turn_honors_immutable_system_prompt_and_before_model_call_hook() {
     assert!(
         !system_msg.contains("You are Pony Agent"),
         "outbound system message must not leak coding-agent base prompt"
+    );
+    let has_domain_profile = messages.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Active domain profile:"))
+    });
+    assert!(
+        !has_domain_profile,
+        "immutable_system_prompt must not leak default domain profile: {messages:?}"
     );
     let has_hook_msg = messages.iter().any(|m| {
         m["content"]

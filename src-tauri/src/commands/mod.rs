@@ -22,4 +22,5 @@ pub(crate) mod settings;
 pub(crate) mod system;
 pub(crate) mod team;
 pub(crate) mod turn;
+pub(crate) mod update;
 pub(crate) mod workspace;
