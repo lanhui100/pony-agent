@@ -2186,7 +2186,11 @@ fn build_session_delta_notice(
             .filter(|s| s.model_invocable)
             .map(|s| &s.name)
             .collect();
-        let new_names: Vec<_> = current_skills.iter().map(|s| &s.name).collect();
+        let new_names: Vec<_> = current_skills
+            .iter()
+            .filter(|s| s.model_invocable)
+            .map(|s| &s.name)
+            .collect();
         let added: Vec<_> = new_names
             .iter()
             .filter(|n| !old_names.contains(n))
