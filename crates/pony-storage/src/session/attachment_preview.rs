@@ -59,8 +59,7 @@ fn is_allowed_image_data_url(raw: &str) -> bool {
 fn has_dataurl_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("dataurl"))
-        .unwrap_or(false)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dataurl"))
 }
 
 fn resolve_contained_attachment_path(attachment_root: &Path, relative_path: &str) -> Option<PathBuf> {
@@ -144,7 +143,7 @@ impl SessionStore {
             .read_to_string(&mut data_url)
             .map_err(|error| format!("failed to read attachment preview: {error}"))?;
 
-        if (data_url.len() as u64) > MAX_ATTACHMENT_PREVIEW_BYTES {
+        if u64::try_from(data_url.len()).unwrap_or(u64::MAX) > MAX_ATTACHMENT_PREVIEW_BYTES {
             return Err("attachment preview exceeds size limit".to_string());
         }
 
@@ -293,7 +292,8 @@ mod tests {
 
         // 超过 16 MiB 返回 Err
         let mut oversized = String::from("data:image/png;base64,");
-        oversized.push_str(&"A".repeat((MAX_ATTACHMENT_PREVIEW_BYTES as usize) + 64));
+        let limit = usize::try_from(MAX_ATTACHMENT_PREVIEW_BYTES).expect("preview limit fits usize");
+        oversized.push_str(&"A".repeat(limit + 64));
         fs::write(dir.join("huge.dataurl"), oversized).unwrap();
         assert!(store
             .load_attachment_image_data_url(Some("session-x"), Some("session-x/huge.dataurl"), None)
