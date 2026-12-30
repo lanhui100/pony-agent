@@ -1120,6 +1120,7 @@ impl AgentRuntime {
             rendered_team_policy,
             rendered_preset_persona,
             execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
+            has_immutable_system_prompt: self.immutable_system_prompt.is_some(),
         };
 
         let mut planner_skills = if harness_mode.is_minimal()

@@ -40,6 +40,7 @@ impl From<&LongTermMemoryEntry> for MemoryEntryKey {
 
 #[derive(Debug, Clone)]
 struct FrozenPrefixEntry {
+    domain_profile_prompt: &'static str,
     delegation_pool: Option<String>,
     memory: Vec<String>,
     memory_entries: Vec<MemoryEntryKey>,
@@ -131,6 +132,7 @@ pub(crate) fn active_frozen_prefix_registry() -> Arc<SessionPrefixFreezeRegistry
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FrozenSessionPrefixOutcome {
+    pub(crate) domain_profile_prompt: &'static str,
     pub delegation_pool: Option<String>,
     pub memory: Vec<String>,
     pub memory_delta_notice: Option<String>,
@@ -168,6 +170,7 @@ pub(crate) fn resolve_frozen_session_prefix(
     conversation_id: &str,
     turn_count: usize,
     last_compacted_trace_turn_id: Option<&str>,
+    live_domain_profile_prompt: &'static str,
     live_delegation_pool: Option<String>,
     live_memory: Vec<String>,
     live_memory_entries: &[LongTermMemoryEntry],
@@ -175,6 +178,7 @@ pub(crate) fn resolve_frozen_session_prefix(
     let key = conversation_id.trim();
     if key.is_empty() {
         return FrozenSessionPrefixOutcome {
+            domain_profile_prompt: live_domain_profile_prompt,
             delegation_pool: live_delegation_pool,
             memory: live_memory,
             memory_delta_notice: None,
@@ -200,6 +204,7 @@ pub(crate) fn resolve_frozen_session_prefix(
             let memory_delta_notice =
                 compute_structured_memory_delta(&existing.memory_entries, &live_keys);
             return FrozenSessionPrefixOutcome {
+                domain_profile_prompt: existing.domain_profile_prompt,
                 delegation_pool: existing.delegation_pool.clone(),
                 memory: existing.memory.clone(),
                 memory_delta_notice,
@@ -211,6 +216,7 @@ pub(crate) fn resolve_frozen_session_prefix(
     guard.entries.insert(
         key.to_string(),
         FrozenPrefixEntry {
+            domain_profile_prompt: live_domain_profile_prompt,
             delegation_pool: live_delegation_pool.clone(),
             memory: live_memory.clone(),
             memory_entries: live_keys,
@@ -222,6 +228,7 @@ pub(crate) fn resolve_frozen_session_prefix(
     guard.evict_if_over_capacity();
 
     FrozenSessionPrefixOutcome {
+        domain_profile_prompt: live_domain_profile_prompt,
         delegation_pool: live_delegation_pool,
         memory: live_memory,
         memory_delta_notice: None,
@@ -246,24 +253,134 @@ pub(crate) fn combine_delta_notices(
     }
 }
 
+pub(crate) const CODING_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding.
+
+- Trace root causes from error output and call sites before proposing fixes.
+- Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
+- Preserve public signatures, serialization formats, and error contracts unless asked to change them.";
+
+pub(crate) const CODING_READONLY_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding (read-only).
+
+- Trace root causes from error output, diffs, and call sites with exact file/line evidence.
+- Preserve and verify public signatures, serialization formats, and error contracts when reviewing changes.
+- Report concrete findings, risks, and minimal recommended fixes without claiming edits or command runs you cannot execute.";
+
+pub(crate) const WORK_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: work.
+
+- Focus on writing, analysis, planning, research, and operations.
+- Gather evidence first; separate facts, inferences, and recommendations.
+- Prefer structured, action-oriented outputs over technical over-detail.
+- Cite or name sources when claims depend on external material.
+- Keep plans phased, concrete, and easy to scan.";
+
+fn is_readonly_or_no_run(
+    capability_snapshot: Option<&crate::agent::capabilities::TurnCapabilitySnapshot>,
+) -> bool {
+    capability_snapshot.is_some_and(|snap| {
+        if snap
+            .execution_policy
+            .as_deref()
+            .is_some_and(|p| p.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly)
+        {
+            return true;
+        }
+        if snap.active_primitives.is_empty() && snap.model_tools.is_empty() {
+            return false;
+        }
+        !snap.allows_tool_name(pony_protocol::tool_contract::TOOL_WORKSPACE_RUN_COMMAND)
+    })
+}
+
+#[must_use]
+pub(crate) fn infer_domain_profile_prompt(
+    turn_context: &crate::agent::context::TurnContext,
+    capability_snapshot: Option<&crate::agent::capabilities::TurnCapabilitySnapshot>,
+) -> &'static str {
+    if capability_snapshot.is_some_and(|snap| snap.has_immutable_system_prompt) {
+        return "";
+    }
+    let coding_prompt = if is_readonly_or_no_run(capability_snapshot) {
+        CODING_READONLY_DOMAIN_PROFILE_PROMPT
+    } else {
+        CODING_DOMAIN_PROFILE_PROMPT
+    };
+    if let Some(workspace_mode) = turn_context.workspace_mode.as_deref() {
+        let normalized = workspace_mode.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "" => {}
+            "work" => return WORK_DOMAIN_PROFILE_PROMPT,
+            "coding" => return coding_prompt,
+            other => {
+                tracing::warn!(
+                    target: "session_prefix_freeze",
+                    workspace_mode = %other,
+                    "[pony-agent][context] unknown workspace_mode; falling back to coding profile"
+                );
+            }
+        }
+    }
+
+    coding_prompt
+}
+
+/// 查询指定会话当前冻结的 `workspace_mode`（`"work"` / `"coding"`），供续跑、Ask 恢复与子智能体派生继承。
+#[must_use]
+pub(crate) fn frozen_workspace_mode_for_session(conversation_id: &str) -> Option<&'static str> {
+    let key = conversation_id.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let reg = active_frozen_prefix_registry();
+    let guard = reg.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.entries.get(key).and_then(|entry| {
+        if entry.domain_profile_prompt.trim().is_empty() {
+            None
+        } else if entry.domain_profile_prompt.starts_with("Active domain profile: work.") {
+            Some("work")
+        } else {
+            Some("coding")
+        }
+    })
+}
+
+/// 为子智能体或 teammate 解析应继承的 `workspace_mode`：优先读取 `parent_session_id` 的冻结模式；
+/// 若为 teammate 且未传入 `parent_session_id`，则通过宿主会话反查 Lead 的冻结模式。
+#[must_use]
+pub(crate) fn inherited_workspace_mode_for_child(
+    parent_session_id: Option<&str>,
+    teammate_session_id: Option<&str>,
+) -> Option<String> {
+    if let Some(mode) = parent_session_id.and_then(frozen_workspace_mode_for_session) {
+        return Some(mode.to_string());
+    }
+    if let Some(host) = crate::agent::orchestration::host_session_for_caller(teammate_session_id) {
+        if let Some(mode) = frozen_workspace_mode_for_session(&host) {
+            return Some(mode.to_string());
+        }
+    }
+    None
+}
+
 /// 一次性应用会话级冻结前缀并合并 delta_notice，避免撑大 `context.rs` 主装配函数。
 pub(crate) fn freeze_prompt_memory_and_pool(
     session: &crate::agent::context::SessionContext,
+    live_domain_profile_prompt: &'static str,
     live_delegation_pool: Option<String>,
     live_memory: Vec<String>,
     live_memory_entries: &[LongTermMemoryEntry],
     semistable_delta: Option<&str>,
-) -> (Option<String>, Vec<String>, Option<String>) {
+) -> (&'static str, Option<String>, Vec<String>, Option<String>) {
     let out = resolve_frozen_session_prefix(
         &session.conversation_id,
         session.turn_count,
         session.last_compacted_trace_turn_id.as_deref(),
+        live_domain_profile_prompt,
         live_delegation_pool,
         live_memory,
         live_memory_entries,
     );
     let combined = combine_delta_notices(semistable_delta, out.memory_delta_notice.as_deref());
-    (out.delegation_pool, out.memory, combined)
+    (out.domain_profile_prompt, out.delegation_pool, out.memory, combined)
 }
 
 #[cfg(test)]
@@ -286,7 +403,9 @@ mod tests {
         let e2 = mem("active_task_focus", "Line 1\nLine 2");
 
         // Turn 0 建立基线（空记忆）
-        let t0 = resolve_frozen_session_prefix(&sid, 0, None, Some("pool-v1".to_string()), vec![], &[]);
+        let t0 = resolve_frozen_session_prefix(&sid, 0, None, "Active domain profile: work.", Some("pool-v1".to_string()), vec![], &[]);
+        assert_eq!(t0.domain_profile_prompt, "Active domain profile: work.");
+        assert_eq!(frozen_workspace_mode_for_session(&sid), Some("work"));
         assert_eq!(t0.delegation_pool.as_deref(), Some("pool-v1"));
         assert!(t0.memory.is_empty());
         assert!(t0.memory_delta_notice.is_none());
@@ -296,10 +415,12 @@ mod tests {
             &sid,
             0,
             None,
+            "Active domain profile: coding.",
             Some("pool-mutated-same-turn".to_string()),
             vec!["Long-term memory status: available. Retrieved 1 long-term memory entry for this session.".to_string()],
             std::slice::from_ref(&e1),
         );
+        assert_eq!(t0_repeat.domain_profile_prompt, "Active domain profile: work.");
         assert_eq!(t0_repeat.delegation_pool.as_deref(), Some("pool-v1"));
         assert!(t0_repeat.memory.is_empty());
         assert!(t0_repeat
@@ -312,10 +433,12 @@ mod tests {
             &sid,
             1,
             None,
+            "Active domain profile: coding.",
             Some("pool-v2".to_string()),
             vec!["Long-term memory status: available. Retrieved 2 long-term memory entries for this session.".to_string()],
             &[e1.clone(), e2.clone()],
         );
+        assert_eq!(t1.domain_profile_prompt, "Active domain profile: work.");
         assert_eq!(t1.delegation_pool.as_deref(), Some("pool-v1"));
         assert!(t1.memory.is_empty());
         let d1 = t1.memory_delta_notice.expect("delta on add");
@@ -327,10 +450,13 @@ mod tests {
             &sid,
             2,
             Some("turn-compacted-1"),
+            "Active domain profile: coding.",
             Some("pool-v2".to_string()),
             vec!["Long-term memory status: available. Retrieved 2 long-term memory entries for this session.".to_string()],
             &[e1.clone(), e2.clone()],
         );
+        assert_eq!(t2.domain_profile_prompt, "Active domain profile: coding.");
+        assert_eq!(frozen_workspace_mode_for_session(&sid), Some("coding"));
         assert_eq!(t2.delegation_pool.as_deref(), Some("pool-v2"));
         assert_eq!(t2.memory.len(), 1);
         assert!(t2.memory_delta_notice.is_none());
@@ -341,10 +467,12 @@ mod tests {
             &sid,
             3,
             Some("turn-compacted-1"),
+            "Active domain profile: work.",
             Some("pool-v3".to_string()),
             vec!["Long-term memory status: available. Retrieved 1 long-term memory entry for this session.".to_string()],
             std::slice::from_ref(&e2_updated),
         );
+        assert_eq!(t3.domain_profile_prompt, "Active domain profile: coding.");
         assert_eq!(t3.delegation_pool.as_deref(), Some("pool-v2"));
         let d3 = t3.memory_delta_notice.expect("delta on update/remove");
         assert!(d3.contains("- [user_preference] Reply concisely"));
@@ -356,18 +484,21 @@ mod tests {
             &sid,
             1,
             Some("turn-compacted-1"),
+            "Active domain profile: work.",
             Some("pool-v3".to_string()),
             vec!["Long-term memory status: available. Retrieved 1 long-term memory entry for this session.".to_string()],
             &[e2_updated],
         );
+        assert_eq!(rewind.domain_profile_prompt, "Active domain profile: work.");
         assert_eq!(rewind.delegation_pool.as_deref(), Some("pool-v3"));
         assert!(rewind.memory_delta_notice.is_none());
     }
 
     #[test]
     fn blank_conversation_id_never_pollutes_shared_registry() {
-        let a = resolve_frozen_session_prefix("", 1, None, Some("p1".to_string()), vec!["m1".to_string()], &[]);
-        let b = resolve_frozen_session_prefix("  ", 2, None, Some("p2".to_string()), vec!["m2".to_string()], &[]);
+        let a = resolve_frozen_session_prefix("", 1, None, "Active domain profile: work.", Some("p1".to_string()), vec!["m1".to_string()], &[]);
+        let b = resolve_frozen_session_prefix("  ", 2, None, "Active domain profile: coding.", Some("p2".to_string()), vec!["m2".to_string()], &[]);
+        assert_eq!(frozen_workspace_mode_for_session(""), None);
         assert_eq!(a.delegation_pool.as_deref(), Some("p1"));
         assert_eq!(b.delegation_pool.as_deref(), Some("p2"));
         assert!(b.memory_delta_notice.is_none());
@@ -378,5 +509,149 @@ mod tests {
         assert_eq!(combine_delta_notices(None, None), None);
         assert_eq!(combine_delta_notices(Some("semi"), None).as_deref(), Some("semi"));
         assert_eq!(combine_delta_notices(Some("semi"), Some("mem")).as_deref(), Some("semi\n\nmem"));
+    }
+    #[test]
+    fn infer_domain_profile_prunes_run_instructions_for_readonly_and_no_run_sessions() {
+        use crate::agent::capabilities::TurnCapabilitySnapshot;
+        use crate::agent::context::TurnContext;
+        use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let make_ctx = |mode: Option<&str>| TurnContext {
+            user_message: "audit".to_string(),
+            images: Vec::new(),
+            references_image: false,
+            workspace_mode: mode.map(str::to_string),
+            harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+            meter_line: None,
+            execution_boundary_summary: None,
+            client_surface: None,
+            turn_time_snapshot: None,
+        };
+        let coding_ctx = make_ctx(Some("coding"));
+        let work_ctx = make_ctx(Some("work"));
+
+        // 1. None snapshot defaults to full coding profile
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, None),
+            CODING_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 2. Empty snapshot with no execution_policy defaults to full coding profile
+        let empty_snap = TurnCapabilitySnapshot {
+            model_tools: Vec::new(),
+            active_primitives: BTreeSet::new(),
+            tool_surface_is_dynamic: false,
+            rendered_base_prompt: Arc::from(""),
+            rendered_team_policy: None,
+            rendered_preset_persona: None,
+            execution_policy: None,
+            has_immutable_system_prompt: false,
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&empty_snap)),
+            CODING_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 3. ReadOnly execution_policy selects readonly coding profile (but work mode still wins)
+        let readonly_snap = TurnCapabilitySnapshot {
+            execution_policy: Some(Arc::new(ExecutionPolicy::non_interactive(
+                PermissionProfile::ReadOnly,
+            ))),
+            ..empty_snap.clone()
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&readonly_snap)),
+            CODING_READONLY_DOMAIN_PROFILE_PROMPT
+        );
+        assert_eq!(
+            infer_domain_profile_prompt(&work_ctx, Some(&readonly_snap)),
+            WORK_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 4. Non-empty tool surface without Run selects readonly coding profile
+        let mut no_run_primitives = BTreeSet::new();
+        no_run_primitives.insert(pony_protocol::tool_contract::TOOL_WORKSPACE_READ_FILE.to_string());
+        let no_run_snap = TurnCapabilitySnapshot {
+            active_primitives: no_run_primitives,
+            ..empty_snap.clone()
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&no_run_snap)),
+            CODING_READONLY_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 5. Non-empty tool surface with Run keeps full coding profile
+        let mut with_run_primitives = BTreeSet::new();
+        with_run_primitives.insert(pony_protocol::tool_contract::TOOL_WORKSPACE_RUN_COMMAND.to_string());
+        let with_run_snap = TurnCapabilitySnapshot {
+            active_primitives: with_run_primitives,
+            ..empty_snap
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&with_run_snap)),
+            CODING_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 6. model_tools-only snapshot with visible name "Run" keeps full coding profile
+        let model_tools_run_snap = TurnCapabilitySnapshot {
+            model_tools: vec![pony_protocol::tool_contract::ToolDefinition {
+                name: "Run",
+                description: "run shell command",
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+            ..with_run_snap.clone()
+        };
+        let model_tools_only_run_snap = TurnCapabilitySnapshot {
+            active_primitives: BTreeSet::new(),
+            ..model_tools_run_snap
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&model_tools_only_run_snap)),
+            CODING_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 7. workspace_mode normalization (trim + ascii lowercase) and unknown fallback
+        assert_eq!(
+            infer_domain_profile_prompt(&make_ctx(Some("  WoRk ")), Some(&readonly_snap)),
+            WORK_DOMAIN_PROFILE_PROMPT
+        );
+        assert_eq!(
+            infer_domain_profile_prompt(&make_ctx(Some(" CODING ")), None),
+            CODING_DOMAIN_PROFILE_PROMPT
+        );
+        let unknown_ctx = make_ctx(Some("unknown_mode"));
+        assert_eq!(
+            infer_domain_profile_prompt(&unknown_ctx, Some(&readonly_snap)),
+            CODING_READONLY_DOMAIN_PROFILE_PROMPT
+        );
+
+        // 8. Host-pinned immutable_system_prompt skips default domain profile regardless of workspace_mode
+        let immutable_snap = TurnCapabilitySnapshot {
+            has_immutable_system_prompt: true,
+            ..readonly_snap
+        };
+        assert_eq!(
+            infer_domain_profile_prompt(&coding_ctx, Some(&immutable_snap)),
+            ""
+        );
+        assert_eq!(
+            infer_domain_profile_prompt(&work_ctx, Some(&immutable_snap)),
+            ""
+        );
+        let _ = resolve_frozen_session_prefix(
+            "immutable-prompt-session-mode-check",
+            1,
+            None,
+            "",
+            None,
+            Vec::new(),
+            &[],
+        );
+        assert_eq!(
+            frozen_workspace_mode_for_session("immutable-prompt-session-mode-check"),
+            None
+        );
     }
 }
