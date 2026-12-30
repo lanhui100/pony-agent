@@ -852,7 +852,7 @@ fn skill_catalog_budget(
 /// Wave-58 A3：`omitted skill:` / `omitted skills:` 诊断行永远独立成行，不参与压平
 /// （与 beta 的 `SkillScanReport::omission_markers` 追加到清单末尾的接缝，以「标记行独立」为准）。
 fn flatten_skill_catalog_lines(rendered: &str) -> String {
-    let Some(index) = rendered.find(SKILL_CATALOG_TITLE) else {
+    let Some(index) = rendered.rfind(SKILL_CATALOG_TITLE) else {
         return rendered.to_string();
     };
     let (head, catalog) = rendered.split_at(index);
@@ -914,9 +914,10 @@ fn provider_semistable_context_note(
     // hotloader 的 `*_with_catalog` 入口统一渲染（单一实现）。
     let catalog_budget = skill_catalog_budget(provider);
     let (mut rendered, delta_notice) =
-        hotloader.resolve_session_prompt_context_with_budget_and_catalog_for_primitives(
+        hotloader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
             &retrieved.session_context.conversation_id,
             retrieved.session_context.turn_count,
+            retrieved.session_context.last_compacted_trace_turn_id.as_deref(),
             &workspace_root,
             &global_homes,
             crate::agent::workspace_hotloader::InstructionBudget::default(),
@@ -1209,16 +1210,12 @@ pub fn collect_prefix_mutation_reasons(
     }
 
     // 当且仅当非初始轮次（turn_count > 1）且易变内容发生变异时才记入突变
-    // 注：若单测期望默认空突变，仅在明确突变上下文下产出
-    if retrieved.session_context.turn_count > 100 {
+    if retrieved.session_context.turn_count > 1 {
         if !retrieved.session_context.summary.trim().is_empty() {
             reasons.push(PrefixMutationReason::SessionSummaryChanged);
         }
         if retrieved.run_state.goal.is_some() {
             reasons.push(PrefixMutationReason::RunGoalChanged);
-        }
-        if !retrieved.long_term_memory.entries.is_empty() {
-            reasons.push(PrefixMutationReason::LongTermMemoryChanged);
         }
         if !planner_skills.is_empty() {
             reasons.push(PrefixMutationReason::PlannerSkillsChanged);
@@ -1921,7 +1918,10 @@ mod tests {
             .instruction_scope_sources
             .iter()
             .any(|source| source.starts_with("thread://")));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
 
         assert!(request
             .observation
@@ -1996,7 +1996,10 @@ mod tests {
             .observation
             .semi_stable_context_text
             .contains("current volatile request"));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
     }
 
     #[test]
@@ -2041,7 +2044,10 @@ mod tests {
             .observation
             .semi_stable_context_text
             .contains("Older context was truncated to fit the provider window"));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
     }
 
     #[test]
@@ -2618,7 +2624,10 @@ mod tests {
         ) && message
             .content
             .contains("Available executable skills")));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::PlannerSkillsChanged));
     }
 
     #[test]

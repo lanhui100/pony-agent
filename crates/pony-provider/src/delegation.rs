@@ -1606,7 +1606,10 @@ mod tests {
             .find(|l| l.starts_with("- "))
             .expect("rendered entry line");
         assert!(!item_line.contains('\r'));
+        assert!(!item_line.contains('\t'));
         assert!(!item_line.contains('\x00'));
+        assert!(!item_line.contains('<'));
+        assert!(!item_line.contains('>'));
         assert_eq!(rendered.lines().filter(|l| l.starts_with("- ")).count(), 1);
     }
 

@@ -45,6 +45,7 @@ struct FrozenPrefixEntry {
     memory: Vec<String>,
     memory_entries: Vec<MemoryEntryKey>,
     last_compacted_trace_turn_id: Option<String>,
+    workspace_root: Option<String>,
     last_seen_turn_count: usize,
     last_access_tick: u64,
 }
@@ -166,8 +167,32 @@ fn compute_structured_memory_delta(
 }
 
 /// 解析本轮应使用的会话级冻结 `delegation_pool`、`memory` 以及可选的尾部记忆增量提示。
+#[cfg(test)]
 pub(crate) fn resolve_frozen_session_prefix(
     conversation_id: &str,
+    turn_count: usize,
+    last_compacted_trace_turn_id: Option<&str>,
+    live_domain_profile_prompt: &'static str,
+    live_delegation_pool: Option<String>,
+    live_memory: Vec<String>,
+    live_memory_entries: &[LongTermMemoryEntry],
+) -> FrozenSessionPrefixOutcome {
+    resolve_frozen_session_prefix_in_workspace(
+        conversation_id,
+        None,
+        turn_count,
+        last_compacted_trace_turn_id,
+        live_domain_profile_prompt,
+        live_delegation_pool,
+        live_memory,
+        live_memory_entries,
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "workspace-scoped extension of session prefix freeze")]
+pub(crate) fn resolve_frozen_session_prefix_in_workspace(
+    conversation_id: &str,
+    workspace_root: Option<&str>,
     turn_count: usize,
     last_compacted_trace_turn_id: Option<&str>,
     live_domain_profile_prompt: &'static str,
@@ -188,15 +213,20 @@ pub(crate) fn resolve_frozen_session_prefix(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let normalized_workspace = workspace_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let live_keys: Vec<MemoryEntryKey> = live_memory_entries.iter().map(MemoryEntryKey::from).collect();
 
     let reg = active_frozen_prefix_registry();
     let mut guard = reg.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tick = guard.next_tick();
 
-    // 同压缩纪元且 turn_count 未回退（含同轮重复调用如 Prefix-Fork 压缩或重试）=> 复用冻结基线。
+    // 同工作区、同压缩纪元且 turn_count 未回退（含同轮重复调用如 Prefix-Fork 压缩或重试）=> 复用冻结基线。
     if let Some(existing) = guard.entries.get_mut(key) {
-        if existing.last_compacted_trace_turn_id == compaction_tag
+        if existing.workspace_root == normalized_workspace
+            && existing.last_compacted_trace_turn_id == compaction_tag
             && turn_count >= existing.last_seen_turn_count
         {
             existing.last_seen_turn_count = turn_count;
@@ -212,7 +242,7 @@ pub(crate) fn resolve_frozen_session_prefix(
         }
     }
 
-    // 首次建基线、发生压缩（compaction_tag 变更）或发生回退（turn_count < last_seen_turn_count）=> 刷新基线。
+    // 首次建基线、切换工作区、发生压缩（compaction_tag 变更）或发生回退（turn_count < last_seen_turn_count）=> 刷新基线。
     guard.entries.insert(
         key.to_string(),
         FrozenPrefixEntry {
@@ -221,6 +251,7 @@ pub(crate) fn resolve_frozen_session_prefix(
             memory: live_memory.clone(),
             memory_entries: live_keys,
             last_compacted_trace_turn_id: compaction_tag,
+            workspace_root: normalized_workspace,
             last_seen_turn_count: turn_count,
             last_access_tick: tick,
         },
@@ -370,8 +401,9 @@ pub(crate) fn freeze_prompt_memory_and_pool(
     live_memory_entries: &[LongTermMemoryEntry],
     semistable_delta: Option<&str>,
 ) -> (&'static str, Option<String>, Vec<String>, Option<String>) {
-    let out = resolve_frozen_session_prefix(
+    let out = resolve_frozen_session_prefix_in_workspace(
         &session.conversation_id,
+        session.env_info.as_ref().map(|e| e.cwd.as_str()),
         session.turn_count,
         session.last_compacted_trace_turn_id.as_deref(),
         live_domain_profile_prompt,
@@ -654,4 +686,22 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn workspace_rebind_refreshes_frozen_session_prefix() {
+        let sid = format!("l3-m8-ws-{}", uuid::Uuid::new_v4());
+        let first = resolve_frozen_session_prefix_in_workspace(
+            &sid, Some("/ws/a"), 0, None, "profile-a", Some("pool-a".to_string()), vec![], &[],
+        );
+        assert_eq!(first.delegation_pool.as_deref(), Some("pool-a"));
+        let same_ws = resolve_frozen_session_prefix_in_workspace(
+            &sid, Some("/ws/a"), 1, None, "profile-b", Some("pool-b".to_string()), vec![], &[],
+        );
+        assert_eq!(same_ws.delegation_pool.as_deref(), Some("pool-a"));
+        let rebound = resolve_frozen_session_prefix_in_workspace(
+            &sid, Some("/ws/b"), 2, None, "profile-b", Some("pool-b".to_string()), vec![], &[],
+        );
+        assert_eq!(rebound.delegation_pool.as_deref(), Some("pool-b"));
+    }
+
 }

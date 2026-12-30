@@ -60,7 +60,7 @@ fn test_prefix_mutation_reasons_real_collection() {
         summary: "Prior summary".to_string(),
         recent_history: Vec::new(),
         recent_attachment_assets: Vec::new(),
-        turn_count: 101,
+        turn_count: 2,
         last_referenced_file: None,
         env_info: None,
         last_compacted_trace_turn_id: None,
