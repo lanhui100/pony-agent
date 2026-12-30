@@ -1760,12 +1760,14 @@ pub fn set_client_surface(surface: &str) {
     *guard = (!normalized.is_empty()).then_some(normalized);
 }
 
+/// 读取当前宿主表面标识（如 `desktop` / `tui` / `cli` / `http` / `acp`）。
+#[must_use]
+pub fn get_client_surface() -> Option<String> {
+    CLIENT_SURFACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 pub(super) fn push_surface_tag_attribute(attributes: &mut Vec<KeyValue>) {
-    let surface = CLIENT_SURFACE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    if let Some(surface) = surface {
+    if let Some(surface) = get_client_surface() {
         let tag: opentelemetry::StringValue = format!("surface:{surface}").into();
         attributes.push(KeyValue::new(
             ATTR_LANGFUSE_TRACE_TAGS,

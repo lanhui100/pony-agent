@@ -121,6 +121,10 @@ pub struct TurnContext {
     pub meter_line: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_boundary_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_time_snapshot: Option<TurnTimeSnapshot>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -523,7 +527,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
             domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
             semistable: vec![base_semistable_context.note],
             memory: frozen_memory,
-            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
+            volatile: volatile_context_notes(provider, retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
         }.with_delegation_pool(frozen_pool)
     };
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
@@ -746,6 +750,11 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
                 meter_line: None,
                 execution_boundary_summary: None,
+                client_surface: crate::agent::otel::get_client_surface(),
+                turn_time_snapshot: Some(volatile_enrichment::capture_turn_time_snapshot(
+                    query.session.updated_at_ms,
+                    query.session.turn_count > 0 || !recent_history.is_empty(),
+                )),
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -947,22 +956,7 @@ fn provider_semistable_context_note(
 
 
 
-/// 平台命令行口径（P1-2b）：真实 trace 里同一轮连续 3 次 `Run` 失败（exit 9009 即
-/// Windows「命令不存在」、255/128 为后续重试），根因是模型在 Windows 上沿用 POSIX 写法。
-///
-/// 环境事实里此前只给 `platform`，没给 `shell` 与语法口径；这里补一条最短指令，避免
-/// 把「该用什么语法」留给模型猜。未知平台返回空串（不编造口径）。
-fn shell_command_guidance(platform: &str) -> &'static str {
-    match platform.to_ascii_lowercase().as_str() {
-        "windows" => {
-            "命令语法：使用 Windows cmd/PowerShell 口径——列目录 dir、查命令 where、读文件 type、\
-文本搜索 findstr /s /n /i，禁止 ls/cat/which/grep，禁止 `VAR=value cmd` 内联赋值；\
-复杂脚本请整体改用 powershell -NoProfile -Command 执行。"
-        }
-        "linux" | "macos" => "命令语法：使用 POSIX shell（bash/sh）口径。",
-        _ => "",
-    }
-}
+use volatile_enrichment::{image_capability_note, shell_command_guidance};
 
 /// 易变上下文的**分段**形态：一次渲染，按视图组装。
 ///
@@ -976,13 +970,23 @@ pub(crate) struct VolatileNotes {
     body: Vec<String>,
     /// semistable 变更通知：恒在截断提示之后追加（Wave-58 F1-3）。
     delta: Option<String>,
+    /// 首轮或压缩后（`prior_state.is_empty()`）附带的一次性时间锚点；>= 15m 阈值时直接走 `body`。
+    initial_time_anchor: Option<String>,
 }
 
 impl VolatileNotes {
-    pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self { Self { body, delta } }
+    pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self {
+        Self { body, delta, initial_time_anchor: None }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_initial_time_anchor(mut self, anchor: Option<String>) -> Self {
+        self.initial_time_anchor = anchor;
+        self
+    }
     pub(crate) fn body_sections(&self) -> &[String] { &self.body }
     pub(crate) fn delta_section(&self) -> Option<&str> { self.delta.as_deref() }
-    /// 按视图渲染：`body… + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
+    pub(crate) fn initial_time_anchor(&self) -> Option<&str> { self.initial_time_anchor.as_deref() }
+    /// 按视图渲染：`body… + initial_time_anchor? + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
     pub(crate) fn render(&self, truncation_note: Option<&str>) -> String {
         let mut notes: Vec<String> = self
             .body
@@ -990,6 +994,12 @@ impl VolatileNotes {
             .map(|s| crate::agent::volatile_reminder_diff::normalize_section_text(s))
             .filter(|s| !s.is_empty())
             .collect();
+        if let Some(anchor) = self.initial_time_anchor.as_deref() {
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(anchor);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
+        }
         if let Some(note) = truncation_note {
             let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(note);
             if !normalized.is_empty() {
@@ -1007,6 +1017,7 @@ impl VolatileNotes {
 }
 
 fn volatile_context_notes(
+    provider: &ProviderManager,
     retrieved: &RetrievedContextState,
     planner_skills: &[SkillDescriptor],
     image_note: Option<&str>,
@@ -1048,6 +1059,16 @@ fn volatile_context_notes(
             git_info,
             guidance_suffix,
         ));
+    }
+
+    if let Some(surface_note) = volatile_enrichment::render_client_surface_section(
+        retrieved.turn_context.client_surface.as_deref(),
+    ) {
+        body.push(surface_note);
+    }
+
+    if let Some(model_note) = volatile_enrichment::render_active_model_section(provider) {
+        body.push(model_note);
     }
 
     if let Some(path) = retrieved.session_context.last_referenced_file.as_deref() {
@@ -1109,6 +1130,16 @@ fn volatile_context_notes(
     if !planner_skills.is_empty() {
         body.push(render_planner_skills_note(planner_skills));
     }
+    let mut initial_time_anchor = None;
+    match volatile_enrichment::render_time_section(
+        retrieved.turn_context.turn_time_snapshot.as_ref(),
+    ) {
+        Some(volatile_enrichment::RenderedTimeSection::ElapsedAlert(line)) => body.push(line),
+        Some(volatile_enrichment::RenderedTimeSection::InitialAnchor(line)) => {
+            initial_time_anchor = Some(line);
+        }
+        None => {}
+    }
     if let Some(note) = image_note {
         body.push(note.to_string());
     }
@@ -1118,10 +1149,13 @@ fn volatile_context_notes(
         delta: semistable_delta_note
             .filter(|note| !note.trim().is_empty())
             .map(|note| note.trim_end().to_string()),
+        initial_time_anchor,
     }
 }
 
 mod runtime_state;
+mod volatile_enrichment;
+pub use volatile_enrichment::TurnTimeSnapshot;
 pub(crate) use runtime_state::{
     render_active_background_jobs_section, render_active_runtime_state_for_compaction,
 };
@@ -1273,49 +1307,7 @@ fn dedupe_prefix_mutation_reasons(reasons: Vec<PrefixMutationReason>) -> Vec<Pre
     deduped
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "保留 Result/Option 返回契约以与同族调用点及错误处理路径一致")]
-fn image_capability_note(
-    provider: &ProviderManager,
-    retrieved: &RetrievedContextState,
-) -> Option<String> {
-    let references_image = retrieved.turn_context.references_image;
-    let has_recent_image_attachments = retrieved
-        .session_context
-        .recent_history
-        .iter()
-        .rev()
-        .take(4)
-        .any(|message| !message.attachments.is_empty());
 
-    if provider.supports_image_input() {
-        if references_image {
-            return Some(if has_recent_image_attachments {
-                "The user appears to reference image content. This model is image-capable, and the runtime may reattach recent session images for this turn. Only claim visual inspection when actual image payloads are present in the request."
-                    .to_string()
-            } else {
-                "The user appears to reference image content. This model is marked as image-capable, but this runtime only sends text unless image payloads are explicitly attached upstream. Do not claim to see pixels from a filename, path, or screenshot mention alone."
-                    .to_string()
-            });
-        }
-
-        return Some(
-            "This model is marked as image-capable. Only claim visual inspection when actual image content is present in the request; otherwise treat image mentions as text-only references."
-                .to_string(),
-        );
-    }
-
-    if references_image {
-        return Some(
-            "The user appears to reference image content, but supportsImageInput=false for this model. Do not pretend to inspect screenshots or image files; ask for OCR, textual details, or an image-capable model when visual inspection is required."
-                .to_string(),
-        );
-    }
-
-    Some(
-        "supportsImageInput=false for this model. If image inspection becomes necessary, ask for OCR or textual details instead of claiming visual access."
-            .to_string(),
-    )
-}
 
 pub(crate) fn render_provider_messages_for_observation(messages: &[ProviderMessage]) -> String {
     messages
