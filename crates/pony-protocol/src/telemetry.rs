@@ -459,10 +459,6 @@ fn json_error_is_control_outcome_pending(err: &Value) -> bool {
 }
 
 fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
-    let error_count = parsed.get("errorCount").and_then(Value::as_u64).unwrap_or(0);
-    if error_count > 0 {
-        return false;
-    }
     parsed
         .get("results")
         .and_then(Value::as_array)
@@ -480,11 +476,11 @@ fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
 }
 
 fn is_control_outcome_pending(runtime_status: &str, parsed: &Value) -> bool {
-    runtime_status == "error"
-        && (parsed
+    (runtime_status == "error"
+        && parsed
             .get("error")
-            .is_some_and(json_error_is_control_outcome_pending)
-            || composite_has_control_outcome_pending_child(parsed))
+            .is_some_and(json_error_is_control_outcome_pending))
+        || composite_has_control_outcome_pending_child(parsed)
 }
 
 #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]

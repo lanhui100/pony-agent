@@ -722,10 +722,6 @@ fn json_error_is_control_outcome_pending(err: &Value) -> bool {
 }
 
 fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
-    let error_count = parsed.get("errorCount").and_then(Value::as_u64).unwrap_or(0);
-    if error_count > 0 {
-        return false;
-    }
     parsed
         .get("results")
         .and_then(Value::as_array)
@@ -743,15 +739,13 @@ fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
 }
 
 pub(super) fn tool_result_control_outcome_pending(tool_result: &ToolResult) -> bool {
-    if tool_result.status != "error" {
-        return false;
-    }
     let Ok(parsed) = serde_json::from_str::<Value>(&tool_result.output) else {
         return false;
     };
-    parsed
-        .get("error")
-        .is_some_and(json_error_is_control_outcome_pending)
+    (tool_result.status == "error"
+        && parsed
+            .get("error")
+            .is_some_and(json_error_is_control_outcome_pending))
         || composite_has_control_outcome_pending_child(&parsed)
 }
 
