@@ -47,7 +47,7 @@ impl std::fmt::Debug for TurnCapabilitySnapshot {
             .field("has_preset_persona", &self.rendered_preset_persona.is_some())
             .field("has_immutable_system_prompt", &self.has_immutable_system_prompt())
             .field("has_execution_policy", &self.execution_policy.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
