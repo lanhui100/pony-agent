@@ -322,9 +322,9 @@ impl ToolProvider for RecordingProvider {
 /// 顺序 = registry 顺序（ADR 0065：registry 位置是每次投影的唯一真值源）。
 const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:workspace_run_command", "Run", "execute", "model_visible", 0xaf509ca0aed2dd54),
-    // ask_user：O1-A（B1795745933149，ADR 2026-12-05-timed-ask-user-o1a-protocol）新增可选
-    // `timeoutSeconds`（默认 120、-1 硬等），属已批准协议演进，golden 同步更新。
-    ("builtin:ask_user", "Ask", "interactive", "model_visible", 0x62d2e1507fbb41a4),
+    // ask_user：ADR 2026-12-31-collaboration-modes-and-persistent-hitl-ask 废止 O1-A 限时等待，
+    // 移除 `timeoutSeconds` 字段回归纯持久 HITL，属已批准协议演进，golden 同步更新。
+    ("builtin:ask_user", "Ask", "interactive", "model_visible", 0x2450d4c82f154d1c),
     ("builtin:workspace_gather_context", "Read", "read", "model_visible", 0x5af475abe80c4c20),
     ("builtin:workspace_read_document", "ReadDocument", "read", "model_visible", 0x5769b65e6b8a7858),
     ("builtin:workspace_list_files", "List", "read", "model_visible", 0x01f988b03f5936aa),

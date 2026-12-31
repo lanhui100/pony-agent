@@ -16,7 +16,7 @@ use pony_agent_core::agent::headless::PermissionMode;
 fn test_default_permission_mode_is_workspace_write() {
     let state = tui::TuiState::default();
     assert_eq!(state.permission_mode, PermissionMode::WorkspaceWrite);
-    assert_eq!(state.permission_mode_label(), "工作区写入");
+    assert_eq!(state.permission_mode_label(), "审批");
     assert_eq!(state.permission_mode.tool_authorization_mode(), "workspace_write");
 }
 
@@ -29,14 +29,14 @@ fn test_rotate_permission_mode_cycles_through_all_three_modes() {
     let mode1 = state.rotate_permission_mode();
     assert_eq!(mode1, PermissionMode::FullAccess);
     assert_eq!(state.permission_mode, PermissionMode::FullAccess);
-    assert_eq!(state.permission_mode_label(), "完全访问");
+    assert_eq!(state.permission_mode_label(), "自动");
     assert_eq!(state.permission_mode.tool_authorization_mode(), "full_access");
 
     // FullAccess -> ReadOnly
     let mode2 = state.rotate_permission_mode();
     assert_eq!(mode2, PermissionMode::ReadOnly);
     assert_eq!(state.permission_mode, PermissionMode::ReadOnly);
-    assert_eq!(state.permission_mode_label(), "只读");
+    assert_eq!(state.permission_mode_label(), "规划");
     assert_eq!(state.permission_mode.tool_authorization_mode(), "read_only");
 
     // ReadOnly -> WorkspaceWrite
@@ -68,7 +68,7 @@ fn test_settings_panel_permission_row_toggle() {
         state
             .status_notice
             .as_ref()
-            .map(|(t, _)| t.contains("默认权限模式已切换为: 完全访问"))
+            .map(|(t, _)| t.contains("默认权限模式已切换为: 自动"))
             .unwrap_or(false)
     );
 
@@ -80,7 +80,7 @@ fn test_settings_panel_permission_row_toggle() {
         state
             .status_notice
             .as_ref()
-            .map(|(t, _)| t.contains("默认权限模式已切换为: 只读"))
+            .map(|(t, _)| t.contains("默认权限模式已切换为: 规划"))
             .unwrap_or(false)
     );
 
@@ -116,18 +116,18 @@ fn test_status_line_shows_model_and_permission_in_one_frame() {
     let text = render(&state);
     assert!(text.contains("deepseek-v4"), "状态条必须含模型身份，实际：{text:?}");
     assert!(
-        text.contains("权限 · 工作区"),
+        text.contains("模式 · 审批"),
         "状态条必须含权限级别，实际：{text:?}"
     );
 
     state.permission_mode = PermissionMode::ReadOnly;
     assert!(
-        render(&state).contains("权限 · 只读"),
+        render(&state).contains("模式 · 规划"),
         "权限级别切换必须立刻反映"
     );
     state.permission_mode = PermissionMode::FullAccess;
     assert!(
-        render(&state).contains("权限 · 完全访问"),
+        render(&state).contains("模式 · 自动"),
         "权限级别切换必须立刻反映"
     );
 }

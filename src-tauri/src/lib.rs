@@ -67,7 +67,6 @@ pub fn run() {
             agent::control_plane::HostControlPlaneBuilder::desktop()
                 .with_default_lease_persistence()
                 .with_local_plugins()
-                .with_default_timed_ask()
                 .build(),
         )
         .manage(StreamDebugMetricsState::new())
@@ -98,6 +97,8 @@ pub fn run() {
             turn::graph_bind_ask_wait,
             turn::graph_resume_ask,
             ask::ask_list_pending,
+            ask::collaboration_mode_get,
+            ask::collaboration_mode_set,
             ask::ask_lifecycle_state,
             ask::ask_answer,
             ask::control_approve_request,

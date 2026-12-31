@@ -7,7 +7,7 @@
 
 service: pony-agent
 kind: desktop
-reviewed_at: "2026-12-09"
+reviewed_at: "2026-12-31"
 
 dimensions:
   tracing:
@@ -90,6 +90,13 @@ enforcement_points:
 
 
 note: >-
+  【collaboration-modes-persistent-hitl 归属登记（2026-12-31）｜废除限时 ask、落地持久 HITL 与三态协作模式（ADR 2026-12-31-collaboration-modes-and-persistent-hitl-ask）】
+  一行结论：**在既有 HITL 链路上撤销超时降级并新增「审批 / 自动 / 规划」三态协作模式与 Auto 自治门控，不新增后台常驻任务或出网端点**，四维归属维持不变。
+  (1) 四维归属：tracing applicable（落点不变，`crates/pony-observability/src/otel/mod.rs`）；issues applicable（落点不变，`crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 仍结构性 N-A（理由同本文档维度声明：桌面端 / CLI 随用户进程启停、无常驻监听地址、无容器日志路径）。
+  (2) 变更事实：① `src-tauri/src/commands/ask.rs` 新增 `collaboration_mode_get` / `collaboration_mode_set` 两个 Tauri 命令（读写会话三态协作模式，Auto 模式自动结算未决 Ask 并在空闲会话触发续轮）；② `crates/pony-tools/src/autonomy_mode.rs` 新增会话级自治模式注册表 + JSON sidecar（原子写 `*.tmp` + rename，路径可由 `PONY_AGENT_AUTONOMY_MODE_STORE_PATH` 覆盖），落盘失败走既有 `tracing::warn!(target = "autonomy_mode", ...)` 出口，不新增日志后端；③ `crates/pony-tools/src/governed_executor.rs` 新增 Auto 模式 `ask_user` 硬拒绝门控（不落盘、不弹窗）；④ TUI 侧 Shift+Tab / Ctrl+P / `/permission` / 设置面板切换协作模式均收敛到 `sync_collaboration_mode_to_control_plane`，启动与 `/clear` 静默对齐。
+  (3) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` / `error_classifier` 均未触碰。
+  (4) 行为门：`crates/pony-tui/src/tui/tests/ask_timed_degrade_tests.rs`（`switching_to_auto_mode_settles_pending_ask_and_closes_overlay`）、`crates/pony-tui/tests/tui_suite/tui_permission_mode_acceptance.rs`、`crates/pony-tui/tests/tui_suite/tui_six_fixes_acceptance.rs`（BackTab 与任务抽屉归属）、`crates/pony-agent-core/tests/tools_stop_suite/ask_user_acceptance.rs`、`tests/workspace-composer-permissions.spec.ts`。
+  (5) 声明变更批准：本段随实现同提交落定（提交信息携带 `[decl-change-approved]`）。
   【收口点落地说明（Stage-1 Protocol）】
   (1) error_boundary: 收敛至 src/components/common/ErrorBoundary.vue，提供 Vue 3 onErrorCaptured 拦截、优雅降级及上报。
   (2) http_client: 收敛至 crates/pony-agent-core/src/agent/otel/mod.rs，提供统一 with_current_traceparent 注入防重复与超时保证。

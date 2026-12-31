@@ -414,7 +414,7 @@ fn status_line_uses_dynamic_middle_budget_on_wide_terminal() {
         "120 列宽屏展示完整中槽提示时左槽任务摘要必须完整保留：{rendered}"
     );
     assert!(
-        rendered.contains("权限 · 工作区") && rendered.contains("mock-team-model"),
+        rendered.contains("模式 · 审批") && rendered.contains("mock-team-model"),
         "宽屏展示完整中槽提示时不得挤掉右槽权限或模型：{rendered}"
     );
     assert!(
@@ -466,7 +466,7 @@ fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
     let wide = status_bar::status_line(&state, 120);
     let wide_text: String = wide.spans.iter().map(|span| span.content.as_ref()).collect();
     assert!(
-        wide_text.contains("权限 · 工作区") && wide_text.contains("mock-team-model"),
+        wide_text.contains("模式 · 审批") && wide_text.contains("mock-team-model"),
         "超长提示应按中槽预算裁剪，不得挤掉右槽权限：{wide_text}"
     );
     assert!(
@@ -475,18 +475,18 @@ fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
         str_width(&wide_text)
     );
 
-    // 精确中等宽度边界（width = 80，左槽 10 列 + 中槽 34 列 + 右槽 31 列 + 间距）：
-    // 必须先让位右槽权限，不得保留权限而截断左槽摘要，且总宽严格不超限。
-    let mid_80 = status_bar::status_line(&state, 80);
-    let mid_80_text: String = mid_80.spans.iter().map(|span| span.content.as_ref()).collect();
+    // 精确中等宽度边界（width = 78，因「模式 · 审批」比原「权限 · 工作区」窄 2 列）：
+    // 必须先让位右槽模式，不得保留模式而截断左槽摘要，且总宽严格不超限。
+    let mid_78 = status_bar::status_line(&state, 78);
+    let mid_78_text: String = mid_78.spans.iter().map(|span| span.content.as_ref()).collect();
     assert!(
-        mid_80_text.contains("任务 0/3") && !mid_80_text.contains("权限 · 工作区"),
-        "80 列精确边界应先让位权限而非截断左槽摘要：{mid_80_text}"
+        mid_78_text.contains("任务 0/3") && !mid_78_text.contains("模式 · 审批"),
+        "78 列精确边界应先让位模式而非截断左槽摘要：{mid_78_text}"
     );
     assert!(
-        str_width(&mid_80_text) <= 80,
-        "80 列边界总宽不得超限（实测 {}）：{mid_80_text}",
-        str_width(&mid_80_text)
+        str_width(&mid_78_text) <= 78,
+        "78 列边界总宽不得超限（实测 {}）：{mid_78_text}",
+        str_width(&mid_78_text)
     );
 
     // 无左槽的精确边界（width = 67 与 51）：不得因 pad==0 补分隔符导致 +3 列溢出。
@@ -506,7 +506,7 @@ fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
     let narrow = status_bar::status_line(&state, 48);
     let narrow_text: String = narrow.spans.iter().map(|span| span.content.as_ref()).collect();
     assert!(
-        narrow_text.contains("mock-team-model") && !narrow_text.contains("权限 · 工作区"),
+        narrow_text.contains("mock-team-model") && !narrow_text.contains("模式 · 审批"),
         "48 列窄屏应先让位权限并保留模型身份：{narrow_text}"
     );
     assert!(

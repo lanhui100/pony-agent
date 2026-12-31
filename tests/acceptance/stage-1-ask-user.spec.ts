@@ -473,12 +473,12 @@ describe("PA-114 Stage 1 ask_user acceptance (F1)", () => {
     wrapper.unmount();
   });
 
-  it("O1-A: renders timed-pending badge when matchingPending is active with timeoutSeconds >= 0", () => {
+  it("persistent HITL: matchingPending stays interactive with no timed-pending badge", () => {
     const askStore = useAskStore();
     askStore.pendingAsks = [
       createPendingAsk({
-        requestId: "ask-timed-1",
-        callId: "call-timed-1",
+        requestId: "ask-hitl-1",
+        callId: "call-hitl-1",
         runId: "run-1",
         prompt: "是否同步更新文档？"
       })
@@ -486,35 +486,15 @@ describe("PA-114 Stage 1 ask_user acceptance (F1)", () => {
     const wrapper = mount(AskUserToolCallCard, {
       props: {
         tool: createAskToolCall({
-          callId: "call-timed-1",
+          callId: "call-hitl-1",
           runId: "run-1",
-          status: "done",
-          arguments: { question: "是否同步更新文档？", timeoutSeconds: 120 },
-          output: JSON.stringify({ pending: true, callId: "call-timed-1", requestId: "ask-timed-1" })
+          status: "running",
+          arguments: { question: "是否同步更新文档？" }
         })
       }
     });
-    expect(wrapper.find('[data-testid="ask-user-timed-pending-badge"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-timed-pending-badge"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="ask-user-typed-input"]').exists()).toBe(true);
-    wrapper.unmount();
-  });
-
-  it("O1-A: keeps waiting state (not done) when output has pending=true and matchingPending is not yet synced", () => {
-    const askStore = useAskStore();
-    askStore.pendingAsks = [];
-    const wrapper = mount(AskUserToolCallCard, {
-      props: {
-        tool: createAskToolCall({
-          callId: "call-timed-2",
-          runId: "run-1",
-          status: "done",
-          arguments: { question: "保留问题测试？", timeoutSeconds: 0 },
-          output: JSON.stringify({ pending: true, callId: "call-timed-2", requestId: "ask-timed-2" })
-        })
-      }
-    });
-    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid="ask-user-done"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

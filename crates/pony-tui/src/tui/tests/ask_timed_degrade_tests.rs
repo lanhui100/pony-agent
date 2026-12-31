@@ -7,7 +7,7 @@ use pony_agent_core::agent::control_plane::{HostControlPlane, HostControlPlaneBu
 use pony_agent_core::agent::dispatcher::{DispatchContext, GovernedDispatcher};
 use pony_agent_core::agent::governed_executor::LegacyCompatiblePolicyEvaluator;
 use pony_agent_core::agent::graph::{
-    GraphAskWaitBinding, GraphRun, GraphRunPhase, GraphRunStore, GraphRunner,
+    GraphRun, GraphRunPhase, GraphRunStore, GraphRunner,
 };
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
 use pony_agent_core::agent::session::SessionStore;
@@ -121,7 +121,7 @@ fn open_ask_state(session_id: &str, handle: &PendingUiRequest) -> TuiState {
             plan_review: None,
         }],
     )
-    .with_timed_timeout(Some(120));
+;
     ask.custom_input = "先灰度 10%".to_string();
     let mut state = TuiState {
         session_id: session_id.to_string(),
@@ -147,88 +147,94 @@ fn ask_user_tool_result_label_matches_expected_variants() {
 }
 
 #[test]
-fn timed_ask_degrades_to_non_blocking_badge_and_survives_polling() {
-    let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-1", "call-l3-1");
-    let mut state = open_ask_state("sess-l3-1", &handle);
-    state.is_streaming = true;
+fn switching_to_auto_mode_settles_pending_ask_and_closes_overlay() {
+    let (cp, handle) = build_control_plane_with_pending_ask("sess-auto-settle-1", "call-auto-1");
+    let mut state = open_ask_state("sess-auto-settle-1", &handle);
+    state.permission_mode = PermissionMode::FullAccess;
 
-    let degraded = maybe_degrade_timed_ask_on_turn_progress(&mut state, &cp);
-    assert!(degraded, "timed ask 仍 Pending 时应降级为非阻塞待答条");
-    assert_eq!(state.mode, InteractionMode::Normal, "应退出模态释放输入框");
-    assert!(state.pending_request.is_some(), "宿主句柄必须保留");
+    let settled = sync_collaboration_mode_to_control_plane(&mut state, &cp);
+    let settled = settled.expect("切换至自动模式同步控制面应成功");
+    assert_eq!(settled.len(), 1, "切换至自动模式应自动结算本会话未决 Pending Ask");
+    assert_eq!(state.mode, InteractionMode::Normal, "自动放行后应关闭 Ask 模态释放输入框");
+    assert!(state.pending_request.is_none(), "已结算的 Ask 句柄应清空");
     assert!(
-        state
-            .ask_user_state
-            .as_ref()
-            .is_some_and(AskUserState::is_minimized),
-        "ask_user_state 应标记为 minimized"
-    );
-    assert_eq!(
-        state
-            .status_notice
-            .as_ref()
-            .map(|(text, _)| text.as_str()),
-        Some(ASK_TIMED_DEGRADED_NOTICE)
-    );
-    assert_eq!(
-        status_bar::minimized_pending_ask_badge(&state).as_deref(),
-        Some("待答提问 · Alt+A / /ask 唤回")
-    );
-
-    // 500ms 轮询同步时不得重新弹出模态框打断用户输入
-    let changed = sync_pending_control_request(&mut state, &cp);
-    assert!(!changed, "轮询不应重新强弹已降级的待答提问");
-    assert_eq!(state.mode, InteractionMode::Normal);
-
-    // 流式期状态栏应展示待答徽标（status_notice 在流式期让位给持续徽标）
-    let line = status_bar::status_line(&state, 120);
-    let rendered: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    assert!(
-        rendered.contains("待答提问"),
-        "流式期状态栏应可见待答徽标，实际：{rendered}"
-    );
-
-    // 同时存在排队消息时，待答徽标应合并展示排队计数而非隐藏队列
-    assert!(push_queued_message(&mut state.queued_user_messages, "排队测试消息"));
-    assert_eq!(
-        status_bar::minimized_pending_ask_badge(&state).as_deref(),
-        Some("待答提问 · 排队 1 条 · Alt+A / /ask 唤回")
+        cp.list_pending_asks(Some("sess-auto-settle-1"))
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "持久化存储中不应再残留未决 Ask"
     );
 }
 
 #[test]
-fn hard_wait_suspended_ask_is_never_degraded_by_turn_progress() {
-    let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-hw", "call-hw");
-    cp.graph_bind_ask_wait(
-        "run-timed-1",
-        GraphAskWaitBinding {
-            request_id: handle.request_id.clone(),
-            expected_version: handle.version,
-            run_id: "run-timed-1".to_string(),
-            turn_id: "turn-call-hw".to_string(),
-            session_id: Some("sess-l3-hw".to_string()),
-            call_id: "call-hw".to_string(),
-            tool_name: "Ask".to_string(),
-            assistant_transcript: serde_json::json!({ "assistantMessage": {} }),
-            created_at_ms: 1_000,
-        },
-    )
-    .expect("bind ask wait");
+fn startup_preference_full_access_syncs_auto_mode_to_control_plane() {
+    // 审核 P1 回归：偏好里存的是「自动」时，启动后必须把协作模式同步到控制面，
+    // 否则 UI 显示自动、内核自治轴仍是 Interactive（Ask 照样打断）。
+    let (cp, _handle) =
+        build_control_plane_with_pending_ask("sess-startup-pref-auto", "call-startup-pref-auto");
+    let mut state = TuiState {
+        session_id: "sess-startup-pref-auto".to_string(),
+        ..TuiState::default()
+    };
+    state.apply_tui_preferences(&pony_agent_core::agent::tui_preferences::TuiPreferences {
+        default_permission_mode: PermissionMode::FullAccess,
+        ..pony_agent_core::agent::tui_preferences::TuiPreferences::default()
+    });
 
-    assert!(cp.is_ask_hard_waiting(
-        "sess-l3-hw",
-        &handle.request_id,
-        handle.run_id.as_deref()
-    ));
-    let mut state = open_ask_state("sess-l3-hw", &handle);
-    let degraded = maybe_degrade_timed_ask_on_turn_progress(&mut state, &cp);
-    assert!(!degraded, "HardWait 挂起中的提问绝不得被误降级");
-    assert_eq!(state.mode, InteractionMode::AskUserQuestion);
-    assert!(
-        state
-            .ask_user_state
-            .as_ref()
-            .is_some_and(|ask| !ask.is_minimized())
+    let _ = sync_collaboration_mode_to_control_plane(&mut state, &cp)
+        .expect("启动偏好同步应成功");
+
+    let projection = cp.collaboration_mode_get("sess-startup-pref-auto");
+    assert_eq!(
+        projection.get("mode").and_then(|v| v.as_str()),
+        Some("auto"),
+        "偏好=FullAccess 启动后控制面应为 auto 协作模式"
+    );
+    assert_eq!(
+        projection.get("autonomous").and_then(|v| v.as_bool()),
+        Some(true),
+        "偏好=FullAccess 启动后自治轴应开启"
+    );
+}
+
+#[test]
+fn archive_rotation_syncs_auto_collaboration_mode_to_fresh_session() {
+    // 审核 P1 回归：Ctrl+X / `/archive` 无参归档换新 session_id 后，新会话必须
+    // 沿用当前协作模式——否则状态条显示「自动」而新会话自治轴仍是 Interactive。
+    let runtime = AgentRuntimeBuilder::new()
+        .session_store(SessionStore::memory_only())
+        .build();
+    let sessions = runtime.sessions_handle();
+    let cp = HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .graph_run_store(GraphRunStore::new())
+        .build();
+    let archived_id = "sess-archive-auto-1";
+    sessions
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace_session_history(Some(archived_id), Vec::new());
+
+    let mut state = TuiState {
+        session_id: archived_id.to_string(),
+        permission_mode: PermissionMode::FullAccess,
+        ..TuiState::default()
+    };
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    crate::tui::apply_archive_plan(&mut state, &cp, &goal_cancel, &in_flight, None);
+
+    assert_ne!(state.session_id, archived_id, "无参归档必须轮换新会话 id");
+    let projection = cp.collaboration_mode_get(&state.session_id);
+    assert_eq!(
+        projection.get("mode").and_then(|v| v.as_str()),
+        Some("auto"),
+        "归档换新会话后协作模式必须同步为 auto（与状态条显示一致）"
+    );
+    assert_eq!(
+        projection.get("autonomous").and_then(|v| v.as_bool()),
+        Some(true),
+        "归档换新会话后自治轴必须开启"
     );
 }
 

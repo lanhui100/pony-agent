@@ -265,9 +265,9 @@ impl SplashTier {
 
 fn permission_mode_short_label(mode: PermissionMode) -> (&'static str, Style) {
     match mode {
-        PermissionMode::ReadOnly => ("只读", Style::default().fg(theme::WARN)),
-        PermissionMode::WorkspaceWrite => ("工作区写入", Style::default().fg(theme::INK_SOFT)),
-        PermissionMode::FullAccess => ("完全访问", Style::default().fg(theme::DANGER)),
+        PermissionMode::ReadOnly => ("规划", Style::default().fg(theme::WARN)),
+        PermissionMode::WorkspaceWrite => ("审批", Style::default().fg(theme::INK_SOFT)),
+        PermissionMode::FullAccess => ("自动", Style::default().fg(theme::DANGER)),
     }
 }
 

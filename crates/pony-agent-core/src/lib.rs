@@ -7,3 +7,5 @@ pub mod agent;
 // `src-tauri/src/main.rs`（长驻多线程进程用 mimalloc 的线程本地堆，理由见各入口注释）。
 
 pub use pony_protocol::execution_policy;
+
+pub use pony_protocol::{AutonomyMode, CollaborationMode};

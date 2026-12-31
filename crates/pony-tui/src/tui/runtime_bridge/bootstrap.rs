@@ -51,7 +51,6 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
         .with_default_subagent_queue()
         .runtime_builder(runtime_builder)
         .with_local_plugins()
-        .with_default_timed_ask()
         .build()
 }
 
@@ -472,6 +471,15 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
                 timestamp_ms: now_epoch_ms(),
             });
         }
+    }
+
+    // 启动即对齐协作模式：`apply_tui_preferences` 只改本地 permission_mode，控制面仍停留在
+    // 默认「审批」——偏好设成自动/规划时 UI 与内核自治轴/规划态分叉（Ask 照样打断、规划态不生效）。
+    // 先把本地真源推到控制面，再重建未决 Ask 面板（自动模式会先结算挂起提问，避免面板闪一下又消失）。
+    if let Err(err) =
+        crate::tui::sync_collaboration_mode_to_control_plane(&mut state, &control_plane)
+    {
+        eprintln!("[pony-tui] 启动同步协作模式失败（保留本地判定）：{err}");
     }
 
     // ADR 0074 / 契约 §6.2「恢复即重建」：启动（含 `pony resume <id>`）后立刻按持久化记录

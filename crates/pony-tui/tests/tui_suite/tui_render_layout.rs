@@ -335,7 +335,7 @@ fn layout_invariants_hold_on_standard_terminal() {
     );
     // 2026-11-17：取消时分轮播 —— 模型与权限必须在**同一帧**同时可见，
     // 故不再另渲「权限相位」帧，改为在同一帧上断言两段都在。
-    assert_last_row_is_status(&buf, "权限 · 工作区", canvas_bg, "同帧权限");
+    assert_last_row_is_status(&buf, "模式 · 审批", canvas_bg, "同帧权限");
     // 轮播删除后底部几何不变：composer 仍紧贴底部区块。
     let prompt_row = buf.area.height - 3;
     assert!(
@@ -553,7 +553,7 @@ fn panel_renders_inside_screen_and_keeps_footer() {
     );
 
     // 2026-11-17：同一帧必须同时可见权限级别（取消时分轮播）。
-    assert_last_row_is_status(&buf, "权限 · 工作区", restored_canvas_bg, "关闭浮层后·同帧权限");
+    assert_last_row_is_status(&buf, "模式 · 审批", restored_canvas_bg, "关闭浮层后·同帧权限");
 }
 
 #[test]

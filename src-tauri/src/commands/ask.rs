@@ -179,3 +179,72 @@ pub(crate) fn ask_cancel(
 pub(crate) fn ask_expire(control_plane: State<'_, HostControlPlane>, now_ms: Option<u64>) -> Value {
     control_plane.expire_asks(now_ms)
 }
+
+/// 读取会话当前三态协作模式（`standard` 审批 / `auto` 自动 / `plan` 规划）。
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri 命令入参由 IPC 反序列化注入，函数内只借用"
+)]
+#[tauri::command]
+pub(crate) fn collaboration_mode_get(
+    control_plane: State<'_, HostControlPlane>,
+    session_id: Option<String>,
+) -> Result<Value, String> {
+    let scope = require_ask_scope(session_id.as_deref())?;
+    Ok(control_plane.collaboration_mode_get(scope))
+}
+
+/// 切换会话三态协作模式（兼容 `standard`/`auto`/`plan` 与旧 `workspace_write`/`full_access`/`read_only`）。
+///
+/// 切入 `auto`（自动）模式时自动结算未决 `Pending` Ask，若会话当前空闲则自动触发续轮。
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri 命令入参由 IPC 反序列化注入，函数内只借用"
+)]
+#[tauri::command]
+pub(crate) fn collaboration_mode_set(
+    app: AppHandle,
+    control_plane: State<'_, HostControlPlane>,
+    authorization_modes: State<'_, goal_resume::SessionAuthorizationModes>,
+    session_id: Option<String>,
+    mode: String,
+) -> Result<Value, String> {
+    let scope = require_ask_scope(session_id.as_deref())?;
+    let collab =
+        pony_agent_core::CollaborationMode::from_mode_or_legacy(&mode).ok_or_else(|| {
+            format!("invalid_collaboration_mode: `{mode}` (expected standard | auto | plan)")
+        })?;
+    let mut result = control_plane.collaboration_mode_set(scope, collab)?;
+    authorization_modes.record(Some(scope), Some(collab.tool_authorization_mode()));
+
+    let settled_count = result
+        .get("settledAsks")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if collab == pony_agent_core::CollaborationMode::Auto && settled_count > 0 {
+        let turn_active = control_plane.is_session_turn_active(scope, None);
+        let idle_triggered = if turn_active {
+            false
+        } else {
+            match goal_resume::trigger_idle_ask_injection_turn(
+                &app,
+                &control_plane,
+                scope,
+                &authorization_modes,
+            ) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!(
+                        "[pony-agent] collaboration_mode_set auto idle resume failed: {error}"
+                    );
+                    false
+                }
+            }
+        };
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("turnActive".to_string(), Value::Bool(turn_active));
+            obj.insert("idleTurnTriggered".to_string(), Value::Bool(idle_triggered));
+        }
+    }
+    Ok(result)
+}

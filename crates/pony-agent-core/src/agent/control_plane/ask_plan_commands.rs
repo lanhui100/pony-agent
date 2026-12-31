@@ -976,6 +976,136 @@ impl HostControlPlane {
         Ok(plan_mode_value(&session))
     }
 
+    // ── Autonomy / Collaboration Mode surface ─────────────────────────────────────────────
+
+    /// 读取会话的自治模式状态（`interactive` / `autonomous` + `revision`）。
+    pub fn autonomy_mode_get(&self, session_id: &str) -> Value {
+        let state = pony_tools::autonomy_mode::autonomy_mode_state(session_id);
+        serde_json::json!({
+            "sessionId": session_id.trim(),
+            "mode": state.mode.as_str(),
+            "autonomous": state.is_autonomous(),
+            "revision": state.revision,
+        })
+    }
+
+    /// 设置会话自治模式；切入 `Autonomous` 时自动结算本会话所有未决 `Pending` Ask，
+    /// 避免会话卡死在 `Suspended` 态。
+    pub fn autonomy_mode_set(
+        &self,
+        session_id: &str,
+        mode: pony_protocol::AutonomyMode,
+    ) -> Result<Value, String> {
+        let session = require_session(session_id, "autonomy_mode_set")?;
+        let state = pony_tools::autonomy_mode::set_mode(&session, mode);
+        let settled_asks = if mode.is_autonomous() {
+            self.settle_pending_asks_for_auto_mode(&session)
+        } else {
+            Vec::new()
+        };
+        Ok(serde_json::json!({
+            "sessionId": session,
+            "mode": state.mode.as_str(),
+            "autonomous": state.is_autonomous(),
+            "revision": state.revision,
+            "settledAsks": settled_asks,
+        }))
+    }
+
+    /// 读取会话统一三态协作模式（`standard` 审批 / `auto` 自动 / `plan` 规划）。
+    pub fn collaboration_mode_get(&self, session_id: &str) -> Value {
+        let trimmed = session_id.trim();
+        let plan_state = pony_tools::plan_mode::plan_mode_state(trimmed);
+        let autonomy_state = pony_tools::autonomy_mode::autonomy_mode_state(trimmed);
+        let mode = if plan_state.effective_active() {
+            pony_protocol::CollaborationMode::Plan
+        } else if autonomy_state.is_autonomous() {
+            pony_protocol::CollaborationMode::Auto
+        } else {
+            pony_protocol::CollaborationMode::Standard
+        };
+        serde_json::json!({
+            "sessionId": trimmed,
+            "mode": mode.as_str(),
+            "labelZh": mode.label_zh(),
+            "toolAuthorizationMode": mode.tool_authorization_mode(),
+            "autonomous": autonomy_state.is_autonomous(),
+            "planActive": plan_state.effective_active(),
+            "revision": plan_state.revision.saturating_add(autonomy_state.revision),
+        })
+    }
+
+    /// 切换会话统一三态协作模式：
+    /// - `Plan`（规划）：关闭 `Autonomous` + 立即激活 `PlanMode`；
+    /// - `Standard`（审批）：关闭 `Autonomous` + 退出 `PlanMode`；
+    /// - `Auto`（自动）：退出 `PlanMode` + 开启 `Autonomous` + 自动结算未决 `Pending` Ask。
+    pub fn collaboration_mode_set(
+        &self,
+        session_id: &str,
+        mode: pony_protocol::CollaborationMode,
+    ) -> Result<Value, String> {
+        let session = require_session(session_id, "collaboration_mode_set")?;
+        let settled_asks = match mode {
+            pony_protocol::CollaborationMode::Plan => {
+                pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Interactive);
+                pony_tools::plan_mode::set_active(&session, pony_tools::plan_mode::ModeToggle::Enter);
+                Vec::new()
+            }
+            pony_protocol::CollaborationMode::Standard => {
+                pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Interactive);
+                if pony_tools::plan_mode::plan_mode_state(&session).effective_active() {
+                    let _ = self.plan_mode_set(&session, pony_tools::plan_mode::ModeToggle::Exit);
+                }
+                Vec::new()
+            }
+            pony_protocol::CollaborationMode::Auto => {
+                if pony_tools::plan_mode::plan_mode_state(&session).effective_active() {
+                    let _ = self.plan_mode_set(&session, pony_tools::plan_mode::ModeToggle::Exit);
+                }
+                pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Autonomous);
+                self.settle_pending_asks_for_auto_mode(&session)
+            }
+        };
+        let mut projection = self.collaboration_mode_get(&session);
+        if let Some(obj) = projection.as_object_mut() {
+            obj.insert("settledAsks".to_string(), Value::Array(settled_asks));
+        }
+        Ok(projection)
+    }
+
+    /// 切换至 `Auto` 模式时，自动以合成回答消费本会话下所有未决 `Pending` Ask（跳过已作废项），
+    /// 返回已结算记录摘要（含 `requestId` / `runId`）供宿主决定是否触发图恢复。
+    fn settle_pending_asks_for_auto_mode(&self, session_id: &str) -> Vec<Value> {
+        let Some(store) = self.ask_store.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(pending_asks) = store.load_pending(session_id) else {
+            return Vec::new();
+        };
+        let mut settled = Vec::new();
+        for ask in pending_asks {
+            let answer = Value::String(
+                pony_tools::autonomy_mode::AUTO_MODE_SETTLE_ASK_ANSWER.to_string(),
+            );
+            let outcome =
+                self.answer_ask_in_session(session_id, &ask.request_id, ask.version, answer);
+            // `ask_mirror_sync_failed:` 表示持久化存储已原子提交 `Answered`，仅内存镜像未命中
+            // （例如重启历史加载的未决 Ask），仍必须计入 settledAsks 以便宿主触发空闲续轮。
+            let durable_committed = match &outcome {
+                Ok(_) => true,
+                Err(err) => err.starts_with("ask_mirror_sync_failed:"),
+            };
+            if durable_committed {
+                settled.push(serde_json::json!({
+                    "requestId": ask.request_id,
+                    "runId": ask.run_id,
+                    "callId": ask.call_id,
+                }));
+            }
+        }
+        settled
+    }
+
     // ── graph Ask wait surface (design.md Decision 5) ─────────────────────────────────────
 
     /// Snapshot of every Ask wait currently bound to a graph run.

@@ -666,9 +666,9 @@ pub(crate) fn render_settings_panel(f: &mut Frame<'_>, state: &TuiState) {
     for (idx, (key, label, enabled, desc)) in rows.iter().enumerate() {
         let mark = if *key == "default_permission_mode" {
             match state.permission_mode {
-                PermissionMode::ReadOnly => "[只读]",
-                PermissionMode::WorkspaceWrite => "[工作区]",
-                PermissionMode::FullAccess => "[全开]",
+                PermissionMode::ReadOnly => "[规划]",
+                PermissionMode::WorkspaceWrite => "[审批]",
+                PermissionMode::FullAccess => "[自动]",
             }
         } else if *enabled {
             "[开]"
