@@ -109,4 +109,26 @@ impl HostControlPlane {
             })
             .unarchive_session(session_id)
     }
+
+    pub fn load_attachment_image_data_url(
+        &self,
+        session_id: Option<&str>,
+        relative_path: Option<&str>,
+        asset_id: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let target = {
+            let sessions = self.sessions_rwlock.read().unwrap_or_else(|e| {
+                tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+                e.into_inner()
+            });
+            sessions.resolve_attachment_preview_target(session_id, relative_path, asset_id)?
+        };
+        let Some((attachment_root, resolved_rel)) = target else {
+            return Ok(None);
+        };
+        pony_storage::session::SessionStore::read_attachment_preview_data_url(
+            &attachment_root,
+            &resolved_rel,
+        )
+    }
 }

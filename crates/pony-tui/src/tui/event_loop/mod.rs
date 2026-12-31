@@ -44,7 +44,7 @@ use crate::tui::{
 mod frame_pacing;
 mod host_events;
 mod keys_modal;
-mod slash_dispatch;
+pub(crate) mod slash_dispatch;
 
 use frame_pacing::{
     DrawDecision, MAX_EVENT_DRAIN_PER_TICK, RedrawUrgency, STREAMING_FRAME_INTERVAL,
@@ -1024,6 +1024,14 @@ pub(crate) fn tui_event_loop(
 
                     if handle_bots_key_in_loop(&mut ctx, &key) { continue 'main_loop; }
                     if key.code == KeyCode::Esc {
+                        let popup_was_active = ctx.state.mention_popup.is_active();
+                        if handle_esc_mention_popup(&mut ctx.state) {
+                            ctx.mark_immediate();
+                            continue 'main_loop;
+                        }
+                        if popup_was_active {
+                            ctx.mark_immediate();
+                        }
                         if ctx.state.is_streaming {
                             let current_turn = crate::tui::runtime_bridge::get_current_turn_id(
                                 &ctx.current_turn_ids,
@@ -1178,7 +1186,23 @@ pub(crate) fn tui_event_loop(
                                 // 契约 F-D：拼错的斜杠命令在流式期同样**不入队、不发送**。
                                 // 若先入队再被拦，正文会被摘出输入框却永远发不出去（静默丢正文），
                                 // 故必须在入队前拦，并保留原文供用户就地改正。
-                                if crate::tui::bots::interaction::try_dispatch_teammate_mention(&mut ctx.state, &composer_text) { ctx.mark_immediate(); continue 'main_loop; }
+                                let (trimmed_stream_input, shifted_stream_mentions) =
+                                    slash_dispatch::trim_input_and_shift_mentions(
+                                        &ctx.state.input_buffer,
+                                        &ctx.state.mention_spans,
+                                    );
+                                if !trimmed_stream_input.starts_with('/')
+                                    && slash_dispatch::dispatch_teammate_mention_route_for_state(
+                                        &mut ctx.state,
+                                        &trimmed_stream_input,
+                                        &shifted_stream_mentions,
+                                    )
+                                {
+                                    ctx.queue_dispatch_deadline = None;
+                                    ctx.queue_dispatch_payload = None;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
+                                }
                                 if let Some(unknown) = unknown_slash_command(&composer_text) {
                                     let receipt = unknown_command_notice(unknown);
                                     apply_queue_feedback(
@@ -1219,20 +1243,26 @@ pub(crate) fn tui_event_loop(
                                     ctx.mark_immediate();
                                     continue 'main_loop;
                                 }
+                                let (steer_prompt, steer_bubble) = build_streaming_steer_payload(
+                                    &trimmed_stream_input,
+                                    &shifted_stream_mentions,
+                                    &ctx.state.workspace,
+                                );
                                 let steer_accepted = active_turn.as_deref().is_some_and(|turn_id| {
                                     ctx.control_plane
                                         .steer_turn(SteerTurnCommand {
                                             turn_id: turn_id.to_string(),
-                                            message: composer_text.clone(),
+                                            message: steer_prompt,
                                         })
                                         .accepted
                                 });
                                 if steer_accepted {
+                                    let steer_bubble_chars = steer_bubble.chars().count();
                                     ctx.state.clear_input();
                                     ctx.state.selected_command_index = 0;
                                     ctx.state.messages.push(ChatMessage {
                                         role: MessageRole::User,
-                                        content: composer_text.clone(),
+                                        content: steer_bubble,
                                         timestamp_ms: now_epoch_ms(),
                                     });
                                     ctx.state.reasoning_turn_closed = true;
@@ -1243,7 +1273,7 @@ pub(crate) fn tui_event_loop(
                                         &ctx.state,
                                         &[(
                                             "chars",
-                                            serde_json::json!(composer_text.chars().count()),
+                                            serde_json::json!(steer_bubble_chars),
                                         )],
                                     );
                                 } else if ctx.state.stopping_turn_id.is_some() {
@@ -1366,6 +1396,7 @@ pub(crate) fn tui_event_loop(
 
                     match key.code {
                         KeyCode::Tab => {
+                            if ctx.state.accept_active_mention() { continue 'main_loop; }
                             let match_cmds = ctx.state.matching_commands();
                             if !match_cmds.is_empty() {
                                 let idx = ctx.state.selected_command_index.min(match_cmds.len() - 1);
@@ -1818,11 +1849,16 @@ fn consume_subagent_settlements(ctx: &mut EventLoopCtx<'_>) -> bool {
     true
 }
 
-fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {
+pub(crate) fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {
     let match_cmds = state.matching_commands();
     let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT);
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::SHIFT);
     let is_up = key.code == KeyCode::Up;
+    if bare_arrow && state.mention_popup.is_active() && !state.mention_popup.candidates.is_empty() {
+        if is_up { state.mention_popup.move_up(); } else { state.mention_popup.move_down(); }
+        return;
+    }
     if !match_cmds.is_empty() {
         if is_up {
             if state.selected_command_index > 0 {
@@ -1992,7 +2028,10 @@ fn running_clock_tick_ms(state: &TuiState) -> u64 {
     }
 }
 
-fn resolve_streaming_enter_pre(state: &TuiState) -> StreamingEnterPre {
+pub(crate) fn resolve_streaming_enter_pre(state: &TuiState) -> StreamingEnterPre {
+    if state.mention_popup.is_active() && state.mention_popup.selected_candidate().is_some() {
+        return StreamingEnterPre::Complete;
+    }
     let completion_visible = !state.matching_commands().is_empty();
     match streaming_enter_pre_action(&state.input_buffer, completion_visible) {
         StreamingEnterPre::Newline if !state.ends_with_uncollapsed_backslash() => {
@@ -2012,6 +2051,33 @@ fn handle_alt_ask_recall(ctx: &mut EventLoopCtx<'_>, key: crossterm::event::KeyE
     crate::tui::recall_pending_ask_overlay(&mut ctx.state, &ctx.control_plane);
     ctx.dirty = true;
     true
+}
+
+/// Esc 按键对 `@` 浮层的消费判定：
+/// - 流式生成期间绝不吞掉 Esc（保障 500ms 双击 Esc 停止契约不被打断），仅顺带关闭浮层；
+/// - 非流式期间若浮层活跃，则消费本次 Esc 仅关闭浮层。
+pub(crate) fn handle_esc_mention_popup(state: &mut TuiState) -> bool {
+    if state.is_streaming {
+        let _ = state.dismiss_mention_popup();
+        false
+    } else {
+        state.dismiss_mention_popup()
+    }
+}
+
+/// 构造流式期非队友 `steer_turn` 的最终提示词（附 `<referenced_files>`）与用户气泡文案（反转义 `\@`）。
+pub(crate) fn build_streaming_steer_payload(
+    trimmed_input: &str,
+    shifted_mentions: &[crate::tui::mention::MentionSpan],
+    workspace: &std::path::Path,
+) -> (String, String) {
+    let (steer_prompt, _) = crate::tui::mention::apply_file_mentions_to_prompt(
+        trimmed_input,
+        shifted_mentions,
+        workspace,
+    );
+    let steer_bubble = crate::tui::mention::unescape_at_mentions(trimmed_input);
+    (steer_prompt, steer_bubble)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! 会话列表、归档与 trace 上传命令。
+//! 会话列表、重命名与归档命令。
 
 use crate::agent::control_plane::HostControlPlane;
 use crate::agent::session::is_main_session_id;
@@ -22,18 +22,6 @@ pub(crate) async fn list_sessions(app: AppHandle) -> Result<Vec<SessionOverview>
             .collect()
     })
     .await
-}
-
-/// Trace tab 一键上传：手动上报指定会话的持久化 trace 至 PonySentry。
-///
-/// P1-3：返回**结构化回执**（`{ turns, traceIds, failures }`，camelCase），前端据此给出
-/// 「全部成功 / 部分成功 / 没有可上传」三态反馈；空会话返回空回执而不是 `0`。
-#[tauri::command]
-pub(crate) async fn upload_session_trace(
-    control_plane: State<'_, HostControlPlane>,
-    session_id: String,
-) -> Result<pony_agent_core::agent::otel::UploadTraceReceipt, String> {
-    control_plane.upload_session_trace(&session_id).await
 }
 
 /// 会话重命名：写入持久化 override，后续每轮派生刷新不再覆盖。

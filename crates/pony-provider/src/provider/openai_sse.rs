@@ -26,6 +26,10 @@ struct OpenAiSseAccumulator {
     tool_calls: BTreeMap<usize, PartialOpenAiToolCall>,
     token_usage: Option<TokenUsage>,
     saw_data: bool,
+    /// 上游声明的终结原因（`choices[0].finish_reason`）。None = 流未给出终态就结束了。
+    finish_reason: Option<String>,
+    /// 是否收到 `data: [DONE]` 结束哨兵。
+    saw_done: bool,
     /// ADR 0055 P0-2：首个 SSE data 事件是否已发出 `StreamStart` 时点信号。
     saw_first_chunk: bool,
     /// B060：缺 name 诊断降噪器（每个流式响应一个实例，随累积器生命周期）。
@@ -92,6 +96,7 @@ impl OpenAiSseAccumulator {
         F: FnMut(ProviderStreamChunk),
     {
         if payload == "[DONE]" {
+            self.saw_done = true;
             return Ok(true);
         }
 
@@ -106,11 +111,19 @@ impl OpenAiSseAccumulator {
             self.token_usage = Some(token_usage);
         }
 
-        let delta = value
+        let choice = value
             .get("choices")
             .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("delta"));
+            .and_then(|choices| choices.first());
+        if let Some(reason) = choice
+            .and_then(|choice| choice.get("finish_reason"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+        {
+            self.finish_reason = Some(reason.to_string());
+        }
+        let delta = choice.and_then(|choice| choice.get("delta"));
 
         let raw_delta_text = delta
             .and_then(extract_openai_delta_content_text)
@@ -178,6 +191,8 @@ impl OpenAiSseAccumulator {
             tool_calls,
             token_usage,
             saw_data,
+            finish_reason,
+            saw_done,
             saw_first_chunk: _,
             mut missing_name_diagnostics,
             dsml_filter,
@@ -193,6 +208,33 @@ impl OpenAiSseAccumulator {
             return Err(format!(
                 "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
             ));
+        }
+
+        let finish_reason = finish_reason.as_deref();
+        provider_log(format!(
+            "provider:sse-finish finish_reason={} saw_done={} prompt_tokens={} completion_tokens={}",
+            finish_reason.unwrap_or("<none>"),
+            saw_done,
+            token_usage.as_ref().and_then(|usage| usage.input_tokens).unwrap_or(0),
+            token_usage.as_ref().and_then(|usage| usage.output_tokens).unwrap_or(0),
+        ));
+        match finish_reason {
+            Some("length") => {
+                return Err(format!(
+                    "provider 输出被截断（finish_reason=length，输出 token 预算耗尽）；响应预览: {response_preview}"
+                ));
+            }
+            Some("content_filter") => {
+                return Err(format!(
+                    "provider 输出被内容过滤器截断（finish_reason=content_filter）；响应预览: {response_preview}"
+                ));
+            }
+            None if !saw_done => {
+                return Err(format!(
+                    "provider 流式返回提前结束（未收到 [DONE] 且无 finish_reason）；响应预览: {response_preview}"
+                ));
+            }
+            _ => {}
         }
 
         let dsml_finish = dsml_filter.finish();
@@ -1030,6 +1072,42 @@ mod dsml_sse_tests {
         assert!(decision.output_text.is_empty());
         assert_eq!(decision.tool_calls.len(), 1);
         assert_eq!(decision.tool_calls[0].name, "Run");
+    }
+
+    #[test]
+    fn sse_stream_errors_when_finish_reason_is_length() {
+        let raw_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"pass\\\":\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+        let err = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |_| {},
+        )
+        .expect_err("finish_reason=length 必须显式报截断错误");
+        assert!(err.contains("输出被截断"), "错误文案必须指明截断: {err}");
+    }
+
+    #[test]
+    fn sse_stream_errors_on_eof_without_done_or_finish_reason() {
+        let raw_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"pass\\\":\"}}]}\n\n";
+        let err = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |_| {},
+        )
+        .expect_err("缺少 [DONE] 且无 finish_reason 的 EOF 必须报提前结束");
+        assert!(err.contains("提前结束"), "错误文案必须指明流提前结束: {err}");
+    }
+
+    #[test]
+    fn sse_stream_accepts_finish_reason_terminal_without_done_sentinel() {
+        let raw_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n";
+        let message = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |_| {},
+        )
+        .expect("finish_reason=stop 即正常终态，缺 [DONE] 不得误报");
+        assert_eq!(message.output_text, "ok");
     }
 }
 

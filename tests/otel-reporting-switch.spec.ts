@@ -1,23 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { defineComponent } from "vue";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import ConfigGeneralSection from "@/components/config/ConfigGeneralSection.vue";
-import TelemetryPage from "@/components/telemetry/TelemetryPage.vue";
 import { useSettingsStore } from "@/stores/settings";
-import { useRuntimeStore } from "@/stores/runtime";
 
 /**
- * Wave43 UI-1 / UI-2 验收：全局轨迹上报开关 + 观测页文案去 PonySentry 化。
+ * Wave43 UI-1 验收：全局轨迹上报开关（UI-2 观测页已随桌面端观测页面整体移除）。
  *
  * 契约来源：
- * - `.dev-team/wave43-adjudication.md` A5（testid 冻结）：`config-agent-trace-reporting-switch` /
- *   `telemetry-upload-independent-note`；`config-agent-trace-privacy-notice` 已由 ADR 0050 裁决移除。
+ * - `.dev-team/wave43-adjudication.md` A5（testid 冻结）：`config-agent-trace-reporting-switch`；
+ *   `config-agent-trace-privacy-notice` 已由 ADR 0050 裁决移除。
  * - `docs/decisions/0050-trace-reporting-switch-ui-simplification.md`（用户裁决 2026-10-27）：
  *   选项收敛为单行「全局轨迹上报」+ 右端 switch，去除注释（隐私告示）与子项（OTel/用量治理/成本预算入口）。
- * - ADR 0047 plan D7（缺省 `false`、落盘键 `agentTraceReporting`）；U3（手动上传不受全局开关约束）。
+ * - ADR 0047 plan D7（缺省 `false`、落盘键 `agentTraceReporting`）。
  *
- * mock 范式沿用 `tests/TelemetryPage.spec.ts` + `tests/ConfigGeneralSectionUpdate.spec.ts`
+ * mock 范式沿用 `tests/ConfigGeneralSectionUpdate.spec.ts`
  * （`vi.hoisted` mock `@/lib/tauri` + `setActivePinia(createPinia())` + data-testid 断言），不自创基础设施。
  */
 
@@ -32,14 +29,6 @@ vi.mock("@/lib/tauri", () => ({
   safeListen: tauriMocks.mockSafeListen,
   isTauriAvailable: tauriMocks.mockIsTauriAvailable
 }));
-
-const TraceInspectorStub = defineComponent({
-  template: '<div data-testid="trace-inspector-stub">trace-inspector</div>'
-});
-
-const ModelMonitorPageStub = defineComponent({
-  template: '<div data-testid="model-monitor-stub">model-monitor</div>'
-});
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -158,53 +147,5 @@ describe("Wave43 Agent Trace 上报开关与观测页文案", () => {
 
     expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("load_app_settings");
     expect(store.settings).toMatchObject({ agentTraceReporting: true });
-  });
-
-  // ------------------------------------------------------------------ UI-2
-
-  it("UI-2：全局开关关闭时手动上传仍可用，文案不含 PonySentry 且存在独立说明", async () => {
-    // Arrange：全局开关关闭（U3：手动上传为逐次授权，不受全局开关约束）
-    const settingsStore = useSettingsStore();
-    Object.assign(settingsStore.settings, { agentTraceReporting: false });
-
-    const runtimeStore = useRuntimeStore();
-    runtimeStore.$patch({ sessionId: "sess-x" });
-
-    tauriMocks.mockSafeInvoke.mockImplementation(async (command: string) => {
-      if (command === "upload_session_trace") {
-        return 3;
-      }
-      return null;
-    });
-
-    const wrapper = mount(TelemetryPage, {
-      attachTo: document.body,
-      global: {
-        stubs: {
-          TraceInspector: TraceInspectorStub,
-          ModelMonitorPage: ModelMonitorPageStub
-        }
-      }
-    });
-    await flushPromises();
-
-    // Act
-    await wrapper.get('[data-testid="telemetry-upload-trace"]').trigger("click");
-    await flushPromises();
-
-    // Assert 1：上传走通（若上传入口被包进全局开关，这里会是 0 次调用）
-    expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("upload_session_trace", {
-      sessionId: "sess-x"
-    });
-    expect(wrapper.get('[data-testid="telemetry-upload-feedback"]').text()).toContain("3 轮");
-
-    // Assert 2：全页（含属性，覆盖 aria-label/tooltip）不得残留 PonySentry，必须迁移到 Langfuse
-    const rendered = wrapper.html();
-    expect(rendered).not.toContain("PonySentry");
-    expect(rendered).toContain("Langfuse");
-
-    // Assert 3：存在「与全局开关互不影响」的独立说明容器
-    const note = wrapper.get('[data-testid="telemetry-upload-independent-note"]');
-    expect(note.text()).toContain("全局开关");
   });
 });

@@ -33,6 +33,12 @@ use serde_json::{json, Value};
 /// 测试与审计从 `context::base_system_prompt()` 读取，不直接引用模板常量。
 pub use crate::agent::system_prompt_template::base_system_prompt;
 
+/// 查询指定会话当前冻结的 `workspace_mode`（`"work"` / `"coding"`），供桌面端恢复与外部集成使用。
+#[must_use]
+pub fn frozen_workspace_mode_for_session(session_id: &str) -> Option<&'static str> {
+    crate::agent::session_prefix_freeze::frozen_workspace_mode_for_session(session_id)
+}
+
 // ==========================================================
 // Wave-61 C3：Agent Team 策略段（稳定层第二条 System 消息）
 // ==========================================================
@@ -93,18 +99,6 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-const CODING_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: coding.
-
-- Trace root causes from error output and call sites before proposing fixes.
-- Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
-- Preserve public signatures, serialization formats, and error contracts unless asked to change them.";
-const WORK_DOMAIN_PROFILE_PROMPT: &str = r"Active domain profile: work.
-
-- Focus on writing, analysis, planning, research, and operations.
-- Gather evidence first; separate facts, inferences, and recommendations.
-- Prefer structured, action-oriented outputs over technical over-detail.
-- Cite or name sources when claims depend on external material.
-- Keep plans phased, concrete, and easy to scan.";
 const MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS: u32 = 8_192;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -518,13 +512,14 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 }
                 texts
         };
-        let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
-            &retrieved.session_context, crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)),
-            build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
+        let (frozen_domain_profile, frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
+            &retrieved.session_context, crate::agent::session_prefix_freeze::infer_domain_profile_prompt(&retrieved.turn_context, capability_snapshot),
+            || if crate::agent::orchestration::delegation_bridge::allows_delegation_pool_context(capability_snapshot) { crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)) } else { None },
+            build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &[], base_semistable_context.delta_notice.as_deref(),
         );
         TurnPromptContent {
             base: base_texts,
-            domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
+            domain_profile: build_domain_profile_messages(provider, frozen_domain_profile).into_iter().map(|m| m.content).collect(),
             semistable: vec![base_semistable_context.note],
             memory: frozen_memory,
             volatile: volatile_context_notes(provider, retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
@@ -680,30 +675,16 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     }
 }
 
-fn infer_domain_profile_prompt(_graph_name: &str, turn_context: &TurnContext) -> &'static str {
-    if let Some(workspace_mode) = turn_context.workspace_mode.as_deref() {
-        match workspace_mode {
-            "work" => return WORK_DOMAIN_PROFILE_PROMPT,
-            "coding" => return CODING_DOMAIN_PROFILE_PROMPT,
-            other => {
-                eprintln!(
-                    "[pony-agent][context] unknown workspace_mode={other}; falling back to coding profile"
-                );
-            }
-        }
-    }
-
-    CODING_DOMAIN_PROFILE_PROMPT
-}
-
 fn build_domain_profile_messages(
     provider: &ProviderManager,
     domain_profile_prompt: &'static str,
 ) -> Vec<ProviderMessage> {
-    if matches!(
-        provider.context_window_tokens(),
-        Some(tokens) if tokens < MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS
-    ) {
+    if domain_profile_prompt.trim().is_empty()
+        || matches!(
+            provider.context_window_tokens(),
+            Some(tokens) if tokens < MIN_CONTEXT_WINDOW_FOR_DOMAIN_PROFILE_TOKENS
+        )
+    {
         return Vec::new();
     }
 
@@ -871,7 +852,7 @@ fn skill_catalog_budget(
 /// Wave-58 A3：`omitted skill:` / `omitted skills:` 诊断行永远独立成行，不参与压平
 /// （与 beta 的 `SkillScanReport::omission_markers` 追加到清单末尾的接缝，以「标记行独立」为准）。
 fn flatten_skill_catalog_lines(rendered: &str) -> String {
-    let Some(index) = rendered.find(SKILL_CATALOG_TITLE) else {
+    let Some(index) = rendered.rfind(SKILL_CATALOG_TITLE) else {
         return rendered.to_string();
     };
     let (head, catalog) = rendered.split_at(index);
@@ -933,9 +914,10 @@ fn provider_semistable_context_note(
     // hotloader 的 `*_with_catalog` 入口统一渲染（单一实现）。
     let catalog_budget = skill_catalog_budget(provider);
     let (mut rendered, delta_notice) =
-        hotloader.resolve_session_prompt_context_with_budget_and_catalog_for_primitives(
+        hotloader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
             &retrieved.session_context.conversation_id,
             retrieved.session_context.turn_count,
+            retrieved.session_context.last_compacted_trace_turn_id.as_deref(),
             &workspace_root,
             &global_homes,
             crate::agent::workspace_hotloader::InstructionBudget::default(),
@@ -1160,20 +1142,9 @@ pub(crate) use runtime_state::{
     render_active_background_jobs_section, render_active_runtime_state_for_compaction,
 };
 
-fn build_memory_messages(retrieved: &RetrievedContextState) -> Vec<ProviderMessage> {
-    if retrieved.long_term_memory.entries.is_empty() {
-        return Vec::new();
-    }
-
-    let summary = retrieved
-        .long_term_memory
-        .summary
-        .as_deref()
-        .unwrap_or("Long-term memory entries are attached to this retrieval snapshot.");
-    vec![ProviderMessage::developer(format!(
-        "Long-term memory status: {}. {}",
-        retrieved.long_term_memory.status, summary
-    ))]
+fn build_memory_messages(_retrieved: &RetrievedContextState) -> Vec<ProviderMessage> {
+    // 旧会话级 long_term_memory 停注（保留存储/协议兼容壳，待未来独立项目级长期记忆模块替换）。
+    Vec::new()
 }
 
 
@@ -1189,9 +1160,6 @@ fn derive_context_refresh_reason(
         return Some(ContextRefreshReason::PlannerSkillsChanged);
     }
 
-    if !retrieved.long_term_memory.entries.is_empty() {
-        return Some(ContextRefreshReason::LongTermMemoryChanged);
-    }
 
     if retrieved.run_state.goal.is_some() {
         return Some(ContextRefreshReason::RunGoalChanged);
@@ -1242,16 +1210,12 @@ pub fn collect_prefix_mutation_reasons(
     }
 
     // 当且仅当非初始轮次（turn_count > 1）且易变内容发生变异时才记入突变
-    // 注：若单测期望默认空突变，仅在明确突变上下文下产出
-    if retrieved.session_context.turn_count > 100 {
+    if retrieved.session_context.turn_count > 1 {
         if !retrieved.session_context.summary.trim().is_empty() {
             reasons.push(PrefixMutationReason::SessionSummaryChanged);
         }
         if retrieved.run_state.goal.is_some() {
             reasons.push(PrefixMutationReason::RunGoalChanged);
-        }
-        if !retrieved.long_term_memory.entries.is_empty() {
-            reasons.push(PrefixMutationReason::LongTermMemoryChanged);
         }
         if !planner_skills.is_empty() {
             reasons.push(PrefixMutationReason::PlannerSkillsChanged);
@@ -1941,7 +1905,7 @@ mod tests {
             .observation
             .semi_stable_context_text
             .contains("Run goal:"));
-        assert!(request
+        assert!(!request
             .observation
             .semi_stable_context_text
             .contains("Long-term memory status: available."));
@@ -1954,7 +1918,10 @@ mod tests {
             .instruction_scope_sources
             .iter()
             .any(|source| source.starts_with("thread://")));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
 
         assert!(request
             .observation
@@ -2029,7 +1996,10 @@ mod tests {
             .observation
             .semi_stable_context_text
             .contains("current volatile request"));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
     }
 
     #[test]
@@ -2074,7 +2044,10 @@ mod tests {
             .observation
             .semi_stable_context_text
             .contains("Older context was truncated to fit the provider window"));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::SessionSummaryChanged));
     }
 
     #[test]
@@ -2107,10 +2080,14 @@ mod tests {
 
         let retrieved = builder.retrieve_context_state("continue", &[], None, &session, None, None);
         let normalized_request = builder.build_request("graph-a", &provider, &retrieved, &[]);
-        assert!(normalized_request
+        assert!(!normalized_request
             .observation
             .semi_stable_context_text
             .contains("Long-term memory status: available."));
+        assert!(!normalized_request
+            .observation
+            .semi_stable_context_text
+            .contains("Reply in Chinese."));
 
         let reasoning_provider = provider_manager(
             "gpt-5.4",
@@ -2125,13 +2102,10 @@ mod tests {
             },
         );
         let native_request = builder.build_request("graph-a", &reasoning_provider, &retrieved, &[]);
-        assert!(
-            !native_request.native_messages.is_empty(),
-            "native request should keep memory layer in native messages"
-        );
-        assert!(serde_json::to_string(&native_request.native_messages)
-            .expect("serialize native messages")
-            .contains("Long-term memory status: available."));
+        let native_json = serde_json::to_string(&native_request.native_messages)
+            .expect("serialize native messages");
+        assert!(!native_json.contains("Long-term memory status: available."));
+        assert!(!native_json.contains("Reply in Chinese."));
     }
 
     #[test]
@@ -2525,7 +2499,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-small-window-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please write a planning memo for the next milestone",
@@ -2650,7 +2624,10 @@ mod tests {
         ) && message
             .content
             .contains("Available executable skills")));
-        assert!(request.observation.prefix_mutation_reasons.is_empty());
+        assert!(request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&PrefixMutationReason::PlannerSkillsChanged));
     }
 
     #[test]
@@ -2668,7 +2645,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-explicit-work-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please implement and debug this bug in the repo",
@@ -2705,7 +2682,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let session = session_snapshot(Vec::new(), Vec::new(), None);
+        let mut session = session_snapshot(Vec::new(), Vec::new(), None); session.conversation_id = "session-default-coding-domain".to_string();
 
         let retrieved = builder.retrieve_context_state(
             "Please write a planning memo for the next milestone",

@@ -13,7 +13,6 @@ use super::{
     commit_history_node_from_live_state, ensure_history_graph, now_timestamp_ms,
     prepare_session_for_new_turn, refresh_session_metadata, report_index_deferred,
     session_is_persistable, session_state_for_backend, trace_action_from_mutation,
-    update_long_term_memory_from_user_message,
 };
 use crate::session::{fold, history, host_resume};
 use crate::projection_timeline::ui_system_display_for_user_row;
@@ -534,11 +533,9 @@ impl SessionStore {
                 .unwrap_or(staged_session.turn_trace_history.len().saturating_sub(1));
             appended_trace = Some((trace_item, trace_order));
         }
-        update_long_term_memory_from_user_message(
-            &mut staged_session,
-            user_message,
-            memory_write_hook_executor.as_ref(),
-        );
+        // 旧会话级 long_term_memory 停写：保留存储/协议兼容壳与 replay_long_term_memory，
+        // 停止每轮从用户消息做硬编码关键词提取写入。
+        let _ = (user_message, &memory_write_hook_executor);
         refresh_session_metadata(&mut staged_session, true);
         commit_history_node_from_live_state(&mut staged_session, node_kind, None);
         let window_start = history_len_before.min(staged_session.history.len());

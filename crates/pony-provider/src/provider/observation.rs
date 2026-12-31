@@ -284,6 +284,32 @@ pub(super) fn looks_like_dynamic_prefix_content(content: &str) -> bool {
     if content.starts_with("Capability profile:") {
         return false;
     }
+    if content.trim_start().starts_with("<system-reminder>") {
+        return true;
+    }
+
+    let line_prefixes = [
+        "Session label: graph=",
+        "Environment:",
+        "Client surface:",
+        "Active model:",
+        "Focus file:",
+        "Active goal:",
+        "Todos:",
+        "Active background jobs:",
+        "Plan mode ",
+        "Available executable skills",
+        "Time:",
+        "[meter] ",
+        "Notice: Workspace configuration",
+        "[Session Memory Delta]",
+    ];
+    if content.lines().any(|line| {
+        let trimmed = line.trim_start();
+        line_prefixes.iter().any(|prefix| trimmed.starts_with(prefix))
+    }) {
+        return true;
+    }
 
     [
         "Session summary:",
@@ -293,8 +319,6 @@ pub(super) fn looks_like_dynamic_prefix_content(content: &str) -> bool {
         "supportsImageInput=false for this model.",
         "This model is marked as image-capable.",
         "The user appears to reference image content",
-        "graph=",
-        "session=",
     ]
     .iter()
     .any(|marker| content.contains(marker))
@@ -403,5 +427,21 @@ pub(super) fn preview_json(value: &Value, max_chars: usize) -> String {
     match serde_json::to_string(value) {
         Ok(text) => preview_text(&text, max_chars),
         Err(error) => format!("json-serialize-error: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_dynamic_prefix_content;
+
+    #[test]
+    fn dynamic_prefix_classifier_matches_modern_reminders_and_avoids_bare_key_false_positives() {
+        assert!(looks_like_dynamic_prefix_content("<system-reminder>\nTime: 2026-01-01\n</system-reminder>"));
+        assert!(looks_like_dynamic_prefix_content("Environment: cwd=/repo"));
+        assert!(looks_like_dynamic_prefix_content("Active model: gpt-5"));
+        assert!(looks_like_dynamic_prefix_content("Session label: graph=g1 session=s1"));
+        assert!(looks_like_dynamic_prefix_content("[Session Memory Delta]\n+ foo"));
+        assert!(!looks_like_dynamic_prefix_content("Capability profile: tools enabled"));
+        assert!(!looks_like_dynamic_prefix_content("Use graph=directed and session=isolated as CLI flags."));
     }
 }

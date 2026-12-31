@@ -101,3 +101,70 @@ fn audit_issue6_volatile_notes_include_execution_boundary_safety_and_active_jobs
         "jobs_section={jobs_section}"
     );
 }
+
+#[test]
+fn build_request_confirms_attached_images_for_vision_model_on_first_turn() {
+    let builder = DefaultTurnContextBuilder;
+    let provider = provider_manager(
+        "deepseek-free",
+        4096,
+        ProviderModelCapabilities {
+            context_window_tokens: Some(128_000),
+            supports_tools: true,
+            supports_streaming: true,
+            supports_image_input: true,
+            supports_reasoning: true,
+            ..Default::default()
+        },
+    );
+    let session = session_snapshot(Vec::new(), Vec::new(), None);
+    let images = vec![TurnInputImage {
+        data_url: "data:image/png;base64,ZmFrZV9pbWFnZV9kYXRh".to_string(),
+        mime_type: "image/png".to_string(),
+        name: Some("diagnostic.png".to_string()),
+    }];
+
+    let retrieved = builder.retrieve_context_state(
+        "帮我看下这张截图里有什么问题",
+        &images,
+        None,
+        &session,
+        None,
+        None,
+    );
+    let request = builder.build_request("graph-a", &provider, &retrieved, &[]);
+
+    assert_eq!(request.images.len(), 1);
+    assert!(
+        request.native_messages.iter().any(|m| {
+            m.get("role").and_then(|v| v.as_str()) == Some("user")
+                && m.get("content")
+                    .and_then(|c| c.as_array())
+                    .is_some_and(|blocks| {
+                        blocks
+                            .iter()
+                            .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("image_url"))
+                    })
+        }),
+        "native_messages must contain user message with structured image_url content block"
+    );
+
+    let developer_texts: Vec<&str> = request
+        .input
+        .iter()
+        .filter(|m| matches!(m.role, ProviderRole::Developer))
+        .map(|m| m.content.as_str())
+        .collect();
+    assert!(
+        developer_texts
+            .iter()
+            .any(|t| t.contains("included directly in the current user message")),
+        "vision model with attached image must be told images are attached directly"
+    );
+    assert!(
+        developer_texts
+            .iter()
+            .all(|t| !t.contains("only sends text")),
+        "must not inject misleading text-only disclaimer when image is attached"
+    );
+}

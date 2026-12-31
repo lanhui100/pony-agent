@@ -469,6 +469,12 @@ struct SessionBaselineEntry {
     prefix: String,
     /// 最近一次访问（读或写）时的访问序号。
     last_used: u64,
+    /// L3-8：会话压缩纪元标记（与 `session_prefix_freeze` 对齐，变更时刷新基线）。
+    #[serde(default)]
+    last_compacted_trace_turn_id: Option<String>,
+    /// L3-8：最近一次命中该基线时的 `turn_count`（用于检测回退 rewind）。
+    #[serde(default)]
+    last_seen_turn_count: Option<usize>,
 }
 
 impl SessionBaselineRegistry {
@@ -487,6 +493,7 @@ impl SessionBaselineRegistry {
     }
 
     /// 写入基线并做 LRU 淘汰（刚写入的条目永不作为淘汰对象）。
+    #[expect(clippy::too_many_arguments, reason = "baseline entry mirrors persisted schema fields")]
     fn insert_entry(
         &mut self,
         key: SessionBaselineKey,
@@ -494,6 +501,8 @@ impl SessionBaselineRegistry {
         catalog_budget: SkillCatalogBudget,
         omitted: Vec<SkillOmission>,
         prefix: String,
+        last_compacted_trace_turn_id: Option<String>,
+        last_seen_turn_count: Option<usize>,
     ) {
         let now = self.tick();
         let protected = key.clone();
@@ -505,9 +514,17 @@ impl SessionBaselineRegistry {
                 omitted,
                 prefix,
                 last_used: now,
+                last_compacted_trace_turn_id,
+                last_seen_turn_count,
             },
         );
         self.evict_overflow(&protected);
+    }
+
+    fn record_turn_count(&mut self, key: &SessionBaselineKey, turn_count: usize) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.last_seen_turn_count = Some(turn_count);
+        }
     }
 
     /// 容量超限时淘汰最久未使用的条目（Wave-58 F2-7）：逐条输出结构化诊断。
@@ -1472,6 +1489,79 @@ impl WorkspaceHotloader {
         catalog_budget: SkillCatalogBudget,
         active_primitives: Option<&std::collections::BTreeSet<String>>,
     ) -> (String, Option<String>) {
+        self.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            session_id,
+            turn_count,
+            None,
+            workspace_root,
+            global_homes,
+            budget,
+            catalog_budget,
+            active_primitives,
+        )
+    }
+
+    fn lookup_reusable_session_baseline(
+        &self,
+        baseline_key: &SessionBaselineKey,
+        turn_count: usize,
+        compaction_tag: Option<&str>,
+    ) -> (Option<SessionBaselineEntry>, bool) {
+        let in_memory = {
+            let mut baselines = self
+                .session_baselines
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            baselines.touch_entry(baseline_key)
+        };
+        let existing = match in_memory {
+            Some(entry) => Some(entry),
+            None => self.load_persisted_baseline(baseline_key).inspect(|loaded| {
+                let mut baselines = self
+                    .session_baselines
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                baselines.insert_entry(
+                    baseline_key.clone(),
+                    loaded.snapshot.clone(),
+                    loaded.catalog_budget,
+                    loaded.omitted.clone(),
+                    loaded.prefix.clone(),
+                    loaded.last_compacted_trace_turn_id.clone(),
+                    loaded.last_seen_turn_count,
+                );
+            }),
+        };
+        let Some(entry) = existing else {
+            return (None, false);
+        };
+        let epoch_matches = entry.last_compacted_trace_turn_id.as_deref() == compaction_tag;
+        let not_rewound = entry.last_seen_turn_count.is_none_or(|prev| turn_count >= prev);
+        if epoch_matches && not_rewound {
+            let mut baselines = self
+                .session_baselines
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            baselines.record_turn_count(baseline_key, turn_count);
+            (Some(entry), false)
+        } else {
+            (None, true)
+        }
+    }
+
+    /// L3-8：与 `session_prefix_freeze` 对齐的纪元感知会话基线解析（支持 turn 0→1 延续、压缩纪元刷新、rewind 刷新与空白 session_id 旁路）。
+    #[expect(clippy::too_many_arguments, reason = "epoch-aware extension of budget/catalog/primitive resolver")]
+    pub fn resolve_session_prompt_context_with_budget_and_catalog_for_epoch<P: AsRef<Path>>(
+        &self,
+        session_id: &str,
+        turn_count: usize,
+        last_compacted_trace_turn_id: Option<&str>,
+        workspace_root: P,
+        global_homes: &[PathBuf],
+        budget: InstructionBudget,
+        catalog_budget: SkillCatalogBudget,
+        active_primitives: Option<&std::collections::BTreeSet<String>>,
+    ) -> (String, Option<String>) {
         let catalog_budget = if active_primitives.is_some_and(|set| !set.contains("skill_load")) {
             SkillCatalogBudget {
                 max_bytes: 0,
@@ -1484,68 +1574,51 @@ impl WorkspaceHotloader {
         let (current_constitution, _) = self
             .resolve_constitution_with_budget(workspace_root, global_homes, budget)
             .unwrap_or_else(|| (String::new(), true));
-        // Wave-58 D2 / L3-B4：走报告通道，omitted 诊断在生产路径不再被丢弃。
         let (report, _) =
             self.scan_skills_internal(workspace_root, global_homes, &resolve_custom_skill_dirs());
         let current_skills = apply_skill_injection_budget(report.skills, budget);
+        let trimmed_session_id = session_id.trim();
+        if trimmed_session_id.is_empty() {
+            let static_prefix = self.render_prompt_prefix_with_budget_for_primitives(
+                Some(&current_constitution),
+                &current_skills,
+                catalog_budget,
+                &report.omitted,
+                active_primitives,
+            );
+            return (static_prefix, None);
+        }
 
         let const_hash = fnv1a_hash(current_constitution.as_bytes());
         let skills_hash = skill_set_hash(&current_skills);
-        // Wave-58 L3-B F-2：基线键 = (canonical workspace root, session_id)，同 session 换绑工作区
-        // 不会回放旧工作区前缀（跨工作区不得串味）。
+        let compaction_tag = last_compacted_trace_turn_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let baseline_key: SessionBaselineKey = (
             workspace_root
                 .canonicalize()
                 .unwrap_or_else(|_| workspace_root.to_path_buf())
                 .display()
                 .to_string(),
-            session_id.to_string(),
+            trimmed_session_id.to_string(),
         );
 
-        // 快路径：锁内只取快照（渲染一律在锁外，L3-A4）；若内存淘汰或进程重启导致未命中，
-        // 先尝试从磁盘基线恢复并回填 LRU，避免整段前缀失效重建。
-        let replayed = if turn_count <= 1 {
-            None
-        } else {
-            let in_memory = {
-                let mut baselines = self
-                    .session_baselines
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                baselines.touch_entry(&baseline_key)
-            };
-            match in_memory {
-                Some(entry) => Some(entry),
-                None => self.load_persisted_baseline(&baseline_key).inspect(|loaded| {
-                    let mut baselines = self
-                        .session_baselines
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    baselines.insert_entry(
-                        baseline_key.clone(),
-                        loaded.snapshot.clone(),
-                        loaded.catalog_budget,
-                        loaded.omitted.clone(),
-                        loaded.prefix.clone(),
-                    );
-                }),
-            }
-        };
+        let (replayed, intentional_refresh) = self.lookup_reusable_session_baseline(
+            &baseline_key,
+            turn_count,
+            compaction_tag.as_deref(),
+        );
 
         if let Some(entry) = replayed {
-            // 非首轮：默认回放已固化的前缀字节（KV-Cache 头保护）。
             let baseline = entry.snapshot;
             let skill_load_disabled =
                 active_primitives.is_some_and(|set| !set.contains("skill_load"));
             let const_changed = baseline.constitution_hash != const_hash;
             let skills_changed = !skill_load_disabled && baseline.skills_hash != skills_hash;
             let budget_changed = baseline.budget != budget;
-            // L3 裁决 A：清单预算不一致（如 provider 窗口切换）时不能用旧清单字节，
-            // 必须用**基线内容**按**当前** catalog_budget 重渲染；宪法/技能正文仍取基线 ⇒ F1-3 不破。
-            // 渲染结果不回写基线（baseline 只存首轮事实，避免预算抖动引发反复重渲染）。
             let catalog_changed = entry.catalog_budget != catalog_budget;
             let replay_prefix = if catalog_changed {
-                // F-3：omitted 取首轮存档（同一份诊断标记），而不是写死为空。
                 self.render_prompt_prefix_with_budget_for_primitives(
                     Some(&baseline.constitution_content),
                     &baseline.skills,
@@ -1576,10 +1649,9 @@ impl WorkspaceHotloader {
                 budget_changed,
                 catalog_changed,
             );
-            return (replay_prefix, Some(delta_notice));
+            return (replay_prefix, delta_notice);
         }
 
-        // 需要（重新）固化基线：渲染在锁外完成，避免把全量渲染压进全局写锁。
         let static_prefix = self.render_prompt_prefix_with_budget_for_primitives(
             Some(&current_constitution),
             &current_skills,
@@ -1587,19 +1659,11 @@ impl WorkspaceHotloader {
             &report.omitted,
             active_primitives,
         );
-        // L3 BLOCKING-2：中途未命中基线（LRU 淘汰 / 进程重启）必须可观测，不得静默改写前缀。
-        //
-        // wave-interrupted-turn-resume C6：可观测性**只走结构化日志**，不注入模型可见请求体。
-        // 原实现额外把 `Notice: Session baseline was not retained …` 塞进 volatile 段，而"基线
-        // 是否还在进程内缓存"是**进程本地状态**：同一份已落盘会话在同一进程里恢复两次时，
-        // 第一次命中本分支（无基线）、第二次命中回放分支（有基线）⇒ 两次恢复的请求体不逐字
-        // 相同（C6 判据）。请求体只能由会话事实决定，进程缓存状态一律不外泄到模型侧。
-        if turn_count > 1 {
+        if turn_count > 1 && !intentional_refresh {
             eprintln!(
-                "[pony-agent][hotloader] session baseline missing: session={session_id} turn={turn_count} reason=not_retained (lru_capacity={MAX_SESSION_BASELINES} or process restart); prefix re-baselined"
+                "[pony-agent][hotloader] session baseline missing: session={trimmed_session_id} turn={turn_count} reason=not_retained (lru_capacity={MAX_SESSION_BASELINES} or process restart); prefix re-baselined"
             );
         }
-        let notice: Option<String> = None;
 
         let baseline = SessionBaselineSnapshot {
             constitution_hash: const_hash,
@@ -1614,6 +1678,8 @@ impl WorkspaceHotloader {
             omitted: report.omitted.clone(),
             prefix: static_prefix.clone(),
             last_used: 0,
+            last_compacted_trace_turn_id: compaction_tag.clone(),
+            last_seen_turn_count: Some(turn_count),
         };
         {
             let mut baselines = self
@@ -1626,10 +1692,12 @@ impl WorkspaceHotloader {
                 catalog_budget,
                 report.omitted,
                 static_prefix.clone(),
+                compaction_tag,
+                Some(turn_count),
             );
         }
         self.save_persisted_baseline(&baseline_key, &persisted_entry);
-        (static_prefix, notice)
+        (static_prefix, None)
     }
 
     /// 构造静态保真的 Prompt 前缀块，确保 Prompt Cache 最佳命中。
@@ -2098,24 +2166,31 @@ fn build_session_delta_notice(
     skills_changed: bool,
     budget_changed: bool,
     catalog_changed: bool,
-) -> String {
-    let mut delta_notice = String::from("Notice: Workspace configuration was updated mid-session:\n");
+) -> Option<String> {
+    let mut lines = Vec::new();
     if const_changed {
-        delta_notice
-            .push_str("- Workspace constitution/rules updated. Latest guidelines are active.\n");
+        lines.push("- Workspace constitution/rules updated. Latest guidelines are active.".to_string());
     }
     if budget_changed {
-        delta_notice
-            .push_str("- Instruction injection budget changed. Baseline prefix is retained.\n");
+        lines.push("- Instruction injection budget changed. Baseline prefix is retained.".to_string());
     }
     if catalog_changed {
-        delta_notice.push_str(
-            "- Skill catalog budget changed. Catalog re-rendered from the session baseline to fit the current context window.\n",
+        lines.push(
+            "- Skill catalog budget changed. Catalog re-rendered from the session baseline to fit the current context window.".to_string(),
         );
     }
     if skills_changed {
-        let old_names: Vec<_> = baseline.skills.iter().map(|s| &s.name).collect();
-        let new_names: Vec<_> = current_skills.iter().map(|s| &s.name).collect();
+        let old_names: Vec<_> = baseline
+            .skills
+            .iter()
+            .filter(|s| s.model_invocable)
+            .map(|s| &s.name)
+            .collect();
+        let new_names: Vec<_> = current_skills
+            .iter()
+            .filter(|s| s.model_invocable)
+            .map(|s| &s.name)
+            .collect();
         let added: Vec<_> = new_names
             .iter()
             .filter(|n| !old_names.contains(n))
@@ -2125,13 +2200,19 @@ fn build_session_delta_notice(
             .filter(|n| !new_names.contains(n))
             .collect();
         if !added.is_empty() {
-            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Newly installed skills: {added:?}\n"));
+            lines.push(format!("- Newly installed skills: {added:?}"));
         }
         if !removed.is_empty() {
-            let _ = std::fmt::Write::write_fmt(&mut delta_notice, format_args!("- Removed skills: {removed:?}\n"));
+            lines.push(format!("- Removed skills: {removed:?}"));
         }
     }
-    delta_notice
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Notice: Workspace configuration was updated mid-session:\n{}\n",
+        lines.join("\n")
+    ))
 }
 
 /// 宪法来源候选：作用域 + 被采纳的文件 + 其作用域根（canonical 包含校验基准）。
@@ -3662,6 +3743,78 @@ allowed-tools: Bash, Read
         assert!(model_invocable);
     }
 
+    #[test]
+    fn l3_m8_epoch_compaction_and_turn0_to_turn1_replay_align_with_prefix_freeze() {
+        let dir = unique_dir("l3_m8_epoch");
+        let agents_md = dir.join("AGENTS.md");
+        fs::write(&agents_md, "rule v1").unwrap();
+        let loader = WorkspaceHotloader::new();
+        let sid = "l3-m8-epoch-session";
+
+        let (p0, d0) = loader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            sid, 0, None, &dir, &[], InstructionBudget::default(), SkillCatalogBudget::default(), None,
+        );
+        assert!(p0.contains("rule v1"));
+        assert!(d0.is_none());
+
+        fs::write(&agents_md, "rule v2").unwrap();
+        let (p1, d1) = loader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            sid, 1, None, &dir, &[], InstructionBudget::default(), SkillCatalogBudget::default(), None,
+        );
+        assert_eq!(p1, p0, "Turn 1 must replay Turn 0 baseline");
+        assert!(d1.as_deref().unwrap_or("").contains("constitution/rules updated"));
+
+        let (p2, d2) = loader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            sid, 2, Some("compact-turn-1"), &dir, &[], InstructionBudget::default(), SkillCatalogBudget::default(), None,
+        );
+        assert!(p2.contains("rule v2"));
+        assert!(d2.is_none(), "compaction refresh must clear stale delta notice");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn l3_m9_non_model_invocable_skill_never_emits_false_removed_notice() {
+        let dir = unique_dir("l3_m9_hidden");
+        let hidden_dir = dir.join(".agents/skills/hidden-tool");
+        let visible_dir = dir.join(".agents/skills/visible-tool");
+        fs::create_dir_all(&hidden_dir).unwrap();
+        fs::create_dir_all(&visible_dir).unwrap();
+        fs::write(
+            hidden_dir.join("SKILL.md"),
+            "---\nname: hidden-tool\ndescription: user only\ndisable-model-invocation: true\n---\nbody\n",
+        )
+        .unwrap();
+        fs::write(
+            visible_dir.join("SKILL.md"),
+            "---\nname: visible-tool\ndescription: visible\n---\nbody\n",
+        )
+        .unwrap();
+
+        let loader = WorkspaceHotloader::new();
+        let sid = "l3-m9-hidden-session";
+        let _ = loader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            sid, 0, None, &dir, &[], InstructionBudget::default(), SkillCatalogBudget::default(), None,
+        );
+
+        // Add another model-invocable skill mid-session so skills_changed == true
+        let extra_dir = dir.join(".agents/skills/extra-tool");
+        fs::create_dir_all(&extra_dir).unwrap();
+        fs::write(
+            extra_dir.join("SKILL.md"),
+            "---\nname: extra-tool\ndescription: extra\n---\nbody\n",
+        )
+        .unwrap();
+
+        let (_p1, d1) = loader.resolve_session_prompt_context_with_budget_and_catalog_for_epoch(
+            sid, 1, None, &dir, &[], InstructionBudget::default(), SkillCatalogBudget::default(), None,
+        );
+        let notice = d1.expect("added visible skill should emit delta notice");
+        assert!(notice.contains("extra-tool"), "notice={notice}");
+        assert!(!notice.contains("Removed skills"), "hidden skill must not emit Removed skills: {notice}");
+        assert!(!notice.contains("hidden-tool"), "hidden skill must not leak into delta notice: {notice}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// B234：有界读取恰好读满上限、末尾切裂多字节字符时，候选仍须可用。
     ///
     /// 旧实现只在 `bytes.len() > max_bytes` 时回退字符边界；`take(limit)` 读满即
@@ -4139,4 +4292,5 @@ fn skill_frontmatter_block(content: &str) -> Option<&str> {
         .or_else(|| rest.strip_prefix('\n'))?;
     let (offset, _matched) = rest.match_indices("\n---").next()?;
     Some(&rest[..offset])
+
 }

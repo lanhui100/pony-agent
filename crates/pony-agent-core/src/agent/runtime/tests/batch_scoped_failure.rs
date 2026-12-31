@@ -239,9 +239,10 @@ fn failure_gate_and_convergence_reminders_coexist_cleanly_on_json_tool_result() 
         parsed["convergenceReminder"],
         "<system-reminder>convergence advisory</system-reminder>"
     );
-    let summary_text = parsed["summary"]["text"].as_str().expect("summary.text string");
-    assert!(summary_text.contains("failure gate advisory"));
-    assert!(summary_text.contains("convergence advisory"));
+    assert!(
+        parsed.get("summary").is_none(),
+        "JSON ToolResult must not duplicate reminders into synthetic summary.text"
+    );
 }
 
 #[test]

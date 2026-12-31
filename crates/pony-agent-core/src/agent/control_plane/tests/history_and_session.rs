@@ -505,14 +505,9 @@ fn lifecycle_boundary_checkpoint_projects_memory_write_evidence_from_session_sna
         })
         .expect("completed session should expose lifecycle boundary checkpoint");
     assert_eq!(checkpoint.checkpoint_kind, "lifecycle_boundary");
-    assert_eq!(checkpoint.recovery_mode, "persisted_effect");
-    assert!(checkpoint.replayable);
-    assert!(!checkpoint.persisted_effect_evidence.is_empty());
-    assert!(checkpoint.persisted_effect_evidence.iter().all(|evidence| {
-        evidence.effect_kind == "memory_write.long_term_memory"
-            && evidence.replay_required_if_missing
-            && evidence.source_history_node_id.is_some()
-    }));
+    assert_eq!(checkpoint.recovery_mode, "replay_required");
+    assert!(!checkpoint.replayable);
+    assert!(checkpoint.persisted_effect_evidence.is_empty());
 
     let runtime_view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
         session_id: Some("checkpoint-memory-evidence".to_string()),
@@ -521,8 +516,8 @@ fn lifecycle_boundary_checkpoint_projects_memory_write_evidence_from_session_sna
     let projected = runtime_view
         .checkpoint
         .expect("runtime view should expose lifecycle boundary checkpoint");
-    assert_eq!(projected.recovery_mode, "persisted_effect");
-    assert!(projected.replayable);
+    assert_eq!(projected.recovery_mode, "replay_required");
+    assert!(!projected.replayable);
     assert_eq!(
         projected.persisted_effect_evidence,
         runtime_view

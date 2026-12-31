@@ -1590,6 +1590,9 @@ pub(crate) fn hydrate_state_from_session(
     );
     state.active_workspace_id = resumed_id;
     state.workspace = resumed_path;
+    state.workspace_file_index.reset_root(state.workspace.clone());
+    state.mention_spans.clear();
+    state.mention_popup.clear();
     let mut trace_map: std::collections::HashMap<String, &pony_agent_core::agent::session::TurnTraceRecord> = std::collections::HashMap::new();
     for trace in &session_snapshot.turn_trace_history {
         trace_map.insert(trace.turn_id.clone(), trace);

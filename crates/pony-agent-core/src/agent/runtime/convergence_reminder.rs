@@ -10,7 +10,7 @@
 
 use pony_protocol::execution_policy::format_human_duration_secs;
 use pony_protocol::tool_contract::ToolResult;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::OnceLock;
 
 /// Fixed tool-call interval for neutral time-budget status updates during normal execution.
@@ -288,30 +288,11 @@ pub(super) fn attach_reminder_to_last_result_with_key(
         return;
     };
     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&last.output) {
+        // L3-6：JSON ToolResult 仅写入结构化 json_key，避免同时向 summary.text 双写同一份 <system-reminder>。
         map.insert(
             json_key.to_string(),
             Value::String(reminder.to_string()),
         );
-        match map.get_mut("summary") {
-            Some(Value::Object(summary)) => match summary.get_mut("text") {
-                Some(Value::String(text)) => {
-                    if !text.is_empty() {
-                        text.push_str("\n\n");
-                    }
-                    text.push_str(reminder);
-                }
-                None => {
-                    summary.insert("text".to_string(), Value::String(reminder.to_string()));
-                }
-                // Preserve non-string `summary.text` untouched; `convergenceReminder` still carries the reminder.
-                Some(_) => {}
-            },
-            None => {
-                map.insert("summary".to_string(), json!({ "text": reminder }));
-            }
-            // Preserve non-object `summary` (e.g. string/null/array) untouched; `convergenceReminder` still carries the reminder.
-            Some(_) => {}
-        }
         if let Ok(serialized) = serde_json::to_string(&Value::Object(map)) {
             last.output = serialized;
             return;
@@ -326,6 +307,7 @@ pub(super) fn attach_reminder_to_last_result_with_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn sample_result(output: &str) -> ToolResult {
         ToolResult {
@@ -397,9 +379,7 @@ mod tests {
         assert!(parsed["convergenceReminder"]
             .as_str()
             .is_some_and(|s| s.contains("[Turn Convergence Check]")));
-        assert!(parsed["summary"]["text"]
-            .as_str()
-            .is_some_and(|s| s.contains("command output") && s.contains("<system-reminder>")));
+        assert_eq!(parsed["summary"]["text"].as_str(), Some("command output"));
 
         // Escalation on plain-text result appends cleanly.
         let mut text_results = vec![sample_result("plain stdout line")];
@@ -505,8 +485,6 @@ mod tests {
         assert!(parsed["timeBudgetStatus"]
             .as_str()
             .is_some_and(|s| s.contains("Elapsed: 1m / Budget: 5m (Remaining: 4m; tool calls so far: 8)")));
-        assert!(parsed["summary"]["text"]
-            .as_str()
-            .is_some_and(|s| s.contains("[Turn Time Status]")));
+        assert_eq!(parsed["summary"]["text"].as_str(), Some("ok"));
     }
 }

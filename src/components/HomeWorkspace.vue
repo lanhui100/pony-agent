@@ -11,6 +11,7 @@ import { useStreamingPresentationState } from "@/lib/useStreamingPresentationSta
 import { isSimpleTextContent } from "@/lib/markdown";
 
 import ScrollArea from "@/components/ui/ScrollArea.vue";
+import { isAskToolName } from "@/lib/runtime/ask-tools";
 import WorkspaceTurnItem, {
   type CheckpointRollbackAction,
   type TurnBucket
@@ -82,6 +83,7 @@ function isTransientSessionOverview(session: {
 }
 
 const showReasoningContent = ref(false);
+const hideProcess = ref(false);
 const workspaceContentColumnRef = ref<HTMLElement | null>(null);
 const ROLLBACK_PROGRESS_MIN_VISIBLE_MS = 0;
 const rollbackInFlight = ref<{ turnId: string; action: CheckpointRollbackAction } | null>(null);
@@ -103,6 +105,7 @@ const scrollToLatestHovered = ref(false);
 let hoverDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let streamingPresentationTimer: ReturnType<typeof setTimeout> | null = null;
 const SHOW_REASONING_STORAGE_KEY = "pony-agent.ui.show-reasoning-content";
+const HIDE_PROCESS_STORAGE_KEY = "pony-agent.ui.hide-process";
 const STREAM_RENDER_DISABLE_STORAGE_KEY = "pony-agent.stream-render.disable-optimization";
 const STREAM_RENDER_CONFIG_CHANGED_EVENT = "pony:stream-render-config-changed";
 const STREAMING_MARKDOWN_FOLLOW_DISTANCE_PX = 96;
@@ -544,6 +547,7 @@ const {
   traceTimeline,
   activeTurnId,
   showReasoningContent,
+  hideProcess,
   streamingRenderOptimizationDisabled,
   isLastTurn,
   lastTrustedTraceTimelineByTurnId,
@@ -578,7 +582,7 @@ const {
 } = streamingPresentation;
 
 function shouldShowReasoningBlock(message: ChatMessage | null) {
-  if (!message || !showReasoningContent.value) {
+  if (!message || hideProcess.value || !showReasoningContent.value) {
     return false;
   }
 
@@ -603,7 +607,10 @@ function shouldShowAgentArticle(turn: TurnBucket) {
   // Wave-59 F1-3：等待首个信号（awaiting-first-signal）时同样返回 false ——
   // 该状态不渲染空 agent 壳（无 article、无 workspace-agent-actions），等待指示只在底部状态条。
   // wave-64 §2 F2：错误态不再是文章渲染条件（「错误详情」面板已移除，空正文不再渲染空壳）。
-  if (turn.tools.length > 0 || (turn.systemNotices?.length ?? 0) > 0) {
+  const hasVisibleTools = hideProcess.value
+    ? turn.tools.some((tool) => isAskToolName(tool.toolName ?? ""))
+    : turn.tools.length > 0;
+  if (hasVisibleTools || (turn.systemNotices?.length ?? 0) > 0) {
     return true;
   }
   if (!turn.assistant) {
@@ -1061,6 +1068,19 @@ function onShowReasoningContentChange(value: boolean) {
   showReasoningContent.value = value;
 }
 
+function onHideProcessChange(value: boolean) {
+  hideProcess.value = value;
+}
+
+function toggleHideProcessWithNotice() {
+  hideProcess.value = !hideProcess.value;
+  runtimeStore.setSessionNotice(
+    hideProcess.value
+      ? "已开启极简过程模式（仅显示状态与回复）"
+      : "已关闭极简过程模式（显示完整工具过程）"
+  );
+}
+
 const timelineAutoScroll = useTimelineAutoScroll({
   timelineScrollAreaRef,
   scrollAnchorRef,
@@ -1106,7 +1126,8 @@ const {
   setAutoFollowEnabled: timelineAutoScroll.setAutoFollowEnabled,
   handleTimelineScrollToTop,
   handleTimelineScrollToBottom,
-  handleNavigateTurn
+  handleNavigateTurn,
+  toggleHideProcess: toggleHideProcessWithNotice
 });
 
 function handleMarkdownRenderComplete(payload: { contentLength: number; streaming: boolean }) {
@@ -1160,7 +1181,12 @@ onMounted(() => {
   // B098/B105「UI 状态恢复」尚未实现：e3bfca93 只落了本调用而无 resetState 定义，
   // 运行期会抛 ReferenceError 打断挂载。此处按「挂载即初始态」处理，语义与未实现一致。
   if (typeof window !== "undefined") {
-    showReasoningContent.value = window.localStorage.getItem(SHOW_REASONING_STORAGE_KEY) === "true";
+    try {
+      showReasoningContent.value = window.localStorage.getItem(SHOW_REASONING_STORAGE_KEY) === "true";
+      hideProcess.value = window.localStorage.getItem(HIDE_PROCESS_STORAGE_KEY) === "true";
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
     loadStreamingRenderConfig();
   }
   syncStreamingPresentationState();
@@ -1240,7 +1266,21 @@ watch(
 
 watch(showReasoningContent, (value) => {
   if (typeof window !== "undefined") {
-    window.localStorage.setItem(SHOW_REASONING_STORAGE_KEY, value ? "true" : "false");
+    try {
+      window.localStorage.setItem(SHOW_REASONING_STORAGE_KEY, value ? "true" : "false");
+    } catch {
+      // Ignore storage write errors in restricted webviews.
+    }
+  }
+});
+
+watch(hideProcess, (value) => {
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(HIDE_PROCESS_STORAGE_KEY, value ? "true" : "false");
+    } catch {
+      // Ignore storage write errors in restricted webviews.
+    }
   }
 });
 
@@ -1426,6 +1466,7 @@ watch(
     <WorkspaceComposer
       :read-only-sub-session="subSessionIsReadOnly"
       :show-reasoning-content="showReasoningContent"
+      :hide-process="hideProcess"
       :can-undo-last-turn="canUndoLastTurn"
       :undo-shortcut-label="undoShortcutLabel"
       :handle-composer-keydown="handleComposerKeydown"
@@ -1433,6 +1474,7 @@ watch(
       :handle-undo-last-turn="handleUndoLastTurn"
       :set-composer-shell-ref="setComposerShellRef"
       @update:show-reasoning-content="onShowReasoningContentChange"
+      @update:hide-process="onHideProcessChange"
     >
       <template #top-right>
         <button
@@ -1605,9 +1647,9 @@ watch(
   transform: translateY(2px);
 }
 
-/* wave-11.2 F6：隐藏态暂停 orbit 动效，避免不可见时仍持续消耗合成/重绘。 */
-.runtime-status-slot[data-visible="false"] :deep(.runtime-status-orbit),
-.runtime-status-slot[data-visible="false"] :deep(.runtime-status-orbit *) {
+/* wave-11.2 F6：隐藏态暂停 Braille 动效，避免不可见时仍持续消耗合成/重绘。 */
+.runtime-status-slot[data-visible="false"] :deep(.runtime-status-braille),
+.runtime-status-slot[data-visible="false"] :deep(.runtime-status-braille *) {
   animation-play-state: paused;
 }
 </style>

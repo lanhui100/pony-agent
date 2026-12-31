@@ -27,7 +27,7 @@ export const SHORTCUT_MODIFIER_TOKEN = "Mod";
  * handler 实际消费的「主修饰键 + 单字母」键集合（小写）。
  * 供测试断言「帮助面板列出的 Mod 组合键 ⊆ handler 实际处理的键」。
  */
-export const SHORTCUT_HANDLED_MODIFIER_KEYS: ReadonlySet<string> = new Set(["h", "g", "t", "b", "z"]);
+export const SHORTCUT_HANDLED_MODIFIER_KEYS: ReadonlySet<string> = new Set(["h", "g", "t", "b", "z", "o"]);
 
 export const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
   {
@@ -42,10 +42,9 @@ export const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
   {
     title: "对话与发送",
     items: [
-      { keys: ["Enter"], description: "发送消息（非中文输入法组合态）" },
+      { keys: ["Enter"], description: "发送消息（运行中直接插队注入当前轮次）" },
       { keys: ["Shift", "Enter"], description: "换行输入" },
-      { keys: ["↑"], description: "输入框为空时，回填上一条发送的消息" },
-      { keys: ["Alt", "S"], description: "切换普通排队 (Queue) 与插队 (Steer) 发送模式" }
+      { keys: ["↑"], description: "输入框为空时，回填上一条发送的消息" }
     ]
   },
   {
@@ -62,6 +61,7 @@ export const SHORTCUT_SECTIONS: ReadonlyArray<ShortcutSection> = [
   {
     title: "快捷命令与通用",
     items: [
+      { keys: [SHORTCUT_MODIFIER_TOKEN, "O"], description: "切换极简过程模式（仅显示状态与回复）" },
       { keys: [SHORTCUT_MODIFIER_TOKEN, "H"], description: "打开 / 关闭快捷键帮助面板" },
       { keys: ["/compact"], description: "手动压缩当前会话上下文" },
       { keys: ["Esc"], description: "关闭弹窗或取消操作" }

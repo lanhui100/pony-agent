@@ -57,6 +57,9 @@ pub fn gateway_api_key_from_env_or_legacy_config() -> Option<String> {
 /// 为什么抽出来：这段构造（base_url 补 `/v1`、固定 `ponyllm` 命名、温度/输出上限、
 /// 能力位、`ThinkingParamPattern::None`）在两个 bin 里逐字重复了约 30 行。**选择策略**
 /// 均已对齐为「注册表优先、未命中时回落网关兜底」（B1795839268766），本函数只固化「兜底形状」这一份事实。
+///
+/// 输出上限：`max_output_tokens: 0` 表示**不向上游声明上限**（由网关/模型自行决定）。
+/// 旧值 4096 会把 deepseek-free 整轮输出（含思考）锁死在 4096，导致审核输出在 JSON 中间被截断。
 pub fn gateway_fallback_selection(
     gateway_url: &str,
     api_key: Option<String>,
@@ -77,7 +80,7 @@ pub fn gateway_fallback_selection(
         api_key,
         model: model.to_string(),
         temperature: 0.2,
-        max_output_tokens: 4096,
+        max_output_tokens: 0,
         reasoning_effort: None,
         reasoning_budget_tokens: None,
         capabilities: ProviderModelCapabilities {

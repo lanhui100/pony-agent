@@ -14,6 +14,12 @@ use pony_protocol::tool_contract::{builtin_tool_surface, ToolCall, ToolDefinitio
 use serde_json::{json, Value};
 
 pub(super) fn with_openai_request_options(mut body: Value, config: &ResolvedProviderSelection) -> Value {
+    // 输出上限哨兵 0 = 不向上游声明上限，由网关/模型自行决定（省略字段，而非传 0/4096）。
+    if body.get("max_tokens").and_then(Value::as_u64) == Some(0) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("max_tokens");
+        }
+    }
     provider_log(format!(
         "with_openai_request_options pattern={:?} supports_reasoning={} reasoning_effort={:?}",
         config.thinking_param_pattern,
@@ -305,6 +311,16 @@ pub(super) fn attach_anthropic_messages_cache_breakpoint(body: &mut Value) {
 }
 
 pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedProviderSelection) -> Value {
+    // Anthropic Messages 协议强制要求 max_tokens 字段（不可省略）；哨兵 0 时取安全兜底。
+    const ANTHROPIC_REQUIRED_MAX_TOKENS_FALLBACK: u32 = 128_000;
+    if body.get("max_tokens").and_then(Value::as_u64) == Some(0) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert(
+                "max_tokens".to_string(),
+                json!(ANTHROPIC_REQUIRED_MAX_TOKENS_FALLBACK),
+            );
+        }
+    }
     if config.capabilities.supports_reasoning {
         if let Some(budget_tokens) = config.reasoning_budget_tokens.filter(|budget| *budget > 0) {
             body["thinking"] = json!({
@@ -2240,5 +2256,55 @@ mod phase3_wire_format_tests {
         );
         let total = count_cache_control(&body);
         assert!(total <= 4, "Anthropic enforces max 4 cache_control breakpoints, got {total}");
+    }
+
+    fn test_selection() -> ResolvedProviderSelection {
+        ResolvedProviderSelection {
+            requested_name: "ponyllm".to_string(),
+            provider_name: "ponyllm".to_string(),
+            protocol: ProviderProtocol::OpenAiCompletions,
+            base_url: "https://example.test/v1".to_string(),
+            auth_type: ProviderAuthType::Auto,
+            api_key_env_var: "K".to_string(),
+            api_key: None,
+            model: "deepseek-free".to_string(),
+            temperature: 0.2,
+            max_output_tokens: 0,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: crate::config::ProviderModelCapabilities::default(),
+            thinking_param_pattern: ThinkingParamPattern::None,
+        }
+    }
+
+    #[test]
+    fn openai_body_omits_max_tokens_when_zero_sentinel() {
+        let config = test_selection();
+        let omitted = with_openai_request_options(
+            json!({"model": "m", "messages": [], "max_tokens": 0}),
+            &config,
+        );
+        assert!(
+            omitted.get("max_tokens").is_none(),
+            "0 哨兵必须从请求体省略 max_tokens（由上游决定输出上限）: {omitted}"
+        );
+        let kept = with_openai_request_options(
+            json!({"model": "m", "messages": [], "max_tokens": 1024}),
+            &config,
+        );
+        assert_eq!(kept["max_tokens"], 1024, "非零上限保持原样下发");
+    }
+
+    #[test]
+    fn anthropic_body_falls_back_when_zero_sentinel() {
+        let config = test_selection();
+        let body = with_anthropic_request_options(
+            json!({"model": "m", "messages": [], "max_tokens": 0}),
+            &config,
+        );
+        assert_eq!(
+            body["max_tokens"], 128_000,
+            "Anthropic Messages 协议强制要求 max_tokens，0 哨兵取兜底值"
+        );
     }
 }

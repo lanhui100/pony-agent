@@ -50,6 +50,8 @@ impl StatefulSectionKey {
         "Run goal:",
         "Available executable skills",
         "supportsImageInput=",
+        "This model is marked as image-capable.",
+        "The user appears to reference image content",
     ];
 
     fn classify(section: &str) -> Option<Self> {
@@ -74,7 +76,10 @@ impl StatefulSectionKey {
             Some(Self::RunGoal)
         } else if trimmed.starts_with("Available executable skills") {
             Some(Self::PlannerSkills)
-        } else if trimmed.starts_with("supportsImageInput=") {
+        } else if trimmed.starts_with("supportsImageInput=")
+            || trimmed.starts_with("This model is marked as image-capable.")
+            || trimmed.starts_with("The user appears to reference image content")
+        {
             Some(Self::ImageCapability)
         } else {
             None
@@ -102,9 +107,7 @@ impl StatefulSectionKey {
     }
 }
 
-/// 大小写无关且容忍 `>` 前空白地转义闭合 XML 标签（如 `</system-reminder>`、`</active_runtime_state>`），
-/// 防止不可信路径/命令/待办/目标正文提前闭合外层包装标签。
-pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) -> String {
+fn escape_xml_tag_prefix(text: &str, needle_lowercase_without_gt: &str, skip_len: usize) -> String {
     let lower = text.to_ascii_lowercase();
     if !lower.contains(needle_lowercase_without_gt) {
         return text.to_string();
@@ -116,16 +119,23 @@ pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) 
     let mut i = 0;
     while i < bytes.len() {
         if lower_bytes[i..].starts_with(needle_bytes) {
-            let mut j = i + needle_bytes.len();
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'>' {
-                out.push_str("<\\");
-                // 跳过 `<` 与 `/`，保留原大小写与 `>`
-                out.push_str(&text[i + 2..=j]);
-                i = j + 1;
-                continue;
+            let after_needle = i + needle_bytes.len();
+            // 要求标签名后紧跟 `>`、`/` 或 ASCII 空白，避免误伤 `<system-reminder-foo>` 等其他标签名。
+            if after_needle < bytes.len()
+                && (bytes[after_needle] == b'>'
+                    || bytes[after_needle] == b'/'
+                    || bytes[after_needle].is_ascii_whitespace())
+            {
+                let mut j = after_needle;
+                while j < bytes.len() && bytes[j] != b'>' && bytes[j] != b'<' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'>' {
+                    out.push_str("<\\");
+                    out.push_str(&text[i + skip_len..=j]);
+                    i = j + 1;
+                    continue;
+                }
             }
         }
         let ch = text[i..].chars().next().expect("valid utf-8 boundary");
@@ -135,9 +145,16 @@ pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) 
     out
 }
 
-/// 大小写无关地转义正文中的 `</system-reminder...>`，防止不可信路径/待办/目标正文提前闭合标签。
+/// 大小写无关且容忍属性/空白地转义闭合 XML 标签（如 `</system-reminder>`、`</active_runtime_state>`），
+/// 防止不可信路径/命令/待办/目标正文提前闭合外层包装标签。
+pub(crate) fn escape_closing_tag(text: &str, needle_lowercase_without_gt: &str) -> String {
+    escape_xml_tag_prefix(text, needle_lowercase_without_gt, 2)
+}
+
+/// 大小写无关地转义正文中的 `</system-reminder...>` 与 `<system-reminder...>`，防止标签伪造或提前闭合。
 pub(crate) fn escape_closing_reminder_tag(text: &str) -> String {
-    escape_closing_tag(text, "</system-reminder")
+    let closed_escaped = escape_xml_tag_prefix(text, "</system-reminder", 2);
+    escape_xml_tag_prefix(&closed_escaped, "<system-reminder", 1)
 }
 
 /// 规范化单个段落文本：统一换行、折叠空行（保证 `\n\n` 是无歧义段落边界）并转义闭合标签。
@@ -625,4 +642,70 @@ mod tests {
             .unwrap()
             .contains("Active background jobs: none."));
     }
+    #[test]
+    fn image_capability_deduplicates_visual_model_and_avoids_double_emit_on_switch() {
+        let visual_note = "This model is marked as image-capable. Only claim visual inspection when actual image content is present in the request; do not pretend to inspect screenshots or images that were not attached.";
+        let non_visual_note = "supportsImageInput=false for this model. If image inspection becomes necessary, ask for OCR or textual details instead of claiming visual inspection.";
+        let user_ref_note = "The user appears to reference image content, and this model supports image input, but no image attachment is present in the current request. Ask the user to attach or re-send the image instead of claiming visual inspection.";
+
+        // 1. Visual model normal note is stateful and deduplicated on turn 2
+        let t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(t1.len(), 1, "turn 1 emits visual note");
+        assert!(t1[0]["content"].as_str().unwrap().contains(visual_note));
+        let t2 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &t1,
+        );
+        assert!(t2.is_empty(), "unchanged visual note must not resend on turn 2");
+
+        // 2. Switching from non-visual to visual replaces cleanly without cleared_marker duplication
+        let non_vis_t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![non_visual_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(non_vis_t1.len(), 1, "non-visual turn 1 emits");
+        let switched = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![visual_note.to_string()], None),
+            None,
+            &non_vis_t1,
+        );
+        assert_eq!(switched.len(), 1, "model switch emits new visual note");
+        let switched_text = switched[0]["content"].as_str().unwrap();
+        assert!(switched_text.contains(visual_note));
+        assert!(
+            !switched_text.contains("supportsImageInput=true for this model."),
+            "must not emit redundant cleared marker alongside new visual note: {switched_text}"
+        );
+
+        // 3. User-referenced-image branch is also classified as ImageCapability and deduplicated
+        let ref_t1 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![user_ref_note.to_string()], None),
+            None,
+            &[],
+        );
+        assert_eq!(ref_t1.len(), 1);
+        let ref_t2 = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![user_ref_note.to_string()], None),
+            None,
+            &ref_t1,
+        );
+        assert!(ref_t2.is_empty(), "unchanged user-ref image note must deduplicate");
+    }
+
+    #[test]
+    fn escape_closing_reminder_tag_hardens_opening_and_attributed_closing_variants() {
+        let input = "a <system-reminder> b <SYSTEM-REMINDER attr=\"1\"> c </system-reminder foo=bar> d <system-reminder-extra> e </system-reminder unclosed";
+        let escaped = escape_closing_reminder_tag(input);
+        assert_eq!(
+            escaped,
+            "a <\\system-reminder> b <\\SYSTEM-REMINDER attr=\"1\"> c <\\system-reminder foo=bar> d <system-reminder-extra> e </system-reminder unclosed"
+        );
+    }
+
 }

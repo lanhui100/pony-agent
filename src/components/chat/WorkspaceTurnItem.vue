@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowReactive } from "vue";
+import { computed, onBeforeUnmount, ref, shallowReactive, watch } from "vue";
 import type { ComponentPublicInstance } from "vue";
 import { storeToRefs } from "pinia";
 import {
@@ -13,6 +13,7 @@ import {
   FileText,
   Globe,
   History,
+  Image as ImageIcon,
   List,
   LoaderCircle,
   MessageSquareMore,
@@ -25,6 +26,7 @@ import {
   Terminal,
   UserRound,
   Wrench,
+  X,
 } from "lucide-vue-next";
 import type { ChatMessage } from "@/types/runtime";
 import { useRuntimeStore } from "@/stores/runtime";
@@ -36,6 +38,7 @@ import MarkdownRenderer, {
 } from "@/components/MarkdownRenderer.vue";
 import AskUserToolCallCard from "@/components/ask/AskUserToolCallCard.vue";
 import { isAskToolName } from "@/lib/runtime/ask-tools";
+import { attachmentPreviewKey, getCachedAttachmentImagePreview, isImageAttachment, isSafeImageDataUrl, resolveAttachmentImagePreview } from "@/lib/runtime/image-preview";
 import {
   exitCodeClassLabel,
   parsePromotedToolResult,
@@ -428,6 +431,95 @@ function plainTextTailPartsFor(event: Extract<AgentTurnEvent, { kind: "content" 
 // wave-64 §2 F2：`latestTraceForTurn` / `assistantErrorDetail` / `copyErrorDetail` 随
 // 「错误详情」折叠面板一并移除 —— 错误明细保留在 store 的 `errorDetail` 与右侧 Trace 面板。
 
+const userImageItems = computed(() =>
+  (props.turn.user?.attachments ?? [])
+    .filter(isImageAttachment)
+    .map((attachment) => ({ attachment, key: attachmentPreviewKey(attachment) }))
+);
+
+const resolvedImageUrls = shallowReactive<Record<string, string>>({});
+const failedImageKeys = shallowReactive<Record<string, boolean>>({});
+let imageResolveDisposed = false;
+let imageResolveGeneration = 0;
+
+function handleImageLoadError(key: string) {
+  delete resolvedImageUrls[key];
+  failedImageKeys[key] = true;
+}
+
+watch(
+  userImageItems,
+  (items) => {
+    const generation = ++imageResolveGeneration;
+    const sessionId = runtimeStore.sessionId ?? null;
+    for (const { attachment, key } of items) {
+      if (resolvedImageUrls[key] || failedImageKeys[key]) {
+        continue;
+      }
+      const cached = getCachedAttachmentImagePreview(attachment);
+      if (cached) {
+        resolvedImageUrls[key] = cached;
+        delete failedImageKeys[key];
+        continue;
+      }
+      void resolveAttachmentImagePreview(attachment, sessionId).then((dataUrl) => {
+        if (imageResolveDisposed || generation !== imageResolveGeneration) return;
+        if (dataUrl) {
+          resolvedImageUrls[key] = dataUrl;
+          delete failedImageKeys[key];
+        } else {
+          failedImageKeys[key] = true;
+        }
+      });
+    }
+  },
+  { immediate: true }
+);
+
+const lightboxImage = ref<{ src: string; alt: string } | null>(null);
+let lightboxKeydownBound = false;
+
+function handleLightboxKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeImageLightbox();
+  }
+}
+
+function openImageLightbox(src: string, alt: string) {
+  if (!isSafeImageDataUrl(src)) return;
+  lightboxImage.value = { src, alt };
+  if (typeof window !== "undefined" && !lightboxKeydownBound) {
+    window.addEventListener("keydown", handleLightboxKeydown, true);
+    lightboxKeydownBound = true;
+  }
+}
+
+function closeImageLightbox() {
+  lightboxImage.value = null;
+  if (typeof window !== "undefined" && lightboxKeydownBound) {
+    window.removeEventListener("keydown", handleLightboxKeydown, true);
+    lightboxKeydownBound = false;
+  }
+}
+
+function handleAssistantPanelClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target || target.tagName !== "IMG") return;
+  const img = target as HTMLImageElement;
+  const src = img.getAttribute("src") ?? "";
+  if (isSafeImageDataUrl(src)) {
+    event.preventDefault();
+    openImageLightbox(src, img.getAttribute("alt") || "图片预览");
+  }
+}
+
+onBeforeUnmount(() => {
+  imageResolveDisposed = true;
+  closeImageLightbox();
+});
+
 function copyAssistantResponse(_turnId: string, content: string) {
   copiedAssistantResponse.value = true;
 
@@ -486,6 +578,44 @@ const toolIconByCanonicalName: Record<string, any> = {
           <UserRound class="h-3.5 w-3.5" />
         </div>
         <div :class="userShellClass()">
+          <div
+            v-if="userImageItems.length > 0"
+            class="workspace-user-image-gallery mb-2 flex flex-wrap gap-2"
+            data-testid="workspace-user-image-gallery"
+          >
+            <template v-for="item in userImageItems" :key="item.key">
+              <button
+                v-if="resolvedImageUrls[item.key]"
+                type="button"
+                class="group relative overflow-hidden rounded-lg border border-stone-200/80 bg-stone-100/60 p-0 cursor-zoom-in transition hover:border-stone-400/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80 dark:border-stone-700/80 dark:bg-stone-800/60"
+                data-testid="workspace-user-image-thumb"
+                :aria-label="`查看图片 ${item.attachment.name || '附件图片'}`"
+                @click="openImageLightbox(resolvedImageUrls[item.key], item.attachment.name || '图片预览')"
+              >
+                <img
+                  :src="resolvedImageUrls[item.key]"
+                  :alt="item.attachment.name || '附图'"
+                  class="block h-24 w-auto max-w-[160px] object-cover transition-transform duration-150 group-hover:scale-[1.03]"
+                  loading="lazy"
+                  @error="handleImageLoadError(item.key)"
+                />
+              </button>
+              <div
+                v-else-if="failedImageKeys[item.key]"
+                class="inline-flex items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-100/70 px-2 py-1 text-xs text-stone-500 dark:border-stone-700/80 dark:bg-stone-800/70 dark:text-stone-400"
+                data-testid="workspace-user-image-fallback"
+              >
+                <ImageIcon class="h-3.5 w-3.5 shrink-0" />
+                <span class="max-w-[140px] truncate">{{ item.attachment.name || "图片不可用" }}</span>
+              </div>
+              <div
+                v-else
+                class="h-24 w-24 animate-pulse rounded-lg border border-stone-200/70 bg-stone-200/60 dark:border-stone-700/70 dark:bg-stone-700/50"
+                data-testid="workspace-user-image-loading"
+                aria-label="加载图片中"
+              />
+            </template>
+          </div>
           <div
             class="text-left whitespace-pre-wrap text-sm leading-6 select-text"
             @mouseup="handleSelectionAutoCopy"
@@ -680,6 +810,7 @@ const toolIconByCanonicalName: Record<string, any> = {
         <div
           v-else-if="event.kind === 'content'"
           class="assistant-response-panel"
+          @click="handleAssistantPanelClick"
         >
           <!-- 统一 shell：流式/完成共享同一外容器，避免 v-if/v-else 导致的 DOM 子树替换 -->
           <div
@@ -753,6 +884,39 @@ const toolIconByCanonicalName: Record<string, any> = {
         </div>
       </Transition>
     </Teleport>
+    <Teleport to="body">
+      <div
+        v-if="lightboxImage"
+        class="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="lightboxImage.alt"
+        data-testid="workspace-image-lightbox"
+        @click.self="closeImageLightbox"
+      >
+        <button
+          type="button"
+          class="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full bg-stone-900/80 text-stone-200 transition hover:bg-stone-800 hover:text-white cursor-pointer"
+          data-testid="workspace-image-lightbox-close"
+          aria-label="关闭图片预览"
+          @click="closeImageLightbox"
+        >
+          <X class="h-4 w-4" />
+        </button>
+        <img
+          :src="lightboxImage.src"
+          :alt="lightboxImage.alt"
+          class="max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
+        />
+        <div
+          v-if="lightboxImage.alt"
+          class="mt-2 max-w-[80vw] truncate text-xs text-stone-300"
+        >
+          {{ lightboxImage.alt }}
+        </div>
+      </div>
+    </Teleport>
+
   </section>
 </template>
 
@@ -1201,5 +1365,22 @@ const toolIconByCanonicalName: Record<string, any> = {
 .auto-copy-pill-fade-leave-to {
   opacity: 0;
   transform: translate(-50%, -120%) scale(0.92);
+}
+
+.assistant-markdown :deep(img) {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  width: auto;
+  height: auto;
+  margin: 0.5rem 0;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(231 229 228 / 0.8);
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.dark .assistant-markdown :deep(img) {
+  border-color: rgb(68 64 60 / 0.8);
 }
 </style>

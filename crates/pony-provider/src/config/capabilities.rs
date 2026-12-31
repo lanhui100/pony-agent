@@ -90,7 +90,7 @@ pub struct ProviderModelCapabilities {
     pub supports_tools: bool,
     #[serde(default = "default_true")]
     pub supports_streaming: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub supports_image_input: bool,
     #[serde(default)]
     pub supports_reasoning: bool,
@@ -132,5 +132,53 @@ pub fn undeclared_model_capabilities() -> ProviderModelCapabilities {
     ProviderModelCapabilities {
         context_window_tokens: None,
         ..ProviderModelCapabilities::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::normalize_model_capabilities;
+    use crate::provider::ProviderProtocol;
+
+    #[test]
+    fn deserialized_capabilities_default_supports_image_input_true_for_deepseek_free() {
+        let caps: ProviderModelCapabilities = serde_json::from_str(
+            r#"{ "contextWindowTokens": 128000, "supportsTools": true }"#,
+        )
+        .expect("capabilities should deserialize");
+        assert!(
+            caps.supports_image_input,
+            "missing supportsImageInput in JSON must match Default::default() (true)"
+        );
+
+        let custom_resolved = normalize_model_capabilities(
+            &ProviderProtocol::OpenAiCompletions,
+            "deepseek-free",
+            &ProviderCapabilityPreset::Custom,
+            caps.clone(),
+        );
+        assert!(custom_resolved.supports_image_input);
+
+        let auto_resolved = normalize_model_capabilities(
+            &ProviderProtocol::OpenAiCompletions,
+            "deepseek-free",
+            &ProviderCapabilityPreset::Auto,
+            caps,
+        );
+        assert!(auto_resolved.supports_image_input);
+
+        let explicit_false: ProviderModelCapabilities = serde_json::from_str(
+            r#"{ "contextWindowTokens": 128000, "supportsImageInput": false }"#,
+        )
+        .expect("explicit false capabilities should deserialize");
+        assert!(!explicit_false.supports_image_input);
+        let custom_false = normalize_model_capabilities(
+            &ProviderProtocol::OpenAiCompletions,
+            "deepseek-free",
+            &ProviderCapabilityPreset::Custom,
+            explicit_false,
+        );
+        assert!(!custom_false.supports_image_input);
     }
 }

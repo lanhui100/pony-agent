@@ -86,38 +86,8 @@ const ConfigPageStub = defineComponent({
   }
 });
 
-const TelemetryPageStub = defineComponent({
-  emits: ["navigate"],
-  setup(_props, { emit }) {
-    return () =>
-      h("div", { "data-testid": "telemetry-page-stub" }, [
-        h(
-          "button",
-          {
-            "data-testid": "stub-telemetry-back",
-            onClick: () => emit("navigate", "home")
-          },
-          "back"
-        )
-      ]);
-  }
-});
-
 const TooltipProviderStub = defineComponent({
   template: '<div data-testid="tooltip-provider-stub"><slot /></div>'
-});
-
-// ADR 0013：观测按钮经 ui/Tooltip 包裹；App.spec 将 setTimeout mock 成立即执行，
-// 与 reka-ui TooltipRoot 的延迟开启逻辑组合未经验证——按 HomeSidebar.spec 先例
-// 直接 stub 掉 Tooltip，仅保留 trigger 插槽渲染。
-const TooltipStub = defineComponent({
-  props: {
-    text: {
-      type: String,
-      default: ""
-    }
-  },
-  template: '<span data-testid="tooltip-stub" :data-text="text"><slot /></span>'
 });
 
 function mountApp() {
@@ -128,9 +98,7 @@ function mountApp() {
         HomeSessionSidebar: HomeSessionSidebarStub,
         HomeWorkspace: HomeWorkspaceStub,
         ConfigPage: ConfigPageStub,
-        TelemetryPage: TelemetryPageStub,
-        TooltipProvider: TooltipProviderStub,
-        Tooltip: TooltipStub
+        TooltipProvider: TooltipProviderStub
       }
     }
   });
@@ -230,32 +198,10 @@ describe("App", () => {
     expect(wrapper.get('[data-testid="config-page-stub"]').attributes("data-tab")).toBe("general");
   });
 
-  it("opens the observation page from the right-rail icon entry and returns home (ADR 0013)", async () => {
+  it("does not render the removed desktop observation entry", () => {
     const wrapper = mountApp();
 
-    const observation = wrapper.get('[data-testid="workspace-observation-toggle"]');
-    expect(observation.attributes("aria-label")).toBe("观测");
-    // 纯图标按钮 + tooltip 包裹（文本经 Tooltip 组件渲染）
-    expect(observation.text()).toBe("");
-    expect(wrapper.get('[data-testid="tooltip-stub"]').attributes("data-text")).toBe("观测");
-
-    // 与折叠按钮同规格：尺寸/底色/圆角/hover 完全一致（ADR 0013 迭代）
-    const toggle = wrapper.get('[data-testid="workspace-right-sidebar-toggle"]');
-    const sharedClasses = ["h-6", "w-6", "rounded-[0.5rem]", "bg-[#fbf4e8]", "hover:bg-[#f7e3bf]"];
-    for (const cls of sharedClasses) {
-      expect(observation.classes()).toContain(cls);
-      expect(toggle.classes()).toContain(cls);
-    }
-
-    await observation.trigger("click");
-    expect(wrapper.find('[data-testid="telemetry-page-stub"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid="home-workspace-stub"]').exists()).toBe(false);
-    // 观测不经左栏：派生高亮为空
-    expect(wrapper.get('[data-testid="home-session-sidebar-stub"]').attributes("data-current-page")).toBe("");
-
-    await wrapper.get('[data-testid="stub-telemetry-back"]').trigger("click");
-    expect(wrapper.find('[data-testid="telemetry-page-stub"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="home-workspace-stub"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="workspace-observation-toggle"]').exists()).toBe(false);
   });
 
   it("lets the workspace toggle the right sidebar open state", async () => {
@@ -321,23 +267,13 @@ describe("App", () => {
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("true");
     expect(wrapper.get('[data-testid="home-session-sidebar-stub"]').attributes("data-force-collapsed")).toBe("false");
-    // 常规宽度：观测入口与折叠按钮并排（折叠按钮右侧，观测在其左）
-    expect(wrapper.get('[data-testid="workspace-observation-toggle"]').classes()).toContain("right-11");
-
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 960 });
     window.dispatchEvent(new Event("resize"));
     await nextTick();
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(false);
-    // ADR 0013：右栏强制关闭后观测入口仍可达（落位 right-3），不重演窄窗口零入口
-    expect(wrapper.get('[data-testid="workspace-observation-toggle"]').exists()).toBe(true);
-    expect(wrapper.get('[data-testid="workspace-observation-toggle"]').classes()).toContain("right-3");
     expect(wrapper.get('[data-testid="home-session-sidebar-stub"]').attributes("data-force-collapsed")).toBe("false");
-
-    // 窄窗口下仍可进入观测页
-    await wrapper.get('[data-testid="workspace-observation-toggle"]').trigger("click");
-    expect(wrapper.find('[data-testid="telemetry-page-stub"]').exists()).toBe(true);
 
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 780 });
     window.dispatchEvent(new Event("resize"));

@@ -288,6 +288,7 @@ function capabilitiesForPreset(
     case "open-ai-reasoning":
       return createCapabilities({
         supportsReasoning: true,
+        supportsImageInput: false,
         supportsTextOutput: true,
       });
     case "anthropic-thinking":
@@ -299,11 +300,13 @@ function capabilitiesForPreset(
     case "deepseek-chat":
       return createCapabilities({
         supportsReasoning: false,
+        supportsImageInput: false,
         supportsTextOutput: true,
       });
     case "deepseek-reasoner":
       return createCapabilities({
         supportsReasoning: true,
+        supportsImageInput: false,
         supportsTextOutput: true,
       });
     case "auto":

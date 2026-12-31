@@ -45,6 +45,7 @@ export interface UseWorkspaceCommandsAndShortcutsOptions {
   handleTimelineScrollToTop: () => void;
   handleTimelineScrollToBottom: () => void;
   handleNavigateTurn: (delta: -1 | 1) => void;
+  toggleHideProcess?: () => void;
 }
 
 export function useWorkspaceCommandsAndShortcuts(
@@ -63,7 +64,8 @@ export function useWorkspaceCommandsAndShortcuts(
     setAutoFollowEnabled,
     handleTimelineScrollToTop,
     handleTimelineScrollToBottom,
-    handleNavigateTurn
+    handleNavigateTurn,
+    toggleHideProcess
   } = options;
 
   const planStore = usePlanStore();
@@ -225,6 +227,8 @@ export function useWorkspaceCommandsAndShortcuts(
         if (msg.id === `assistant-${turnId}`) {
           msg.id = `assistant-${preSteerTurnId}`;
           msg.status = "done";
+        } else if (msg.role === "tool") {
+          msg.id = `${msg.id}-pre-steer-${stamp}`;
         }
       }
       runtimeStore.messages.push({
@@ -238,23 +242,6 @@ export function useWorkspaceCommandsAndShortcuts(
       return;
     }
     runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
-  }
-
-  async function deliverDuringActiveTurn(rawText: string) {
-    const trimmed = rawText.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (
-      runtimeStore.queueDeliveryMode === "queue" &&
-      typeof runtimeStore.enqueueMessage === "function"
-    ) {
-      runtimeStore.enqueueMessage(trimmed, "queue");
-      draftMessage.value = "";
-      runtimeStore.setSessionNotice("已加入发送队列，本轮结束后自动发送");
-      return;
-    }
-    await steerActiveTurn(trimmed);
   }
 
   function canStopByDoubleEscape(): boolean {
@@ -356,7 +343,7 @@ export function useWorkspaceCommandsAndShortcuts(
       }
       if (isSubmitting.value) {
         if (draftMessage.value.trim().length > 0) {
-          void deliverDuringActiveTurn(draftMessage.value);
+          void steerActiveTurn(draftMessage.value);
         }
         return;
       }
@@ -394,18 +381,6 @@ export function useWorkspaceCommandsAndShortcuts(
       return;
     }
 
-    // 全局 Alt+S：切换排队 (Queue) 与插队 (Steer) 发送模式
-    if (event.altKey && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      runtimeStore.toggleQueueDeliveryMode();
-      runtimeStore.setSessionNotice(
-        runtimeStore.queueDeliveryMode === "queue"
-          ? "已切换为排队模式（运行中发送将进入队列）"
-          : "已切换为插队模式（运行中发送将立即插队）"
-      );
-      return;
-    }
-
     // 会话时间线快速导航（组合键同时可作为「用户滚动意图」，由滚动事件接管自动跟随）：
     //   Ctrl/Cmd+T：滚动到会话顶部；Ctrl/Cmd+B：滚动到会话底部（最新）；
     //   Alt+↑：跳到上一轮；Alt+↓：跳到下一轮。
@@ -415,7 +390,7 @@ export function useWorkspaceCommandsAndShortcuts(
 
       if (hasPrimaryModifier && !event.altKey && !event.shiftKey) {
         const key = event.key.toLowerCase();
-        // 可编辑区口径：Ctrl/Cmd+G / T / B 与上面的 Ctrl+Z 一致 —— 焦点在输入框内时
+        // 可编辑区口径：Ctrl/Cmd+G / T / B / O 与上面的 Ctrl+Z 一致 —— 焦点在输入框内时
         // 不劫持浏览器/输入法原生行为（如 Ctrl+G「查找下一个」）。
         // 唯一例外是 Ctrl/Cmd+H：帮助面板必须在**任何焦点**下都能呼出（用户需随时查快捷键），
         // 这是有意差异，勿按其它组合键口径「对齐」掉。
@@ -443,6 +418,11 @@ export function useWorkspaceCommandsAndShortcuts(
         if (key === "b") {
           event.preventDefault();
           handleTimelineScrollToBottom();
+          return;
+        }
+        if (key === "o") {
+          event.preventDefault();
+          toggleHideProcess?.();
           return;
         }
       }
@@ -537,9 +517,9 @@ export function useWorkspaceCommandsAndShortcuts(
     }
 
     if (isSubmitting.value) {
-      // 正在运行/忙碌时，如果用户在输入框有内容，按当前投递模式排队或插队注入当前轮次
+      // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车直接插队注入当前轮次（与 TUI 一致）
       if (draftMessage.value.trim().length > 0) {
-        await deliverDuringActiveTurn(draftMessage.value);
+        await steerActiveTurn(draftMessage.value);
         return;
       }
 

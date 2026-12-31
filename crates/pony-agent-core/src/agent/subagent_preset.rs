@@ -391,7 +391,7 @@ pub fn filter_rendered_skill_catalog(
     let Some(policy) = policy.filter(|p| p.has_skill_restrictions()) else {
         return rendered.to_string();
     };
-    let Some(header_pos) = rendered.find(HEADER) else {
+    let Some(header_pos) = rendered.rfind(HEADER) else {
         return rendered.to_string();
     };
     let (before, section) = rendered.split_at(header_pos);
@@ -505,4 +505,16 @@ mod tests {
         assert!(!filtered.contains("deploy-prod"));
         assert!(filtered.contains("Constitution text."));
     }
+
+    #[test]
+    fn filter_rendered_skill_catalog_uses_last_header_when_constitution_quotes_title() {
+        let rendered = "Constitution note: do not alter === AVAILABLE REUSABLE SKILLS === manually.\n- `not-a-skill`: example bullet in AGENTS.md\n\n=== AVAILABLE REUSABLE SKILLS ===\n- `allowed-skill` [project]: allowed\n- `blocked-skill` [project]: blocked\n";
+        let mut policy = ExecutionPolicy::interactive_default();
+        policy.allowed_skills = Some(vec!["allowed-skill".to_string()]);
+        let filtered = filter_rendered_skill_catalog(rendered, Some(&policy));
+        assert!(filtered.contains("- `not-a-skill`: example bullet in AGENTS.md"));
+        assert!(filtered.contains("- `allowed-skill` [project]: allowed"));
+        assert!(!filtered.contains("- `blocked-skill`"));
+    }
+
 }

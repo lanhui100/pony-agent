@@ -244,6 +244,26 @@ pub(crate) fn render_lead_delegation_pool_context_with(
 /// 仅为宿主 Lead 会话（`current_subagent_depth() == 0`）渲染委派池上下文。
 ///
 /// 当用户未配置委派池时立即返回 `None`（零 token 开销）。
+/// 按能力快照判定当前会话是否允许注入 Lead 委派池与子智能体预设摘要。
+#[must_use]
+pub(crate) fn allows_delegation_pool_context(
+    capability_snapshot: Option<&crate::agent::capabilities::TurnCapabilitySnapshot>,
+) -> bool {
+    let Some(snap) = capability_snapshot else {
+        return true;
+    };
+    if snap.has_immutable_system_prompt {
+        return false;
+    }
+    if snap.active_primitives.is_empty() && snap.model_tools.is_empty() {
+        return !snap.execution_policy.as_deref().is_some_and(|p| {
+            p.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly
+        });
+    }
+    snap.allows_tool_name(pony_protocol::tool_contract::TOOL_SUBAGENT)
+        || snap.allows_tool_name(pony_protocol::tool_contract::TOOL_SPAWN_TEAMMATE)
+}
+
 pub(crate) fn render_lead_delegation_pool_context() -> Option<String> {
     let depth = crate::agent::subagent_runtime::current_subagent_depth();
     if depth > 0 {
@@ -608,4 +628,48 @@ mod tests {
             .iter()
             .any(|m| m["content"].as_str().unwrap_or("").contains("[Smart Route Pool]")));
     }
+
+    #[test]
+    fn allows_delegation_pool_context_gates_by_delegation_capability() {
+        use crate::agent::capabilities::TurnCapabilitySnapshot;
+        use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        fn snap(
+            primitives: &[&str],
+            policy: Option<ExecutionPolicy>,
+            immutable: bool,
+        ) -> TurnCapabilitySnapshot {
+            TurnCapabilitySnapshot {
+                model_tools: Vec::new(),
+                active_primitives: primitives.iter().map(|s| (*s).to_string()).collect::<BTreeSet<_>>(),
+                tool_surface_is_dynamic: false,
+                rendered_base_prompt: Arc::from(""),
+                rendered_team_policy: None,
+                rendered_preset_persona: None,
+                execution_policy: policy.map(Arc::new),
+                has_immutable_system_prompt: immutable,
+            }
+        }
+
+        assert!(allows_delegation_pool_context(None));
+
+        let immutable = snap(&["subagent"], None, true);
+        assert!(!allows_delegation_pool_context(Some(&immutable)));
+
+        let ro_policy = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+        let empty_ro = snap(&[], Some(ro_policy.clone()), false);
+        assert!(!allows_delegation_pool_context(Some(&empty_ro)));
+
+        let ro_no_delegation = snap(&["read_file", "grep"], Some(ro_policy.clone()), false);
+        assert!(!allows_delegation_pool_context(Some(&ro_no_delegation)));
+
+        let headless_ro_with_subagent = snap(&["read_file", "subagent"], Some(ro_policy), false);
+        assert!(allows_delegation_pool_context(Some(&headless_ro_with_subagent)));
+
+        let with_teammate = snap(&["spawn_teammate"], None, false);
+        assert!(allows_delegation_pool_context(Some(&with_teammate)));
+    }
+
 }

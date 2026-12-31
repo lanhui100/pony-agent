@@ -31,6 +31,7 @@ if ctx.state.ends_with_uncollapsed_backslash() {
     ctx.state.insert_newline();
     return KeyFlow::ContinueLoop;
 }
+if ctx.state.accept_active_mention() { return KeyFlow::ContinueLoop; }
 let match_cmds = ctx.state.matching_commands();
 let selected_cmd = match_cmds
     .get(ctx.state.selected_command_index.min(match_cmds.len().saturating_sub(1)))
@@ -45,7 +46,8 @@ if let Some(selected_cmd) = selected_cmd {
         return KeyFlow::ContinueLoop;
     }
 }
-let input = ctx.state.input_buffer.trim().to_string();
+let (input, submitted_mentions) =
+    trim_input_and_shift_mentions(&ctx.state.input_buffer, &ctx.state.mention_spans);
 if input.is_empty() && try_load_selected_splash_session(ctx) { return KeyFlow::ContinueLoop; }
 if !input.is_empty() {
     ctx.state.clear_input();
@@ -53,14 +55,14 @@ if !input.is_empty() {
     // 契约 F-B：分发口径 = **整串**匹配（大小写不敏感）。
     // `/clear 这个需求怎么拆` 这类「命令 + 正文」不再被当成命令吞掉，
     // 而是整串作为普通消息发送给模型。
-    if crate::tui::bots::interaction::try_dispatch_teammate_mention(&mut ctx.state, &input) { ctx.dirty = true; return KeyFlow::ContinueLoop; }
+    if !input.trim().starts_with('/') && try_dispatch_teammate_mention_route(ctx, &input, &submitted_mentions) { return KeyFlow::ContinueLoop; }
     let known_command = parse_command_input(&input);
 
     // 契约 F-D：拼错的斜杠命令（`/cleer`、`/thikning`…）**不得**作为
     // 聊天消息发给模型。拦在命令分发最前，且把原文写回输入框，
     // 用户可就地改正后重发（提示走 SystemMessage 通道 + 状态行）。
     if let Some(unknown) = unknown_slash_command(&input) {
-        ctx.state.set_input(&input);
+        restore_input_with_mentions(&mut ctx.state, &input, submitted_mentions);
         let receipt = unknown_command_notice(unknown);
         apply_queue_feedback(
             &mut ctx.state,
@@ -383,6 +385,7 @@ if !input.is_empty() {
         return KeyFlow::ContinueLoop;
     }
 
+
     // 预先检查当前 provider 是否有 API key
     let prov_id = resolve_active_provider_id(&ctx.state)
         .unwrap_or_else(|| ctx.state.current_provider_id.clone());
@@ -426,7 +429,7 @@ if !input.is_empty() {
         let extra_prompt = trimmed.strip_prefix(token).unwrap_or("").trim();
 
         if skill_name.is_empty() {
-            ctx.state.set_input(&input);
+            restore_input_with_mentions(&mut ctx.state, &input, submitted_mentions);
             apply_queue_feedback(
                 &mut ctx.state,
                 QueueFeedbackChannel::SystemMessage,
@@ -440,7 +443,7 @@ if !input.is_empty() {
 
         let skill_opt = pony_agent_core::agent::skill_body::resolve_skill_by_name(&ctx.state.workspace, skill_name);
         let Some(skill) = skill_opt else {
-            ctx.state.set_input(&input);
+            restore_input_with_mentions(&mut ctx.state, &input, submitted_mentions);
             apply_queue_feedback(
                 &mut ctx.state,
                 QueueFeedbackChannel::SystemMessage,
@@ -453,7 +456,7 @@ if !input.is_empty() {
         };
 
         if !skill.user_invocable {
-            ctx.state.set_input(&input);
+            restore_input_with_mentions(&mut ctx.state, &input, submitted_mentions);
             apply_queue_feedback(
                 &mut ctx.state,
                 QueueFeedbackChannel::SystemMessage,
@@ -472,7 +475,7 @@ if !input.is_empty() {
         ) {
             Ok(b) => b,
             Err(e) => {
-                ctx.state.set_input(&input);
+                restore_input_with_mentions(&mut ctx.state, &input, submitted_mentions);
                 apply_queue_feedback(
                     &mut ctx.state,
                     QueueFeedbackChannel::SystemMessage,
@@ -491,20 +494,16 @@ if !input.is_empty() {
             &skill.name,
             &body.content,
         );
-        let injected = if extra_prompt.is_empty() {
-            format!(
-                "[User invoked skill: {}]\n{}\n\n请严格遵循上述技能规范执行。",
-                skill.name, canonical_body
-            )
-        } else {
-            format!(
-                "[User invoked skill: {}]\n{}\n\n{}",
-                skill.name, canonical_body, extra_prompt
-            )
-        };
-        (injected, Some(input.clone()))
+        format_skill_injected_prompt(
+            &skill.name,
+            &canonical_body,
+            &input,
+            extra_prompt,
+            &submitted_mentions,
+            &ctx.state.workspace,
+        )
     } else {
-        (input.clone(), None)
+        crate::tui::mention::apply_file_mentions_to_prompt(&input, &submitted_mentions, &ctx.state.workspace)
     };
 
     // wave-39 R8：新一轮开始前清空本轮回执，并按当前
@@ -513,7 +512,8 @@ if !input.is_empty() {
     // 契约 P-5：提交新消息即清空一次性提示（不再与新一轮进度抢状态区）。
     ctx.state.status_notice = None;
     ctx.state.context_window_tokens = resolve_context_window_tokens(&ctx.state);
-    ctx.state.add_user_message(&input);
+    let bubble_text = crate::tui::mention::unescape_at_mentions(&input);
+    ctx.state.add_user_message(&bubble_text);
     // F-12（INV-5）：用户新提交消息 ⇒ 旧挂起上下文作废，
     // 避免陈旧的「上一被挂起回合指令」污染下一轮续轮。
     ctx.state.suspended_turn_context = None;
@@ -803,4 +803,223 @@ fn enqueue_if_streaming(ctx: &mut EventLoopCtx<'_>, input: &str) -> bool {
     ctx.queue_dispatch_deadline = None;
     ctx.dirty = true;
     true
+}
+
+fn try_dispatch_teammate_mention_route(
+    ctx: &mut EventLoopCtx<'_>,
+    input: &str,
+    submitted_mentions: &[crate::tui::mention::MentionSpan],
+) -> bool {
+    if !dispatch_teammate_mention_route_for_state(&mut ctx.state, input, submitted_mentions) {
+        return false;
+    }
+    ctx.queue_dispatch_deadline = None;
+    ctx.queue_dispatch_payload = None;
+    ctx.dirty = true;
+    true
+}
+
+/// 统一的 `@队友`（支持多目标与 `<referenced_files>` 附带）提交路由核心，
+/// 替代旧 `bots::interaction::try_dispatch_teammate_mention` 的抢先消费。
+pub(crate) fn dispatch_teammate_mention_route_for_state(
+    state: &mut crate::tui::state::TuiState,
+    input: &str,
+    submitted_mentions: &[crate::tui::mention::MentionSpan],
+) -> bool {
+    dispatch_teammate_mention_route_with_sender(
+        state,
+        input,
+        submitted_mentions,
+        |st, args, host_sid| {
+            st.with_team_registry(|| {
+                pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
+                    args,
+                    Some(&st.workspace),
+                    Some(host_sid),
+                )
+            })
+            .map(|_| ())
+        },
+    )
+}
+
+pub(crate) fn dispatch_teammate_mention_route_with_sender<F>(
+    state: &mut crate::tui::state::TuiState,
+    input: &str,
+    submitted_mentions: &[crate::tui::mention::MentionSpan],
+    mut send_fn: F,
+) -> bool
+where
+    F: FnMut(
+        &crate::tui::state::TuiState,
+        pony_agent_core::agent::orchestration::SendMessageArgs,
+        &str,
+    ) -> Result<(), String>,
+{
+    if let Some(target) = crate::tui::bots::interaction::parse_bare_teammate_mention(input, state) {
+        state.set_input(&format!("@{target} "));
+        state.bots.mention_picker = None;
+        state.mention_popup.clear();
+        state.set_status_notice(format!("请在 @{target} 后输入要发送的内容"));
+        return true;
+    }
+    let active_targets: Vec<String> = state
+        .active_mention_teammates()
+        .into_iter()
+        .map(|t| t.target)
+        .collect();
+    if active_targets.is_empty() {
+        return false;
+    }
+    let resolved = crate::tui::mention::resolve_submission_mentions(
+        input,
+        submitted_mentions,
+        &active_targets,
+        &state.workspace,
+    );
+    if resolved.route_targets.is_empty() {
+        return false;
+    }
+    let routed_body = crate::tui::mention::format_teammate_routed_body(&resolved);
+    if routed_body.trim().is_empty() && resolved.file_refs.is_empty() {
+        if let Some(target) = resolved.route_targets.first() {
+            state.set_input(&format!("@{target} "));
+            state.bots.mention_picker = None;
+            state.mention_popup.clear();
+            state.set_status_notice(format!("请在 @{target} 后输入要发送的内容"));
+            return true;
+        }
+    }
+
+    let host_sid = crate::tui::projection::effective_host_session_id(state).to_string();
+    if host_sid.trim().is_empty() {
+        return false;
+    }
+    state.clear_input();
+    state.selected_command_index = 0;
+    state.bots.mention_picker = None;
+    state.mention_popup.clear();
+    state.status_notice = None;
+    state.add_user_message(&resolved.bubble_text);
+    state.suspended_turn_context = None;
+    state.pending_user_turn = None;
+    state.resume_instruction = None;
+    state.auto_scroll = true;
+
+    let mut delivered = Vec::new();
+    let mut errors = Vec::new();
+    for target in &resolved.route_targets {
+        let args = pony_agent_core::agent::orchestration::SendMessageArgs {
+            target: target.clone(),
+            message: routed_body.clone(),
+            mode: Some(pony_agent_core::agent::orchestration::MessageDeliveryMode::Steer),
+        };
+        match send_fn(state, args, &host_sid) {
+            Ok(()) => delivered.push(format!("@{target}")),
+            Err(err) => errors.push(format!("@{target}: {err}")),
+        }
+    }
+    if !delivered.is_empty() {
+        state.refresh_agent_roster();
+    }
+
+    let mut parts = Vec::new();
+    if !delivered.is_empty() {
+        let file_note = if resolved.file_refs.is_empty() {
+            String::new()
+        } else {
+            format!("（附 {} 个文件引用）", resolved.file_refs.len())
+        };
+        parts.push(format!("已路由给 {}{}", delivered.join("、"), file_note));
+    }
+    if !errors.is_empty() {
+        parts.push(format!("投递失败：{}", errors.join("；")));
+    }
+    state.messages.push(ChatMessage {
+        role: MessageRole::System,
+        content: parts.join(" · "),
+        timestamp_ms: now_epoch_ms(),
+    });
+    true
+}
+
+fn apply_skill_extra_mentions(
+    full_input: &str,
+    extra_prompt: &str,
+    submitted_mentions: &[crate::tui::mention::MentionSpan],
+    workspace_root: &std::path::Path,
+) -> (String, Option<String>) {
+    let offset_chars = if extra_prompt.is_empty() {
+        full_input.chars().count()
+    } else {
+        let trimmed = full_input.trim();
+        let leading_ws_chars = full_input.chars().count().saturating_sub(full_input.trim_start().chars().count());
+        let extra_bytes_offset = trimmed
+            .len()
+            .saturating_sub(extra_prompt.len());
+        leading_ws_chars + trimmed[..extra_bytes_offset].chars().count()
+    };
+    let shifted: Vec<crate::tui::mention::MentionSpan> = submitted_mentions
+        .iter()
+        .filter(|s| s.start_char >= offset_chars)
+        .cloned()
+        .map(|mut s| {
+            s.start_char -= offset_chars;
+            s.end_char -= offset_chars;
+            s
+        })
+        .collect();
+    crate::tui::mention::apply_file_mentions_to_prompt(extra_prompt, &shifted, workspace_root)
+}
+
+fn restore_input_with_mentions(
+    state: &mut crate::tui::state::TuiState,
+    input: &str,
+    mentions: Vec<crate::tui::mention::MentionSpan>,
+) {
+    state.set_input(input);
+    state.mention_spans = mentions;
+}
+
+fn format_skill_injected_prompt(
+    skill_name: &str,
+    canonical_body: &str,
+    input: &str,
+    extra_prompt: &str,
+    submitted_mentions: &[crate::tui::mention::MentionSpan],
+    workspace_root: &std::path::Path,
+) -> (String, Option<String>) {
+    let (extra_with_refs, _) = apply_skill_extra_mentions(input, extra_prompt, submitted_mentions, workspace_root);
+    let injected = if extra_with_refs.is_empty() {
+        format!("[User invoked skill: {skill_name}]\n{canonical_body}\n\n请严格遵循上述技能规范执行。")
+    } else {
+        format!("[User invoked skill: {skill_name}]\n{canonical_body}\n\n{extra_with_refs}")
+    };
+    (injected, Some(crate::tui::mention::unescape_at_mentions(input)))
+}
+
+/// 在裁剪首尾空白的同时，同步平移并裁剪 `MentionSpan` 字符偏移，
+/// 保证裁剪后的输入文本与 `submitted_mentions` 共享同一 0-based 字符坐标系。
+pub(crate) fn trim_input_and_shift_mentions(
+    raw_input: &str,
+    mentions: &[crate::tui::mention::MentionSpan],
+) -> (String, Vec<crate::tui::mention::MentionSpan>) {
+    let leading_ws_chars = raw_input
+        .chars()
+        .count()
+        .saturating_sub(raw_input.trim_start().chars().count());
+    let trimmed = raw_input.trim().to_string();
+    let trimmed_chars = trimmed.chars().count();
+    let max_raw_end = leading_ws_chars.saturating_add(trimmed_chars);
+    let shifted = mentions
+        .iter()
+        .filter(|span| span.start_char >= leading_ws_chars && span.end_char <= max_raw_end)
+        .cloned()
+        .map(|mut span| {
+            span.start_char -= leading_ws_chars;
+            span.end_char -= leading_ws_chars;
+            span
+        })
+        .collect();
+    (trimmed, shifted)
 }
