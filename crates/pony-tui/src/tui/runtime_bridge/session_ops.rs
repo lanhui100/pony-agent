@@ -606,6 +606,11 @@ pub(crate) fn archive_current_session(
     state.reset_session_scope();
     // ④ 新会话的未决宿主请求面板重建（与 `/clear` 同一收口点）。
     let _ = sync_pending_control_request(state, control_plane);
+    // ⑤ 新会话沿用当前协作模式（与 `/clear` 同口径）：协作模式按会话存储，不同步会让
+    //    新会话退回默认「审批」，而状态条仍显示当前模式 ⇒ UI 与内核自治轴分叉。
+    if let Err(err) = crate::tui::sync_collaboration_mode_to_control_plane(state, control_plane) {
+        eprintln!("[pony-tui] 归档换新会话后同步协作模式失败：{err}");
+    }
     state.set_status_notice(format!(
         "已归档 {archived_id}，可用 pony resume {archived_id} 找回"
     ));

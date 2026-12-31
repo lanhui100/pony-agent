@@ -197,6 +197,48 @@ fn startup_preference_full_access_syncs_auto_mode_to_control_plane() {
 }
 
 #[test]
+fn archive_rotation_syncs_auto_collaboration_mode_to_fresh_session() {
+    // 审核 P1 回归：Ctrl+X / `/archive` 无参归档换新 session_id 后，新会话必须
+    // 沿用当前协作模式——否则状态条显示「自动」而新会话自治轴仍是 Interactive。
+    let runtime = AgentRuntimeBuilder::new()
+        .session_store(SessionStore::memory_only())
+        .build();
+    let sessions = runtime.sessions_handle();
+    let cp = HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .graph_run_store(GraphRunStore::new())
+        .build();
+    let archived_id = "sess-archive-auto-1";
+    sessions
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace_session_history(Some(archived_id), Vec::new());
+
+    let mut state = TuiState {
+        session_id: archived_id.to_string(),
+        permission_mode: PermissionMode::FullAccess,
+        ..TuiState::default()
+    };
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    crate::tui::apply_archive_plan(&mut state, &cp, &goal_cancel, &in_flight, None);
+
+    assert_ne!(state.session_id, archived_id, "无参归档必须轮换新会话 id");
+    let projection = cp.collaboration_mode_get(&state.session_id);
+    assert_eq!(
+        projection.get("mode").and_then(|v| v.as_str()),
+        Some("auto"),
+        "归档换新会话后协作模式必须同步为 auto（与状态条显示一致）"
+    );
+    assert_eq!(
+        projection.get("autonomous").and_then(|v| v.as_bool()),
+        Some(true),
+        "归档换新会话后自治轴必须开启"
+    );
+}
+
+#[test]
 fn recall_restores_overlay_preserving_draft_and_handles_settled_or_empty() {
     let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-2", "call-l3-2");
     let mut state = open_ask_state("sess-l3-2", &handle);
