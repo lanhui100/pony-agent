@@ -849,17 +849,17 @@ fn nested_result_to_activity(
         }),
         arguments_text: Some(pretty_json(&arguments)),
         result_text: Some(if child_control_pending {
-            let pending_payload = if output
+            if output
                 .get("error")
                 .is_some_and(json_error_is_control_outcome_pending)
             {
-                output.clone()
+                nested_result_text(&output, None)
             } else if let Some(err) = entry.get("error") {
-                json!({ "ok": false, "error": err })
+                let pending_payload = json!({ "ok": false, "error": err });
+                nested_result_text(&pending_payload, None)
             } else {
-                output.clone()
-            };
-            nested_result_text(&pending_payload, None)
+                nested_result_text(&output, None)
+            }
         } else {
             nested_result_text(&output, error_message)
         }),
