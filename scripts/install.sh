@@ -287,7 +287,7 @@ function parse_platforms(   pname) {
     fail("expected comma or closing brace in platforms object")
   }
 }
-function parse_manifest(   key, seen_schema, seen_surface, seen_version, seen_generated, seen_platforms) {
+function parse_manifest(   key, seen_schema, seen_version, seen_generated, seen_platforms) {
   expect_punct("{")
   seen_schema = 0; seen_surface = 0; seen_version = 0; seen_generated = 0; seen_platforms = 0
   schema_val = ""; surface_val = ""; version_val = ""

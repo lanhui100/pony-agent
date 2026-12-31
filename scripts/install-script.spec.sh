@@ -116,8 +116,8 @@ run_install() {
   RUN_CODE=$?
 }
 
-assert_install_rejected() { # <name> <manifest> [platform]
-  local name="$1" manifest="$2" platform="${3:-linux-x86_64}"
+assert_install_rejected() { # <name> <manifest> [platform] [reason]
+  local name="$1" manifest="$2" platform="${3:-linux-x86_64}" reason="${4:-}"
   if [ ! -f "$INSTALL_SH" ]; then
     fail "$name 无法验证：scripts/install.sh 不存在"
     return 0
@@ -135,6 +135,12 @@ assert_install_rejected() { # <name> <manifest> [platform]
     fail "$name 必须非零退出（实际 exit 0；输出：$RUN_OUT）"
   else
     pass "$name 拒绝（exit $RUN_CODE）"
+  fi
+  if [ -n "$reason" ]; then
+    case "$RUN_OUT" in
+      *"$reason"*) pass "$name 拒绝原因命中：$reason" ;;
+      *) fail "$name 拒绝原因缺失（期望含 $reason；实际：$RUN_OUT）" ;;
+    esac
   fi
   if cmp -s "$inst/pony" "$old"; then
     pass "$name 旧 pony 不变"
@@ -317,10 +323,10 @@ assert_install_rejected "T7 version 非 X.Y.Z" "$D/pony-cli-latest.json"
 
 D="$(fixture_dir t7-bad-surface)"
 base_manifest "$D/pony-cli-latest.json"
-sed 's/"schema": "pony-cli-manifest",/"schema": "pony-cli-manifest", "surface": "desktop",/' \
+sed 's/"surface": "cli",/"surface": "desktop",/' \
   "$D/pony-cli-latest.json" > "$D/pony-cli-latest.json.tmp"
 mv "$D/pony-cli-latest.json.tmp" "$D/pony-cli-latest.json"
-assert_install_rejected "T7 surface 非 cli" "$D/pony-cli-latest.json"
+assert_install_rejected "T7 surface 非 cli" "$D/pony-cli-latest.json" "linux-x86_64" "surface must be cli"
 
 D="$(fixture_dir t7-dup-platform)"
 {
