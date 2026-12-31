@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::tui::{
-    ASK_RESUME_CONTINUATION_PROMPT, ChatMessage, InteractionMode, MessageRole,
+    ASK_RESUME_CONTINUATION_PROMPT, ChatMessage, DeferredResumeTurn, InteractionMode, MessageRole,
     ProviderRegistryStore, RuntimeMode, SettledTurnOutcome, StartTurnStreamCommand,
     TurnLoopInFlightGuard, TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_models_discovered,
     build_approval_resume_turn_input, build_turn_input, clean_tool_name_display,
@@ -16,7 +16,7 @@ use crate::tui::{
     tui_goal_from_goal, UserFacingError,
 };
 
-use super::{EventLoopCtx, KeyFlow};
+use super::{EventLoopCtx, KeyFlow, enqueue_deferred_resume_turn};
 
 fn is_stale_non_streaming_event(state: &crate::tui::TuiState, event: &UiEvent) -> bool {
     !state.is_streaming
@@ -481,8 +481,8 @@ UiEvent::RequestPermission(request) => {
 UiEvent::AskUserPrompt { request_id, questions } => {
     ctx.state.start_ask_user(request_id, questions);
 }
-UiEvent::AskResumeTurn { run_id } => handle_ask_resume_turn(ctx, &run_id),
-UiEvent::ApprovalResumeTurn { prompt, run_id } => handle_approval_resume_turn(ctx, &prompt, &run_id),
+UiEvent::AskResumeTurn { run_id } => return handle_ask_resume_turn(ctx, &run_id),
+UiEvent::ApprovalResumeTurn { prompt, run_id } => return handle_approval_resume_turn(ctx, &prompt, &run_id),
 UiEvent::TaskBoardUpdated(tasks) => {
     ctx.state.update_task_board(tasks);
 }
@@ -571,7 +571,28 @@ UiEvent::GoalAutoStartAborted { session_id } => {
     KeyFlow::Fallthrough
 }
 
-fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
+/// 契约 C4（R1）：续轮在飞守卫 —— 当前会话已有流式轮次或在飞轮次线程时判定为忙。
+fn resume_turn_in_flight(ctx: &EventLoopCtx<'_>) -> bool {
+    ctx.state.is_streaming
+        || ctx
+            .turn_loop_in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&ctx.state.session_id)
+}
+
+pub(crate) fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) -> KeyFlow {
+    // 契约 C4（R1）M1 修复：同会话续轮单飞 —— 忙时不 spawn、不改状态，把意图按
+    // `(kind, run_id)` 去重回队，返回 `ContinueLoop` 待下一次空闲边界再弹。
+    if resume_turn_in_flight(ctx) {
+        enqueue_deferred_resume_turn(
+            &mut ctx.state.deferred_resume_turns,
+            DeferredResumeTurn::Ask {
+                run_id: run_id.to_string(),
+            },
+        );
+        return KeyFlow::ContinueLoop;
+    }
     let run_id = run_id.to_string();
     // C2（ask-resume）：作答后的续轮由**事件循环**发起（按键分支只投递事件）。
     // 复用既有轮次线程基建：TuiTurnSink + TuiTurnSinkGuard + ctx.current_turn_id +
@@ -731,13 +752,25 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
         run_id, turn_id_for_log, ctx.state.session_id
     );
     ctx.dirty = true;
+    KeyFlow::Fallthrough
 }
 
-fn handle_approval_resume_turn(
+pub(crate) fn handle_approval_resume_turn(
     ctx: &mut EventLoopCtx<'_>,
     prompt: &str,
     run_id: &str,
-) {
+) -> KeyFlow {
+    // 契约 C4（R1）M1 修复：与 Ask 续轮同纪律的单飞在飞守卫。
+    if resume_turn_in_flight(ctx) {
+        enqueue_deferred_resume_turn(
+            &mut ctx.state.deferred_resume_turns,
+            DeferredResumeTurn::Approval {
+                prompt: prompt.to_string(),
+                run_id: run_id.to_string(),
+            },
+        );
+        return KeyFlow::ContinueLoop;
+    }
     let run_id = run_id.to_string();
     // wave-65 C4：审批决策成功后的续轮同样由**事件循环**发起（按键分支只投递
     // 事件）。整套轮次线程基建与 `UiEvent::AskResumeTurn` 逐项对齐：
@@ -889,6 +922,7 @@ fn handle_approval_resume_turn(
         run_id, turn_id_for_log, ctx.state.session_id
     );
     ctx.dirty = true;
+    KeyFlow::Fallthrough
 }
 
 

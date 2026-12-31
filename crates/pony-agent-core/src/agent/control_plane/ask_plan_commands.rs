@@ -1045,32 +1045,82 @@ impl HostControlPlane {
         mode: pony_protocol::CollaborationMode,
     ) -> Result<Value, String> {
         let session = require_session(session_id, "collaboration_mode_set")?;
-        let settled_asks = match mode {
+        let (settled_asks, settled_approvals) = match mode {
             pony_protocol::CollaborationMode::Plan => {
                 pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Interactive);
                 pony_tools::plan_mode::set_active(&session, pony_tools::plan_mode::ModeToggle::Enter);
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             pony_protocol::CollaborationMode::Standard => {
                 pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Interactive);
                 if pony_tools::plan_mode::plan_mode_state(&session).effective_active() {
                     let _ = self.plan_mode_set(&session, pony_tools::plan_mode::ModeToggle::Exit);
                 }
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
             pony_protocol::CollaborationMode::Auto => {
                 if pony_tools::plan_mode::plan_mode_state(&session).effective_active() {
                     let _ = self.plan_mode_set(&session, pony_tools::plan_mode::ModeToggle::Exit);
                 }
                 pony_tools::autonomy_mode::set_mode(&session, pony_protocol::AutonomyMode::Autonomous);
-                self.settle_pending_asks_for_auto_mode(&session)
+                let settled_asks = self.settle_pending_asks_for_auto_mode(&session);
+                let settled_approvals = self.settle_pending_approvals_for_auto_mode(&session);
+                (settled_asks, settled_approvals)
             }
         };
         let mut projection = self.collaboration_mode_get(&session);
         if let Some(obj) = projection.as_object_mut() {
             obj.insert("settledAsks".to_string(), Value::Array(settled_asks));
+            obj.insert("settledApprovals".to_string(), Value::Array(settled_approvals));
         }
         Ok(projection)
+    }
+
+    /// 切换至 `Auto` 模式时结算本会话 pending `Approval` 控制请求（契约 C3）。
+    ///
+    /// 判据与 [`Self::list_pending_approvals`] 同源：会话匹配 + `approval_is_listable`
+    /// （`request_kind == Approval` 且仍在 `Pending`），`now_ms` 取 dispatcher 注入时钟。
+    /// 逐条经 [`Self::approve_control_request_in_session`] 走既有会话作用域 CAS（kind 闸门与
+    /// 版本校验不绕过）；单条失败只跳过该条，不中断整次切换。**不写入**任何
+    /// `authorize_path` / 会话级授权（INV-1：Auto 已是 FullAccess + Autonomous）。
+    fn settle_pending_approvals_for_auto_mode(&self, session_id: &str) -> Vec<Value> {
+        let scope = session_id.trim();
+        if scope.is_empty() {
+            return Vec::new();
+        }
+        let now_ms = self.ask_dispatcher.clock().now_ms();
+        let candidates: Vec<_> = self
+            .ask_dispatcher
+            .pending_requests()
+            .into_iter()
+            .filter(|request| {
+                request.session_id.as_deref() == Some(scope)
+                    && super::approval_is_listable(request, now_ms)
+            })
+            .collect();
+        let mut settled = Vec::new();
+        for request in candidates {
+            let outcome = self.approve_control_request_in_session(
+                scope,
+                &request.request_id,
+                request.version,
+            );
+            match outcome {
+                Ok(_) => settled.push(json!({
+                    "requestId": request.request_id,
+                    "runId": request.run_id,
+                    "callId": request.call_id,
+                    "version": request.version,
+                })),
+                Err(error) => {
+                    eprintln!(
+                        "[pony-agent] auto_mode_settle_approval: skipping `{}` for `{scope}`: {error}",
+                        request.request_id
+                    );
+                }
+            }
+        }
+        settled
     }
 
     /// 切换至 `Auto` 模式时，自动以合成回答消费本会话下所有未决 `Pending` Ask（跳过已作废项），

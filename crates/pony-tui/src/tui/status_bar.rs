@@ -706,9 +706,9 @@ pub(crate) fn minimized_pending_ask_badge(state: &TuiState) -> Option<String> {
     }
     let queued = state.queued_count();
     if queued > 0 {
-        Some(format!("待答提问 · 排队 {queued} 条 · Alt+A / /ask 唤回"))
+        Some(format!("待答提问 · 排队 {queued} 条 · Alt+A 唤回"))
     } else {
-        Some("待答提问 · Alt+A / /ask 唤回".to_string())
+        Some("待答提问 · Alt+A 唤回".to_string())
     }
 }
 

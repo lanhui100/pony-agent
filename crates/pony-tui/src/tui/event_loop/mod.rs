@@ -18,7 +18,8 @@ use crate::tui::{
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
-    TurnLoopInFlightRegistry, TuiState, TuiTerminal, UiEvent, apply_archive_plan, apply_queue_feedback,
+    DeferredResumeTurn, TurnLoopInFlightRegistry, TuiState, TuiTerminal, UiEvent,
+    apply_archive_plan, apply_queue_feedback, dispatch_approval_resume,
     apply_terminal_reentry, archive_command_arg, mode_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
@@ -43,16 +44,23 @@ use crate::tui::{
 
 mod frame_pacing;
 mod host_events;
+// 契约 C4（R2 MINOR-3）：续轮处理器（含在飞守卫）供验收测试直接驱动；生产侧仍由
+// `handle_host_ui_event` 内部调用，故仅测试构建需要这条再导出（避免 lib 构建未用告警）。
+#[cfg(test)]
+pub(crate) use host_events::{handle_approval_resume_turn, handle_ask_resume_turn};
 mod keys_modal;
 pub(crate) mod slash_dispatch;
 
+// `RedrawUrgency` 经 `event_loop` 重导出：验收测试（`crate::tui::tests`）按
+// `crate::tui::event_loop::RedrawUrgency` 路径取用（tess 契约 C4 测试）。
+pub(crate) use frame_pacing::RedrawUrgency;
 use frame_pacing::{
-    DrawDecision, MAX_EVENT_DRAIN_PER_TICK, RedrawUrgency, STREAMING_FRAME_INTERVAL,
+    DrawDecision, MAX_EVENT_DRAIN_PER_TICK, STREAMING_FRAME_INTERVAL,
     classify_ui_event_urgency, decide_draw, should_forward_mouse_event,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum KeyFlow {
+pub(crate) enum KeyFlow {
     ContinueLoop,
     Fallthrough,
     ExitLoop,
@@ -475,6 +483,10 @@ pub(crate) fn tui_event_loop(
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
             break;
         }
+
+        // 契约 C4（R1）：空闲边界评估延迟续轮队列 —— 置于循环顶保证 `continue 'main_loop`
+        // 分支同样每轮评估（与排队消息派发闸门同属空闲派发面），忙时只评估不出队。
+        drain_deferred_resume_turns(&mut ctx);
 
         // SIGCONT 唤醒 / Ctrl+Z 后 `fg`：按计划重建 raw mode、备用屏与输入侧协议。
         // 挂起时 SIGTSTP 处理器已把终端交还 shell（含退出备用屏），只 enable_raw_mode
@@ -2110,11 +2122,11 @@ mod subagent_settlement_gate_tests {
     reason = "announce 只在两个调用点区分播报/静默，拆双函数会重复整段同步逻辑"
 )]
 pub(super) fn sync_collaboration_mode(ctx: &mut EventLoopCtx<'_>, announce: bool) {
-    let settled_runs = match crate::tui::sync_collaboration_mode_to_control_plane(
+    let sync = match crate::tui::sync_collaboration_mode_to_control_plane(
         &mut ctx.state,
         &ctx.control_plane,
     ) {
-        Ok(runs) => runs,
+        Ok(sync) => sync,
         Err(err) => {
             let current = ctx.control_plane.collaboration_mode_get(&ctx.state.session_id);
             if let Some(mode_str) = current.get("mode").and_then(|v| v.as_str()) {
@@ -2130,18 +2142,27 @@ pub(super) fn sync_collaboration_mode(ctx: &mut EventLoopCtx<'_>, announce: bool
         }
     };
     persist_tui_preferences(&ctx.state);
-    let settled = settled_runs.len();
+    let settled = sync.settled_ask_runs.len();
+    let settled_approvals = sync.settled_approvals.len();
     let collab =
         pony_agent_core::CollaborationMode::from_permission_profile(ctx.state.permission_mode);
     if announce {
-        let notice = if settled > 0 {
-            format!(
-                "协作模式已切换为: {}（已自动放行 {} 项待答）",
-                ctx.state.permission_mode_label(),
-                settled
-            )
-        } else {
+        // 契约 C4：括号段只列非零项、用「、」连接；仅 ask 非零时逐字等同于既有文案。
+        let mut settled_segments: Vec<String> = Vec::new();
+        if settled > 0 {
+            settled_segments.push(format!("{settled} 项待答"));
+        }
+        if settled_approvals > 0 {
+            settled_segments.push(format!("{settled_approvals} 项待审批"));
+        }
+        let notice = if settled_segments.is_empty() {
             format!("协作模式已切换为: {}", ctx.state.permission_mode_label())
+        } else {
+            format!(
+                "协作模式已切换为: {}（已自动放行 {}）",
+                ctx.state.permission_mode_label(),
+                settled_segments.join("、")
+            )
         };
         ctx.state.set_status_notice(notice);
         ctx.state.messages.push(ChatMessage {
@@ -2154,19 +2175,100 @@ pub(super) fn sync_collaboration_mode(ctx: &mut EventLoopCtx<'_>, announce: bool
             timestamp_ms: now_epoch_ms(),
         });
     }
-    // 切换至自动模式并自动放行未决 Ask 后，若会话当前空闲（含重启后历史加载的挂起态），
-    // 自动派发 AskResumeTurn 续轮，避免会话停留在 idle 等待用户再发消息。
-    if collab == pony_agent_core::CollaborationMode::Auto
-        && settled > 0
-        && !ctx.state.is_streaming
-        && !ctx
-            .turn_loop_in_flight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&ctx.state.session_id)
+    // 契约 C4（R1）：切 Auto 且存在已结算 Ask / 审批时，**不**直接派发续轮事件，而是把
+    // 续轮意图入队 `deferred_resume_turns`（按 `(kind, run_id)` 去重，保序：Ask 在前、
+    // 随后各审批），由 [`drain_deferred_resume_turns`] 在空闲边界逐条弹出 ⇒ 任何时刻同一
+    // 会话最多一条续轮在飞（修复 R1 审查 M1「一次同步并发起 N 条续轮线程」）。
+    if collab == pony_agent_core::CollaborationMode::Auto {
+        if settled > 0 {
+            let run_id = sync.settled_ask_runs.last().cloned().unwrap_or_default();
+            enqueue_deferred_resume_turn(
+                &mut ctx.state.deferred_resume_turns,
+                DeferredResumeTurn::Ask { run_id },
+            );
+        }
+        // 文案取 core 的同一常量（TUI 侧 `APPROVAL_APPROVED_CONTINUATION_PROMPT` 只是它的别名，
+        // 且那条 re-export 是 `#[cfg(test)]` 门控的）。
+        let approved_prompt =
+            pony_agent_core::agent::session::APPROVAL_APPROVED_CONTINUATION_PROMPT.to_string();
+        for approval in &sync.settled_approvals {
+            match approval.run_id.clone() {
+                Some(run_id) => enqueue_deferred_resume_turn(
+                    &mut ctx.state.deferred_resume_turns,
+                    DeferredResumeTurn::Approval {
+                        prompt: approved_prompt.clone(),
+                        run_id,
+                    },
+                ),
+                // 缺 run 身份：不入队，直接走既有 fail-closed 中文提示（绝不静默新起一轮）。
+                None => dispatch_approval_resume(
+                    &mut ctx.state,
+                    &ctx.tx,
+                    Some(approved_prompt.clone()),
+                    None,
+                ),
+            }
+        }
+        // 契约 C4（R2-1）：**不**在此处立即 drain —— 关键路径（Shift+Tab/Ctrl+P、/permission）
+        // 在事件被处理前会 `continue 'main_loop`，循环顶的空闲边界随后还会再 drain 一次，
+        // 同一空闲窗口内会多弹一条（≥3 条时 FIFO 次序翻转）。统一只由主循环顶部的
+        // `drain_deferred_resume_turns` 在下一个循环迭代弹队。
+    }
+}
+
+/// 契约 C4（R1）：延迟续轮的去重身份 —— `(kind, run_id)`（Ask 与 Approval 种类不同，
+/// 即便 run_id 相同也互不去重；同种类同 run 只保留一条）。
+fn deferred_resume_turn_identity(turn: &DeferredResumeTurn) -> (bool, &str) {
+    match turn {
+        DeferredResumeTurn::Ask { run_id } => (false, run_id.as_str()),
+        DeferredResumeTurn::Approval { run_id, .. } => (true, run_id.as_str()),
+    }
+}
+
+/// 契约 C4（R1）：按 `(kind, run_id)` 去重后追加到延迟续轮队列（FIFO）。
+pub(super) fn enqueue_deferred_resume_turn(
+    queue: &mut std::collections::VecDeque<DeferredResumeTurn>,
+    turn: DeferredResumeTurn,
+) {
+    let identity = deferred_resume_turn_identity(&turn);
+    if queue
+        .iter()
+        .any(|queued| deferred_resume_turn_identity(queued) == identity)
     {
-        let run_id = settled_runs.last().cloned().unwrap_or_default();
-        let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
+        return;
+    }
+    queue.push_back(turn);
+}
+
+/// 契约 C4（R1）：空闲边界从延迟续轮队列弹**一条**并通过 `ctx.tx` 派发对应 `UiEvent`。
+///
+/// 仅当 `!is_streaming` 且 `turn_loop_in_flight` 不含当前会话时才弹；忙时不弹（队列保留，
+/// 待下一次空闲边界评估）。弹出一条即返回，保证同一会话任意时刻最多一条续轮在飞。
+pub(super) fn drain_deferred_resume_turns(ctx: &mut EventLoopCtx<'_>) {
+    if ctx.state.deferred_resume_turns.is_empty() {
+        return;
+    }
+    if ctx.state.is_streaming {
+        return;
+    }
+    let session_in_flight = ctx
+        .turn_loop_in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&ctx.state.session_id);
+    if session_in_flight {
+        return;
+    }
+    let Some(turn) = ctx.state.deferred_resume_turns.pop_front() else {
+        return;
+    };
+    match turn {
+        DeferredResumeTurn::Ask { run_id } => {
+            let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
+        }
+        DeferredResumeTurn::Approval { prompt, run_id } => {
+            let _ = ctx.tx.send(UiEvent::ApprovalResumeTurn { prompt, run_id });
+        }
     }
 }
 

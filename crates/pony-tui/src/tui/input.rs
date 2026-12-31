@@ -30,9 +30,13 @@ pub fn is_hide_process_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool 
 }
 
 /// Shift+Tab（主快捷键）或 Ctrl+P（兼容）是否为「轮转切换协作模式（审批/自动/规划）」快捷键。
+///
+/// 契约 C1（K2）：kitty 键盘协议把 Shift+Tab 上报为 `Tab + SHIFT`，与传统的 `BackTab`
+/// 同义，故两者都命中；裸 `Tab`（模式内选项轮转）不命中。
 pub fn is_permission_mode_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
     (modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('p'))
         || code == KeyCode::BackTab
+        || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT))
 }
 
 /// Ctrl+L 是否为「切换消息流 / Bots 模式」全局快捷键。
@@ -54,9 +58,11 @@ pub fn should_handle_bots_layout_shortcut(
 /// 当前模态下是否应由全局分支消费权限轮转快捷键（Shift+Tab 主 / Ctrl+P 兼容）。
 ///
 /// - Ctrl+P：模型面板（`SelectingModel`）内专用于加入/移出「智选」，因此必须放行到模态分支。
-/// - Shift+Tab（`BackTab`）：仅 `Normal` / `AskUserQuestion` 生效，且**任务抽屉打开时必须让位** ——
-///   抽屉是非模态覆盖层（`toggle_task_center` 不改 `mode`，仍是 `Normal`），`Tab`/`BackTab`
-///   归它切页签，而全局分支在事件循环里排在抽屉分支之前，不排除就会被吞成权限轮转。
+/// - Shift+Tab（`BackTab` 或 kitty 的 `Tab+SHIFT`）：`Normal` / `AskUserQuestion` /
+///   `PermissionApproval` 生效（契约 C1：审批弹窗态正是最需要立刻切到自动模式的场景），
+///   且**任务抽屉打开时必须让位** —— 抽屉是非模态覆盖层（`toggle_task_center` 不改 `mode`，
+///   仍是 `Normal`），`Tab`/`BackTab` 归它切页签，而全局分支在事件循环里排在抽屉分支之前，
+///   不排除就会被吞成权限轮转。`SelectingModel` 等其它模态不生效（保持既有语义）。
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "任务抽屉打开与否是与模态正交的覆盖层状态，单列 bool 比构造枚举更贴近调用点"
@@ -67,11 +73,18 @@ pub fn should_handle_global_permission_shortcut(
     modifiers: KeyModifiers,
     task_center_open: bool,
 ) -> bool {
-    if code == KeyCode::BackTab {
+    let is_shift_tab = code == KeyCode::BackTab
+        || (code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT));
+    if is_shift_tab {
         if task_center_open {
             return false;
         }
-        return matches!(*mode, InteractionMode::Normal | InteractionMode::AskUserQuestion);
+        return matches!(
+            *mode,
+            InteractionMode::Normal
+                | InteractionMode::AskUserQuestion
+                | InteractionMode::PermissionApproval
+        );
     }
     *mode != InteractionMode::SelectingModel && is_permission_mode_shortcut(code, modifiers)
 }
