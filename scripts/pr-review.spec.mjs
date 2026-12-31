@@ -33,6 +33,7 @@ import {
   renderFailClosedMarkdown,
   renderMarkdownReport,
   resolveIncrementalContext,
+  SMALL_CHANGE_FILE_THRESHOLD,
   resolveMergeDecision,
   selectLatestTrustedPriorReview,
   validateReviewReport,
@@ -354,6 +355,22 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.match(smallPrompt, /GitDiff\(targetRef: "aaaa\.\.\.bbbb"\)/);
   assert.match(smallPrompt, /GitShow\(rev: "bbbb:<path>"\)/);
   assert.match(smallPrompt, /优先单路速审/);
+  assert.equal(SMALL_CHANGE_FILE_THRESHOLD, 10);
+  const atThresholdPrompt = buildReviewPrompt({
+    baseRef: "aaaa",
+    headRef: "bbbb",
+    changedFiles: Array.from({ length: SMALL_CHANGE_FILE_THRESHOLD }, (_, i) => `f${i}.rs`),
+    redlineMatched: [],
+  });
+  assert.match(atThresholdPrompt, new RegExp(`≤ ${SMALL_CHANGE_FILE_THRESHOLD} 个`));
+  const largePrompt = buildReviewPrompt({
+    baseRef: "aaaa",
+    headRef: "bbbb",
+    changedFiles: Array.from({ length: SMALL_CHANGE_FILE_THRESHOLD + 1 }, (_, i) => `f${i}.rs`),
+    redlineMatched: [],
+  });
+  assert.doesNotMatch(largePrompt, /优先单路速审/);
+  assert.match(largePrompt, /按正交维度并行派发只读子智能体/);
 }
 
 // 8. 端到端 CLI 执行自检（临时 git 仓库 + mock pony：stdout 单行 ResultEnvelope + 重试 + ENOBUFS + Fail-Closed）

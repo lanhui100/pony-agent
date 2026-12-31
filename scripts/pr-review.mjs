@@ -50,6 +50,8 @@ const GIT_SHA_REGEX = /^[0-9a-f]{7,40}$/i;
 const PRIOR_REVIEW_MAX_BLOCKERS = 20;
 const PRIOR_REVIEW_SUMMARY_MAX_CHARS = 500;
 const PRIOR_REVIEW_FIELD_MAX_CHARS = 400;
+// 单路速审文件数阈值单一真源（SKILL.md 仅保留定性原则，避免双份漂移）。
+export const SMALL_CHANGE_FILE_THRESHOLD = 10;
 
 export function globToRegExp(pattern) {
   const normalized = pattern.replace(/\\/g, "/").trim();
@@ -841,8 +843,8 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
   const effectiveFileCount = priorContext?.mode === "incremental"
     ? priorContext.incrementalChangedFiles.length
     : changedFiles.length;
-  const orchestrationHint = effectiveFileCount <= 10
-    ? "本次改动文件数较少（≤ 10 个），优先单路速审直接给出结论；仅在确有必要时才派发只读子智能体，并把已查明的关键 diff 摘要带入子智能体避免重读；"
+  const orchestrationHint = effectiveFileCount <= SMALL_CHANGE_FILE_THRESHOLD
+    ? `本次改动文件数较少（≤ ${SMALL_CHANGE_FILE_THRESHOLD} 个），优先单路速审直接给出结论；仅在确有必要时才派发只读子智能体，并把已查明的关键 diff 摘要带入子智能体避免重读；`
     : "自主结合变更复杂度与风险面决定单路速审或按正交维度并行派发只读子智能体对抗复核（派发时附带关键 diff 摘要，避免子智能体零上下文重读）；";
   const diffGuidance = priorContext?.mode === "incremental" && priorContext.prevHead
     ? `1. 工作区位于受信主干，请优先通过 \`GitDiff(targetRef: "${priorContext.prevHead}..${headRef}")\` 查看本轮修复/增量变更并逐条核验上一轮阻断项，再排查增量改动是否引入新回归；如需核对整体上下文再按需查阅 \`GitDiff(targetRef: "${baseRef}...${headRef}")\` 与 \`GitShow(rev: "${headRef}:<path>")\`（最终结论仍须对完整 PR \`${baseRef}...${headRef}\` 负责），避免探测工作区外路径或重复碎片化读取；`
