@@ -305,7 +305,7 @@ describe("buildCliManifest 装配契约", () => {
   const base = { version: "0.1.159", generatedAt: "2026-11-09T00:00:00Z" };
   const requiredEntries = () => [entry("linux-x86_64"), entry("windows-x86_64")];
 
-  it("产出 schema/version/generated_at/platforms，形状与客户端 CliManifest 一致", () => {
+  it("产出 schema/surface/version/generated_at/platforms，形状与客户端 CliManifest 一致", () => {
     const manifest = buildCliManifest({
       ...base,
       entries: [
@@ -315,6 +315,7 @@ describe("buildCliManifest 装配契约", () => {
     });
     expect(manifest).toEqual({
       schema: "pony-cli-manifest",
+      surface: "cli",
       version: "0.1.159",
       generated_at: "2026-11-09T00:00:00Z",
       platforms: {
