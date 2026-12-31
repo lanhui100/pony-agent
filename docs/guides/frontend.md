@@ -27,7 +27,7 @@
 
 ## 路由策略
 
-当前通过 `App.vue` 的 `currentPage` 条件渲染实现 3 个页面的切换（home / config / telemetry），未引入 vue-router。配置页内部以受控 tab（通用/模型/工具）承载原独立设置面，遥测页以 tab（Trace/指标）承载 trace 与 metrics 读面。
+当前通过 `App.vue` 的 `currentPage` 条件渲染实现 2 个页面的切换（home / config），未引入 vue-router。配置页内部以受控 tab（通用/模型/工具）承载设置、模型配置与工具目录。
 
 如果后续页面继续增长（workflow 设计器、附件中心独立页等），应重新评估引入 vue-router 的必要性。
 
@@ -45,7 +45,7 @@
 - 品牌入口、新对话
 - 工作区（第一优先：管理/新建/切换，头部显示激活工作区名）
 - 对话（按 workspace 分组的会话树）
-- 底部一级导航：设置（ADR 0013 起；观测入口在对话页右栏浮动按钮，模型配置走配置页"模型" tab）
+- 底部一级导航：设置（模型配置走配置页"模型" tab）
 
 ### 右侧对话过程面板（HomeSidebar.vue）
 
@@ -55,7 +55,7 @@
 - Plan：计划列表与步骤控制
 - Diagnostics：诊断信息
 
-Trace 与 metrics 读面在遥测页（`telemetry/TelemetryPage.vue`），工具目录在配置页工具 tab。
+桌面端不再内嵌 Trace / metrics 观测页（统一经后台 OTel / PonySentry 上报至外部平台），工具目录在配置页工具 tab。
 
 ## 当前 UI 风格约束
 

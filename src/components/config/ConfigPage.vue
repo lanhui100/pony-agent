@@ -51,7 +51,7 @@ function focusTab(index: number) {
   if (target !== props.tab) {
     emit("update:tab", target);
   }
-  // tab 按钮在头部恒挂载，程序化 focus 同步即可（与 TelemetryPage 同一模式）。
+  // tab 按钮在头部恒挂载，程序化 focus 同步即可。
   tabRefs.value[nextIndex]?.focus();
 }
 

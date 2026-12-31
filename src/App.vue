@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { TooltipProvider } from "reka-ui";
-import { Activity, ChevronLeft, ChevronRight } from "lucide-vue-next";
+import { ChevronLeft, ChevronRight } from "lucide-vue-next";
 import HomeSidebar from "@/components/HomeSidebar.vue";
 import HomeSessionSidebar from "@/components/HomeSessionSidebar.vue";
 import HomeWorkspace from "@/components/HomeWorkspace.vue";
 import WindowControls from "@/components/WindowControls.vue";
-import TelemetryPage from "@/components/telemetry/TelemetryPage.vue";
 import ConfigPage from "@/components/config/ConfigPage.vue";
 import AppStartupScreen from "@/components/AppStartupScreen.vue";
 import WebAuthPrompt from "@/components/WebAuthPrompt.vue";
@@ -18,7 +17,6 @@ import {
   subscribeWebAuthState,
   type WebAuthState,
 } from "@/lib/webTransport";
-import Tooltip from "@/components/ui/Tooltip.vue";
 import ErrorBoundary from "@/components/common/ErrorBoundary.vue";
 import { addBreadcrumb } from "@/lib/telemetry";
 import { useGoalStore } from "@/stores/goal";
@@ -31,7 +29,7 @@ import { useTeamStore } from "@/stores/team";
 import { useUpdateStore } from "@/stores/update";
 import type { ConfigTab, SidebarNavigationPage } from "@/types/config";
 
-type AppPage = "home" | "config" | "telemetry";
+type AppPage = "home" | "config";
 
 const RIGHT_SIDEBAR_OPEN_STORAGE_KEY = "pony-agent.ui.right-sidebar-open";
 const AUTO_CLOSE_RIGHT_SIDEBAR_WIDTH = 1000;
@@ -82,8 +80,7 @@ const hasActiveRightSidebarContent = computed(
     jobsStore.jobs.length > 0
 );
 
-// ADR 0013：左栏一级键高亮跟随派生导航态。观测页（telemetry）入口已移至右栏
-// 浮动按钮，不经左栏——派生高亮为空；config 页仅 general tab 对应"设置"键。
+// 左栏一级键高亮跟随派生导航态：config 页仅 general tab 对应"设置"键。
 const sessionSidebarActivePage = computed<SidebarNavigationPage | null>(() => {
   if (currentPage.value === "config") {
     return configTab.value === "general" ? "settings" : null;
@@ -313,22 +310,6 @@ watch(rightSidebarPreferredOpen, (value) => {
                     </ErrorBoundary>
                   </div>
                 </div>
-                <!-- ADR 0013：观测入口——右栏右上角折叠按钮左侧的纯图标浮动按钮。
-                     tooltip"观测"；<1000px 右栏强制关闭时折叠按钮消失，观测按钮
-                     落位 right-3 保持任何窗口宽度可达（吸收 0009 曾否决右栏入口
-                     的窄窗口零入口问题）。 -->
-                <Tooltip text="观测" side="bottom">
-                  <button
-                    type="button"
-                    class="absolute top-2 z-20 inline-flex h-6 w-6 items-center justify-center rounded-[0.5rem] bg-[#fbf4e8] text-stone-500 transition-[background-color,color] duration-300 ease-out hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
-                    :class="forceCloseRightSidebar ? 'right-3' : 'right-11'"
-                    aria-label="观测"
-                    data-testid="workspace-observation-toggle"
-                    @click="currentPage = 'telemetry'"
-                  >
-                    <Activity class="h-3 w-3" />
-                  </button>
-                </Tooltip>
                 <button
                     v-if="!forceCloseRightSidebar"
                     type="button"
@@ -350,12 +331,11 @@ watch(rightSidebarPreferredOpen, (value) => {
               </div>
 
               <ConfigPage
-                v-else-if="currentPage === 'config'"
+                v-else
                 key="page-config"
                 v-model:tab="configTab"
                 class="h-full"
               />
-              <TelemetryPage v-else key="page-telemetry" class="h-full" @navigate="handleSessionNavigate" />
             </Transition>
           </ErrorBoundary>
         </section>

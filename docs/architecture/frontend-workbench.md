@@ -10,7 +10,6 @@ Pony Agent 第一阶段前端不是产品官网，也不是普通聊天页，而
 
 - `home`：主工作台（三栏布局）
 - `config`：配置页（tabs：通用 / 模型 / 工具；受控态不持久化）
-- `telemetry`：遥测页（coding：Trace + 指标双 tab，默认 Trace；work：仅指标 tab）
 
 ## 三栏布局（home 页面）
 
@@ -22,7 +21,7 @@ Pony Agent 第一阶段前端不是产品官网，也不是普通聊天页，而
 2. 主操作行：`新对话`
 3. 折叠菜单：`工作区`（第一优先，头部显示激活工作区名；管理/新建/切换）
 4. 折叠菜单：`对话`（按 workspace 分组会话树，组内每页预览 5 条）
-5. 底部一级导航：`设置`（切换到 config 页通用 tab）。ADR 0013 起：观测入口为对话页右栏右上角浮动图标按钮（tooltip"观测"，切换到观测页），模型配置经 config 页"模型" tab 直达，不再设左栏一级键
+5. 底部一级导航：`设置`（切换到 config 页通用 tab）。模型配置经 config 页"模型" tab 直达，不再设左栏一级键；桌面端「观测」页面及其入口已于 2026-12-30 移除（详见 `.agents/notes/implemented/simplification/2026-12-30-remove-desktop-observability-page.md`）
 
 ### 中间对话工作区 `HomeWorkspace.vue`
 
@@ -55,13 +54,6 @@ Pony Agent 第一阶段前端不是产品官网，也不是普通聊天页，而
 - 模型 tab：承载 `ProviderConfigPage.vue`（Provider/Model 配置管理）
 - 工具 tab：`ConfigToolsSection.vue`（可用工具目录与权限摘要，只读）
 
-### `TelemetryPage.vue`
-
-遥测二级读面（经左栏一级键进入；coding 双 tab / work 仅指标）：
-
-- Trace tab：`TraceInspector.vue` 承载 `HomeTracePanel`（expanded 全高模式）
-- 指标 tab：`ModelMonitorPage.vue`（embedded 嵌入模式），全量监控摘要与会话级 drilldown
-
 ## 组件清单
 
 ### 核心业务组件
@@ -71,11 +63,8 @@ Pony Agent 第一阶段前端不是产品官网，也不是普通聊天页，而
 | `HomeWorkspace.vue` | 对话主工作区 |
 | `HomeSessionSidebar.vue` | 左侧导航与会话列表 |
 | `HomeSidebar.vue` | 右侧对话过程面板（状态/计划/调试） |
-| `TraceInspector.vue` | 遥测页 Trace tab 宿主（消费 `useTraceProjection`） |
-| `telemetry/TelemetryPage.vue` | 二级遥测页（Trace + 指标 tabs） |
 | `config/ConfigPage.vue` | 配置页 tab 容器（通用/模型/工具） |
 | `ProviderConfigPage.vue` | Provider/Model 配置（配置页模型 tab） |
-| `ModelMonitorPage.vue` | 模型监控与 telemetry（遥测页指标 tab，支持 embedded） |
 | `AttachmentCenterPanel.vue` | 附件中心（查询/清理） |
 | `MarkdownRenderer.vue` | Markdown 渲染 |
 | `DebugPanel.vue` | 调试面板（事件日志） |
@@ -137,7 +126,7 @@ Provider 配置管理：
 | `lib/flight-recorder.ts` | 前端飞行记录仪 |
 | `lib/useStreamingPresentationState.ts` | 流式展示状态管理 |
 | `lib/useTimelineAutoScroll.ts` | 时间线自动滚动 |
-| `lib/runtime/useTraceProjection.ts` | 会话 trace 投影共享管线（聚合供给状态面板与遥测页） |
+| `composables/useTraceProjection.ts` | 会话 trace 投影共享管线（聚合供给 `HomeSidebar.vue` / `HomeStatusPanel.vue` 状态面板） |
 | `lib/utils.ts` | 通用工具函数 |
 
 ## 当前 UI 风格约束

@@ -281,7 +281,7 @@ async function commitSubagentConcurrency() {
             <ChevronRight v-else class="mt-0.5 h-4 w-4 text-stone-400" />
             <span>
               <span class="block text-sm font-medium">Coding</span>
-              <span class="block text-[12px] opacity-80">代码、调试、实现、测试；含 Trace 观测读面</span>
+              <span class="block text-[12px] opacity-80">代码、调试、实现、测试</span>
             </span>
           </button>
           <button
