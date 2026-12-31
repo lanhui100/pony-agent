@@ -102,11 +102,14 @@ pub fn current_platform() -> Option<&'static str> {
 /// CLI 更新清单（release 内 `pony-cli-latest.json` 的解析结果）。
 ///
 /// 不变量：`schema` 必须等于 `"pony-cli-manifest"`；`version` 必须是可解析的语义化版本；
-/// `platforms` 的每个条目都必须带 64 位小写 hex 的 `sha256`。
+/// `platforms` 的每个条目都必须带 64 位小写 hex 的 `sha256`；`surface` 可选（老清单无此字段），
+/// 出现时必须等于 `"cli"`（防止把桌面端等其他运行端的清单误当 CLI 更新源）。
 #[derive(Debug, Deserialize)]
 pub struct CliManifest {
     pub schema: String,
     pub version: String,
+    #[serde(default)]
+    pub surface: Option<String>,
     #[serde(default)]
     pub generated_at: Option<String>,
     pub platforms: BTreeMap<String, PlatformAsset>,
@@ -268,8 +271,8 @@ impl UpdateError {
 /// 解析清单原文。
 ///
 /// 失败条件（均映射为 `UpdateError::Manifest`）：JSON 非法；`schema != "pony-cli-manifest"`；
-/// `version` 非可解析语义化版本；任一 `sha256` 非 64 位 hex（大写视为合法并规范化为小写）；
-/// `platforms` 为空。
+/// `surface` 出现但不等于 `"cli"`（缺失视为历史清单兼容放行）；`version` 非可解析语义化版本；
+/// 任一 `sha256` 非 64 位 hex（大写视为合法并规范化为小写）；`platforms` 为空。
 pub fn parse_cli_manifest(raw: &str) -> Result<CliManifest, UpdateError> {
     let mut manifest: CliManifest = serde_json::from_str(raw)
         .map_err(|error| UpdateError::Manifest(format!("清单 JSON 解析失败：{error}")))?;
@@ -278,6 +281,13 @@ pub fn parse_cli_manifest(raw: &str) -> Result<CliManifest, UpdateError> {
             "清单 schema 应为 `pony-cli-manifest`，实际为 `{}`",
             manifest.schema
         )));
+    }
+    if let Some(surface) = manifest.surface.as_deref() {
+        if surface != "cli" {
+            return Err(UpdateError::Manifest(format!(
+                "清单 surface 应为 `cli`，实际为 `{surface}`"
+            )));
+        }
     }
     if parse_semver_triple(&manifest.version).is_none() {
         return Err(UpdateError::Manifest(format!(
@@ -2329,6 +2339,49 @@ mod tests {
             "大写 hex 必须在解析期规范化为小写（下游比对与展示依赖此不变量）"
         );
         assert_eq!(asset.size, 28_000_000);
+    }
+
+    /// surface 字段：缺失（历史清单）放行；`cli` 通过；其他运行端取值（如 `desktop`）拒绝。
+    #[test]
+    fn parse_cli_manifest_validates_optional_surface_field() {
+        let sha = sha256_hex(b"payload");
+        let legacy = manifest_json(
+            "0.1.184",
+            "linux-x86_64",
+            "pony-tui_0.1.184_linux-x86_64",
+            &sha,
+            1,
+        );
+        let legacy_manifest = parse_cli_manifest(&legacy).expect("无 surface 的历史清单必须兼容解析");
+        assert_eq!(legacy_manifest.surface, None);
+
+        let build = |surface: &str| {
+            json!({
+                "schema": "pony-cli-manifest",
+                "surface": surface,
+                "version": "0.1.184",
+                "generated_at": "2026-11-07T00:00:00Z",
+                "platforms": {
+                    "linux-x86_64": {
+                        "asset": "pony-tui_0.1.184_linux-x86_64",
+                        "sha256": &sha,
+                        "size": 1
+                    }
+                }
+            })
+            .to_string()
+        };
+
+        let manifest = parse_cli_manifest(&build("cli")).expect("surface=cli 必须解析成功");
+        assert_eq!(manifest.surface.as_deref(), Some("cli"));
+
+        assert!(
+            matches!(
+                parse_cli_manifest(&build("desktop")),
+                Err(UpdateError::Manifest(_))
+            ),
+            "非 cli 的 surface 必须拒绝（防止把其他运行端清单误当 CLI 更新源）"
+        );
     }
 
     /// 负向：schema 错 / sha 长度非 64 / sha 含非 hex / version 非 semver / platforms 为空

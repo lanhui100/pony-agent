@@ -26,6 +26,15 @@ export const CLI_MANIFEST_SCHEMA = "pony-cli-manifest";
 export const CLI_ASSET_PREFIX = "pony-tui";
 
 /**
+ * 发布清单 `surface` 字段真值源（区分运行端，与运行时 `ClientSurface` 词表对齐）：
+ *   - CLI 清单 `pony-cli-latest.json` ⇒ `cli`；
+ *   - 桌面端 Tauri updater 清单 `latest.json` ⇒ `desktop`（由 release.yml 写入，门禁校验对齐）。
+ * 老清单可能缺该字段，消费侧按「缺失 = 历史兼容放行，出现则必须等于本端真值」处理。
+ */
+export const CLI_MANIFEST_SURFACE = "cli";
+export const DESKTOP_MANIFEST_SURFACE = "desktop";
+
+/**
  * 本轮发布必须成功的平台（双必需）：linux-x86_64 + windows-x86_64。
  * 缺失即 publish 失败，不允许「发布成功但一个 CLI 制品都没有」或只带边缘平台。
  */

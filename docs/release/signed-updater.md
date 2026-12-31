@@ -58,6 +58,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 ```json
 {
   "version": "0.1.95",
+  "surface": "desktop",
   "notes": "release notes（可空字符串）",
   "pub_date": "2026-10-02T17:00:00Z",
   "platforms": {
@@ -70,6 +71,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 ```
 
 - `signature` 必须与产物 `*.sig` 完全一致（workflow 内做字节比对，防止手抄漂移）。
+- `surface`：桌面端 `latest.json` 固定为 `"desktop"`；CLI 清单 `pony-cli-latest.json` 顶层由 `scripts/build-cli-manifest.mjs` 写入 `"surface": "cli"`。两块清单因此可在当前运行面维度上区分；老清单缺该字段时消费侧兼容放行，出现非本端取值即 fail-closed（Rust `parse_cli_manifest`、`install.sh`、`install.ps1` 与发布后验证 gate 均校验）。
 - `url` 使用静态 `releases/download/<tag>/<asset>` 形式，资产名必须是 **release 上真实存在的上传后名称**：
   GitHub 上传 release 资产时会规范化文件名（空格 → 点），本地构建名含空格的（如 `Pony Agent_0.1.97_x64-setup.exe`）上传后变成 `Pony.Agent_0.1.97_x64-setup.exe`。**严禁**用本地构建名拼 URL——否则 updater 下载 404，客户端表现为"签名更新安装失败，请稍后重试。"（2026-10-04 v0.1.96/0.1.97 线上事故即因此，修复见同次提交的 release.yml）。
 

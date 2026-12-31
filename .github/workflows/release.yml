@@ -345,6 +345,7 @@ jobs:
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           $manifest = [ordered]@{
             version = $ver
+            surface = "desktop"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
@@ -835,6 +836,13 @@ jobs:
             exit 1
           fi
           gh release download "$tag" --repo "$repo" --pattern pony-cli-latest.json --output /tmp/published-cli-latest.json --clobber
+          gh release download "$tag" --repo "$repo" --pattern latest.json --output /tmp/published-latest.json --clobber
+          desktop_surface="$(node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8").replace(/^\uFEFF/,""));process.stdout.write(String(m.surface ?? ""))' /tmp/published-latest.json)"
+          cli_surface="$(node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8").replace(/^\uFEFF/,""));process.stdout.write(String(m.surface ?? ""))' /tmp/published-cli-latest.json)"
+          if [ "$desktop_surface" != "desktop" ] || [ "$cli_surface" != "cli" ]; then
+            echo "::error::manifest surface mismatch: latest.json=$desktop_surface (expect desktop), pony-cli-latest.json=$cli_surface (expect cli)"
+            exit 1
+          fi
           asset_count=0
           for asset in $(jq -r '.platforms[].asset' /tmp/published-cli-latest.json); do
             asset_count=$((asset_count + 1))
