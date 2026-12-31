@@ -4,15 +4,17 @@
 //! `prompt_tool_consistency.rs` 的 PT5 只把 BASE 全文与契约文档对齐。两者都**发现不了**
 //! 「同一段换个位置」「新增一段」「团队策略段整段改写但工具名还在」这类结构性漂移。
 //!
-//! 断言 ID（ST1–ST3）：
+//! 断言 ID（ST1–ST4）：
 //! - ST1：BASE 顶层条目必须按固定顺序出现且**各出现一次**，顶层项目符号数不变；
 //! - ST2：团队策略段顶层条目必须按固定顺序出现且各出现一次，项目符号数不变；
 //! - ST3：团队策略段全文必须与冻结快照 `tests/fixtures/team_policy_prompt.txt` 逐字节一致
 //!   （该段此前没有全文冻结：wave-61 只做片段断言，PT3 只查工具名）。
 //!
-//! 读取入口仍为 `agent::context::{base_system_prompt, agent_team_policy_prompt}`。
+//! 读取入口仍为 `agent::context::{base_system_prompt, agent_team_policy_prompt, agent_teammate_policy_prompt}`。
 
-use pony_agent_core::agent::context::{agent_team_policy_prompt, base_system_prompt};
+use pony_agent_core::agent::context::{
+    agent_team_policy_prompt, agent_teammate_policy_prompt, base_system_prompt,
+};
 
 /// BASE 顶层条目顺序（每项是条目开头的一段字面文本，用于定位）。
 const BASE_SECTION_ORDER: &[&str] = &[
@@ -109,5 +111,34 @@ fn st3_team_policy_full_text_matches_frozen_snapshot() {
         snapshot.trim_end(),
         "ST3 违约：团队策略段全文与冻结快照不一致。\
          该段是模型可见的协作契约，改写必须同提交更新 tests/fixtures/team_policy_prompt.txt 并说明理由"
+    );
+}
+
+/// 队友协作策略段顶层条目顺序（首项是锚串）。
+const TEAMMATE_SECTION_ORDER: &[&str] = &[
+    "You are a teammate in an Agent Team",
+    "- Shared workspace:",
+    "- File edits & commands:",
+    "- Shared-task workflow:",
+    "- Team messaging:",
+    "- Scope boundary:",
+];
+
+/// 队友协作策略段顶层项目符号数（不含首行锚串）。
+const TEAMMATE_BULLET_COUNT: usize = 5;
+
+/// ST4：队友协作策略段顶层条目顺序与数量冻结。
+#[test]
+fn st4_teammate_policy_sections_keep_their_order_and_count() {
+    let prompt = agent_teammate_policy_prompt();
+    assert_section_order(
+        prompt,
+        TEAMMATE_SECTION_ORDER,
+        "AGENT_TEAMMATE_POLICY_PROMPT",
+    );
+    let bullets = prompt.lines().filter(|line| line.starts_with("- ")).count();
+    assert_eq!(
+        bullets, TEAMMATE_BULLET_COUNT,
+        "ST4 违约：队友协作策略段顶层项目符号数变化（期望 {TEAMMATE_BULLET_COUNT}，实际 {bullets}）"
     );
 }

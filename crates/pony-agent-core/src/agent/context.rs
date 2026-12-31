@@ -58,7 +58,7 @@ pub fn frozen_workspace_mode_for_session(session_id: &str) -> Option<&'static st
 /// - 工具名以 `{{tool:<primitive>}}` 占位、渲染时取注册表模型可见名（B138 解耦）；
 ///   本段文本由 `contracts/wave-61-team-activation.md` C3 冻结，渲染结果逐字节不变，
 ///   工具一致性由 `tests/prompt_tool_consistency.rs` PT1–PT6 守门。
-pub use crate::agent::system_prompt_template::agent_team_policy_prompt;
+pub use crate::agent::system_prompt_template::{agent_team_policy_prompt, agent_teammate_policy_prompt};
 
 /// 团队策略段是否注入的唯一判定。
 ///
@@ -496,7 +496,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let input_budget_tokens = input_budget_tokens(provider);
     let image_note = image_capability_note(provider, retrieved);
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
-        crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
+        crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref(), capability_snapshot.and_then(|s| s.immutable_system_prompt.as_deref()))
     } else {
         let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot);
         let base_texts = if let Some(snap) = capability_snapshot {
@@ -1879,7 +1879,7 @@ mod tests {
         assert!(request
             .observation
             .stable_prefix_text
-            .contains("Conclusion first: Put core conclusions"));
+            .contains("Conclusion first & concise: Lead with core conclusions"));
         assert!(request
             .observation
             .stable_prefix_text
@@ -2787,8 +2787,8 @@ mod tests {
         // v1 已废弃表述必须缺席。
         assert!(!base_system_prompt().contains("2-3 lines"));
         assert!(!base_system_prompt().contains("Initialize pending items"));
-        // 契约 §6 实测：v2.6.0（D1 技能点名三条约束）全文 4309 字节（含尾部换行）。
-        assert_eq!(base_system_prompt().len(), 4309);
+        // 契约 §6 实测：v2.7.0（F-pattern 收敛 + 技能条款迁入 GUIDELINES）全文 3874 字节（含尾部换行）。
+        assert_eq!(base_system_prompt().len(), 3874);
     }
 
     mod todo_label_tests; // B1795774426544：Todo 回灌标签 `Todos:` 回归（单列文件，免抬行数基线）

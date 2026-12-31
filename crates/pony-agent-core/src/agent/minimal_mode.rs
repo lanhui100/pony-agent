@@ -127,7 +127,7 @@ pub(crate) fn build_minimal_meter_line(
 }
 
 /// 为极简模式构造单源 `TurnPromptContent`：
-/// - `base`：极简稳定提示词（不含 `TEAM_POLICY_TEMPLATE`）
+/// - `base`：若宿主显式配置 `immutable_system_prompt` 则优先保留，否则使用极简稳定提示词（不含 `TEAM_POLICY_TEMPLATE`）
 /// - `domain_profile` / `semistable` / `memory`：全空（彻底省去 `AGENTS.md` 与 Skill 目录）
 /// - `volatile`：仅保留最小 `Environment` + 可选图片能力提示 + 单行只读 Meter
 pub(crate) fn build_minimal_turn_prompt_content(
@@ -135,6 +135,7 @@ pub(crate) fn build_minimal_turn_prompt_content(
     retrieved: &RetrievedContextState,
     image_note: Option<&str>,
     meter_line: Option<&str>,
+    immutable_system_prompt: Option<&str>,
 ) -> TurnPromptContent {
     let vision = VisionInputSupport::from(provider.supports_image_input());
     let env_info = retrieved.session_context.env_info.as_ref();
@@ -150,8 +151,10 @@ pub(crate) fn build_minimal_turn_prompt_content(
         meter_line,
         image_note,
     });
+    let base_prompt = immutable_system_prompt
+        .map_or_else(|| minimal_base_prompt(vision).to_string(), str::to_string);
     TurnPromptContent {
-        base: vec![minimal_base_prompt(vision).to_string()],
+        base: vec![base_prompt],
         domain_profile: Vec::new(),
         semistable: Vec::new(),
         memory: Vec::new(),
@@ -294,8 +297,13 @@ mod tests {
             None,
             None,
         );
-        let content =
-            build_minimal_turn_prompt_content(&provider, &retrieved, None, Some(meter.as_str()));
+        let content = build_minimal_turn_prompt_content(
+            &provider,
+            &retrieved,
+            None,
+            Some(meter.as_str()),
+            None,
+        );
         assert_eq!(content.base.len(), 1);
         assert!(content.base[0].starts_with("You are Pony Agent"));
         assert!(content.domain_profile.is_empty());
@@ -335,6 +343,10 @@ mod tests {
         use crate::agent::config::{
             ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
         };
+        use crate::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+        use crate::agent::session::{
+            build_missing_run_control_audit_summary, HistoryStateAuditSummary, SessionSnapshot,
+        };
         use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
 
         let vision_provider = ProviderManager::new(ResolvedProviderSelection {
@@ -371,5 +383,48 @@ mod tests {
         assert!(policy.is_allowed("Run"));
         assert!(!policy.is_allowed("TodoWrite"));
         assert!(minimal_base_prompt(vision).contains("ViewImage"));
+
+        let pinned = build_minimal_turn_prompt_content(
+            &vision_provider,
+            &DefaultTurnContextBuilder.retrieve_context_state(
+                "hi",
+                &[],
+                None,
+                &SessionSnapshot {
+                    display_history: Vec::new(),
+                    replace_generation: 0,
+                    conversation_id: "session-minimal-immutable".to_string(),
+                    title: "Immutable Test".to_string(),
+                    summary: String::new(),
+                    history: Vec::new(),
+                    attachment_assets: Vec::new(),
+                    provider_native_transcript: Vec::new(),
+                    turn_trace_history: Vec::new(),
+                    long_term_memory_entries: Vec::new(),
+                    memory_write_evidence: Vec::new(),
+                    memory_write_hook_trace_records: Vec::new(),
+                    history_state_evidence: Vec::new(),
+                    history_state_audit_summary: HistoryStateAuditSummary::default(),
+                    run_control_audit_summary: build_missing_run_control_audit_summary(),
+                    turn_count: 0,
+                    last_referenced_file: None,
+                    updated_at_ms: 0,
+                    history_nodes: Vec::new(),
+                    history_branches: Vec::new(),
+                    history_cursor: Default::default(),
+                    resolved_node_id: None,
+                    latest_node_id: None,
+                    env_info: None,
+                    workspace_id: None,
+                    last_compacted_trace_turn_id: None,
+                },
+                None,
+                None,
+            ),
+            None,
+            None,
+            Some("You are a custom immutable host agent."),
+        );
+        assert_eq!(pinned.base, vec!["You are a custom immutable host agent.".to_string()]);
     }
 }

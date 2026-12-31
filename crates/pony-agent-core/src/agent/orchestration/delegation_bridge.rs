@@ -252,7 +252,7 @@ pub(crate) fn allows_delegation_pool_context(
     let Some(snap) = capability_snapshot else {
         return true;
     };
-    if snap.has_immutable_system_prompt {
+    if snap.has_immutable_system_prompt() {
         return false;
     }
     if snap.active_primitives.is_empty() && snap.model_tools.is_empty() {
@@ -648,8 +648,8 @@ mod tests {
                 rendered_base_prompt: Arc::from(""),
                 rendered_team_policy: None,
                 rendered_preset_persona: None,
+                immutable_system_prompt: immutable.then(|| Arc::from("pinned")),
                 execution_policy: policy.map(Arc::new),
-                has_immutable_system_prompt: immutable,
             }
         }
 

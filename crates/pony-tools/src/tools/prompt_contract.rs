@@ -53,6 +53,16 @@ pub const GUIDELINES: &[ToolGuideline] = &[
         primitive: "plan_control",
         text: "Plan mode: `{{tool}}` gates a plan for approval, never a task list; steps stay in Todo.",
     },
+    ToolGuideline {
+        key: "skill_catalog_boundary",
+        primitive: "skill_load",
+        text: "the catalog lists names and summaries only; never act on a skill whose body has not been loaded.",
+    },
+    ToolGuideline {
+        key: "skill_no_duplicate_loading",
+        primitive: "skill_load",
+        text: "if the skill body was already injected this turn (skill gesture or `/skill:`), do not reload it.",
+    },
 ];
 
 /// 提示词里**看起来像工具名、但不是工具**的 token 白名单（PT4 反扫的豁免表）。
@@ -108,6 +118,7 @@ pub fn prompt_tool_references() -> &'static [&'static str] {
             for template in [
                 crate::system_prompt_template::base_prompt_template(),
                 crate::system_prompt_template::team_policy_template(),
+                crate::system_prompt_template::teammate_policy_template(),
             ] {
                 for primitive in tool_placeholders(template) {
                     names.push(resolve_model_name(primitive));
@@ -304,12 +315,6 @@ fn render_line_with(
     visible: &impl Fn(&str) -> bool,
     strict_tool_lookup: bool,
 ) -> Option<String> {
-    // 0. 技能契约字面行门控：保留 BASE_PROMPT_TEMPLATE 原文语义，并在 `skill_load` 未装配时一同整行剔除。
-    if (line.contains("Skill catalog boundary:") || line.contains("No duplicate loading:"))
-        && !visible("skill_load")
-    {
-        return None;
-    }
     let mut rendered = line.to_string();
     // 1. 条款槽位：整行绑定唯一工具，工具不可见即整行删除。
     while let Some(key) = placeholder_value(&rendered, "guideline:") {
@@ -466,6 +471,8 @@ mod tests {
         assert!(!rendered.contains("create_goal"));
         assert!(!rendered.contains("update_goal"));
         assert!(!rendered.contains("skill_load"));
+        assert!(!rendered.contains("Skill catalog boundary"));
+        assert!(!rendered.contains("No duplicate loading"));
         assert!(!rendered.contains("- Goal & planning policy:"));
         assert!(!rendered.contains("{{"));
 
@@ -537,5 +544,65 @@ mod tests {
         assert!(!rendered.contains("Unknown guideline"));
         assert!(!rendered.contains("Unclosed placeholder"));
         assert_eq!(rendered, "=== Kept Banner ===\n\n- Kept line\n");
+    }
+
+    #[test]
+    fn render_orchestration_policy_for_gates_teammate_collaboration_and_prunes_unmounted_tools() {
+        let mut teammate: BTreeSet<String> = [
+            "list_agents",
+            "send_message",
+            "drain_inbox",
+            "team_task_list",
+            "team_task_get",
+            "team_task_update",
+            "workspace_gather_context",
+            "workspace_edit_file",
+            "workspace_write_file",
+            "workspace_run_command",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let full_teammate = crate::system_prompt_template::render_orchestration_policy_for(
+            &teammate,
+            true,
+        )
+        .expect("teammate session gets TEAMMATE_POLICY_TEMPLATE");
+        assert!(full_teammate.starts_with("You are a teammate in an Agent Team"));
+        assert!(full_teammate.contains("Read/Edit/Write"));
+        assert!(full_teammate.contains("team_task_list"));
+        assert!(full_teammate.contains("send_message"));
+        assert!(!full_teammate.contains("Agent Teams is available"));
+        assert!(!full_teammate.contains("{{"));
+
+        // Teammate with Read/Edit/Write but WITHOUT Run must still preserve cas_conflict guidance.
+        teammate.remove("workspace_run_command");
+        let no_run_teammate = crate::system_prompt_template::render_orchestration_policy_for(
+            &teammate,
+            true,
+        )
+        .expect("no-Run teammate still gets edit/CAS guidance");
+        assert!(no_run_teammate.contains("cas_conflict"));
+        assert!(no_run_teammate.contains("Read/Edit/Write"));
+        assert!(!no_run_teammate.contains("version guard"));
+
+        // Narrowed read-only teammate drops write/CAS header & children cleanly while keeping collaboration guidance.
+        teammate.remove("workspace_edit_file");
+        teammate.remove("workspace_write_file");
+        let ro_teammate = crate::system_prompt_template::render_orchestration_policy_for(
+            &teammate,
+            true,
+        )
+        .expect("read-only teammate still gets collaboration policy");
+        assert!(ro_teammate.starts_with("You are a teammate in an Agent Team"));
+        assert!(!ro_teammate.contains("cas_conflict"));
+        assert!(ro_teammate.contains("team_task_list"));
+        assert!(ro_teammate.contains("send_message"));
+
+        // When subagent engine is not wired, no orchestration policy is injected.
+        assert!(
+            crate::system_prompt_template::render_orchestration_policy_for(&teammate, false)
+                .is_none()
+        );
     }
 }

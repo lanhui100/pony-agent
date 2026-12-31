@@ -16,7 +16,7 @@
 //! 读取入口固定为 `agent::context::{base_system_prompt, prompt_tool_references}`，
 //! 禁止测试直接引用私有常量 `BASE_SYSTEM_PROMPT`。
 
-use pony_agent_core::agent::context::{agent_team_policy_prompt, base_system_prompt};
+use pony_agent_core::agent::context::{agent_team_policy_prompt, agent_teammate_policy_prompt, base_system_prompt};
 use pony_agent_core::agent::tools::{
     canonical_tool_name, prompt_non_tool_tokens, prompt_tool_references, tool_exposure_for_name,
     ToolExposure,
@@ -28,6 +28,7 @@ fn prompt_corpus() -> Vec<(&'static str, &'static str)> {
     vec![
         ("BASE_SYSTEM_PROMPT", base_system_prompt()),
         ("AGENT_TEAM_POLICY_PROMPT", agent_team_policy_prompt()),
+        ("AGENT_TEAMMATE_POLICY_PROMPT", agent_teammate_policy_prompt()),
     ]
 }
 
@@ -266,6 +267,10 @@ fn pt6_prompt_templates_contain_no_tool_names() {
             "team_policy_template",
             pony_agent_core::agent::system_prompt_template::team_policy_template(),
         ),
+        (
+            "teammate_policy_template",
+            pony_agent_core::agent::system_prompt_template::teammate_policy_template(),
+        ),
     ];
     let non_tool = prompt_non_tool_tokens();
     let mut leaked: Vec<(&'static str, String)> = Vec::new();
@@ -291,10 +296,11 @@ fn pt6_prompt_templates_contain_no_tool_names() {
          工具名必须由 tools::names 渲染（PT1/PT2 才能守住改名与曝光面）"
     );
     for (source, template) in templates {
-        let rendered = if source == "base_prompt_template" {
-            base_system_prompt()
-        } else {
-            agent_team_policy_prompt()
+        let rendered = match source {
+            "base_prompt_template" => base_system_prompt(),
+            "team_policy_template" => agent_team_policy_prompt(),
+            "teammate_policy_template" => agent_teammate_policy_prompt(),
+            other => panic!("PT6 未知模板来源：{other}"),
         };
         assert!(
             !rendered.contains("{{"),
