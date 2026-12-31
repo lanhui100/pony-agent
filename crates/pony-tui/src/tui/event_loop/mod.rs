@@ -2105,6 +2105,10 @@ mod subagent_settlement_gate_tests {
 ///
 /// `announce=true` 时播报状态条与系统消息（用户主动切换：Shift+Tab / Ctrl+P / `/permission`）；
 /// `announce=false` 时静默同步（偏好/新会话/启动对齐：只把 UI 真源落到控制面，不刷屏）。
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "announce 只在两个调用点区分播报/静默，拆双函数会重复整段同步逻辑"
+)]
 pub(super) fn sync_collaboration_mode(ctx: &mut EventLoopCtx<'_>, announce: bool) {
     let settled_runs = match crate::tui::sync_collaboration_mode_to_control_plane(
         &mut ctx.state,

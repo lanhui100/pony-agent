@@ -57,6 +57,10 @@ pub fn should_handle_bots_layout_shortcut(
 /// - Shift+Tab（`BackTab`）：仅 `Normal` / `AskUserQuestion` 生效，且**任务抽屉打开时必须让位** ——
 ///   抽屉是非模态覆盖层（`toggle_task_center` 不改 `mode`，仍是 `Normal`），`Tab`/`BackTab`
 ///   归它切页签，而全局分支在事件循环里排在抽屉分支之前，不排除就会被吞成权限轮转。
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "任务抽屉打开与否是与模态正交的覆盖层状态，单列 bool 比构造枚举更贴近调用点"
+)]
 pub fn should_handle_global_permission_shortcut(
     mode: &InteractionMode,
     code: KeyCode,
