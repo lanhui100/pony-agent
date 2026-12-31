@@ -32,6 +32,7 @@ enum StatefulSectionKey {
     Todos,
     ActiveJobs,
     PlanMode,
+    AutonomyMode,
     RunGoal,
     PlannerSkills,
     ImageCapability,
@@ -47,6 +48,7 @@ impl StatefulSectionKey {
         "Todos:",
         "Active background jobs:",
         "Plan mode ",
+        "Auto mode ",
         "Run goal:",
         "Available executable skills",
         "supportsImageInput=",
@@ -72,6 +74,8 @@ impl StatefulSectionKey {
             Some(Self::ActiveJobs)
         } else if trimmed.starts_with("Plan mode ") {
             Some(Self::PlanMode)
+        } else if trimmed.starts_with("Auto mode ") {
+            Some(Self::AutonomyMode)
         } else if trimmed.starts_with("Run goal:") {
             Some(Self::RunGoal)
         } else if trimmed.starts_with("Available executable skills") {
@@ -96,6 +100,7 @@ impl StatefulSectionKey {
             Self::Todos => "Todos: none.",
             Self::ActiveJobs => "Active background jobs: none.",
             Self::PlanMode => "Plan mode is inactive.",
+            Self::AutonomyMode => "Auto mode is inactive.",
             Self::RunGoal => "Run goal: none.",
             Self::PlannerSkills => "Available executable skills: none.",
             Self::ImageCapability => "supportsImageInput=true for this model.",
@@ -708,4 +713,49 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn autonomy_mode_section_diffs_and_clears_cleanly() {
+        let auto_note = pony_tools::autonomy_mode::AUTONOMY_AUTO_POLICY.to_string();
+        let first = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![auto_note.clone()], None),
+            None,
+            &[],
+        );
+        assert_eq!(first.len(), 1, "entering Auto mode should emit autonomy reminder");
+        assert!(first[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Auto mode is active:"));
+
+        // Staying in Auto mode on next turn -> omitted (KV-Cache prefix + reminder stability)
+        let unchanged = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![auto_note], None),
+            None,
+            &first,
+        );
+        assert!(unchanged.is_empty(), "unchanged Auto mode must not re-emit");
+
+        // Returning to Standard/Plan mode -> emits cleared marker once
+        let cleared = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![], None),
+            None,
+            &first,
+        );
+        assert_eq!(cleared.len(), 1, "leaving Auto mode should emit cleared marker");
+        assert!(cleared[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Auto mode is inactive."));
+
+        // Staying in interactive mode on subsequent turn -> omitted
+        let mut history = first;
+        history.extend(cleared);
+        let steady = diff_native_volatile_reminder(
+            &VolatileNotes::from_parts(vec![], None),
+            None,
+            &history,
+        );
+        assert!(steady.is_empty(), "steady interactive mode must not re-emit");
+    }
 }

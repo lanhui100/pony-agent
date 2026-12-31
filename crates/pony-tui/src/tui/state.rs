@@ -1915,9 +1915,9 @@ impl TuiState {
     /// 权限模式的中文显示标签。
     pub fn permission_mode_label(&self) -> &'static str {
         match self.permission_mode {
-            PermissionMode::ReadOnly => "只读",
-            PermissionMode::WorkspaceWrite => "工作区写入",
-            PermissionMode::FullAccess => "完全访问",
+            PermissionMode::ReadOnly => "规划",
+            PermissionMode::WorkspaceWrite => "审批",
+            PermissionMode::FullAccess => "自动",
         }
     }
 
@@ -2003,7 +2003,7 @@ impl TuiState {
                 "default_permission_mode",
                 "默认权限模式",
                 self.permission_mode != PermissionMode::ReadOnly,
-                "设置启动时的默认工具执行权限级别（只读/工作区/完全访问）",
+                "设置启动时的默认协作模式（审批/自动/规划）",
             ),
         ]
     }

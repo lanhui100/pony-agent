@@ -467,17 +467,10 @@ impl GovernedPolicyEvaluator {
             Err(deny_decision) => return deny_decision,
         };
 
-        // 7. Ask 类原语（Interactive 下挂起 WaitingHost，NonInteractive 下由 Stage-2 折叠为 Deny）
-        let is_ask = model_name == "Ask"
-            || primitive_name == "echo_input"
-            || primitive_name == TOOL_ASK_USER;
-        if is_ask {
-            let decision = PermissionDecision {
-                verdict: PermissionVerdict::WaitingHost,
-                decision_source: "ask_descriptor".to_string(),
-                reason: None,
-            };
-            return Self::fold_non_interactive(decision, is_non_interactive);
+        // 7. Ask 类原语（Interactive 下挂起 WaitingHost，NonInteractive 下由 Stage-2 折叠为 Deny；
+        //    Auto 自动模式下由 autonomy_mode_gate 硬拒绝，保 KV-Cache 不删 tools 且不落盘不挂起）
+        if model_name == "Ask" || primitive_name == "echo_input" || primitive_name == TOOL_ASK_USER {
+            return Self::ask_decision(session_id, is_non_interactive);
         }
 
         // 8. Plan 模式门禁（会话处于 Plan 模式时硬拦截写/执行类工具，仅豁免 ExitPlanMode）
@@ -655,6 +648,13 @@ impl GovernedPolicyEvaluator {
                 reason: reason.clone(),
             });
         }
+        if session_id.is_some_and(crate::autonomy_mode::is_autonomous) {
+            return Some(PermissionDecision {
+                verdict: PermissionVerdict::Allow,
+                decision_source: "autonomy_mode_auto_approve".to_string(),
+                reason: None,
+            });
+        }
         if self.session_tool_approved(session_id, descriptor.identity.descriptor_id.as_str()) {
             return Some(PermissionDecision {
                 verdict: PermissionVerdict::Allow,
@@ -704,6 +704,28 @@ impl GovernedPolicyEvaluator {
         decision
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "forwards non-interactive flag to ask decision fold")]
+    fn ask_decision(session_id: Option<&str>, is_non_interactive: bool) -> PermissionDecision {
+        if session_id.is_some_and(crate::autonomy_mode::is_autonomous) {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Deny,
+                decision_source: "autonomy_mode_gate".to_string(),
+                reason: Some(
+                    "Auto mode is active: the user authorized autonomous execution. Do not call Ask; proceed with your best judgment and document key assumptions in your final response."
+                        .to_string(),
+                ),
+            };
+        }
+        Self::fold_non_interactive(
+            PermissionDecision {
+                verdict: PermissionVerdict::WaitingHost,
+                decision_source: "ask_descriptor".to_string(),
+                reason: None,
+            },
+            is_non_interactive,
+        )
+    }
+
     /// 本会话是否已被授予该工具的免审批（TUI「本会话允许」写入的进程内会话授权表）。
     fn session_tool_approved(&self, session_id: Option<&str>, descriptor_id: &str) -> bool {
         self.authorize_store
@@ -718,7 +740,13 @@ impl GovernedPolicyEvaluator {
         descriptor: &crate::tools::ToolDescriptor,
         reason: Option<String>,
     ) -> PermissionDecision {
-        if self.session_tool_approved(session_id, &descriptor.identity.descriptor_id) {
+        if session_id.is_some_and(crate::autonomy_mode::is_autonomous) {
+            PermissionDecision {
+                verdict: PermissionVerdict::Allow,
+                decision_source: "autonomy_mode_auto_approve".to_string(),
+                reason,
+            }
+        } else if self.session_tool_approved(session_id, &descriptor.identity.descriptor_id) {
             PermissionDecision {
                 verdict: PermissionVerdict::Allow,
                 decision_source: "session_tool_approval".to_string(),

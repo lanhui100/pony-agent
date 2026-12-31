@@ -51,7 +51,6 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
         .with_default_subagent_queue()
         .runtime_builder(runtime_builder)
         .with_local_plugins()
-        .with_default_timed_ask()
         .build()
 }
 

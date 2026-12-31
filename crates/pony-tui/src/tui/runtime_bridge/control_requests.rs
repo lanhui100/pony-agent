@@ -232,6 +232,7 @@ pub(crate) fn close_stale_pending_request(state: &mut TuiState) {
     });
 }
 
+#[cfg(test)]
 pub(crate) const ASK_TIMED_DEGRADED_NOTICE: &str =
     "提问已超时转入后台待答 · 按 Alt+A 或输入 /ask 随时唤回作答";
 pub(crate) const ASK_MINIMIZED_NOTICE: &str =
@@ -256,6 +257,7 @@ pub(crate) fn close_pending_request_overlay(state: &mut TuiState) {
 }
 
 /// 判断 `StreamToolResult` 的展示标签是否对应 `ask_user` 工具结果。
+#[cfg(test)]
 pub(crate) fn is_ask_user_tool_result_label(label: &str) -> bool {
     let trimmed = label.trim();
     if trimmed == "提问" || trimmed.starts_with("提问 ·") {
@@ -295,38 +297,45 @@ pub(crate) fn degrade_active_ask_to_pending_banner(
     true
 }
 
-/// Layer 3：当 timed ask 超时返回 `{ pending: true }` 或当前轮次结束时，
-/// 若提问仍在持久化存储中处于 `Pending`，自动降级模态框释放输入框。
-pub(crate) fn maybe_degrade_timed_ask_on_turn_progress(
+/// 将当前 `TuiState.permission_mode` 对应的三态协作模式（审批 / 自动 / 规划）同步到控制面：
+/// - `Plan`（规划）：激活 `PlanMode` + 关闭 `Autonomous`；
+/// - `Standard`（审批）：退出 `PlanMode` + 关闭 `Autonomous`；
+/// - `Auto`（自动）：退出 `PlanMode` + 开启 `Autonomous` + 自动结算本会话未决 `Pending` Ask，
+///   若有未决提问被自动放行则关闭 Ask 覆盖层并返回被结算的条数。
+pub(crate) fn sync_collaboration_mode_to_control_plane(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
-) -> bool {
-    if state.mode != InteractionMode::AskUserQuestion {
-        return false;
-    }
-    let Some(handle) = state
-        .pending_request
-        .clone()
-        .filter(|handle| !handle.is_approval)
-    else {
-        return false;
-    };
-    // HardWait（`timeoutSeconds == -1`）绑定的图运行处于 `Suspended` + `ask_wait`，
-    // 绝不得因滞后的流事件误降级为后台待答条。
-    if control_plane.is_ask_hard_waiting(
-        &state.session_id,
-        &handle.request_id,
-        handle.run_id.as_deref(),
-    ) {
-        return false;
-    }
-    match control_plane.get_ask_lifecycle_state(&state.session_id, &handle.request_id) {
-        Ok(Some(AskLifecycleState::Pending)) => {
-            degrade_active_ask_to_pending_banner(state, ASK_TIMED_DEGRADED_NOTICE)
+) -> Result<Vec<String>, String> {
+    let collab = pony_agent_core::CollaborationMode::from_permission_profile(state.permission_mode);
+    let payload = control_plane.collaboration_mode_set(&state.session_id, collab)?;
+    let settled_runs: Vec<String> = payload
+        .get("settledAsks")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.get("runId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let plan_projection = control_plane.plan_mode_get(&state.session_id);
+    state.update_plan_from_projection(&plan_projection);
+    if collab == pony_agent_core::CollaborationMode::Auto && !settled_runs.is_empty() {
+        close_pending_request_overlay(state);
+        if state
+            .pending_request
+            .as_ref()
+            .is_some_and(|handle| !handle.is_approval)
+        {
+            state.pending_request = None;
         }
-        Ok(_) => settle_ask_panel_by_lifecycle(state, control_plane, &handle),
-        Err(_) => false,
     }
+    Ok(settled_runs)
 }
 
 /// Layer 3：通过 `Alt+A` 或 `/ask` 唤回已降级的待答提问面板；若本地无暂存则从宿主同步一次。

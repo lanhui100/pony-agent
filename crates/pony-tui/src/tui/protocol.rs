@@ -149,7 +149,6 @@ pub struct AskUserState {
     /// 契约 F-M：已答集合（按提问顺序累积）；答完全部问题后由调用方一次性提交。
     pub answers: Vec<AskAnswer>,
     /// O1-A（B1795745933149）：timed ask 超时秒数（`Some(secs >= 0)` 时标题栏渲染待答态提示）。
-    pub timed_pending_timeout_seconds: Option<i64>,
     /// Layer 3：timed ask 超时或用户按 Alt+A 暂存后降级为非阻塞待答条（释放输入框，可随时唤回）。
     pub minimized: bool,
     /// 方案审阅专用面板的正文滚动偏移（行）。
@@ -169,7 +168,6 @@ impl AskUserState {
             custom_input: String::new(),
             is_custom_input_active: false,
             answers: Vec::new(),
-            timed_pending_timeout_seconds: None,
             minimized: false,
             plan_scroll: 0,
             plan_max_scroll: std::cell::Cell::new(0),
@@ -178,13 +176,7 @@ impl AskUserState {
         state
     }
 
-    /// O1-A：绑定 timed ask 超时秒数，用于在 TUI 标题栏渲染待答态提示。
     #[must_use]
-    pub fn with_timed_timeout(mut self, timeout_seconds: Option<i64>) -> Self {
-        self.timed_pending_timeout_seconds = timeout_seconds;
-        self
-    }
-
     pub fn is_minimized(&self) -> bool {
         self.minimized
     }

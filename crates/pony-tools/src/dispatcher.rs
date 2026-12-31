@@ -28,7 +28,6 @@ use crate::child_dispatch::{
     check_budget_gates, is_child_cancelled, ChildDispatch, ChildDispatchContext,
     ChildDispatchRequest, ChildDispatchRunner, PreflightedChild,
 };
-use crate::timed_ask::TimedAskSignal;
 use crate::tool_runtime::{
     InvocationOrigin, PendingControlRequest, PendingControlRequestKind, PendingControlRequestState,
     PrimitiveToolHandler, PrimitiveToolHandlerRequest, RuntimeClock, SandboxAvailability,
@@ -565,7 +564,6 @@ pub struct Inner {
     sandbox_allow_network: std::sync::atomic::AtomicBool,
     lifecycle_observers: Mutex<Vec<Arc<dyn DispatchLifecycleObserver>>>,
     pending_requests: Mutex<BTreeMap<String, PendingControlRequest>>,
-    timed_ask_signal: TimedAskSignal,
     /// Durable Ask (Interaction) store (ADR 0074). `None` keeps the dispatcher memory-only
     /// (approval-only dispatchers and unit tests); the host installs the session-backed store
     /// through [`GovernedDispatcher::set_ask_store`] so pending Asks survive a restart.
@@ -627,7 +625,6 @@ impl GovernedDispatcher {
             ),
             lifecycle_observers: Mutex::new(Vec::new()),
             pending_requests: Mutex::new(BTreeMap::new()),
-            timed_ask_signal: TimedAskSignal::new(),
             ask_store: RwLock::new(None),
             default_context: RwLock::new(DispatchContext::default()),
             config: Mutex::new(DispatchBudgetConfig::default()),
@@ -995,11 +992,6 @@ impl GovernedDispatcher {
             .inner
             .config
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner) = config;
-    }
-
-    /// O1-A（B1795745933149）：设置缺省 `ask_user` timed 等待秒数（保留其余预算配置不变）。
-    pub fn set_default_ask_timeout_seconds(&self, seconds: Option<i64>) {
-        self.inner.config.lock().expect("dispatcher config poisoned").default_ask_timeout_seconds = seconds;
     }
 
     /// Full governed dispatch with explicit context facts.
@@ -1773,17 +1765,6 @@ impl Inner {
 
         let now = self.clock.now_ms();
         let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let ask_wait_mode = if matches!(ready.decision.verdict, PermissionVerdict::WaitingHost) {
-            let effective_default_timeout =
-                crate::timed_ask::effective_default_ask_timeout_seconds(
-                    context,
-                    config.default_ask_timeout_seconds,
-                );
-            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, effective_default_timeout)
-                .map_err(|msg| DispatchError::new("invalid_arguments", msg))?
-        } else {
-            pony_protocol::AskWaitMode::HardWait
-        };
         let request_id = format!("control-{:012}", next_control_request_seq());
         let nonce = format!("nonce-{:012}", self.nonce_seq.fetch_add(1, Ordering::Relaxed));
         // Design Decision 5: an Ask (`waiting_host`) roundtrip persists as an `Interaction` request
@@ -1863,59 +1844,11 @@ impl Inner {
                 }
             }
         }
-        // Facts needed to unwind a Timed ask if cancellation interrupts the wait.
-        let timed_ask_cleanup = (
-            pending.request_kind == PendingControlRequestKind::Interaction,
-            pending
-                .session_id
-                .clone()
-                .unwrap_or_else(|| "default".to_string()),
-            pending.version,
-            pending.nonce.clone(),
-        );
+        let _ = (cancellation, turn_cancelled);
         self.pending_requests
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(request_id.clone(), pending);
-        match ask_wait_mode {
-            pony_protocol::AskWaitMode::HardWait => {
-                Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
-            }
-            pony_protocol::AskWaitMode::Timed { timeout_secs } => {
-                let result = self.timed_ask_signal.wait_for_answer(
-                    &request_id,
-                    &request.call_id,
-                    timeout_secs,
-                    cancellation,
-                    turn_cancelled,
-                );
-                if result.is_err() {
-                    // Cancelled while waiting: remove the in-memory mirror and close the durable
-                    // Ask record so cancellation never leaves a phantom pending request.
-                    self.pending_requests
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&request_id);
-                    if timed_ask_cleanup.0 {
-                        let store = self
-                            .ask_store
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clone();
-                        if let Some(store) = store {
-                            let _ = store.transition_scoped(
-                                &timed_ask_cleanup.1,
-                                &request_id,
-                                timed_ask_cleanup.2,
-                                &timed_ask_cleanup.3,
-                                pony_storage::ask_persistence::AskLifecycleState::Pending,
-                                pony_storage::ask_persistence::AskLifecycleState::Cancelled,
-                            );
-                        }
-                    }
-                }
-                result
-            }
-        }
+        Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
     }
 
     #[expect(
@@ -2137,7 +2070,6 @@ impl Inner {
             answer: answer.clone(),
         };
         drop(store);
-        self.timed_ask_signal.notify_settled(request_id, target_state, answer);
         Ok(consumed)
     }
 

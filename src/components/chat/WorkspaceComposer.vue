@@ -13,6 +13,7 @@ import { useAskStore } from "@/stores/ask";
 import { pickFiles } from "@/lib/runtime/file-attachments";
 import { recordFrontendInstant } from "@/lib/frontend-flight-recorder";
 import { isImeComposingEvent } from "@/lib/ime";
+import { safeInvoke } from "@/lib/tauri";
 import { isMacPlatform, resolveShortcutKey, SHORTCUT_MODIFIER_TOKEN } from "@/lib/chat/keyboard-shortcuts";
 import Button from "@/components/ui/Button.vue";
 import Switch from "@/components/ui/Switch.vue";
@@ -142,15 +143,89 @@ const authMenuStyle = ref<Record<string, string>>({});
 const fullAccessConfirmOpen = ref(false);
 
 const authModes: Array<{ id: ToolAuthorizationMode; label: string; desc: string }> = [
-  { id: "read_only", label: "工作区查看", desc: "仅允许读操作，禁止修改文件与执行环境" },
-  { id: "workspace_write", label: "工作区修改", desc: "允许修改工作区文件及常规沙箱操作" },
-  { id: "full_access", label: "完全权限", desc: "无限制执行，直接访问系统与外部资源" }
+  { id: "workspace_write", label: "审批", desc: "默认协作模式：遇歧义提问并持久等待，越界或敏感操作需审批" },
+  { id: "full_access", label: "自动", desc: "授权按目标自主推进：免提问与常规审批，仅保留全局安全红线" },
+  { id: "read_only", label: "规划", desc: "只读调研并输出方案，批准执行前锁定写文件与命令执行" }
 ];
 
 const currentAuthModeLabel = computed(() => {
   const current = runtimeStore.toolAuthorizationMode ?? "workspace_write";
-  return authModes.find((m) => m.id === current)?.label || "工作区修改";
+  return authModes.find((m) => m.id === current)?.label || "审批";
 });
+
+function isToolAuthorizationMode(value: unknown): value is ToolAuthorizationMode {
+  return value === "read_only" || value === "workspace_write" || value === "full_access";
+}
+
+function hydrateCollaborationModeFromBackend(sessionId: string | null | undefined) {
+  const scoped = sessionId?.trim();
+  if (!scoped) return;
+  void safeInvoke<{ toolAuthorizationMode?: string } | null>("collaboration_mode_get", {
+    sessionId: scoped
+  })
+    .then((res) => {
+      if (runtimeStore.sessionId?.trim() !== scoped) return;
+      if (res && isToolAuthorizationMode(res.toolAuthorizationMode)) {
+        runtimeStore.setToolAuthorizationMode(res.toolAuthorizationMode);
+      }
+    })
+    .catch(() => {
+      // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
+    });
+}
+
+watch(
+  () => runtimeStore.sessionId,
+  (nextSessionId) => {
+    hydrateCollaborationModeFromBackend(nextSessionId);
+  },
+  { immediate: true }
+);
+
+function syncCollaborationModeToBackend(mode: ToolAuthorizationMode) {
+  const sessionId = runtimeStore.sessionId?.trim();
+  if (!sessionId) return;
+  void safeInvoke<{ settledAsks?: unknown[] } | null>("collaboration_mode_set", {
+    sessionId,
+    mode
+  })
+    .then((res) => {
+      if (res && Array.isArray(res.settledAsks) && res.settledAsks.length > 0) {
+        void askStore.refresh({ sessionId });
+      }
+    })
+    .catch(() => {
+      // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
+    });
+}
+
+function rotateCollaborationMode() {
+  const current = runtimeStore.toolAuthorizationMode ?? "workspace_write";
+  const next: ToolAuthorizationMode =
+    current === "workspace_write"
+      ? "full_access"
+      : current === "full_access"
+        ? "read_only"
+        : "workspace_write";
+  selectAuthMode(next);
+}
+
+function onTextareaKeydown(event: KeyboardEvent) {
+  if (
+    !isImeComposingEvent(event) &&
+    event.shiftKey &&
+    event.key === "Tab" &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  ) {
+    event.preventDefault();
+    if (fullAccessConfirmOpen.value) return;
+    rotateCollaborationMode();
+    return;
+  }
+  props.handleComposerKeydown(event);
+}
 
 function toggleAuthMenu() {
   authMenuOpen.value = !authMenuOpen.value;
@@ -168,10 +243,12 @@ function selectAuthMode(mode: ToolAuthorizationMode) {
     return;
   }
   runtimeStore.setToolAuthorizationMode(mode);
+  syncCollaborationModeToBackend(mode);
 }
 
 function confirmFullAccess() {
   runtimeStore.setToolAuthorizationMode("full_access");
+  syncCollaborationModeToBackend("full_access");
   fullAccessConfirmOpen.value = false;
 }
 
@@ -1094,7 +1171,7 @@ onBeforeUnmount(() => {
         class="min-h-[82px] w-full resize-none bg-transparent px-0 py-0 text-[13px] leading-[1.55] text-stone-800 outline-none placeholder:text-[12px] placeholder:font-normal placeholder:tracking-[0.01em] placeholder:text-stone-400/70"
         :placeholder="readOnlySubSession ? '子智能体会话为只读视图，无法直接输入。' : '输入消息，按 Enter 发送，Shift+Enter 换行。'"
         @input="runtimeStore.setDraftMessage(($event.target as HTMLTextAreaElement).value)"
-        @keydown="handleComposerKeydown"
+        @keydown="onTextareaKeydown"
       />
 
       <div v-if="pendingAttachments.length" class="mt-2 flex flex-wrap items-center gap-1.5">
@@ -1272,7 +1349,7 @@ onBeforeUnmount(() => {
             </div>
           </Teleport>
 
-          <!-- 完全权限风险警示确认弹窗 -->
+          <!-- 自动模式风险警示确认弹窗 -->
           <DialogRoot v-model:open="fullAccessConfirmOpen">
             <DialogPortal>
               <DialogOverlay class="fixed inset-0 z-[80] bg-black/40 backdrop-blur-sm transition-opacity" />
@@ -1283,10 +1360,10 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="flex-1 min-w-0">
                     <DialogTitle class="text-[15px] font-semibold text-stone-900">
-                      确认启用完全权限？
+                      确认切换至自动模式（Auto）？
                     </DialogTitle>
                     <DialogDescription class="mt-2 text-[12.5px] leading-relaxed text-stone-600">
-                      启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、工作区外的文件修改或执行外部宿主命令。仅建议在你完全信任当前任务时使用。
+                      切换至自动模式后，智能体将获得授权按目标自主推进，不再弹出提问（ask_user）或常规审批确认（包括工作区外访问与命令执行），仅保留全局安全红线。已有待答问题将自动按最佳方案继续。
                     </DialogDescription>
                   </div>
                 </div>
@@ -1304,7 +1381,7 @@ onBeforeUnmount(() => {
                     data-testid="confirm-full-access-button"
                     @click="confirmFullAccess"
                   >
-                    启用完全权限
+                    启用自动模式
                   </button>
                 </div>
               </DialogContent>

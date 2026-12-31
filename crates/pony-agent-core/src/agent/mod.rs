@@ -192,6 +192,7 @@ pub use pony_observability::otel;
 pub mod planner;
 pub use pony_tools::plugin_host;
 pub use pony_tools::exit_plan_mode;
+pub use pony_tools::autonomy_mode;
 pub use pony_tools::plan_mode;
 pub use pony_observability::ponysentry;
 pub use pony_tools::path_permission;

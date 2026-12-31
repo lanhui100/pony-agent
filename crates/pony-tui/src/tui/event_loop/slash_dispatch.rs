@@ -1,11 +1,10 @@
 //! Normal 模式下 Enter 提交与斜杠命令分发（从 `tui_event_loop` 机械外移）。
 
 use std::fmt::Write as _;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::tui::{
-    AVAILABLE_COMMANDS, ChatMessage, InteractionMode, MessageRole, PermissionMode, ProviderItem,
+    AVAILABLE_COMMANDS, ChatMessage, InteractionMode, MessageRole, ProviderItem,
     ProviderRegistryStore, QueueFeedbackChannel, RuntimeMode, SelectionReset,
     StartTurnStreamCommand, SuspendedTurnContext, TaskCenterTab, TurnLoopInFlightGuard,
     TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch,
@@ -15,7 +14,7 @@ use crate::tui::{
     is_agent_roster_command,
     match_command_token, model_items_for_provider, new_session_id, now_epoch_ms,
     open_or_toggle_task_center_tab, return_to_main_session, panic_payload_message, parse_command_input,
-    mode_command_arg, perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
+    mode_command_arg, perform_update_check, plan_command_arg, projection, protocol_label,
     push_queued_message, refresh_session_selector, report_goal_rounds_stopped,
     require_turn_session_id, resolve_active_provider_id, resolve_context_window_tokens, rewind,
     run_goal_rounds, spawn_model_discovery, sub_session_switch_blocked,
@@ -87,6 +86,13 @@ if !input.is_empty() {
     // `known_command` 分发之前判定。
     if let Some(arg) = plan_command_arg(&input) {
         apply_plan_mode_switch(&mut ctx.state, &ctx.control_plane, &arg);
+        let collab_projection = ctx.control_plane.collaboration_mode_get(&ctx.state.session_id);
+        if let Some(mode_str) = collab_projection.get("mode").and_then(|v| v.as_str()) {
+            if let Some(collab) = pony_agent_core::CollaborationMode::from_mode_or_legacy(mode_str)
+            {
+                ctx.state.set_permission_mode(collab.permission_profile());
+            }
+        }
         ctx.dirty = true;
         return KeyFlow::ContinueLoop;
     }
@@ -205,37 +211,7 @@ if !input.is_empty() {
         || input.trim().eq_ignore_ascii_case("/permission")
         || input.trim().to_ascii_lowercase().starts_with("/permission ")
     {
-        let trimmed = input.trim();
-        let arg = if let Some(stripped) = trimmed.strip_prefix("/permission") {
-            stripped.trim()
-        } else if let Some(stripped) = trimmed.strip_prefix("/PERMISSION") {
-            stripped.trim()
-        } else {
-            ""
-        };
-        if arg.is_empty() {
-            ctx.state.rotate_permission_mode();
-        } else if let Ok(mode) = PermissionMode::from_str(arg) {
-            ctx.state.set_permission_mode(mode);
-        } else {
-            ctx.state.set_status_notice("无效的权限模式参数（可选：read-only | workspace-write | full-access）");
-            ctx.dirty = true;
-            return KeyFlow::ContinueLoop;
-        }
-        persist_tui_preferences(&ctx.state);
-        let notice = format!("权限模式已切换为: {}", ctx.state.permission_mode_label());
-        ctx.state.set_status_notice(notice);
-        ctx.state.messages.push(ChatMessage {
-            role: MessageRole::System,
-            content: format!(
-                "当前执行权限已设置为: {} ({})",
-                ctx.state.permission_mode_label(),
-                ctx.state.permission_mode.tool_authorization_mode()
-            ),
-            timestamp_ms: now_epoch_ms(),
-        });
-        ctx.dirty = true;
-        return KeyFlow::ContinueLoop;
+        return handle_permission_slash_command(ctx, &input);
     }
     // `/effort` 是 `/thinking` 的历史别名（不在命令表内，同样整串匹配）。
     if known_command == Some("/thinking")
@@ -301,7 +277,7 @@ if !input.is_empty() {
         // C18②：流式期可用性说明（旧文案让人以为生成中键盘全失效）。
         // 本轮：补 Ctrl+O（过程显示/隐藏），与 /settings 同字段。
         help.push_str(
-            "\n流式期仍可输入 · Enter 排队（本轮结束后自动发送） · Ctrl+T/Ctrl+R 可用（Ctrl+M 同 Ctrl+R，需 kitty 协议终端） · Ctrl+O 过程显示/隐藏 · Ctrl+P 切换权限",
+            "\n流式期仍可输入 · Enter 排队（本轮结束后自动发送） · Ctrl+T/Ctrl+R 可用（Ctrl+M 同 Ctrl+R，需 kitty 协议终端） · Ctrl+O 过程显示/隐藏 · Shift+Tab / Ctrl+P 切换协作模式",
         );
         // W3b：子会话语境下的唯一逃逸/切换路径（徽标同文案）。
         help.push_str(
@@ -1022,4 +998,23 @@ pub(crate) fn trim_input_and_shift_mentions(
         })
         .collect();
     (trimmed, shifted)
+}
+
+fn handle_permission_slash_command(ctx: &mut EventLoopCtx<'_>, input: &str) -> KeyFlow {
+    let trimmed = input.trim();
+    let arg = trimmed
+        .get("/permission".len()..)
+        .map_or("", str::trim);
+    if arg.is_empty() {
+        ctx.state.rotate_permission_mode();
+    } else if let Some(collab) = pony_agent_core::CollaborationMode::from_mode_or_legacy(arg) {
+        ctx.state.set_permission_mode(collab.permission_profile());
+    } else {
+        ctx.state.set_status_notice("无效的模式参数（可选：standard 审批 | auto 自动 | plan 规划）");
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+    super::sync_and_announce_collaboration_mode(ctx);
+    ctx.dirty = true;
+    KeyFlow::ContinueLoop
 }

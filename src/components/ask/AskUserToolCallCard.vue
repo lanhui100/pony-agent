@@ -97,25 +97,6 @@ const questionText = computed(() => {
   return props.tool.description ?? "";
 });
 
-const parsedResultSources = computed<Record<string, unknown>[]>(() => {
-  const sources: Record<string, unknown>[] = [];
-  if (props.tool.result) {
-    const parsedResult =
-      typeof props.tool.result === "string"
-        ? parseArgumentsText(props.tool.result)
-        : props.tool.result;
-    if (parsedResult) sources.push(parsedResult);
-  }
-  const parsedOutput = parseArgumentsText(props.tool.output ?? null);
-  if (parsedOutput) sources.push(parsedOutput);
-  return sources;
-});
-
-/** O1-A: 解析工具结果中的 `pending === true`（timed ask_user 超时后保留可答态）。 */
-const hasTimedPendingResult = computed<boolean>(() => {
-  return parsedResultSources.value.some((obj) => obj.pending === true);
-});
-
 /** 解析工具结果中的 `control_outcome_pending` 挂起控制哨兵（兼容历史持久化会话与 pending 竞态窗口）。 */
 const hasControlOutcomePendingResult = computed<boolean>(() => {
   return (
@@ -124,30 +105,13 @@ const hasControlOutcomePendingResult = computed<boolean>(() => {
   );
 });
 
-/** O1-A: 判断入参是否显式使用 timed 模式（`timeoutSeconds >= 0`）或已产出 timed pending 结果。 */
-const isTimedPendingMode = computed<boolean>(() => {
-  if (hasTimedPendingResult.value) {
-    return true;
-  }
-  const sources = [props.tool.arguments ?? null, parseArgumentsText(props.tool.argumentsText ?? null)];
-  return sources.some((args) => {
-    if (!args) return false;
-    const raw = args.timeoutSeconds;
-    return typeof raw === "number" && Number.isInteger(raw) && raw >= 0;
-  });
-});
-
 /**
- * 无匹配 pending 时的终态分支：若工具结果明确为 `{ pending: true }`（timed 超时保留可答），
- * 即使工具调用本身 status === "done" 也不得误标为"已回答/已完成"，必须保持 waiting 态；
- * 否则 done → 静态"已回答/已完成"；error → 失败态；其余 → waiting 待命态。
+ * 无匹配 pending 时的终态分支：持久 HITL 模式下，挂起哨兵在流式或加载中保持 waiting 态，
+ * done → 静态"已回答/已完成"；error → 失败态；其余 → waiting 待命态。
  */
 const terminalState = computed<"waiting" | "done" | "error" | null>(() => {
   if (matchingPending.value) {
     return null;
-  }
-  if (hasTimedPendingResult.value) {
-    return "waiting";
   }
   if (hasControlOutcomePendingResult.value) {
     return !props.turnActive && !askStore.loading ? "done" : "waiting";
@@ -236,13 +200,6 @@ async function cancelAsk() {
       >
         {{ tool.displayNameZh || tool.canonicalToolName || tool.toolName }}
       </span>
-      <span
-        v-if="matchingPending && isTimedPendingMode"
-        data-testid="ask-user-timed-pending-badge"
-        class="rounded-full border border-amber-300/70 bg-amber-50 px-1.5 py-0 text-[10px] font-medium text-amber-700"
-      >
-        待答 · 已保留可随时作答
-      </span>
       <LoaderCircle
         v-if="busy"
         class="h-3 w-3 animate-spin text-amber-500"
@@ -316,7 +273,7 @@ async function cancelAsk() {
         data-testid="ask-user-waiting"
       >
         <LoaderCircle class="h-3 w-3 animate-spin" />
-        <span>{{ hasTimedPendingResult ? "待答：问题已保留，模型已继续独立工作…" : "等待用户回答…" }}</span>
+        <span>等待用户回答…</span>
       </div>
       <div
         v-else-if="terminalState === 'done'"

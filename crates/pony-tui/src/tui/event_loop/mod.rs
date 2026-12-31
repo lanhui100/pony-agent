@@ -790,18 +790,7 @@ pub(crate) fn tui_event_loop(
                         key.modifiers,
                     ) {
                         ctx.state.rotate_permission_mode();
-                        persist_tui_preferences(&ctx.state);
-                        let notice = format!("权限模式已切换为: {}", ctx.state.permission_mode_label());
-                        ctx.state.set_status_notice(notice);
-                        ctx.state.messages.push(ChatMessage {
-                            role: MessageRole::System,
-                            content: format!(
-                                "当前执行权限已设置为: {} ({})",
-                                ctx.state.permission_mode_label(),
-                                ctx.state.permission_mode.tool_authorization_mode()
-                            ),
-                            timestamp_ms: now_epoch_ms(),
-                        });
+                        sync_and_announce_collaboration_mode(&mut ctx);
                         ctx.mark_immediate();
                         continue 'main_loop;
                     }
@@ -2105,5 +2094,64 @@ mod subagent_settlement_gate_tests {
         state.set_input("我正在写草稿");
         assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
         assert_eq!(state.input_buffer, "我正在写草稿");
+    }
+}
+
+pub(super) fn sync_and_announce_collaboration_mode(ctx: &mut EventLoopCtx<'_>) {
+    let settled_runs = match crate::tui::sync_collaboration_mode_to_control_plane(
+        &mut ctx.state,
+        &ctx.control_plane,
+    ) {
+        Ok(runs) => runs,
+        Err(err) => {
+            let current = ctx.control_plane.collaboration_mode_get(&ctx.state.session_id);
+            if let Some(mode_str) = current.get("mode").and_then(|v| v.as_str()) {
+                if let Some(collab) =
+                    pony_agent_core::CollaborationMode::from_mode_or_legacy(mode_str)
+                {
+                    ctx.state.set_permission_mode(collab.permission_profile());
+                }
+            }
+            ctx.state
+                .set_status_notice(format!("协作模式同步失败: {err}"));
+            return;
+        }
+    };
+    persist_tui_preferences(&ctx.state);
+    let settled = settled_runs.len();
+    let collab =
+        pony_agent_core::CollaborationMode::from_permission_profile(ctx.state.permission_mode);
+    let notice = if settled > 0 {
+        format!(
+            "协作模式已切换为: {}（已自动放行 {} 项待答）",
+            ctx.state.permission_mode_label(),
+            settled
+        )
+    } else {
+        format!("协作模式已切换为: {}", ctx.state.permission_mode_label())
+    };
+    ctx.state.set_status_notice(notice);
+    ctx.state.messages.push(ChatMessage {
+        role: MessageRole::System,
+        content: format!(
+            "当前协作模式已设置为: {} ({})",
+            ctx.state.permission_mode_label(),
+            collab.as_str()
+        ),
+        timestamp_ms: now_epoch_ms(),
+    });
+    // 切换至自动模式并自动放行未决 Ask 后，若会话当前空闲（含重启后历史加载的挂起态），
+    // 自动派发 AskResumeTurn 续轮，避免会话停留在 idle 等待用户再发消息。
+    if collab == pony_agent_core::CollaborationMode::Auto
+        && settled > 0
+        && !ctx.state.is_streaming
+        && !ctx
+            .turn_loop_in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&ctx.state.session_id)
+    {
+        let run_id = settled_runs.last().cloned().unwrap_or_default();
+        let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
     }
 }

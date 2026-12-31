@@ -300,7 +300,7 @@ fn c5_bottom_row_reasoning_effort_label_is_plain_english() {
             "状态条必须含 `model · <英文档位>`（{expected}），实际：{bottom:?}"
         );
         assert!(
-            bottom.contains("权限 · "),
+            bottom.contains("模式 · "),
             "模型与权限必须**同帧**可见（不再时分轮播），实际：{bottom:?}"
         );
         assert!(

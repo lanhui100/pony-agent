@@ -786,12 +786,12 @@ fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
         None => model_label,
     };
     let (perm_text, perm_style) = match state.permission_mode {
-        PermissionMode::ReadOnly => ("权限 · 只读".to_string(), Style::default().fg(theme::WARN)),
+        PermissionMode::ReadOnly => ("模式 · 规划".to_string(), Style::default().fg(theme::WARN)),
         PermissionMode::WorkspaceWrite => {
-            ("权限 · 工作区".to_string(), Style::default().fg(theme::MUTED))
+            ("模式 · 审批".to_string(), Style::default().fg(theme::MUTED))
         }
         PermissionMode::FullAccess => (
-            "权限 · 完全访问".to_string(),
+            "模式 · 自动".to_string(),
             Style::default().fg(theme::ACCENT),
         ),
     };

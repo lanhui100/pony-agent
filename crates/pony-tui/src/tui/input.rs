@@ -29,9 +29,10 @@ pub fn is_hide_process_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool 
     modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('o')
 }
 
-/// Ctrl+P 是否为「轮转切换工具权限级别」快捷键。
+/// Shift+Tab（主快捷键）或 Ctrl+P（兼容）是否为「轮转切换协作模式（审批/自动/规划）」快捷键。
 pub fn is_permission_mode_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
-    modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('p')
+    (modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('p'))
+        || code == KeyCode::BackTab
 }
 
 /// Ctrl+L 是否为「切换消息流 / Bots 模式」全局快捷键。
@@ -58,6 +59,9 @@ pub fn should_handle_global_permission_shortcut(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> bool {
+    if code == KeyCode::BackTab {
+        return matches!(*mode, InteractionMode::Normal | InteractionMode::AskUserQuestion);
+    }
     *mode != InteractionMode::SelectingModel && is_permission_mode_shortcut(code, modifiers)
 }
 

@@ -15,7 +15,7 @@
 // 「最后一行」只用于证明底面不再承载工作区/指标（ADR 0078 §决策 6/8）。
 //
 // ADR 0119（implemented，取代 0078 的「最后一行只承载模型身份」）：底面最后一行是**状态行
-// 右槽**，按 3s 时分轮播「模型身份」与「权限 · <级别>」。故凡断言底面行**内容/前景色**的用例
+// 右槽**，按 3s 时分轮播「模型身份」与「模式 · <级别>」。故凡断言底面行**内容/前景色**的用例
 // 必须先 `pin_carousel_phase()` 钉住相位——否则 `status_carousel_started_at = None` 时相位取
 // 墙钟毫秒 % 周期，断言会随机红（模型相位 GHOST / 权限相位 MUTED）。
 
@@ -121,7 +121,7 @@ fn content_geometry(terminal_width: u16) -> (u16, u16) {
 /// 数值指标簇所在行 = **header(row 0)**。
 ///
 /// ADR 0078（implemented）把「cwd + 指标」的底面行契约修订为：指标簇锚定 header 右槽；
-/// ADR 0119 起底面最后一行是状态行右槽（模型身份 / 权限 · 级别 时分轮播）。
+/// ADR 0119 起底面最后一行是状态行右槽（模型身份 / 模式 · 级别 时分轮播）。
 /// 故本文件「指标行」断言一律读 row 0，「最后一行」只用于证明底面不再承载指标。
 fn metrics_row(buf: &Buffer) -> String {
     row_text(buf, 0)
@@ -939,7 +939,7 @@ fn a10_degenerate_widths_and_overlay_mode_degrade_without_panic() {
 // ---------------------------------------------------------------------------
 // A12（ADR 0078 §决策 1/6/8 + ADR 0119）：header 右簇 = FAINT 前景（品牌 ACCENT+BOLD、
 // 工作区 MUTED）；底面行 = 状态行右槽 on CANVAS：模型相位 = GHOST 模型身份、
-// 权限相位 = 「权限 · 工作区」MUTED；呼吸行 28 = 色带内 SURFACE 空白。
+// 权限相位 = 「模式 · 审批」MUTED；呼吸行 28 = 色带内 SURFACE 空白。
 // ---------------------------------------------------------------------------
 
 /// v3 R11：段间分隔符必须恰好是 `" · "`；只检测**真正的孤立分隔符**。
@@ -1044,7 +1044,7 @@ fn a12_metrics_row_is_ghost_on_canvas_and_breathing_row_is_band_surface() {
         "底面行必须含模型身份，实际 {bottom:?}"
     );
     assert!(
-        bottom.contains("权限 · "),
+        bottom.contains("模式 · "),
         "底面行必须含权限级别（同帧可见），实际 {bottom:?}"
     );
     for needle in ["↑", "↓", "缓存", "上下文", "—"] {
@@ -1154,7 +1154,7 @@ fn a12_metrics_row_is_ghost_on_canvas_and_breathing_row_is_band_surface() {
     );
     let same_frame = row_text(&buf, 29);
     assert!(
-        same_frame.contains("权限 · 工作区"),
+        same_frame.contains("模式 · 审批"),
         "同一帧必须同时可见权限级别，实际 {:?}",
         same_frame.trim()
     );

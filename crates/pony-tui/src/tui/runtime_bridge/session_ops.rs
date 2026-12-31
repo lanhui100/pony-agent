@@ -1590,6 +1590,16 @@ pub(crate) fn hydrate_state_from_session(
     );
     state.active_workspace_id = resumed_id;
     state.workspace = resumed_path;
+    let collab_projection = control_plane.collaboration_mode_get(session_id);
+    if let Some(collab) = collab_projection
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .and_then(pony_agent_core::CollaborationMode::from_mode_or_legacy)
+    {
+        state.set_permission_mode(collab.permission_profile());
+    }
+    let plan_projection = control_plane.plan_mode_get(session_id);
+    state.update_plan_from_projection(&plan_projection);
     state.workspace_file_index.reset_root(state.workspace.clone());
     state.mention_spans.clear();
     state.mention_popup.clear();

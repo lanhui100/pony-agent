@@ -427,7 +427,7 @@ fn a7_settings_panel_rows_and_render() {
         "C7：基线下前三项均为关闭，必须渲染 3 个 `[关]`，实际屏幕 = {text}"
     );
     assert!(
-        squeeze(&text).contains(&squeeze("[工作区]")),
+        squeeze(&text).contains(&squeeze("[审批]")),
         "C7：默认权限模式必须渲染 `[工作区]`，实际屏幕 = {text}"
     );
 

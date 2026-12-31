@@ -7,7 +7,7 @@ use pony_agent_core::agent::control_plane::{HostControlPlane, HostControlPlaneBu
 use pony_agent_core::agent::dispatcher::{DispatchContext, GovernedDispatcher};
 use pony_agent_core::agent::governed_executor::LegacyCompatiblePolicyEvaluator;
 use pony_agent_core::agent::graph::{
-    GraphAskWaitBinding, GraphRun, GraphRunPhase, GraphRunStore, GraphRunner,
+    GraphRun, GraphRunPhase, GraphRunStore, GraphRunner,
 };
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
 use pony_agent_core::agent::session::SessionStore;
@@ -121,7 +121,7 @@ fn open_ask_state(session_id: &str, handle: &PendingUiRequest) -> TuiState {
             plan_review: None,
         }],
     )
-    .with_timed_timeout(Some(120));
+;
     ask.custom_input = "先灰度 10%".to_string();
     let mut state = TuiState {
         session_id: session_id.to_string(),
@@ -147,88 +147,21 @@ fn ask_user_tool_result_label_matches_expected_variants() {
 }
 
 #[test]
-fn timed_ask_degrades_to_non_blocking_badge_and_survives_polling() {
-    let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-1", "call-l3-1");
-    let mut state = open_ask_state("sess-l3-1", &handle);
-    state.is_streaming = true;
+fn switching_to_auto_mode_settles_pending_ask_and_closes_overlay() {
+    let (cp, handle) = build_control_plane_with_pending_ask("sess-auto-settle-1", "call-auto-1");
+    let mut state = open_ask_state("sess-auto-settle-1", &handle);
+    state.permission_mode = PermissionMode::FullAccess;
 
-    let degraded = maybe_degrade_timed_ask_on_turn_progress(&mut state, &cp);
-    assert!(degraded, "timed ask 仍 Pending 时应降级为非阻塞待答条");
-    assert_eq!(state.mode, InteractionMode::Normal, "应退出模态释放输入框");
-    assert!(state.pending_request.is_some(), "宿主句柄必须保留");
+    let settled = sync_collaboration_mode_to_control_plane(&mut state, &cp);
+    let settled = settled.expect("切换至自动模式同步控制面应成功");
+    assert_eq!(settled.len(), 1, "切换至自动模式应自动结算本会话未决 Pending Ask");
+    assert_eq!(state.mode, InteractionMode::Normal, "自动放行后应关闭 Ask 模态释放输入框");
+    assert!(state.pending_request.is_none(), "已结算的 Ask 句柄应清空");
     assert!(
-        state
-            .ask_user_state
-            .as_ref()
-            .is_some_and(AskUserState::is_minimized),
-        "ask_user_state 应标记为 minimized"
-    );
-    assert_eq!(
-        state
-            .status_notice
-            .as_ref()
-            .map(|(text, _)| text.as_str()),
-        Some(ASK_TIMED_DEGRADED_NOTICE)
-    );
-    assert_eq!(
-        status_bar::minimized_pending_ask_badge(&state).as_deref(),
-        Some("待答提问 · Alt+A / /ask 唤回")
-    );
-
-    // 500ms 轮询同步时不得重新弹出模态框打断用户输入
-    let changed = sync_pending_control_request(&mut state, &cp);
-    assert!(!changed, "轮询不应重新强弹已降级的待答提问");
-    assert_eq!(state.mode, InteractionMode::Normal);
-
-    // 流式期状态栏应展示待答徽标（status_notice 在流式期让位给持续徽标）
-    let line = status_bar::status_line(&state, 120);
-    let rendered: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    assert!(
-        rendered.contains("待答提问"),
-        "流式期状态栏应可见待答徽标，实际：{rendered}"
-    );
-
-    // 同时存在排队消息时，待答徽标应合并展示排队计数而非隐藏队列
-    assert!(push_queued_message(&mut state.queued_user_messages, "排队测试消息"));
-    assert_eq!(
-        status_bar::minimized_pending_ask_badge(&state).as_deref(),
-        Some("待答提问 · 排队 1 条 · Alt+A / /ask 唤回")
-    );
-}
-
-#[test]
-fn hard_wait_suspended_ask_is_never_degraded_by_turn_progress() {
-    let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-hw", "call-hw");
-    cp.graph_bind_ask_wait(
-        "run-timed-1",
-        GraphAskWaitBinding {
-            request_id: handle.request_id.clone(),
-            expected_version: handle.version,
-            run_id: "run-timed-1".to_string(),
-            turn_id: "turn-call-hw".to_string(),
-            session_id: Some("sess-l3-hw".to_string()),
-            call_id: "call-hw".to_string(),
-            tool_name: "Ask".to_string(),
-            assistant_transcript: serde_json::json!({ "assistantMessage": {} }),
-            created_at_ms: 1_000,
-        },
-    )
-    .expect("bind ask wait");
-
-    assert!(cp.is_ask_hard_waiting(
-        "sess-l3-hw",
-        &handle.request_id,
-        handle.run_id.as_deref()
-    ));
-    let mut state = open_ask_state("sess-l3-hw", &handle);
-    let degraded = maybe_degrade_timed_ask_on_turn_progress(&mut state, &cp);
-    assert!(!degraded, "HardWait 挂起中的提问绝不得被误降级");
-    assert_eq!(state.mode, InteractionMode::AskUserQuestion);
-    assert!(
-        state
-            .ask_user_state
-            .as_ref()
-            .is_some_and(|ask| !ask.is_minimized())
+        cp.list_pending_asks(Some("sess-auto-settle-1"))
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "持久化存储中不应再残留未决 Ask"
     );
 }
 
