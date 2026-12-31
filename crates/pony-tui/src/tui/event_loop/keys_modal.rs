@@ -278,8 +278,13 @@ if ctx.state.mode == InteractionMode::SelectingReasoningEffort {
 // 按键分支统一收敛到 `handle_settings_key`（唯一入口，面板态吸收所有按键 ⇒
 // 字符键不会漏进 Composer）；返回 `Some` 才落盘，状态机层保持纯内存（契约 C8）。
 if ctx.state.mode == InteractionMode::Settings {
-    if ctx.state.handle_settings_key(key.code).is_some() {
+    if let Some((key_name, _)) = ctx.state.handle_settings_key(key.code) {
         persist_tui_preferences(&ctx.state);
+        // 「默认权限模式」是协作模式的真源：切换后必须同点同步控制面，否则内核自治轴/规划态
+        // 与 UI 分叉（此前只有 Ctrl+P / `/permission` 两条路径同步过）。
+        if key_name == "default_permission_mode" {
+            super::sync_collaboration_mode(ctx, false);
+        }
     }
     return KeyFlow::ContinueLoop;
 }

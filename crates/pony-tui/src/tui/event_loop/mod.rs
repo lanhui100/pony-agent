@@ -783,11 +783,15 @@ pub(crate) fn tui_event_loop(
                         continue 'main_loop;
                     }
 
-                    // 全局快捷键（模型面板除外，面板内 Ctrl+P 用于加入/移出智选）：Ctrl+P 轮转切换工具执行权限。
+                    // 全局快捷键（模型面板除外，面板内 Ctrl+P 用于加入/移出智选）：
+                    // Shift+Tab（主）/ Ctrl+P（兼容）轮转切换协作模式。
+                    // 任务抽屉打开时 BackTab 归抽屉切页签（抽屉是非模态覆盖层，mode 仍是 Normal），
+                    // 故把抽屉状态一并交给判定，否则会抢在下方抽屉分支之前把 BackTab 吞成模式轮转。
                     if should_handle_global_permission_shortcut(
                         &ctx.state.mode,
                         key.code,
                         key.modifiers,
+                        ctx.state.task_center.is_some(),
                     ) {
                         ctx.state.rotate_permission_mode();
                         sync_and_announce_collaboration_mode(&mut ctx);
@@ -2097,7 +2101,11 @@ mod subagent_settlement_gate_tests {
     }
 }
 
-pub(super) fn sync_and_announce_collaboration_mode(ctx: &mut EventLoopCtx<'_>) {
+/// 把 `TuiState.permission_mode` 对应的协作模式同步到控制面。
+///
+/// `announce=true` 时播报状态条与系统消息（用户主动切换：Shift+Tab / Ctrl+P / `/permission`）；
+/// `announce=false` 时静默同步（偏好/新会话/启动对齐：只把 UI 真源落到控制面，不刷屏）。
+pub(super) fn sync_collaboration_mode(ctx: &mut EventLoopCtx<'_>, announce: bool) {
     let settled_runs = match crate::tui::sync_collaboration_mode_to_control_plane(
         &mut ctx.state,
         &ctx.control_plane,
@@ -2121,25 +2129,27 @@ pub(super) fn sync_and_announce_collaboration_mode(ctx: &mut EventLoopCtx<'_>) {
     let settled = settled_runs.len();
     let collab =
         pony_agent_core::CollaborationMode::from_permission_profile(ctx.state.permission_mode);
-    let notice = if settled > 0 {
-        format!(
-            "协作模式已切换为: {}（已自动放行 {} 项待答）",
-            ctx.state.permission_mode_label(),
-            settled
-        )
-    } else {
-        format!("协作模式已切换为: {}", ctx.state.permission_mode_label())
-    };
-    ctx.state.set_status_notice(notice);
-    ctx.state.messages.push(ChatMessage {
-        role: MessageRole::System,
-        content: format!(
-            "当前协作模式已设置为: {} ({})",
-            ctx.state.permission_mode_label(),
-            collab.as_str()
-        ),
-        timestamp_ms: now_epoch_ms(),
-    });
+    if announce {
+        let notice = if settled > 0 {
+            format!(
+                "协作模式已切换为: {}（已自动放行 {} 项待答）",
+                ctx.state.permission_mode_label(),
+                settled
+            )
+        } else {
+            format!("协作模式已切换为: {}", ctx.state.permission_mode_label())
+        };
+        ctx.state.set_status_notice(notice);
+        ctx.state.messages.push(ChatMessage {
+            role: MessageRole::System,
+            content: format!(
+                "当前协作模式已设置为: {} ({})",
+                ctx.state.permission_mode_label(),
+                collab.as_str()
+            ),
+            timestamp_ms: now_epoch_ms(),
+        });
+    }
     // 切换至自动模式并自动放行未决 Ask 后，若会话当前空闲（含重启后历史加载的挂起态），
     // 自动派发 AskResumeTurn 续轮，避免会话停留在 idle 等待用户再发消息。
     if collab == pony_agent_core::CollaborationMode::Auto
@@ -2154,4 +2164,8 @@ pub(super) fn sync_and_announce_collaboration_mode(ctx: &mut EventLoopCtx<'_>) {
         let run_id = settled_runs.last().cloned().unwrap_or_default();
         let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
     }
+}
+
+pub(super) fn sync_and_announce_collaboration_mode(ctx: &mut EventLoopCtx<'_>) {
+    sync_collaboration_mode(ctx, true);
 }

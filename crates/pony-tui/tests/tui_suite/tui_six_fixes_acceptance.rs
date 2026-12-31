@@ -863,6 +863,7 @@ fn model_panel_ctrl_p_bypasses_global_permission_shortcut_and_toggles_smart_rout
             &tui::InteractionMode::SelectingModel,
             KeyCode::Char('p'),
             KeyModifiers::CONTROL,
+            false,
         ),
         "模型面板内 Ctrl+P 不得被全局权限切换快捷键拦截"
     );
@@ -871,8 +872,28 @@ fn model_panel_ctrl_p_bypasses_global_permission_shortcut_and_toggles_smart_rout
             &tui::InteractionMode::Normal,
             KeyCode::Char('p'),
             KeyModifiers::CONTROL,
+            false,
         ),
         "Normal 模式下 Ctrl+P 仍应触发权限模式轮转"
+    );
+    // 任务抽屉是非模态覆盖层（mode 仍为 Normal）：BackTab 归抽屉切页签，不得被全局分支吞掉。
+    assert!(
+        !tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::Normal,
+            KeyCode::BackTab,
+            KeyModifiers::NONE,
+            true,
+        ),
+        "任务抽屉打开时 BackTab 必须留给抽屉切页签（PrevTab），不得触发协作模式轮转"
+    );
+    assert!(
+        tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::Normal,
+            KeyCode::BackTab,
+            KeyModifiers::NONE,
+            false,
+        ),
+        "抽屉关闭时 Normal 模式下 BackTab 仍应触发协作模式轮转"
     );
 
     let path = std::env::temp_dir().join(format!(

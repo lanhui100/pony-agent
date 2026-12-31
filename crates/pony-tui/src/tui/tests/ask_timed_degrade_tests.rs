@@ -166,6 +166,37 @@ fn switching_to_auto_mode_settles_pending_ask_and_closes_overlay() {
 }
 
 #[test]
+fn startup_preference_full_access_syncs_auto_mode_to_control_plane() {
+    // 审核 P1 回归：偏好里存的是「自动」时，启动后必须把协作模式同步到控制面，
+    // 否则 UI 显示自动、内核自治轴仍是 Interactive（Ask 照样打断）。
+    let (cp, _handle) =
+        build_control_plane_with_pending_ask("sess-startup-pref-auto", "call-startup-pref-auto");
+    let mut state = TuiState {
+        session_id: "sess-startup-pref-auto".to_string(),
+        ..TuiState::default()
+    };
+    state.apply_tui_preferences(&pony_agent_core::agent::tui_preferences::TuiPreferences {
+        default_permission_mode: PermissionMode::FullAccess,
+        ..pony_agent_core::agent::tui_preferences::TuiPreferences::default()
+    });
+
+    let _ = sync_collaboration_mode_to_control_plane(&mut state, &cp)
+        .expect("启动偏好同步应成功");
+
+    let projection = cp.collaboration_mode_get("sess-startup-pref-auto");
+    assert_eq!(
+        projection.get("mode").and_then(|v| v.as_str()),
+        Some("auto"),
+        "偏好=FullAccess 启动后控制面应为 auto 协作模式"
+    );
+    assert_eq!(
+        projection.get("autonomous").and_then(|v| v.as_bool()),
+        Some(true),
+        "偏好=FullAccess 启动后自治轴应开启"
+    );
+}
+
+#[test]
 fn recall_restores_overlay_preserving_draft_and_handles_settled_or_empty() {
     let (cp, handle) = build_control_plane_with_pending_ask("sess-l3-2", "call-l3-2");
     let mut state = open_ask_state("sess-l3-2", &handle);

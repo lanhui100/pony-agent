@@ -51,15 +51,22 @@ pub fn should_handle_bots_layout_shortcut(
     *mode == InteractionMode::Normal && is_bots_layout_shortcut(code, modifiers)
 }
 
-/// 当前模态下是否应由全局分支消费 Ctrl+P（轮转权限模式）。
+/// 当前模态下是否应由全局分支消费权限轮转快捷键（Shift+Tab 主 / Ctrl+P 兼容）。
 ///
-/// 模型面板（`SelectingModel`）内 Ctrl+P 专用于加入/移出「智选」，因此必须放行到模态分支。
+/// - Ctrl+P：模型面板（`SelectingModel`）内专用于加入/移出「智选」，因此必须放行到模态分支。
+/// - Shift+Tab（`BackTab`）：仅 `Normal` / `AskUserQuestion` 生效，且**任务抽屉打开时必须让位** ——
+///   抽屉是非模态覆盖层（`toggle_task_center` 不改 `mode`，仍是 `Normal`），`Tab`/`BackTab`
+///   归它切页签，而全局分支在事件循环里排在抽屉分支之前，不排除就会被吞成权限轮转。
 pub fn should_handle_global_permission_shortcut(
     mode: &InteractionMode,
     code: KeyCode,
     modifiers: KeyModifiers,
+    task_center_open: bool,
 ) -> bool {
     if code == KeyCode::BackTab {
+        if task_center_open {
+            return false;
+        }
         return matches!(*mode, InteractionMode::Normal | InteractionMode::AskUserQuestion);
     }
     *mode != InteractionMode::SelectingModel && is_permission_mode_shortcut(code, modifiers)

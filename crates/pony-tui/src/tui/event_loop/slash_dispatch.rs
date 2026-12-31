@@ -263,6 +263,9 @@ if !input.is_empty() {
         let _cleared_cooldowns =
             pony_agent_core::agent::provider::reset_global_cooldowns();
         let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
+        // `/clear` 换新 session_id：协作模式按会话存储，不同步会让新会话退回默认「审批」，
+        // 与状态条仍显示的当前模式分叉。这里静默落盘，不覆盖「上下文已清空」提示。
+        super::sync_collaboration_mode(ctx, false);
         ctx.state.set_status_notice("上下文已清空");
         return KeyFlow::ContinueLoop;
     }
