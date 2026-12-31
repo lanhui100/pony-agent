@@ -230,7 +230,20 @@ fn header_block(rendered: &str) -> String {
 
 #[test]
 fn base_prompt_carries_all_three_mandatory_semantics() {
-    assert_three_semantics(base_prompt_template(), "C1/base_prompt_template");
+    // 模板层以占位符声明式绑定技能边界与去重条款，渲染后由下方测试校验完整三条语义。
+    let template = base_prompt_template();
+    assert!(
+        template.contains("{{tool:skill_load}}"),
+        "[C1/base_prompt_template] 缺少 {{{{tool:skill_load}}}} 技能加载占位符"
+    );
+    assert!(
+        template.contains("{{guideline:skill_catalog_boundary}}"),
+        "[C1/base_prompt_template] 缺少 {{{{guideline:skill_catalog_boundary}}}} 占位符"
+    );
+    assert!(
+        template.contains("{{guideline:skill_no_duplicate_loading}}"),
+        "[C1/base_prompt_template] 缺少 {{{{guideline:skill_no_duplicate_loading}}}} 占位符"
+    );
 }
 
 #[test]

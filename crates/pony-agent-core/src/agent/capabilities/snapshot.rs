@@ -27,12 +27,10 @@ pub struct TurnCapabilitySnapshot {
     pub rendered_team_policy: Option<Arc<str>>,
     /// 轮初冻结的预设子智能体追加角色块（仅预设子会话存在）。
     pub rendered_preset_persona: Option<Arc<str>>,
-    /// 宿主显式固定的不可变系统提示词（存在时在 Standard 与 Minimal 模式下均优先于内置模板）。
+    /// 宿主显式固定的不可变系统提示词（存在时在 Standard 与 Minimal 模式下均优先于内置模板，并跳过默认 domain profile 注入）。
     pub immutable_system_prompt: Option<Arc<str>>,
     /// 轮初冻结的执行策略（供技能目录后置过滤，不污染全局 hotloader）。
     pub execution_policy: Option<Arc<pony_protocol::execution_policy::ExecutionPolicy>>,
-    /// 是否由宿主通过 `immutable_system_prompt` 锁定系统提示词（为 true 时跳过默认 domain profile 注入）。
-    pub has_immutable_system_prompt: bool,
 }
 
 impl std::fmt::Debug for TurnCapabilitySnapshot {
@@ -47,14 +45,19 @@ impl std::fmt::Debug for TurnCapabilitySnapshot {
             .field("rendered_base_prompt_len", &self.rendered_base_prompt.len())
             .field("has_team_policy", &self.rendered_team_policy.is_some())
             .field("has_preset_persona", &self.rendered_preset_persona.is_some())
-            .field("has_immutable_system_prompt", &self.immutable_system_prompt.is_some())
+            .field("has_immutable_system_prompt", &self.has_immutable_system_prompt())
             .field("has_execution_policy", &self.execution_policy.is_some())
-            .field("has_immutable_system_prompt", &self.has_immutable_system_prompt)
             .finish()
     }
 }
 
 impl TurnCapabilitySnapshot {
+    /// 是否由宿主通过 `immutable_system_prompt` 锁定系统提示词。
+    #[must_use]
+    pub fn has_immutable_system_prompt(&self) -> bool {
+        self.immutable_system_prompt.is_some()
+    }
+
     /// 判断指定工具名（model_name 或 canonical/primitive 名）是否处于本轮活跃集合内。
     #[must_use]
     pub fn allows_tool_name(&self, tool_name: &str) -> bool {

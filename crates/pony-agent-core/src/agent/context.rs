@@ -1879,7 +1879,7 @@ mod tests {
         assert!(request
             .observation
             .stable_prefix_text
-            .contains("Conclusion first: Put core conclusions"));
+            .contains("Conclusion first & concise: Lead with core conclusions"));
         assert!(request
             .observation
             .stable_prefix_text

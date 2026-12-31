@@ -362,7 +362,7 @@ pub(crate) fn infer_domain_profile_prompt(
     turn_context: &crate::agent::context::TurnContext,
     capability_snapshot: Option<&crate::agent::capabilities::TurnCapabilitySnapshot>,
 ) -> &'static str {
-    if capability_snapshot.is_some_and(|snap| snap.has_immutable_system_prompt) {
+    if capability_snapshot.is_some_and(|snap| snap.has_immutable_system_prompt()) {
         return "";
     }
     let coding_prompt = if is_readonly_or_no_run(capability_snapshot) {
@@ -633,8 +633,8 @@ mod tests {
             rendered_base_prompt: Arc::from(""),
             rendered_team_policy: None,
             rendered_preset_persona: None,
+            immutable_system_prompt: None,
             execution_policy: None,
-            has_immutable_system_prompt: false,
         };
         assert_eq!(
             infer_domain_profile_prompt(&coding_ctx, Some(&empty_snap)),
@@ -716,7 +716,7 @@ mod tests {
 
         // 8. Host-pinned immutable_system_prompt skips default domain profile regardless of workspace_mode
         let immutable_snap = TurnCapabilitySnapshot {
-            has_immutable_system_prompt: true,
+            immutable_system_prompt: Some(Arc::from("pinned")),
             ..readonly_snap
         };
         assert_eq!(
