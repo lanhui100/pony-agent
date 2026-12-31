@@ -23,6 +23,7 @@ import { parseCliVersion } from "./check-cli-manifest-advances.mjs";
 import {
   CLI_MANIFEST_ASSET,
   CLI_MANIFEST_SCHEMA,
+  CLI_MANIFEST_SURFACE,
   PUBLISHED_PLATFORM_IDS,
   REQUIRED_PLATFORMS,
   assetNameFor,
@@ -119,6 +120,7 @@ export function buildCliManifest({
   }
   return {
     schema: CLI_MANIFEST_SCHEMA,
+    surface: CLI_MANIFEST_SURFACE,
     version,
     generated_at: generatedAt,
     platforms: sorted,

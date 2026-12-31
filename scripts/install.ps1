@@ -110,6 +110,9 @@ $manifest = [string]$manifestRaw | ConvertFrom-Json
 if ($manifest.schema -ne 'pony-cli-manifest') {
     throw "invalid manifest schema: $($manifest.schema)"
 }
+if ($null -ne $manifest.surface -and [string]$manifest.surface -ne 'cli') {
+    throw "invalid manifest surface: $($manifest.surface)"
+}
 $version = [string]$manifest.version
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\z') {
     throw "invalid manifest version: $version"

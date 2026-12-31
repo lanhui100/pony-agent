@@ -289,8 +289,8 @@ function parse_platforms(   pname) {
 }
 function parse_manifest(   key, seen_schema, seen_version, seen_generated, seen_platforms) {
   expect_punct("{")
-  seen_schema = 0; seen_version = 0; seen_generated = 0; seen_platforms = 0
-  schema_val = ""; version_val = ""
+  seen_schema = 0; seen_surface = 0; seen_version = 0; seen_generated = 0; seen_platforms = 0
+  schema_val = ""; surface_val = ""; version_val = ""
   if (peek_kind() == "punct" && peek_val() == "}") fail("manifest object is empty")
   while (1) {
     key = expect_string("top-level key")
@@ -299,6 +299,10 @@ function parse_manifest(   key, seen_schema, seen_version, seen_generated, seen_
       if (seen_schema) fail("duplicate schema key")
       seen_schema = 1
       schema_val = expect_string("schema")
+    } else if (key == "surface") {
+      if (seen_surface) fail("duplicate surface key")
+      seen_surface = 1
+      surface_val = expect_string("surface")
     } else if (key == "version") {
       if (seen_version) fail("duplicate version key")
       seen_version = 1
@@ -331,6 +335,7 @@ END {
   tokenize()
   parse_manifest()
   if (schema_val != "pony-cli-manifest") fail("schema must be pony-cli-manifest")
+  if (seen_surface && surface_val != "cli") fail("surface must be cli")
   if (version_val !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) fail("version must be X.Y.Z")
   if (!(platform in asset_of)) fail("platform " platform " is missing from manifest platforms")
   for (i = 1; i <= platform_count; i++) {

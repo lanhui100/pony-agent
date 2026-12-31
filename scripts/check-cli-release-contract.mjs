@@ -18,12 +18,15 @@ import { fileURLToPath } from "node:url";
 
 import {
   CLI_MANIFEST_ASSET,
+  CLI_MANIFEST_SURFACE,
+  DESKTOP_MANIFEST_SURFACE,
   evaluateReleaseContract,
   parseClientManifestAssetConstant,
   parseClientPlatformVocabulary,
   parseWorkflowMatrix,
   parseWorkflowPlatformIds,
 } from "./cli-platforms.mjs";
+import { buildCliManifest } from "./build-cli-manifest.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const UPDATER_REL = "crates/pony-agent-core/src/agent/updater.rs";
@@ -51,6 +54,36 @@ export function checkCliReleaseContract(repoRoot = REPO_ROOT) {
   // 必需平台的构建必须真的编译 `pony`（而不是别的 bin）。
   if (!workflowText.includes("--bin pony")) {
     problems.push("release.yml 的 CLI 构建未使用 `cargo build --release --bin pony`");
+  }
+  // 发布清单 surface 标识：桌面端 latest.json 由 workflow 写入 desktop，CLI 清单由 build-cli-manifest.mjs 写入 cli。
+  if (!workflowText.includes(`surface = "${DESKTOP_MANIFEST_SURFACE}"`)) {
+    problems.push(
+      `release.yml 装配桌面端 latest.json 时未写入 surface = "${DESKTOP_MANIFEST_SURFACE}"` +
+        "（清单必须按运行端标注 surface，见 ADR 2026-12-30-release-manifest-surface-field）"
+    );
+  }
+  try {
+    const probe = buildCliManifest({
+      version: "0.0.1",
+      generatedAt: "2026-01-01T00:00:00Z",
+      entries: [
+        {
+          platform: "linux-x86_64",
+          asset: "pony-tui_0.0.1_linux-x86_64",
+          sha256: "0".repeat(64),
+          size: 1,
+        },
+      ],
+      requirePlatform: null,
+    });
+    if (probe.surface !== CLI_MANIFEST_SURFACE) {
+      problems.push(
+        `build-cli-manifest.mjs 产出的清单 surface 应为 "${CLI_MANIFEST_SURFACE}"，` +
+          `实际为 ${JSON.stringify(probe.surface)}`
+      );
+    }
+  } catch (error) {
+    problems.push(`build-cli-manifest.mjs 纯装配校验失败：${error.message}`);
   }
 
   return {

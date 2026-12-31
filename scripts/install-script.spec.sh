@@ -57,7 +57,7 @@ SIZE_X86="$(size_of "$X86_PAYLOAD")"
 SIZE_ARM="$(size_of "$ARM_PAYLOAD")"
 SIZE_WIN="$(size_of "$WIN_PAYLOAD")"
 
-# 与 scripts/build-cli-manifest.mjs 产物同形的 pretty 多行 JSON（键序 schema/version/
+# 与 scripts/build-cli-manifest.mjs 产物同形的 pretty 多行 JSON（键序 schema/surface/version/
 # generated_at/platforms；平台按字典序 linux-aarch64 / linux-x86_64 / windows-x86_64）。
 write_manifest_full() {
   local out="$1" version="$2" x86_asset="$3" x86_sha="$4" x86_size="$5"
@@ -66,6 +66,7 @@ write_manifest_full() {
   cat > "$out" <<EOF
 {
   "schema": "pony-cli-manifest",
+  "surface": "cli",
   "version": "$version",
   "generated_at": "2026-12-17T00:00:00Z",
   "platforms": {
@@ -115,8 +116,8 @@ run_install() {
   RUN_CODE=$?
 }
 
-assert_install_rejected() { # <name> <manifest> [platform]
-  local name="$1" manifest="$2" platform="${3:-linux-x86_64}"
+assert_install_rejected() { # <name> <manifest> [platform] [reason]
+  local name="$1" manifest="$2" platform="${3:-linux-x86_64}" reason="${4:-}"
   if [ ! -f "$INSTALL_SH" ]; then
     fail "$name 无法验证：scripts/install.sh 不存在"
     return 0
@@ -134,6 +135,12 @@ assert_install_rejected() { # <name> <manifest> [platform]
     fail "$name 必须非零退出（实际 exit 0；输出：$RUN_OUT）"
   else
     pass "$name 拒绝（exit $RUN_CODE）"
+  fi
+  if [ -n "$reason" ]; then
+    case "$RUN_OUT" in
+      *"$reason"*) pass "$name 拒绝原因命中：$reason" ;;
+      *) fail "$name 拒绝原因缺失（期望含 $reason；实际：$RUN_OUT）" ;;
+    esac
   fi
   if cmp -s "$inst/pony" "$old"; then
     pass "$name 旧 pony 不变"
@@ -314,6 +321,13 @@ D="$(fixture_dir t7-bad-version)"
 base_manifest "$D/pony-cli-latest.json" "v${VERSION}"
 assert_install_rejected "T7 version 非 X.Y.Z" "$D/pony-cli-latest.json"
 
+D="$(fixture_dir t7-bad-surface)"
+base_manifest "$D/pony-cli-latest.json"
+sed 's/"surface": "cli",/"surface": "desktop",/' \
+  "$D/pony-cli-latest.json" > "$D/pony-cli-latest.json.tmp"
+mv "$D/pony-cli-latest.json.tmp" "$D/pony-cli-latest.json"
+assert_install_rejected "T7 surface 非 cli" "$D/pony-cli-latest.json" "linux-x86_64" "surface must be cli"
+
 D="$(fixture_dir t7-dup-platform)"
 {
   printf '{\n'
@@ -358,6 +372,7 @@ else
   check "T8 含 Invoke-PonyPosixTwin -Name 'install'" grep -Fq "Invoke-PonyPosixTwin -Name 'install'" "$INSTALL_PS1"
   check "T8 含 -WindowsOnly" grep -Fq -- '-WindowsOnly' "$INSTALL_PS1"
   check "T8 含 SmartScreen" grep -Fq 'SmartScreen' "$INSTALL_PS1"
+  check "T8 校验 manifest surface" grep -Fq 'manifest.surface' "$INSTALL_PS1"
   check "T8 含 if (\$PSScriptRoot) 守卫" grep -Fq 'if ($PSScriptRoot)' "$INSTALL_PS1"
   if grep -v '^[[:space:]]*#' "$INSTALL_PS1" | grep -q 'PATH'; then
     pass "T8 含 PATH 更新"
