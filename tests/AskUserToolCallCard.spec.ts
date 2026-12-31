@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import AskUserToolCallCard, { type AskUserToolCall } from "@/components/ask/AskUserToolCallCard.vue";
 import { useAskStore } from "@/stores/ask";
+import { isControlOutcomePendingPayload } from "@/lib/runtime/ask-tools";
 
 describe("AskUserToolCallCard typed input IME & Enter guard", () => {
   beforeEach(() => {
@@ -135,6 +136,49 @@ describe("AskUserToolCallCard typed input IME & Enter guard", () => {
     const wrapper = mount(AskUserToolCallCard, { props: { tool, turnActive: false } });
     expect(wrapper.find('[data-testid="ask-user-typed-input"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="ask-user-error"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("detects control_outcome_pending inside composite batch results for parent & child settled state", () => {
+    const compositePayload = JSON.stringify({
+      ok: false,
+      status: "partial",
+      results: [
+        {
+          index: 0,
+          tool: "ask_user",
+          error: { code: "control_outcome_pending", message: "等待用户回答" },
+          output: { ok: false, error: { code: "control_outcome_pending" } },
+        },
+        {
+          index: 1,
+          tool: "workspace_read_file",
+          error: { code: "not_started", message: "not started" },
+        },
+      ],
+    });
+    expect(isControlOutcomePendingPayload(compositePayload)).toBe(true);
+    expect(
+      isControlOutcomePendingPayload(
+        JSON.stringify({
+          ok: false,
+          status: "error",
+          results: [{ index: 0, error: { code: "invalid_arguments" } }],
+        }),
+      ),
+    ).toBe(false);
+
+    const pendingChildTool: AskUserToolCall = {
+      ...createTool(),
+      status: "pending",
+      output: JSON.stringify({
+        ok: false,
+        error: { code: "control_outcome_pending", message: "等待用户回答" },
+      }),
+    };
+    const wrapper = mount(AskUserToolCallCard, { props: { tool: pendingChildTool, turnActive: false } });
+    expect(wrapper.find('[data-testid="ask-user-done"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

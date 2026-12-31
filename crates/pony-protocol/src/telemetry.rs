@@ -848,7 +848,21 @@ fn nested_result_to_activity(
             nested_summary(position, tool_name, aggregate_status, error_message)
         }),
         arguments_text: Some(pretty_json(&arguments)),
-        result_text: Some(nested_result_text(&output, error_message)),
+        result_text: Some(if child_control_pending {
+            let pending_payload = if output
+                .get("error")
+                .is_some_and(json_error_is_control_outcome_pending)
+            {
+                output.clone()
+            } else if let Some(err) = entry.get("error") {
+                json!({ "ok": false, "error": err })
+            } else {
+                output.clone()
+            };
+            nested_result_text(&pending_payload, None)
+        } else {
+            nested_result_text(&output, error_message)
+        }),
         duration_seconds,
         parent_activity_id: Some(tool_activity_id(active_call, None)),
         artifacts: Some(extract_activity_artifacts(&output)),
@@ -1453,6 +1467,13 @@ mod tests {
         assert!(activities[0].error.is_none());
         assert_eq!(activities[1].status, "running");
         assert!(activities[1].error.is_none());
+        assert!(
+            activities[1]
+                .result_text
+                .as_deref()
+                .is_some_and(|t| t.contains("control_outcome_pending")),
+            "child control_outcome_pending must retain sentinel in result_text for frontend settled state"
+        );
     }
 }
 
