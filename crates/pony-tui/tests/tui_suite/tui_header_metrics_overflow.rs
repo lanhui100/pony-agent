@@ -131,9 +131,8 @@ fn c2_overflow_drops_whole_segments_and_keeps_speed_value_only() {
         "宽屏必须全量展示、不得出现让位标记，实际 {full:?}"
     );
     for needle in [
-        "↑25k ↓5k",
-        "缓存 60%",
-        "上下文 25%",
+        "缓存 60.0%",
+        "上下文 ██░░░░░░ 25%",
         // ADR 2026-11-17-tui-speed-segment-drop-annotations：速度数值之后不留注释文字。
         "120 t/s",
         "首token 800ms",

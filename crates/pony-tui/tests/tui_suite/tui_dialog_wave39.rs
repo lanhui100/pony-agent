@@ -530,19 +530,25 @@ fn a4_path_form_rules_are_host_independent() {
 fn a5_metrics_row_carries_up_down_cache_and_context() {
     // Arrange：注入非退化数值，保证右端以百分号结束。
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 1200;
-    state.total_output_tokens = 345;
-    state.total_cache_hit_tokens = 600;
+    state.total_input_tokens = 50_000;
     state.last_context_tokens = 50_000;
+    state.total_cache_hit_tokens = 25_000;
     state.context_window_tokens = 200_000;
 
     // Act
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
 
-    // Assert 1：四个契约 token 全部在 header(row 0) 右槽（ADR 0078 §决策 1）
-    for needle in ["↑", "↓", "缓存", "上下文"] {
+    // Assert 1：2027-01-01 口径 —— 数值 token 段已移除，只留「缓存 x.x% · 上下文 [bar] y%」
+    // 在 header(row 0) 右槽（ADR 0078 §决策 1）。
+    for needle in ["缓存", "上下文"] {
         assert!(last.contains(needle), "header 指标簇缺少 {needle:?}: {last:?}");
+    }
+    for banned in ["↑", "↓"] {
+        assert!(
+            !last.contains(banned),
+            "header 不得再显示输入/输出 token 段 {banned:?}: {last:?}"
+        );
     }
 
     // Assert 2：右簇顶到内容列最后一列，且以数字/百分号结尾
@@ -694,16 +700,16 @@ fn a6_composer_geometry_is_band_padding_input_spacing_and_metrics() {
 }
 
 // ---------------------------------------------------------------------------
-// A7：指标数字格式化 —— 1.2k / 345 / 缓存 50% / 上下文 25%
+// A7：指标数字格式化 —— 缓存 50.0%（一位小数）/ 上下文 [bar] 25%
 // ---------------------------------------------------------------------------
 #[test]
 fn a7_metrics_row_formats_compact_numbers_and_ratios() {
-    // Arrange：来自契约 §2 R7 的注入值
+    // Arrange：2027-01-01 hop 口径 —— 同一 hop 的命中 25k / 输入 50k ⇒ 50.0%；
+    // 输入 50k / 窗口 200k ⇒ 25%，8 格进度条向下取整 2 格。
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 1200;
-    state.total_output_tokens = 345;
-    state.total_cache_hit_tokens = 600;
+    state.total_input_tokens = 50_000;
     state.last_context_tokens = 50_000;
+    state.total_cache_hit_tokens = 25_000;
     state.context_window_tokens = 200_000;
 
     // Act
@@ -712,20 +718,16 @@ fn a7_metrics_row_formats_compact_numbers_and_ratios() {
 
     // Assert
     assert!(
-        last.contains("1.2k"),
-        "1200 输入 token 必须格式化为 \"1.2k\"，实际 {last:?}"
+        !last.contains('↑') && !last.contains('↓'),
+        "输入/输出 token 段已移除：{last:?}"
     );
     assert!(
-        last.contains("345"),
-        "345 输出 token 必须原样显示，实际 {last:?}"
+        last.contains("缓存 50.0%"),
+        "25000/50000 缓存命中必须显示一位小数 \"缓存 50.0%\"，实际 {last:?}"
     );
     assert!(
-        last.contains("缓存 50%"),
-        "600/1200 缓存命中必须显示 \"缓存 50%\"，实际 {last:?}"
-    );
-    assert!(
-        last.contains("上下文 25%"),
-        "50000/200000 上下文占用必须显示 \"上下文 25%\"，实际 {last:?}"
+        last.contains("上下文 ██░░░░░░ 25%"),
+        "50000/200000 上下文占用必须显示进度条 + \"25%\"，实际 {last:?}"
     );
 }
 
@@ -766,8 +768,8 @@ fn a8_metrics_row_hides_segments_without_values() {
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 25%"),
-        "window>0 时上下文段必须显示（50000/200000=25%）：{last:?}"
+        last.contains("上下文 ██░░░░░░ 25%"),
+        "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["缓存", "↑", "↓", "—"] {
         assert!(
@@ -776,12 +778,9 @@ fn a8_metrics_row_hides_segments_without_values() {
         );
     }
 
-    // 用例 3：window=0 且 last_ctx>0 → 上下文段不得显示；in>0 时 ↑/↓/缓存 正常
+    // 用例 3：window=0 且 in>0 → 上下文段不得显示；缓存段按 hop 口径显示 0.0%（不再显示 ↑/↓）
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 500;
-    state.total_output_tokens = 0;
-    state.total_cache_hit_tokens = 0;
-    state.last_context_tokens = 12_345;
+    state.apply_turn_usage(500, 0, 0, 500);
     state.context_window_tokens = 0;
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
@@ -790,13 +789,15 @@ fn a8_metrics_row_hides_segments_without_values() {
         "window=0 时上下文段不得显示：{last:?}"
     );
     assert!(
-        last.contains("↑500") && last.contains("↓0"),
-        "in>0 时 ↑/↓ 段必须显示：{last:?}"
+        last.contains("缓存 0.0%"),
+        "hop 上报 0/500 时缓存段必须显示 0.0%：{last:?}"
     );
-    assert!(
-        last.contains("缓存 0%"),
-        "in>0 时缓存段必须显示（0/500=0%）：{last:?}"
-    );
+    for banned in ["↑", "↓"] {
+        assert!(
+            !last.contains(banned),
+            "不得再显示 token 段 {banned:?}：{last:?}"
+        );
+    }
     assert!(!last.contains('—'), "v3 起不再使用占位符 —：{last:?}");
 }
 
@@ -886,8 +887,8 @@ fn a10_degenerate_widths_and_overlay_mode_degrade_without_panic() {
 
         let last = metrics_row(&buf);
         assert!(
-            last.contains("↑") && last.contains("↓"),
-            "{w}×{h} header(row 0) 必须仍承载指标簇（↑/↓），实际 {last:?}"
+            last.contains("缓存") || last.contains("上下文"),
+            "{w}×{h} header(row 0) 必须仍承载指标簇（缓存/上下文），实际 {last:?}"
         );
         // 窄终端不得把 header 指标簇挤到内容列外（右端必须收在内容列内）
         let (cx, cw) = content_geometry(w);
@@ -1084,9 +1085,10 @@ fn a12_metrics_row_is_ghost_on_canvas_and_breathing_row_is_band_surface() {
         buf[(ws_x, 0)].fg
     );
     let metrics_start = header
-        .find('↑')
+        .find("缓存")
+        .or_else(|| header.find("上下文"))
         .map(|byte| byte as u16)
-        .expect("header 右槽必须渲染指标簇（↑ 段）");
+        .expect("header 右槽必须渲染指标簇（缓存/上下文段）");
     assert!(
         metrics_start > ws_x,
         "指标簇必须位于工作区标签右侧（左区→右区），实际 x={metrics_start} vs ws_x={ws_x}"
@@ -1170,72 +1172,56 @@ fn a12_metrics_row_is_ghost_on_canvas_and_breathing_row_is_band_surface() {
 // ---------------------------------------------------------------------------
 #[test]
 fn a13_metrics_segments_hide_independently() {
-    // 用例 1：仅 in>0（out=0 / window=0）→ ↑/↓/缓存 有，上下文 无
+    // 用例 1：仅 hop 缓存有值（window=0）→ 只显示「缓存 20.0%」，上下文 隐藏，无 ↑/↓
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 500;
-    state.total_output_tokens = 0;
-    state.total_cache_hit_tokens = 100;
-    state.last_context_tokens = 0;
+    state.apply_turn_usage(500, 0, 100, 600);
     state.context_window_tokens = 0;
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("↑500") && last.contains("↓0"),
-        "in>0 时 ↑/↓ 段必须显示：{last:?}"
+        last.contains("缓存 20.0%"),
+        "hop 上报 100/500 时缓存段必须显示一位小数 20.0%：{last:?}"
     );
-    assert!(
-        last.contains("缓存 20%"),
-        "in>0 时缓存段必须显示（100/500=20%）：{last:?}"
-    );
-    assert!(
-        !last.contains("上下文"),
-        "window=0 时上下文段必须隐藏：{last:?}"
-    );
-    assert!(!last.contains('—'), "v3 起不再使用占位符：{last:?}");
-    assert_no_orphan_separator(&last, "A13-1 in>0");
+    for banned in ["上下文", "↑", "↓", "—"] {
+        assert!(
+            !last.contains(banned),
+            "window=0 / 新口径下不得出现 {banned:?}：{last:?}"
+        );
+    }
+    assert_no_orphan_separator(&last, "A13-1 cache only");
 
-    // 用例 2：仅 window>0（in=0 / out=0）→ 仅「上下文」一段
+    // 用例 2：仅 window>0 有 hop 输入（未上报缓存命中）→ 仅「上下文 [bar] 25%」一段
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 0;
-    state.total_output_tokens = 0;
-    state.total_cache_hit_tokens = 0;
     state.last_context_tokens = 50_000;
     state.context_window_tokens = 200_000;
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 25%"),
-        "window>0 时上下文段必须显示（50000/200000=25%）：{last:?}"
+        last.contains("上下文 ██░░░░░░ 25%"),
+        "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["↑", "↓", "缓存", "—"] {
         assert!(
             !last.contains(needle),
-            "in=0/out=0 时不得出现 {needle:?}：{last:?}"
+            "未上报缓存命中时不得出现 {needle:?}：{last:?}"
         );
     }
     assert_no_orphan_separator(&last, "A13-2 window>0");
 
-    // 用例 3：in=0 且 out>0（window=0）→ ↑/↓ 有，缓存/上下文本无
+    // 用例 3：只有 out（window=0、无 hop 输入）→ 新口径不再显示 token，右簇整段为空
     let mut state = tui::TuiState::default();
-    state.total_input_tokens = 0;
     state.total_output_tokens = 250;
-    state.total_cache_hit_tokens = 0;
-    state.last_context_tokens = 0;
     state.context_window_tokens = 0;
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
+    for needle in ["↑", "↓", "缓存", "上下文", "—"] {
+        assert!(
+            !last.contains(needle),
+            "无 hop 输入/window 时不得出现指标段 {needle:?}：{last:?}"
+        );
+    }
     assert!(
-        last.contains("↑0") && last.contains("↓250"),
-        "out>0 时 ↑/↓ 段必须显示：{last:?}"
+        !last.trim_end().ends_with('·'),
+        "无值状态不得残留分隔符：{last:?}"
     );
-    assert!(
-        !last.contains("缓存"),
-        "in=0 时缓存段必须隐藏（缓存比不可算）：{last:?}"
-    );
-    assert!(
-        !last.contains("上下文"),
-        "window=0 时上下文段必须隐藏：{last:?}"
-    );
-    assert!(!last.contains('—'), "v3 起不再使用占位符：{last:?}");
-    assert_no_orphan_separator(&last, "A13-3 out>0");
 }

@@ -7,9 +7,10 @@ use ratatui::text::Line;
 use crate::tui::{
     MessageRole, RuntimeMode, SessionLiveView, StatusCandidate, StatusTone, StatusUrgency,
     SystemMessageSeverity, ToolActivity, TuiState, TurnLifecycle, TurnSpeedBasis, UpstreamIdle,
-    clean_tool_name_display, context_ratio_for_window, ellipsize_width, faint, fmt_token_count,
-    followup_phase_text, format_elapsed_seconds, format_unit_fraction_percent, muted, now_ms,
-    status_bar, str_width, system_message_severity, theme, truncate_chars, truncate_width,
+    clean_tool_name_display, context_ratio_for_window, ellipsize_width, faint,
+    followup_phase_text, format_elapsed_seconds, format_ratio_percent_tenths,
+    format_unit_fraction_percent, format_unit_fraction_percent_tenths, muted, now_ms, status_bar,
+    str_width, system_message_severity, theme, truncate_chars, truncate_width,
 };
 
 pub(crate) fn detect_home_dir() -> Option<String> {
@@ -85,13 +86,13 @@ pub(crate) fn format_speed_segment(speed: f64, prefix: &str) -> String {
 /// 指标段的**整段让位**优先级（`Ord` 越小越先被丢弃）。
 ///
 /// 依据（ADR 2026-11-14-tui-header-metrics-overflow）：宽度不足时先牺牲静态比率
-/// （缓存 → 上下文），再牺牲会话累计 token，最后才动轮级实时读数（速度 → 首token）——
+/// （缓存 → 上下文），最后才动轮级实时读数（速度 → 首token）——
 /// 首 token 是「这一轮有没有卡在 prefill」的唯一读数，必须最后退出。
+/// （`Tokens` 段已按 2027-01-01 口径移除，不再参与让位。）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MetricsKind {
     Cache,
     Context,
-    Tokens,
     Speed,
     FirstToken,
 }
@@ -118,109 +119,105 @@ pub(crate) fn join_metric_texts<'a>(segments: impl Iterator<Item = &'a MetricsSe
         .join(" · ")
 }
 
-/// 数值指标段（**双口径**）：`↑in` = 当前上下文输入，`↓out` / 缓存 = 会话累计。
+/// 上下文占用进度条格数（8 格；向下取整，部分占用绝不满格）。
+pub(crate) const CONTEXT_BAR_WIDTH: usize = 8;
+
+/// 上下文占用进度条：`█` 已占用 + `░` 未占用，共 [`CONTEXT_BAR_WIDTH`] 格。
 ///
-/// 口径矩阵（P0，与桌面端 `HomeSidebar.vue` 同源）：
-/// - `↑in`：**当前上下文**（ADR 0035 S1：最近一次调用的上下文输入，禁止跨轮累加）；
-/// - `↓out`：**会话累计** Σ per-call 输出（`SessionUsageLedger`，缺失时回退 legacy 累计字段）；
-/// - `缓存 x%`：**会话累计**命中率 = Σ命中 / Σ上下文输入（`SessionUsageTotals::cache_hit_ratio`，
-///   fail-closed；无会话台账时回退快照的单次调用比 / legacy 单轮比）；百分比文本一律由 core
-///   `format_unit_fraction_percent` 出具——整数四舍五入，但**部分命中不得舍入成 100%**
-///   （99.6% 不得显示成 100%，ADR 2026-11-12-metrics-percent-honesty）；
-/// - `上下文 x%`：当前上下文 / 窗口；快照缺窗口时用调用方解析出的注册表真实窗口回退
-///   （比例仍由 core 的 `context_ratio_for_window` 算出，TUI 不自写公式）；
-/// - `t/s`、`首token`：per-call / 轮级快照段（设计如此，不参与会话累计）。
+/// 诚实性：格数**向下取整**（`ratio < 1.0` 时最多 `width - 1` 格），部分占用绝不满格；
+/// 非有限 / 负数 ⇒ 空条（fail-closed，不 panic、不 clamp 成满格）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+pub(crate) fn hop_context_bar(ratio: f64) -> String {
+    if !ratio.is_finite() || ratio < 0.0 {
+        return "░".repeat(CONTEXT_BAR_WIDTH);
+    }
+    let filled = if ratio >= 1.0 {
+        CONTEXT_BAR_WIDTH
+    } else {
+        // 向下取整的格数经十进制文本解析为整数（范围 0..=width，避免浮点→整型 cast）。
+        format!("{:.0}", (ratio * CONTEXT_BAR_WIDTH as f64).floor())
+            .parse::<usize>()
+            .unwrap_or(0)
+    };
+    let filled = filled.min(CONTEXT_BAR_WIDTH);
+    format!(
+        "{}{}",
+        "█".repeat(filled),
+        "░".repeat(CONTEXT_BAR_WIDTH - filled)
+    )
+}
+
+/// 数值指标段（**末次模型调用 hop 口径**）：`缓存 x.x% · 上下文 [bar] y% · t/s · 首token`。
+///
+/// 口径矩阵（2027-01-01 用户口径，ADR `2027-01-01-tui-header-metrics-hop`）：
+/// - `缓存 x.x%`：**末次接口返回**的缓存命中率（`TurnMetricsSnapshot::cache_hit_ratio`，
+///   分子分母同源：官方 `cache_hit_input_tokens` / 协议归一 `context_input_tokens`），
+///   一位小数（`format_unit_fraction_percent_tenths`，部分命中不得舍入成 `100.0`）；
+///   无快照（旧事件）时用单次调用字段计算兜底；快照在但无值 ⇒ 不展示（未知 ≠ 0%）；
+/// - `上下文 [█…░…] y%`：**末次模型调用 hop 返回的输入** / 当前模型上下文窗口；进度条
+///   [`CONTEXT_BAR_WIDTH`] 格（向下取整，部分占用绝不满格）+ 百分比（`format_unit_fraction_percent`，
+///   诚实舍入）；快照缺窗口时用调用方解析出的注册表真实窗口回退（比例仍由 core 的
+///   `context_ratio_for_window` 算出，TUI 不自写公式）；
+/// - `↑in ↓out` 数值 token 段已移除（会话累计仍在 `SessionUsageLedger`，只是不上 header）；
+/// - `t/s`、`首token`：per-call / 轮级快照段。
 ///
 /// 交互反馈（排队、一次性提示）**不属于**本函数：它们由输入框下方的状态行
 /// [`status_line`] 承担。header 右侧渲染本簇，见 [`header_metrics_text`]。
 pub(crate) fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
     let mut segments: Vec<MetricsSegment> = Vec::new();
     let snapshot = state.live_metrics.as_ref();
-    let session = state.session_usage.totals();
 
-    // ---- ↑in：当前上下文输入（B116 下一跳投影优先 → 快照采样 → legacy 当前输入）----
-    let projected_context = state.context_surface.projected_tokens();
-    let current_context = projected_context
+    // ---- 末次模型调用（hop）的上下文输入：快照采样 → 最近一次调用 → legacy 当前输入 ----
+    let hop_input_tokens = snapshot
+        .and_then(|metrics| metrics.context_input_tokens.or(metrics.input_tokens))
+        .or_else(|| (state.last_context_tokens > 0).then_some(state.last_context_tokens))
+        .or_else(|| (state.total_input_tokens > 0).then_some(state.total_input_tokens));
+
+    // ---- 缓存命中率：**末次接口返回**口径，一位小数；官方字段优先、计算兜底 ----
+    // 快照 `cache_hit_ratio` = 末次记录的官方 `cache_hit_input_tokens / context_input_tokens`
+    // （core 同源算出，TUI 不重算）；快照缺席（旧事件 / 恢复会话）时才用**同一 hop** 的
+    // 命中与输入计算兜底（`format_ratio_percent_tenths`，fail-closed 不 clamp）；
+    // 快照在但无值 ⇒ 不展示（未知 ≠ 0%，禁止跌回 legacy 伪造）。
+    let cache_text = snapshot
+        .and_then(|metrics| metrics.cache_hit_ratio)
+        .and_then(format_unit_fraction_percent_tenths)
         .or_else(|| {
-            snapshot.and_then(|metrics| metrics.context_input_tokens.or(metrics.input_tokens))
-        })
-        .unwrap_or(state.total_input_tokens);
-
-    // ---- ↓out：会话累计输出（台账优先 → legacy 会话累计 → 本轮 Σ）----
-    let session_output = if !session.is_empty() {
-        session.output_tokens
-    } else if state.total_output_tokens > 0 {
-        state.total_output_tokens
-    } else {
-        snapshot.map_or(0, |metrics| metrics.turn_output_tokens)
-    };
-
-    // 有值才显示（v3 R11：无值不显示、不出占位符）；↑/↓ 成对渲染保持既有版式。
-    if current_context > 0 || session_output > 0 {
+            if snapshot.is_some() {
+                return None;
+            }
+            let input = hop_input_tokens?;
+            let hits = state
+                .last_cache_hit_tokens
+                .or_else(|| (state.turn_cache_hit_tokens > 0).then_some(state.turn_cache_hit_tokens))
+                .or_else(|| (state.total_cache_hit_tokens > 0).then_some(state.total_cache_hit_tokens))?;
+            format_ratio_percent_tenths(hits, input)
+        });
+    if let Some(text) = cache_text {
         segments.push(MetricsSegment::new(
-            MetricsKind::Tokens,
-            format!(
-                "↑{} ↓{}",
-                fmt_token_count(current_context),
-                fmt_token_count(session_output)
-            ),
+            MetricsKind::Cache,
+            format!("缓存 {text}%"),
         ));
     }
 
-    // ---- 缓存命中率：会话累计优先（Σ命中 / Σ上下文输入，fail-closed）----
-    // 已有快照或会话台账时禁止跌落到 legacy 估算（避免未知缓存被伪造为 0% 或越界被 clamp 成 100%）。
-    let cache_ratio = session
-        .cache_hit_ratio()
-        .or_else(|| snapshot.and_then(|metrics| metrics.cache_hit_ratio))
-        .or_else(|| {
-            if snapshot.is_some() || !session.is_empty() {
-                return None;
-            }
-            // legacy 字段：单轮命中 / 当前上下文输入（仅在无快照且无会话台账时兼容旧事件）。
-            (state.total_input_tokens > 0).then(|| {
-                let cache_hits = if state.turn_cache_hit_tokens > 0 {
-                    state.turn_cache_hit_tokens
-                } else {
-                    state.total_cache_hit_tokens
-                };
-                {
-            let scaled = u128::from(cache_hits)
-                .saturating_mul(10_000)
-                / u128::from(state.total_input_tokens);
-            let clamped = u32::try_from(scaled.min(10_000)).unwrap_or(10_000);
-            f64::from(clamped) / 10_000.0
-        }
-            })
-        });
-    if let Some(text) = cache_ratio.and_then(format_unit_fraction_percent) {
-        segments.push(MetricsSegment::new(MetricsKind::Cache, format!("缓存 {text}%")));
-    }
-
-    // ---- 上下文占用：快照比 → 快照缺窗口时用解析窗口回退 → legacy 计算 ----
+    // ---- 上下文占用：**末次模型调用 hop 返回的输入** / 当前模型上下文窗口（进度条 + 百分比）----
     let window_tokens = snapshot
         .and_then(|metrics| metrics.context_window_tokens)
         .filter(|window| *window > 0)
         .or_else(|| (state.context_window_tokens > 0).then_some(u64::from(state.context_window_tokens)));
-    let context_ratio = match projected_context {
-        // B116：有投影且已知窗口时按投影重算比例（越界 fail-closed，不回退陈旧采样比）；
-        // 仅在窗口未知时回退快照比。
-        Some(projected) => match window_tokens {
-            Some(window) => context_ratio_for_window(projected, window),
-            None => snapshot.and_then(|metrics| metrics.context_ratio),
-        },
-        None => snapshot.and_then(|metrics| metrics.context_ratio).or_else(|| {
-            // P2：快照缺窗口（provider_meta 未注册能力）或走 legacy 事件 ⇒ 用调用方解析出的
-            // 注册表真实窗口回退；比例仍由 core `context_ratio_for_window` 算出（同源 fail-closed，
-            // 越界 ⇒ 无值，不得 clamp 成 100%）。分子取**当前上下文**：快照优先 → 最近一次调用 → 当前输入。
-            let context_tokens = snapshot
-                .and_then(|metrics| metrics.context_input_tokens)
-                .or_else(|| (state.last_context_tokens > 0).then_some(state.last_context_tokens))
-                .or_else(|| (state.total_input_tokens > 0).then_some(state.total_input_tokens))?;
-            context_ratio_for_window(context_tokens, window_tokens?)
-        }),
+    let context_ratio = match (hop_input_tokens, window_tokens) {
+        // 分子分母都在时一律由 core `context_ratio_for_window` 算（fail-closed：越界 ⇒ None）。
+        (Some(input), Some(window)) => context_ratio_for_window(input, window),
+        // 缺任一侧时只认快照自带比（不猜窗口、不拿投影兜底）。
+        _ => snapshot.and_then(|metrics| metrics.context_ratio),
     };
-    if let Some(text) = context_ratio.and_then(format_unit_fraction_percent) {
-        segments.push(MetricsSegment::new(MetricsKind::Context, format!("上下文 {text}%")));
+    if let Some(ratio) = context_ratio {
+        if let Some(text) = format_unit_fraction_percent(ratio) {
+            segments.push(MetricsSegment::new(
+                MetricsKind::Context,
+                format!("上下文 {} {text}%", hop_context_bar(ratio)),
+            ));
+        }
     }
 
     // ---- per-call / 轮级快照段（设计上不参与会话累计）----
@@ -249,7 +246,7 @@ pub(crate) fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
     segments
 }
 
-/// header 右侧：数值指标簇文本（`↑in ↓out · 缓存 x% · 上下文 y% · ≈t/s · 首token`）。
+/// header 右侧：数值指标簇文本（`缓存 x.x% · 上下文 [bar] y% · ≈t/s · 首token`）。
 ///
 /// 无任何数值时返回**空串**（v3 R11：无值不显示，也不出占位符），header 只剩品牌 + 工作区。
 pub(crate) fn header_metrics_text(state: &TuiState) -> String {
@@ -263,7 +260,7 @@ pub(crate) const OMITTED_HEAD: &str = "… ";
 ///
 /// 契约：
 /// - 放得下 ⇒ 原样返回；
-/// - 放不下 ⇒ 按 [`MetricsKind`] **整段**让位：先丢缓存/上下文，再丢累计 token，最后才丢
+/// - 放不下 ⇒ 按 [`MetricsKind`] **整段**让位：先丢缓存/上下文，最后才丢
 ///   速度；首 token 最后退出。发生让位时在簇首用 `… ` 自描述；
 /// - 绝不输出半段（`首t…`）、也不留悬挂的 ` · `；
 /// - 连最后一段都放不下（极端窄屏）才退回 [`ellipsize_width`] 段内省略，此时省略号自身即标记。

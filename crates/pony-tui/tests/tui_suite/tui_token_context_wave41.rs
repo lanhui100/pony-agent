@@ -181,12 +181,12 @@ fn a4_context_percentage_is_based_on_current_context_input() {
     let header = row_text(&buf, 0);
 
     assert!(
-        header.contains("上下文 25%"),
-        "上下文百分比必须是当前上下文输入 25000 / 100000 = 25%，而非包含输出后的 30%，实际：{header}"
+        header.contains("上下文 ██░░░░░░ 25%"),
+        "上下文必须是 hop 输入 25000 / 100000 = 25% 的进度条+百分比，而非包含输出后的 30%，实际：{header}"
     );
     assert!(
-        header.contains("↑25k"),
-        "输入指标必须显示当前上下文占用 25k，实际：{header}"
+        !header.contains('↑') && !header.contains('↓'),
+        "输入/输出 token 段已按 2027-01-01 口径移除，实际：{header}"
     );
 }
 
@@ -205,8 +205,8 @@ fn a5_cache_hit_percentage_is_calculated_per_turn_and_clamped() {
     let buf1 = screen(&mut state, 110, 30);
     let header1 = row_text(&buf1, 0);
     assert!(
-        header1.contains("缓存 80%"),
-        "第 1 轮缓存命中率必须是 800/1000 = 80%，实际：{header1}"
+        header1.contains("缓存 80.0%"),
+        "第 1 轮缓存命中率必须是 800/1000 = 80.0%（一位小数），实际：{header1}"
     );
 
     // 第 2 轮：新一轮开始清空本轮 usage
@@ -223,8 +223,8 @@ fn a5_cache_hit_percentage_is_calculated_per_turn_and_clamped() {
     let buf2 = screen(&mut state, 110, 30);
     let header2 = row_text(&buf2, 0);
     assert!(
-        header2.contains("缓存 60%"),
-        "第 2 轮缓存命中率必须是单轮次计算 600/1000 = 60%，绝不能是 1400/1000 = 140%！实际：{header2}"
+        header2.contains("缓存 60.0%"),
+        "第 2 轮缓存命中率必须是单轮次计算 600/1000 = 60.0%（一位小数），绝不能是 1400/1000 = 140%！实际：{header2}"
     );
     assert!(
         !header2.contains("140%"),

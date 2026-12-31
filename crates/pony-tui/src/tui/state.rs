@@ -562,6 +562,11 @@ pub struct TuiState {
     pub session_usage: SessionUsageLedger,
     /// wave-39 R2 / wave-41 S1：最近一次调用的上下文占用 token，用于上下文百分比分子（对齐 ADR 0035 S1）。
     pub last_context_tokens: u64,
+    /// 2027-01-01：最近一次模型调用的**缓存命中输入 token**（per-call，官方字段；`None` = 未上报）。
+    ///
+    /// header 缓存段在**快照缺席**（旧事件 / `/resume` 恢复）时用它做单次计算兜底，
+    /// 与 `last_context_tokens` 同一条调用同源（同一 hop 的命中 / 输入才能相除）。
+    pub last_cache_hit_tokens: Option<u64>,
     /// B116：上下文占用**下一跳预估**账本（`projectedTokens` 口径）。
     ///
     /// 分子优先级：投影（有采样时）→ 快照采样 → `last_context_tokens` → `total_input_tokens`。
@@ -858,6 +863,7 @@ impl Default for TuiState {
             live_metrics_stale: false,
             session_usage: SessionUsageLedger::default(),
             last_context_tokens: 0,
+            last_cache_hit_tokens: None,
             context_surface: ContextSurfaceLedger::default(),
             context_window_tokens: 0,
             turn_usage: None,
@@ -1282,6 +1288,7 @@ impl TuiState {
         self.live_metrics_stale = false;
         self.session_usage.reset();
         self.last_context_tokens = 0;
+        self.last_cache_hit_tokens = None;
         // B116：投影账本同属会话瞬时态（跨会话残留会把旧会话的表面增量叠到新会话上）。
         self.context_surface.reset();
         self.context_window_tokens = 0;
@@ -1648,6 +1655,7 @@ impl TuiState {
         self.total_cache_hit_tokens = self.total_cache_hit_tokens.saturating_add(cache_hit);
         self.turn_cache_hit_tokens = cache_hit;
         self.last_context_tokens = input;
+        self.last_cache_hit_tokens = Some(cache_hit);
         // B116：legacy 事件路径（无 metrics 快照，I7）时由 usage 回执承担采样；
         // 有快照时采样已在 `apply_live_metrics` 完成（协议归一值优先），此处不得覆盖
         // ——否则会把归一前的裸 `input_tokens` 盖回去，读数在两种量纲间抖动。

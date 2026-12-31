@@ -122,12 +122,12 @@ fn c1_metrics_line_renders_percentages_from_snapshot() {
     // ADR 0078：数值指标簇在 header(row 0) 右槽；底面最后一行只剩模型身份。
     let header = header_row(&mut state);
     assert!(
-        header.contains("缓存 60%"),
-        "I6：缓存百分比必须 = round(cacheHitRatio * 100) = 60%，实际：{header:?}"
+        header.contains("缓存 60.0%"),
+        "I6：缓存百分比必须取自快照 cacheHitRatio = 0.6 且一位小数 ⇒ 60.0%，实际：{header:?}"
     );
     assert!(
-        header.contains("上下文 25%"),
-        "I3/I6：上下文百分比必须 = round(contextRatio * 100) = 25%，实际：{header:?}"
+        header.contains("上下文 ██░░░░░░ 25%"),
+        "I3/I6：上下文必须是 hop 输入 25000/窗口 100000 = 25% 的进度条+百分比，实际：{header:?}"
     );
     assert!(
         !header.contains("100%"),
@@ -173,8 +173,8 @@ fn c2_tui_never_recomputes_cache_ratio_from_raw_tokens() {
     // ADR 0078：指标簇在 header(row 0)。
     let header = header_row(&mut state);
     assert!(
-        header.contains("缓存 60%"),
-        "I6：缓存百分比必须直接取自快照的 cacheHitRatio = 0.6 ⇒ 60%，实际：{header:?}"
+        header.contains("缓存 60.0%"),
+        "I6：缓存百分比必须直接取自快照的 cacheHitRatio = 0.6 ⇒ 60.0%，实际：{header:?}"
     );
     assert!(
         !header.contains("9900%"),
@@ -209,14 +209,18 @@ fn c3_legacy_path_without_snapshot_is_unchanged() {
     // Act（ADR 0078：指标簇已上移 header(row 0)，取行位置随之迁移，语义不变）
     let header = header_row(&mut state);
 
-    // Assert：既有语义（↑25k / 上下文 25%）逐字不变
+    // Assert：2027-01-01 口径 —— 旧路径同样不显示 ↑/↓；上下文与缓存按 hop 兜底计算
     assert!(
-        header.contains("↑25k"),
-        "I7：旧路径输入指标必须仍显示当前上下文占用 ↑25k，实际：{header:?}"
+        !header.contains('↑') && !header.contains('↓'),
+        "I7：旧路径不得再显示输入/输出 token 段，实际：{header:?}"
     );
     assert!(
-        header.contains("上下文 25%"),
-        "I7：旧路径上下文百分比必须仍为 25000/100000 = 25%，实际：{header:?}"
+        header.contains("上下文 ██░░░░░░ 25%"),
+        "I7：旧路径上下文必须是 25000/100000 = 25% 的进度条+百分比，实际：{header:?}"
+    );
+    assert!(
+        header.contains("缓存 0.0%"),
+        "I7：旧路径缓存兜底 = 单次命中 0 / 输入 25000 ⇒ 0.0%，实际：{header:?}"
     );
 }
 

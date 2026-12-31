@@ -137,6 +137,31 @@ pub fn last_context_input_tokens(session: &SessionSnapshot) -> Option<u64> {
     None
 }
 
+/// 恢复会话时的「末次已结算调用缓存命中」：与 [`last_context_input_tokens`] **同一条记录**
+/// 同源（同一 hop 的 input 与 cache_hit 才能相除），`/resume` 回填 header 缓存段用。
+///
+/// 返回 `None` = 无可用调用记录或该调用未上报缓存命中（未知，不得伪造 0%）。
+pub fn last_cache_hit_input_tokens(session: &SessionSnapshot) -> Option<u64> {
+    let invalidated_turn_id = session.last_compacted_trace_turn_id.as_deref();
+    for trace in session.turn_trace_history.iter().rev() {
+        if invalidated_turn_id == Some(trace.turn_id.as_str()) {
+            break;
+        }
+        let last_record = trace.provider_call_records.last();
+        let has_context_input = last_record
+            .and_then(call_context_input)
+            .or(trace.context_input_tokens)
+            .or(trace.input_tokens)
+            .is_some_and(|tokens| tokens > 0);
+        if has_context_input {
+            return last_record
+                .and_then(|record| record.cache_hit_input_tokens)
+                .or(trace.cache_hit_input_tokens);
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // B116：上下文占用「下一跳预估」投影账本
 //
@@ -516,6 +541,65 @@ mod tests {
         fresh_turn.context_input_tokens = Some(420);
         session.turn_trace_history.push(fresh_turn);
         assert_eq!(last_context_input_tokens(&session), Some(420), "新 turn 上报 usage 后恢复返回新读数");
+    }
+
+    #[test]
+    fn last_cache_hit_input_pairs_with_last_settled_call() {
+        let mut session = SessionSnapshot {
+            conversation_id: "s".into(),
+            title: String::new(),
+            summary: String::new(),
+            history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
+            attachment_assets: Vec::new(),
+            provider_native_transcript: Vec::new(),
+            turn_trace_history: vec![trace(vec![
+                record(Some(700), Some(100), Some(1)),
+                record(Some(900), Some(600), Some(1)),
+            ])],
+            long_term_memory_entries: Vec::new(),
+            memory_write_evidence: Vec::new(),
+            memory_write_hook_trace_records: Vec::new(),
+            history_state_evidence: Vec::new(),
+            history_state_audit_summary: Default::default(),
+            run_control_audit_summary: Default::default(),
+            turn_count: 1,
+            last_referenced_file: None,
+            updated_at_ms: 0,
+            history_nodes: Vec::new(),
+            history_branches: Vec::new(),
+            history_cursor: Default::default(),
+            resolved_node_id: None,
+            latest_node_id: None,
+            env_info: None,
+            workspace_id: None,
+            last_compacted_trace_turn_id: None,
+        };
+        assert_eq!(
+            last_cache_hit_input_tokens(&session),
+            Some(600),
+            "必须取末次调用（与 last_context_input_tokens 同一条记录）的缓存命中"
+        );
+        // 末次调用未上报命中 ⇒ None（未知不得伪造 0%），不得回退到更早的调用。
+        session.turn_trace_history = vec![trace(vec![
+            record(Some(700), Some(100), Some(1)),
+            record(Some(900), None, Some(1)),
+        ])];
+        assert_eq!(
+            last_cache_hit_input_tokens(&session),
+            None,
+            "末次调用未上报命中时必须返回 None"
+        );
+        // 压缩水位失效旧 turn 后，未产生新 usage 前不得回退到旧读数。
+        session.turn_trace_history = vec![trace(vec![record(Some(900), Some(800), Some(1))])];
+        session.last_compacted_trace_turn_id =
+            Some(session.turn_trace_history[0].turn_id.clone());
+        assert_eq!(
+            last_cache_hit_input_tokens(&session),
+            None,
+            "压缩后未产生新 usage 前必须返回 None"
+        );
     }
 
     // ---- B116：上下文占用投影账本 ----
