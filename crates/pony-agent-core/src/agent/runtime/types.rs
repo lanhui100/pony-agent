@@ -30,6 +30,9 @@ pub(super) fn tool_result_failure_kind(
                 .or_else(|| error.get("code"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if tool_result.status == "error" && kind == "control_outcome_pending" {
+                return None;
+            }
             if kind == "out_of_scope" {
                 return Some(CapabilityFailureKind::OutOfScope);
             }

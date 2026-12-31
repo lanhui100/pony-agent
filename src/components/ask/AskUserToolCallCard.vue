@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { AlertTriangle, Check, LoaderCircle, MessageSquareWarning } from "lucide-vue-next";
 import { isImeComposingEvent } from "@/lib/ime";
+import { isControlOutcomePendingPayload } from "@/lib/runtime/ask-tools";
 import { useAskStore } from "@/stores/ask";
 import type { PendingAsk } from "@/types/ask-plan";
 
@@ -23,12 +24,14 @@ export type AskUserToolCall = {
   arguments?: Record<string, unknown> | null;
   argumentsText?: string | null;
   /** O1-A (B1795745933149): timed ask_user 工具返回结果（对象或 JSON 字符串）。 */
-  result?: Record<string, unknown> | null;
+  result?: Record<string, unknown> | string | null;
   output?: string | null;
   status?: string;
 };
 
-const props = defineProps<{ tool: AskUserToolCall }>();
+const props = withDefaults(defineProps<{ tool: AskUserToolCall; turnActive?: boolean }>(), {
+  turnActive: true
+});
 
 const askStore = useAskStore();
 const typedAnswer = ref("");
@@ -94,10 +97,31 @@ const questionText = computed(() => {
   return props.tool.description ?? "";
 });
 
+const parsedResultSources = computed<Record<string, unknown>[]>(() => {
+  const sources: Record<string, unknown>[] = [];
+  if (props.tool.result) {
+    const parsedResult =
+      typeof props.tool.result === "string"
+        ? parseArgumentsText(props.tool.result)
+        : props.tool.result;
+    if (parsedResult) sources.push(parsedResult);
+  }
+  const parsedOutput = parseArgumentsText(props.tool.output ?? null);
+  if (parsedOutput) sources.push(parsedOutput);
+  return sources;
+});
+
 /** O1-A: 解析工具结果中的 `pending === true`（timed ask_user 超时后保留可答态）。 */
 const hasTimedPendingResult = computed<boolean>(() => {
-  const sources = [props.tool.result ?? null, parseArgumentsText(props.tool.output ?? null)];
-  return sources.some((obj) => obj != null && obj.pending === true);
+  return parsedResultSources.value.some((obj) => obj.pending === true);
+});
+
+/** 解析工具结果中的 `control_outcome_pending` 挂起控制哨兵（兼容历史持久化会话与 pending 竞态窗口）。 */
+const hasControlOutcomePendingResult = computed<boolean>(() => {
+  return (
+    isControlOutcomePendingPayload(props.tool.result) ||
+    isControlOutcomePendingPayload(props.tool.output)
+  );
 });
 
 /** O1-A: 判断入参是否显式使用 timed 模式（`timeoutSeconds >= 0`）或已产出 timed pending 结果。 */
@@ -124,6 +148,9 @@ const terminalState = computed<"waiting" | "done" | "error" | null>(() => {
   }
   if (hasTimedPendingResult.value) {
     return "waiting";
+  }
+  if (hasControlOutcomePendingResult.value) {
+    return !props.turnActive && !askStore.loading ? "done" : "waiting";
   }
   const status = props.tool.status;
   if (status === "done") {

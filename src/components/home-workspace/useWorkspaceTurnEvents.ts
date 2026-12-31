@@ -1,5 +1,6 @@
 // 从 HomeWorkspace.vue 拆出的轮次时间线与工具/模型事件投影 composable
 import { computed, type ComputedRef, type Ref } from "vue";
+import { isControlOutcomePendingPayload } from "@/lib/runtime/ask-tools";
 import type { ChatMessage, TraceTimelineEntry, TurnTraceRecord } from "@/types/runtime";
 import { extractErrorMessage } from "@/lib/error-utils";
 import { isSimpleTextContent } from "@/lib/markdown";
@@ -62,7 +63,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
   }
 
   function extractToolDescription(tool: Pick<ChatMessage, "detail" | "content" | "status">): string {
-    if (tool.status === "error") {
+    if (tool.status === "error" && !isControlOutcomePendingPayload(tool.content)) {
       return extractErrorMessage(tool.content)
         || extractErrorMessage(tool.detail)
         || extractDescription(tool.detail)
@@ -84,11 +85,15 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
       displayNameZh: tool.displayNameZh ?? null,
       mergeKey: toolMergeKey(tool),
       description: extractToolDescription(tool),
-      status: tool.status ?? "done",
+      status:
+        tool.status === "error" && isControlOutcomePendingPayload(tool.content)
+          ? "pending"
+          : (tool.status ?? "done"),
       durationSeconds: tool.durationSeconds ?? null,
       count: 1,
       callId: tool.callId ?? null,
-      argumentsText: tool.argumentsText ?? null
+      argumentsText: tool.argumentsText ?? null,
+      output: tool.content || null
     }));
   }
 
@@ -603,7 +608,7 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
       : "-";
     const toolsPart = turn.tools
       .map((tool) =>
-        `${tool.id}:${tool.status ?? ""}:${tool.durationSeconds ?? ""}:${tool.content?.length ?? 0}:${tool.detail?.length ?? 0}:${tool.toolName ?? ""}`
+        `${tool.id}:${tool.status ?? ""}:${tool.durationSeconds ?? ""}:${tool.content?.length ?? 0}:${tool.detail?.length ?? 0}:${tool.toolName ?? ""}:${tool.callId ?? ""}:${tool.argumentsText?.length ?? 0}`
       )
       .join(",");
     const systemPart = (turn.systemNotices ?? [])

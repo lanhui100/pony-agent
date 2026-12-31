@@ -393,7 +393,9 @@ export function buildToolMessagesFromTrace(trace: TurnTraceRecord | null | undef
     canonicalToolName: tool.canonicalToolName ?? null,
     displayNameZh: tool.displayNameZh ?? null,
     detail: buildToolMessageDetail(tool),
-    durationSeconds: tool.durationSeconds ?? null
+    durationSeconds: tool.durationSeconds ?? null,
+    callId: tool.id ?? null,
+    argumentsText: tool.argumentsText ?? null
   }));
 }
 

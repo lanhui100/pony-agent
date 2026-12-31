@@ -37,7 +37,7 @@ import MarkdownRenderer, {
   readStreamTailSwitchPreference
 } from "@/components/MarkdownRenderer.vue";
 import AskUserToolCallCard from "@/components/ask/AskUserToolCallCard.vue";
-import { isAskToolName } from "@/lib/runtime/ask-tools";
+import { isAskToolName, isControlOutcomePendingPayload } from "@/lib/runtime/ask-tools";
 import { attachmentPreviewKey, getCachedAttachmentImagePreview, isImageAttachment, isSafeImageDataUrl, resolveAttachmentImagePreview } from "@/lib/runtime/image-preview";
 import {
   exitCodeClassLabel,
@@ -67,6 +67,8 @@ export type MergedToolCall = {
   callId?: string | null;
   /** PA-114: 工具调用参数 JSON 字符串（ask_user 的 question/options 等）。 */
   argumentsText?: string | null;
+  /** 工具原始结果文本（用于 Ask 卡片识别 timed pending 或 control_outcome_pending 挂起态）。 */
+  output?: string | null;
 };
 
 // Wave-59 F1-1：`waiting` 分支已从联合类型删除（编译期强制清空三点等待动画的渲染路径；
@@ -156,7 +158,13 @@ function exitCodeBadge(tool: MergedToolCall): { label: string; title: string } |
 }
 
 const runtimeStore = useRuntimeStore();
-const { isSubmitting, sessionOperation } = storeToRefs(runtimeStore);
+const { isSubmitting, sessionOperation, activeTurnId } = storeToRefs(runtimeStore);
+const isTurnActive = computed(
+  () => activeTurnId.value === props.turn.turnId || (isSubmitting.value && props.turn.assistant?.status === "pending")
+);
+function isControlPendingTool(tool: MergedToolCall): boolean {
+  return isControlOutcomePendingPayload(tool.output ?? toolResultTextById.value.get(tool.id));
+}
 
 // wave-64 §2 F2：「错误详情」面板已移除 ⇒ 其复制态与本组件对 turnTraceHistory 的读取一并删除。
 const copiedAssistantResponse = ref(false);
@@ -741,6 +749,7 @@ const toolIconByCanonicalName: Record<string, any> = {
             <AskUserToolCallCard
               v-if="isAskToolName(tool.toolName)"
               :tool="tool"
+              :turn-active="isTurnActive"
               data-pds-tool-row
               class="pds-tool-row-enter"
             />
@@ -766,7 +775,8 @@ const toolIconByCanonicalName: Record<string, any> = {
                 </span>
                 <span class="conversation-tool-status flex shrink-0 items-center gap-1 leading-none">
                   <span class="text-[11px] text-stone-400" :class="tool.durationSeconds != null ? 'visible' : 'invisible'">{{ tool.durationSeconds != null ? (tool.durationSeconds).toFixed(1) + 's' : '0.0s' }}</span>
-                  <LoaderCircle v-if="tool.status === 'pending'" class="h-3 w-3 animate-spin text-stone-400" />
+                  <Check v-if="isControlPendingTool(tool) && !isTurnActive" class="h-3 w-3 text-stone-400" />
+                  <LoaderCircle v-else-if="tool.status === 'pending' || isControlPendingTool(tool)" class="h-3 w-3 animate-spin text-stone-400" />
                   <!-- B011：promote 结果用「已转后台」徽标替代 done/error 图标（互斥，避免误显示失败） -->
                   <span
                     v-else-if="promotedToolBadge(tool)"

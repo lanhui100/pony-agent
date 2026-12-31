@@ -713,22 +713,44 @@ pub(super) fn tool_call_signature(tool_call: &ToolCall) -> String {
     )
 }
 
+fn json_error_is_control_outcome_pending(err: &Value) -> bool {
+    err.get("code")
+        .or_else(|| err.get("kind"))
+        .and_then(Value::as_str)
+        == Some("control_outcome_pending")
+}
+
+fn composite_has_control_outcome_pending_child(parsed: &Value) -> bool {
+    parsed
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|results| {
+            results.iter().any(|entry| {
+                entry
+                    .get("error")
+                    .is_some_and(json_error_is_control_outcome_pending)
+                    || entry
+                        .get("output")
+                        .and_then(|o| o.get("error"))
+                        .is_some_and(json_error_is_control_outcome_pending)
+            })
+        })
+}
+
 /// Detect a `control_outcome_pending` legacy tool result: the governed executor surfaces a
-/// pending control outcome as `status == "error"` with a structured `error.code ==
-/// "control_outcome_pending"` (design.md Decision 5). Such a result is never provider-consumable
-/// and must pause the run instead of being fed back as an ordinary tool error.
+/// pending control outcome as `status == "error"` with a structured `error.code` or `error.kind`
+/// equal to `"control_outcome_pending"` (design.md Decision 5), including composite batch children.
+/// Such a result is never provider-consumable and must pause the run instead of being fed back as
+/// an ordinary tool error.
 pub(super) fn tool_result_control_outcome_pending(tool_result: &ToolResult) -> bool {
-    if tool_result.status != "error" {
-        return false;
-    }
     let Ok(parsed) = serde_json::from_str::<Value>(&tool_result.output) else {
         return false;
     };
-    parsed
-        .get("error")
-        .and_then(|error| error.get("code"))
-        .and_then(Value::as_str)
-        == Some("control_outcome_pending")
+    (tool_result.status == "error"
+        && parsed
+            .get("error")
+            .is_some_and(json_error_is_control_outcome_pending))
+        || composite_has_control_outcome_pending_child(&parsed)
 }
 
 /// Extract the consecutive-failure signal for a tool result:

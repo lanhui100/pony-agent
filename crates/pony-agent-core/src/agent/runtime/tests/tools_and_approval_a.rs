@@ -1463,3 +1463,98 @@ fn job_tool_argument_aliases_are_canonicalized_before_schema_check() {
     canonicalize_tool_argument_aliases(&mut run);
     assert_eq!(run.arguments, json!({"command": "ls", "timeout_ms": 1}));
 }
+
+#[test]
+fn composite_control_outcome_pending_matches_runtime_suspend() {
+    let composite_pending = ToolResult {
+        tool_name: "workspace_batch".to_string(),
+        status: "error".to_string(),
+        output: json!({
+            "ok": false,
+            "status": "error",
+            "errorCount": 0,
+            "abortedCount": 2,
+            "results": [
+                {
+                    "index": 0,
+                    "tool": "ask_user",
+                    "status": "aborted",
+                    "aggregateStatus": "aborted",
+                    "error": {
+                        "code": "control_outcome_pending",
+                        "kind": "control_outcome_pending",
+                        "message": "pending"
+                    }
+                },
+                {
+                    "index": 1,
+                    "tool": "workspace_read_file",
+                    "status": "aborted",
+                    "aggregateStatus": "aborted",
+                    "error": { "code": "not_started", "message": "not started" }
+                }
+            ]
+        })
+        .to_string(),
+        duration_ms: 8,
+    };
+    assert!(super::tool_result_control_outcome_pending(
+        &composite_pending
+    ));
+
+    // 即便前序子调用失败（errorCount > 0），只要 results 含挂起子项仍须暂停，不得回灌哨兵。
+    let composite_with_real_error = ToolResult {
+        tool_name: "workspace_batch".to_string(),
+        status: "error".to_string(),
+        output: json!({
+            "ok": false,
+            "status": "error",
+            "errorCount": 1,
+            "abortedCount": 1,
+            "results": [
+                {
+                    "index": 0,
+                    "tool": "ask_user",
+                    "status": "aborted",
+                    "error": { "code": "control_outcome_pending", "message": "pending" }
+                }
+            ]
+        })
+        .to_string(),
+        duration_ms: 8,
+    };
+    assert!(super::tool_result_control_outcome_pending(
+        &composite_with_real_error
+    ));
+
+    // 已有成功兄弟时父级 status="ok"/partial，仍不得漏判挂起子项。
+    let composite_partial_ok = ToolResult {
+        tool_name: "workspace_batch".to_string(),
+        status: "ok".to_string(),
+        output: json!({
+            "ok": true,
+            "status": "partial",
+            "successCount": 1,
+            "errorCount": 0,
+            "abortedCount": 1,
+            "results": [
+                {
+                    "index": 0,
+                    "tool": "workspace_read_file",
+                    "status": "ok"
+                },
+                {
+                    "index": 1,
+                    "tool": "ask_user",
+                    "status": "aborted",
+                    "error": { "code": "control_outcome_pending", "message": "pending" }
+                }
+            ]
+        })
+        .to_string(),
+        duration_ms: 8,
+    };
+    assert!(super::tool_result_control_outcome_pending(
+        &composite_partial_ok
+    ));
+}
