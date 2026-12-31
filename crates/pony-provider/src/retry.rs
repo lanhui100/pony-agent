@@ -402,6 +402,10 @@ pub const UPSTREAM_TRANSPORT_HINTS: &[&str] = &[
     "error reading a body",
     "connection closed before message completed",
     "流式返回中未提取到文本内容",
+    "输出被截断",
+    "流式返回提前结束",
+    "responses 流式返回提前结束",
+    "finish_reason=length",
 ];
 pub const UPSTREAM_BAD_REQUEST_HINTS: &[&str] =
     &["400", "401", "403", "404", "422", "407", "413"];

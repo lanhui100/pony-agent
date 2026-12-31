@@ -310,6 +310,8 @@ pub(super) struct ResponsesSseAccumulator {
     function_calls: Vec<PartialResponsesToolCall>,
     token_usage: Option<TokenUsage>,
     saw_event: bool,
+    /// 是否收到 `response.completed` 终态事件（未收到即流被提前切断）。
+    saw_terminal: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -472,6 +474,7 @@ impl ResponsesSseAccumulator {
                 if let Some(token_usage) = extract_responses_usage(response_body) {
                     self.token_usage = Some(token_usage);
                 }
+                self.saw_terminal = true;
                 return Ok(true);
             }
             // 失败终态（code-review A/P2-2）：显式报错而非把截断文本当成功，
@@ -498,6 +501,11 @@ impl ResponsesSseAccumulator {
         if !self.saw_event {
             return Err(format!(
                 "provider 流式返回中未找到 SSE data 事件；响应预览: {response_preview}"
+            ));
+        }
+        if !self.saw_terminal {
+            return Err(format!(
+                "provider responses 流式返回提前结束（未收到 response.completed 终态事件）；响应预览: {response_preview}"
             ));
         }
 
@@ -836,8 +844,10 @@ pub(super) fn build_responses_request_body(
         "input": responses_input_from_request(request),
         "stream": stream,
         "store": false,
-        "max_output_tokens": request.max_output_tokens,
     });
+    if request.max_output_tokens > 0 {
+        body["max_output_tokens"] = json!(request.max_output_tokens);
+    }
 
     let reasoning_model = config.capabilities.supports_reasoning;
     if reasoning_model {
@@ -1348,6 +1358,7 @@ mod tests {
             "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\"\"}\n\n",
             "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\":\\\"Cargo.toml\\\"}\"}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_wire_1\",\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}}\n\n",
             "data: [DONE]\n\n"
         );
         let mut deltas = Vec::new();
@@ -1622,5 +1633,35 @@ mod tests {
         assert_eq!(tool_call.name, "Read");
         assert_eq!(tool_call.call_id.as_deref(), Some("call_wire_x"));
         assert_eq!(tool_call.arguments, serde_json::json!({"path": 1}));
+    }
+
+    #[test]
+    fn responses_sse_errors_when_stream_ends_without_completed_event() {
+        let raw = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截\"}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let error = collect_responses_sse_message(raw, &mut |_| {})
+            .expect_err("缺少 response.completed 终态事件的流必须报提前结束");
+        assert!(error.contains("提前结束"), "错误文案必须指明流提前结束: {error}");
+    }
+
+    #[test]
+    fn responses_request_body_omits_max_output_tokens_when_zero() {
+        let request = ProviderRequest {
+            model: "gpt-5.4".to_string(),
+            input: vec![ProviderMessage::user("hi")],
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            observation: ProviderRequestObservation::default(),
+            temperature: 0.2,
+            max_output_tokens: 0,
+        };
+        let config = responses_test_config(false, None);
+        let body = build_responses_request_body(&request, &[], &config, true);
+        assert!(
+            body.get("max_output_tokens").is_none(),
+            "0 哨兵表示由上游决定输出上限，不得下发 extra 字段: {body}"
+        );
     }
 }

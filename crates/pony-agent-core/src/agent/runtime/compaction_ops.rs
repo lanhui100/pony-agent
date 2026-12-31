@@ -711,15 +711,23 @@ pub(super) fn read_session_snapshot(
 /// - 若模型配置了 `reasoning_budget_tokens`（如 Anthropic Thinking），必须严格满足
 ///   `max_tokens > reasoning_budget_tokens`（避免上游 400），同时不超过 `provider.max_output_tokens()`
 ///   （除非模型自身 `max_output_tokens <= budget`，此时至少抬升至 `budget + 1`）；
-/// - 否则取 `COMPACTION_MAX_OUTPUT_TOKENS` 与模型上限的较小值（至少 1）。
+/// - 否则取 `COMPACTION_MAX_OUTPUT_TOKENS` 与模型上限的较小值（至少 1）；
+/// - `provider.max_output_tokens() == 0`（哨兵：不设上限）视为未声明上限，取 desired。
 fn compaction_max_output_tokens(provider: &ProviderManager) -> u32 {
-    let provider_cap = provider.max_output_tokens().max(1);
+    let provider_cap = provider.max_output_tokens();
+    let cap = |desired: u32| {
+        if provider_cap == 0 {
+            desired
+        } else {
+            desired.min(provider_cap.max(1))
+        }
+    };
     if let Some(budget) = provider.reasoning_budget_tokens() {
         let min_valid = budget.saturating_add(1);
         let desired = budget.saturating_add(COMPACTION_MAX_OUTPUT_TOKENS);
-        desired.min(provider_cap).max(min_valid)
+        cap(desired).max(min_valid)
     } else {
-        COMPACTION_MAX_OUTPUT_TOKENS.min(provider_cap)
+        cap(COMPACTION_MAX_OUTPUT_TOKENS)
     }
 }
 
