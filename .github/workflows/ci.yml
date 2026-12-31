@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # 手动入口：自动合并由仓库 GITHUB_TOKEN 执行，GitHub 不为这类推送触发 push 工作流，
+  # 主干会「合并了但一次 CI 都没跑」（#398 合并后主干尖端 0 次运行）。
+  # dispatch 时 github.event.before 为空 ⇒ ci-scope 落 no-base ⇒ fail-safe 跑全量。
+  workflow_dispatch:
 
 # 同一 PR 新提交到达时取消陈旧在跑 CI（push 到 main 永不取消）
 concurrency:
