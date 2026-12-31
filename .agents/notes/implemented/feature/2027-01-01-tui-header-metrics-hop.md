@@ -41,7 +41,7 @@ Status: implemented
    - 窗口优先 `snapshot.context_window_tokens` → 调用方解析的注册表真实窗口；比例一律由 core
      `context_ratio_for_window` 算出（fail-closed：越界 / 缺窗口 ⇒ `None`）；
    - 不再把 B116 投影账本（`context_surface`）作为 header 分子；账本本体与其它消费保留；
-   - 渲染 `上下文 <12 格条> <百分比>`：条由 `hop_context_bar` 生成（`█`/`░`，向下取整 ⇒ 部分占用绝不满格），
+   - 渲染 `上下文 <12 格条> <百分比>`：条由 `hop_context_bar` 生成（`━` 已占用 / `─` 未占用，均为垂直居中的水平框线字符、不顶满行高，向下取整 ⇒ 部分占用绝不满格），
      百分比仍走 `format_unit_fraction_percent`（诚实整数舍入，部分占用不得显示 100%）。
 4. 同步修正 K3 遗留的失效断言：`crates/pony-tui/tests/tui_suite/tui_task_visibility.rs` 断言
    审批选项 `AllowOnce`（K3 已改中文 `允许一次`）——全量 `tui_suite` 运行暴露，随本条修正。

@@ -122,7 +122,10 @@ pub(crate) fn join_metric_texts<'a>(segments: impl Iterator<Item = &'a MetricsSe
 /// 上下文占用进度条格数（12 格；向下取整，部分占用绝不满格）。
 pub(crate) const CONTEXT_BAR_WIDTH: usize = 12;
 
-/// 上下文占用进度条：`█` 已占用 + `░` 未占用，共 [`CONTEXT_BAR_WIDTH`] 格。
+/// 上下文占用进度条：`━`（重横线）已占用 + `─`（轻横线）未占用，共 [`CONTEXT_BAR_WIDTH`] 格。
+///
+/// 字形选用水平框线字符而非全高方块（`█`/`░`）：两者都是**垂直居中**的细线（重线约 1/4 格高、
+/// 轻线约 1/8 格高），不顶满行高。终端无法真正指定「1/4 格高」，实际笔画粗细随字体略有差异。
 ///
 /// 诚实性：格数**向下取整**（`ratio < 1.0` 时最多 `width - 1` 格），部分占用绝不满格；
 /// 非有限 / 负数 ⇒ 空条（fail-closed，不 panic、不 clamp 成满格）。
@@ -130,7 +133,7 @@ pub(crate) const CONTEXT_BAR_WIDTH: usize = 12;
 #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 pub(crate) fn hop_context_bar(ratio: f64) -> String {
     if !ratio.is_finite() || ratio < 0.0 {
-        return "░".repeat(CONTEXT_BAR_WIDTH);
+        return "─".repeat(CONTEXT_BAR_WIDTH);
     }
     let filled = if ratio >= 1.0 {
         CONTEXT_BAR_WIDTH
@@ -143,8 +146,8 @@ pub(crate) fn hop_context_bar(ratio: f64) -> String {
     let filled = filled.min(CONTEXT_BAR_WIDTH);
     format!(
         "{}{}",
-        "█".repeat(filled),
-        "░".repeat(CONTEXT_BAR_WIDTH - filled)
+        "━".repeat(filled),
+        "─".repeat(CONTEXT_BAR_WIDTH - filled)
     )
 }
 
@@ -155,7 +158,7 @@ pub(crate) fn hop_context_bar(ratio: f64) -> String {
 ///   分子分母同源：官方 `cache_hit_input_tokens` / 协议归一 `context_input_tokens`），
 ///   一位小数（`format_unit_fraction_percent_tenths`，部分命中不得舍入成 `100.0`）；
 ///   无快照（旧事件）时用单次调用字段计算兜底；快照在但无值 ⇒ 不展示（未知 ≠ 0%）；
-/// - `上下文 [█…░…] y%`：**末次模型调用 hop 返回的输入** / 当前模型上下文窗口；进度条
+/// - `上下文 [━…─…] y%`：**末次模型调用 hop 返回的输入** / 当前模型上下文窗口；进度条
 ///   [`CONTEXT_BAR_WIDTH`] 格（向下取整，部分占用绝不满格）+ 百分比（`format_unit_fraction_percent`，
 ///   诚实舍入）；快照缺窗口时用调用方解析出的注册表真实窗口回退（比例仍由 core 的
 ///   `context_ratio_for_window` 算出，TUI 不自写公式）；
