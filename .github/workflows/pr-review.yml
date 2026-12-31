@@ -453,6 +453,42 @@ jobs:
           set -euo pipefail
           chmod +x "$RUNNER_TEMP/pony-bin/pony"
           "$RUNNER_TEMP/pony-bin/pony" --version
+      - name: Fetch prior trusted review comment (same PR only)
+        if: steps.secrets_check.outputs.configured == 'true'
+        env:
+          PR_NUMBER: ${{ needs.resolve-review-target.outputs.pr_number }}
+          PRIOR_COMMENTS_FILE: ${{ runner.temp }}/pr-prior-comments.json
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const prNumber = Number(process.env.PR_NUMBER);
+            const outFile = process.env.PRIOR_COMMENTS_FILE;
+            if (!Number.isFinite(prNumber) || !outFile) {
+              core.info("Missing PR number or output path; skipping prior review lookup.");
+              return;
+            }
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              // 仅保留受信 GitHub Actions Bot 评论（PR 作者或第三方评论一律剔除）
+              const trusted = comments
+                .filter((c) => c.user?.login === "github-actions[bot]" && c.user?.type === "Bot")
+                .map((c) => ({
+                  id: c.id,
+                  created_at: c.created_at,
+                  user: { login: c.user.login, type: c.user.type },
+                  body: typeof c.body === "string" ? c.body : "",
+                }));
+              fs.writeFileSync(outFile, JSON.stringify(trusted), "utf8");
+              core.info(`Fetched ${trusted.length} trusted bot comment(s) on PR #${prNumber} for incremental review lookup.`);
+            } catch (err) {
+              core.warning(`Failed to fetch prior PR comments (falling back to full review): ${err.message}`);
+            }
       - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
@@ -513,6 +549,10 @@ jobs:
           fi
           git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
           git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          PRIOR_REVIEW_ARGS=()
+          if [ -s "$RUNNER_TEMP/pr-prior-comments.json" ]; then
+            PRIOR_REVIEW_ARGS=(--prior-review "$RUNNER_TEMP/pr-prior-comments.json")
+          fi
           set +e
           node "$TRUSTED_DIR/pr-review.mjs" \
             --base "$PR_BASE_SHA" \
@@ -521,6 +561,7 @@ jobs:
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --pony-bin "$RUNNER_TEMP/pony-bin/pony" \
             --timeout 30m \
+            "${PRIOR_REVIEW_ARGS[@]}" \
             --github-output "$GITHUB_OUTPUT" \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"

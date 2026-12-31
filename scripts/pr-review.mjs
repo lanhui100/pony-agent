@@ -44,6 +44,11 @@ const REVIEW_EMBED_TAG = "pony-review-json";
 const MIN_PATTERN_LENGTH = 2;
 const MAX_PATTERN_LENGTH = 64;
 const UNCATEGORIZED_PATTERN = "uncategorized";
+const TRUSTED_REVIEW_BOT_LOGIN = "github-actions[bot]";
+const GIT_SHA_REGEX = /^[0-9a-f]{7,40}$/i;
+const PRIOR_REVIEW_MAX_BLOCKERS = 20;
+const PRIOR_REVIEW_SUMMARY_MAX_CHARS = 500;
+const PRIOR_REVIEW_FIELD_MAX_CHARS = 400;
 
 export function globToRegExp(pattern) {
   const normalized = pattern.replace(/\\/g, "/").trim();
@@ -425,6 +430,184 @@ export function extractEmbeddedReviewJson(markdownBody) {
   }
 }
 
+function truncateInlineText(text, maxChars) {
+  const normalized = String(text ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+export function normalizePriorReviewPayload(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (raw.schema !== undefined && raw.schema !== REVIEW_EMBED_SCHEMA) return null;
+  if (typeof raw.pass !== "boolean") return null;
+  if (typeof raw.summary !== "string" || raw.summary.trim().length === 0) return null;
+  if (!Array.isArray(raw.blockers)) return null;
+
+  const rawHead = typeof raw.reviewed_head === "string" ? raw.reviewed_head.trim() : "";
+  const reviewedHead = GIT_SHA_REGEX.test(rawHead) ? rawHead.toLowerCase() : "";
+
+  const blockers = [];
+  for (const item of raw.blockers.slice(0, PRIOR_REVIEW_MAX_BLOCKERS)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const level = typeof item.level === "string" ? item.level.trim().toUpperCase() : "";
+    if (!VALID_LEVELS.has(level)) continue;
+    const at = truncateInlineText(item.at, PRIOR_REVIEW_FIELD_MAX_CHARS);
+    const why = truncateInlineText(item.why, PRIOR_REVIEW_FIELD_MAX_CHARS);
+    const fix = truncateInlineText(item.fix, PRIOR_REVIEW_FIELD_MAX_CHARS);
+    if (!at || !why || !fix) continue;
+    let pattern = UNCATEGORIZED_PATTERN;
+    if (typeof item.pattern === "string" && item.pattern.trim()) {
+      try {
+        pattern = normalizeBlockerPattern(item.pattern);
+      } catch {
+        pattern = UNCATEGORIZED_PATTERN;
+      }
+    }
+    blockers.push({ level, pattern, at, why, fix });
+  }
+
+  const mergeDecision = typeof raw.merge_decision === "string" && raw.merge_decision.trim()
+    ? raw.merge_decision.trim()
+    : (raw.pass ? "auto_merge" : "changes_requested");
+
+  return {
+    reviewedHead,
+    pass: raw.pass,
+    summary: truncateInlineText(raw.summary, PRIOR_REVIEW_SUMMARY_MAX_CHARS),
+    blockers,
+    mergeDecision,
+  };
+}
+
+export function selectLatestTrustedPriorReview(comments, { currentHead = "" } = {}) {
+  if (!Array.isArray(comments) || comments.length === 0) return null;
+  const normalizedCurrentHead = typeof currentHead === "string" ? currentHead.trim().toLowerCase() : "";
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const comment = comments[i];
+    if (!comment || typeof comment !== "object") continue;
+    // 严格只信任 GitHub Actions Bot 发布的审核评论，防止 PR 作者伪造 pony-review-json 注入上下文。
+    if (comment.user?.login !== TRUSTED_REVIEW_BOT_LOGIN || comment.user?.type !== "Bot") {
+      continue;
+    }
+    const extracted = extractEmbeddedReviewJson(comment.body);
+    if (!extracted) continue;
+    const normalized = normalizePriorReviewPayload(extracted);
+    if (!normalized) continue;
+    if (
+      normalizedCurrentHead &&
+      normalized.reviewedHead &&
+      normalized.reviewedHead === normalizedCurrentHead
+    ) {
+      return null;
+    }
+    return normalized;
+  }
+  return null;
+}
+
+export function loadPriorReviewFromFile(filePath, { currentHead = "" } = {}) {
+  if (!filePath) return null;
+  try {
+    if (!fs.existsSync(filePath)) {
+      console.error(`[pr-review] 提示：未找到前次审核上下文文件（${filePath}），回退全量审核。`);
+      return null;
+    }
+    const rawText = fs.readFileSync(filePath, "utf8").trim();
+    if (!rawText) return null;
+    const parsed = JSON.parse(rawText);
+    if (Array.isArray(parsed)) {
+      return selectLatestTrustedPriorReview(parsed, { currentHead });
+    }
+    const normalized = normalizePriorReviewPayload(parsed);
+    if (!normalized) return null;
+    const normalizedCurrentHead = typeof currentHead === "string" ? currentHead.trim().toLowerCase() : "";
+    if (
+      normalizedCurrentHead &&
+      normalized.reviewedHead &&
+      normalized.reviewedHead === normalizedCurrentHead
+    ) {
+      return null;
+    }
+    return normalized;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[pr-review] 警告：解析前次审核上下文失败（${msg}），回退全量审核。`);
+    return null;
+  }
+}
+
+export function resolveIncrementalContext({ workspace, headRef, priorReview }) {
+  if (!priorReview) return null;
+  const prevSha = typeof priorReview.reviewedHead === "string" ? priorReview.reviewedHead.trim().toLowerCase() : "";
+  if (!prevSha || !GIT_SHA_REGEX.test(prevSha)) {
+    return {
+      ...priorReview,
+      mode: "checklist-only",
+      prevHead: "",
+      incrementalChangedFiles: [],
+    };
+  }
+
+  let headSha = String(headRef || "").trim().toLowerCase();
+  const revParse = spawnSync("git", ["rev-parse", "--verify", `${headRef}^{commit}`], {
+    cwd: workspace,
+    encoding: "utf8",
+  });
+  if (revParse.status === 0 && revParse.stdout.trim()) {
+    headSha = revParse.stdout.trim().toLowerCase();
+  }
+  if (prevSha === headSha) {
+    return null;
+  }
+
+  const hasPrev = spawnSync("git", ["cat-file", "-e", `${prevSha}^{commit}`], {
+    cwd: workspace,
+    encoding: "utf8",
+  });
+  if (hasPrev.status !== 0) {
+    return {
+      ...priorReview,
+      mode: "checklist-only",
+      prevHead: prevSha,
+      incrementalChangedFiles: [],
+    };
+  }
+
+  const isAncestor = spawnSync("git", ["merge-base", "--is-ancestor", prevSha, headSha], {
+    cwd: workspace,
+    encoding: "utf8",
+  });
+  if (isAncestor.status !== 0) {
+    return {
+      ...priorReview,
+      mode: "checklist-only",
+      prevHead: prevSha,
+      incrementalChangedFiles: [],
+    };
+  }
+
+  const diffRun = spawnSync(
+    "git",
+    ["diff", "-z", "--no-renames", "--name-only", `${prevSha}..${headSha}`],
+    { cwd: workspace, encoding: "utf8" },
+  );
+  if (diffRun.status !== 0) {
+    return {
+      ...priorReview,
+      mode: "checklist-only",
+      prevHead: prevSha,
+      incrementalChangedFiles: [],
+    };
+  }
+  const incrementalChangedFiles = diffRun.stdout.split("\0").filter((s) => s.length > 0);
+  return {
+    ...priorReview,
+    mode: "incremental",
+    prevHead: prevSha,
+    incrementalChangedFiles,
+  };
+}
+
 export function validateReviewReport(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("审核报告必须是 JSON 对象");
@@ -609,28 +792,71 @@ export function buildPonyArgs(opts) {
   return args;
 }
 
-export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatched }) {
+function formatPriorContextBlock(priorContext, { baseRef, headRef }) {
+  const verdictLabel = priorContext.pass ? "PASS（上一轮无遗留阻断项）" : "CHANGES_REQUESTED（存在待核验阻断项）";
+  const headLabel = priorContext.prevHead ? `（reviewed_head: \`${priorContext.prevHead.slice(0, 12)}\`）` : "";
+  const lines = [
+    `上一轮受信审核上下文（同 PR 复审）${headLabel}：`,
+    `- 上一轮判定：${verdictLabel}`,
+    `- 上一轮摘要：${priorContext.summary}`,
+  ];
+  if (priorContext.blockers.length > 0) {
+    lines.push(`- 上一轮待核验阻断项（共 ${priorContext.blockers.length} 条，请优先逐条确认是否已彻底修复）：`);
+    for (const [idx, b] of priorContext.blockers.entries()) {
+      const patternTag = b.pattern && b.pattern !== UNCATEGORIZED_PATTERN ? ` [${b.pattern}]` : "";
+      lines.push(`  ${idx + 1}. [${b.level}]${patternTag} \`${b.at}\` — 原因：${b.why}；验收：${b.fix}`);
+    }
+  }
+  if (priorContext.mode === "incremental" && priorContext.prevHead) {
+    const incList = priorContext.incrementalChangedFiles.length > 0
+      ? priorContext.incrementalChangedFiles.map((f) => `  - ${f}`).join("\n")
+      : "  - (无文件变更)";
+    lines.push(
+      `- 本轮增量变更文件（\`${priorContext.prevHead}..${headRef}\`，共 ${priorContext.incrementalChangedFiles.length} 个）：\n${incList}`,
+    );
+  } else {
+    lines.push(
+      `- 增量 diff 说明：上一轮提交不在当前祖先链中（可能经过 rebase / force-push 或历史评论缺少 reviewed_head），请以全量 \`${baseRef}...${headRef}\` 为准并优先核验上述阻断项。`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatched, priorContext = null }) {
   const fileList = changedFiles.length > 0
     ? changedFiles.map((f) => `- ${f}`).join("\n")
     : "- (空 diff)";
   const redlineHint = redlineMatched.length > 0
     ? `\n注意：本次改动命中红线路径（${redlineMatched.join(", ")}），请重点核查安全、权限、存储迁移或门禁自改风险。`
     : "";
-  const orchestrationHint = changedFiles.length <= 10
+  const effectiveFileCount = priorContext?.mode === "incremental"
+    ? priorContext.incrementalChangedFiles.length
+    : changedFiles.length;
+  const orchestrationHint = effectiveFileCount <= 10
     ? "本次改动文件数较少（≤ 10 个），优先单路速审直接给出结论；仅在确有必要时才派发只读子智能体，并把已查明的关键 diff 摘要带入子智能体避免重读；"
     : "自主结合变更复杂度与风险面决定单路速审或按正交维度并行派发只读子智能体对抗复核（派发时附带关键 diff 摘要，避免子智能体零上下文重读）；";
-  return [
+  const diffGuidance = priorContext?.mode === "incremental" && priorContext.prevHead
+    ? `1. 工作区位于受信主干，请优先通过 \`GitDiff(targetRef: "${priorContext.prevHead}..${headRef}")\` 查看本轮修复/增量变更并逐条核验上一轮阻断项，再排查增量改动是否引入新回归；如需核对整体上下文再按需查阅 \`GitDiff(targetRef: "${baseRef}...${headRef}")\` 与 \`GitShow(rev: "${headRef}:<path>")\`（最终结论仍须对完整 PR \`${baseRef}...${headRef}\` 负责），避免探测工作区外路径或重复碎片化读取；`
+    : `1. 工作区位于受信主干，请直接通过 \`GitDiff(targetRef: "${baseRef}...${headRef}")\` 与 \`GitShow(rev: "${headRef}:<path>")\` 获取 PR 真实变更，避免探测工作区外路径或重复碎片化读取；`;
+
+  const sections = [
     `请严格遵循项目内技能 \`.agents/skills/pr-review/SKILL.md\`，对 \`${baseRef}...${headRef}\` 的代码变更执行只读无头审核。`,
     `变更文件清单（共 ${changedFiles.length} 个）：\n${fileList}${redlineHint}`,
+  ];
+  if (priorContext) {
+    sections.push(formatPriorContextBlock(priorContext, { baseRef, headRef }));
+  }
+  sections.push(
     `要求：`,
-    `1. 工作区位于受信主干，请直接通过 \`GitDiff(targetRef: "${baseRef}...${headRef}")\` 与 \`GitShow(rev: "${headRef}:<path>")\` 获取 PR 真实变更，避免探测工作区外路径或重复碎片化读取；`,
+    diffGuidance,
     `2. ${orchestrationHint}`,
     `3. 严禁修改任何文件；`,
     `4. 事实核验充分后立即收敛，最终回复必须且只能输出符合 SKILL.md 约定的单个纯 JSON 对象（pass / summary / blockers[含稳定短标识 pattern] / notes），首字符为 \`{\`、尾字符为 \`}\`，严禁前后附带任何说明文字或额外代码块。`,
-  ].join("\n\n");
+  );
+  return sections.join("\n\n");
 }
 
-export function renderMarkdownReport({ report, redlineMatched, mergeDecision, providerLabel, model }) {
+export function renderMarkdownReport({ report, redlineMatched, mergeDecision, providerLabel, model, reviewedHead = "" }) {
   const badge = !report.pass
     ? "❌ CHANGES_REQUESTED"
     : mergeDecision === "needs_human_approval"
@@ -662,7 +888,7 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
       lines.push(`- ${note}`);
     }
   }
-  const embedded = embedReviewJsonComment({
+  const embeddedPayload = {
     schema: REVIEW_EMBED_SCHEMA,
     pass: report.pass,
     merge_decision: mergeDecision,
@@ -672,7 +898,11 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
     summary: report.summary,
     blockers: report.blockers,
     notes: report.notes,
-  });
+  };
+  if (typeof reviewedHead === "string" && reviewedHead.trim()) {
+    embeddedPayload.reviewed_head = reviewedHead.trim();
+  }
+  const embedded = embedReviewJsonComment(embeddedPayload);
   lines.push("", embedded);
   return `${lines.join("\n")}\n`;
 }
@@ -757,6 +987,7 @@ function parseArgs(argv) {
     checkRedlineOnly: false,
     validateJson: "",
     githubOutput: "",
+    priorReview: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -787,13 +1018,14 @@ function parseArgs(argv) {
       case "--check-redline-only": opts.checkRedlineOnly = true; break;
       case "--validate-json": opts.validateJson = next(); break;
       case "--github-output": opts.githubOutput = next(); break;
+      case "--prior-review": opts.priorReview = next(); break;
       case "-h":
       case "--help":
         console.log(
           "Usage: node scripts/pr-review.mjs [--base origin/main] [--head HEAD] [-w <dir>]\n" +
           "  [--provider ponyllm] [-m deepseek-free] [-g <gateway-url>]\n" +
           "  [--timeout 30m | --timeout-secs 1800] [--max-tool-hops <n>] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
-          "  [--out-json <path>] [--out-markdown <path>]\n" +
+          "  [--prior-review <path>] [--out-json <path>] [--out-markdown <path>]\n" +
           "  [--check-redline-only] [--validate-json <path>]",
         );
         process.exit(0);
@@ -872,7 +1104,7 @@ function main() {
       if (opts.outMarkdown) {
         fs.writeFileSync(
           opts.outMarkdown,
-          renderMarkdownReport({ report, redlineMatched: [], mergeDecision, providerLabel, model: opts.model }),
+          renderMarkdownReport({ report, redlineMatched: [], mergeDecision, providerLabel, model: opts.model, reviewedHead: opts.head }),
           "utf8",
         );
       }
@@ -885,11 +1117,28 @@ function main() {
     const stdoutLogPath = path.join(tmpDir, "pony-stdout.json");
     let exitCode = 0;
     try {
+      const priorReview = opts.priorReview
+        ? loadPriorReviewFromFile(opts.priorReview, { currentHead: opts.head })
+        : null;
+      const priorContext = resolveIncrementalContext({
+        workspace: opts.workspace,
+        headRef: opts.head,
+        priorReview,
+      });
+      if (priorContext) {
+        console.error(
+          `[pr-review] 已加载同 PR 上一轮审核上下文（mode=${priorContext.mode}, ` +
+          `prev_head=${priorContext.prevHead ? priorContext.prevHead.slice(0, 12) : "none"}, ` +
+          `prior_blockers=${priorContext.blockers.length}, ` +
+          `incremental_files=${priorContext.incrementalChangedFiles.length}）`,
+        );
+      }
       const prompt = buildReviewPrompt({
         baseRef: opts.base,
         headRef: opts.head,
         changedFiles,
         redlineMatched,
+        priorContext,
       });
       const bin = resolvePonyBin(opts.ponyBin, opts.workspace);
       const totalAttempts = opts.maxRetries + 1;
@@ -1001,6 +1250,7 @@ function main() {
           mergeDecision,
           providerLabel,
           model: opts.model,
+          reviewedHead: opts.head,
         });
         fs.writeFileSync(opts.outMarkdown, md, "utf8");
       }
