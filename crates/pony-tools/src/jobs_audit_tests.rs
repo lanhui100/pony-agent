@@ -4,6 +4,23 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
+fn wait_for_pid_file(path: &std::path::Path, what: &str) -> i32 {
+    // 写方先创建文件再写入，仅判 exists() 会读到空内容（CI 实测 detached_pid 触发 ParseIntError{Empty}）。
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            last = raw;
+            if let Ok(pid) = last.trim().parse::<i32>() {
+                return pid;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{what} pid file not readable within 2s: {:?}", last);
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn audit_issue2_job_kill_graceful_sigterm_and_detached_grandchild_cleanup() {
     let dir = std::env::temp_dir().join(format!("pony-jobs-kill-{}", uuid::Uuid::new_v4()));
@@ -26,16 +43,7 @@ fn audit_issue2_job_kill_graceful_sigterm_and_detached_grandchild_cleanup() {
     })
     .expect("start graceful job");
 
-    let wait_ready = Instant::now();
-    while !ready.exists() && wait_ready.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(ready.exists(), "child failed to become ready");
-    let child_pid: i32 = std::fs::read_to_string(&ready)
-        .expect("read ready")
-        .trim()
-        .parse()
-        .expect("parse grandchild pid");
+    let child_pid = wait_for_pid_file(&ready, "graceful child");
 
     let t0 = Instant::now();
     let killed = job_kill(JobKillArgs {
@@ -70,16 +78,7 @@ fn audit_issue2_job_kill_graceful_sigterm_and_detached_grandchild_cleanup() {
     })
     .expect("start detached grandchild job");
 
-    let wait_ready2 = Instant::now();
-    while !detached_ready.exists() && wait_ready2.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(detached_ready.exists(), "detached grandchild failed to start");
-    let detached_pid: i32 = std::fs::read_to_string(&detached_ready)
-        .expect("read detached pid")
-        .trim()
-        .parse()
-        .expect("parse detached pid");
+    let detached_pid = wait_for_pid_file(&detached_ready, "detached grandchild");
 
     let killed2 = job_kill(JobKillArgs {
         job_id: started2.job_id,
