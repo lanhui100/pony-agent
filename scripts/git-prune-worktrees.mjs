@@ -11,7 +11,8 @@
  *   1. 永不删除主工作区、当前工作区（cwd）、`main` 分支；
  *   2. 目标工作树必须无脏改动（仅忽略根目录下的 `node_modules` 软链）；
  *   3. 没有任何活跃进程（Linux `/proc/<pid>/cwd`）当前驻留在该工作树；
- *   4. 该分支在 GitHub 有 `[MERGED]` PR 且无 `[OPEN]` PR，或提交已为 `origin/main` 祖先且内容无差异。
+ *   4. 该分支在 GitHub 有 `[MERGED]` PR 且无 `[OPEN]` PR，或提交已为 `origin/main` 祖先且内容无差异；
+ *   5. 没有挂任何 worktree 的本地分支同样纳入扫描：只要求不是受保护分支、无未关闭 PR，且已合入主干。
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -112,6 +113,46 @@ export function classifyPruneCandidates({
   return { safe, skipped };
 }
 
+const PROTECTED_BRANCHES = new Set(["main", "master", "develop", "dev", "production", "release"]);
+
+/**
+ * 纯分类函数：覆盖「没有挂任何 worktree 的本地分支」。
+ * 已挂在 worktree 上的分支交给 classifyPruneCandidates，这里跳过以免重复判定。
+ * 本函数不检查脏改动与进程驻留（无对应 worktree 路径）。
+ */
+export function classifyUnattachedBranches({
+  localBranches,
+  attachedBranches,
+  mergedBranches,
+  openBranches,
+  ancestorBranches = new Set()
+}) {
+  const safe = [];
+  const skipped = [];
+  for (const branch of localBranches) {
+    if (!branch || attachedBranches.has(branch)) continue;
+    if (PROTECTED_BRANCHES.has(branch)) {
+      skipped.push({ path: null, branch, reason: `受保护分支 ${branch}` });
+      continue;
+    }
+    if (openBranches.has(branch)) {
+      skipped.push({ path: null, branch, reason: "存在未关闭 PR" });
+      continue;
+    }
+    const isMerged = mergedBranches.has(branch) || ancestorBranches.has(branch);
+    if (!isMerged) {
+      skipped.push({ path: null, branch, reason: "尚未合入 origin/main（无已合并 PR）" });
+      continue;
+    }
+    safe.push({
+      path: null,
+      branch,
+      reason: mergedBranches.has(branch) ? "PR 已合并（无 worktree）" : "已并入 origin/main（无 worktree）"
+    });
+  }
+  return { safe, skipped };
+}
+
 function collectActiveCwds() {
   const cwds = new Set();
   if (process.platform !== "linux") return cwds;
@@ -180,6 +221,11 @@ function runCli(argv) {
   const activeCwds = collectActiveCwds();
   const dirtyMap = new Map();
   const ancestorBranches = new Set();
+  const localBranches = git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], mainWorktreePath)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const attachedBranches = new Set(worktrees.map((wt) => wt.branch).filter(Boolean));
 
   for (const wt of worktrees) {
     const wtNorm = path.resolve(wt.path);
@@ -193,8 +239,13 @@ function runCli(argv) {
       ancestorBranches.add(wt.branch);
     }
   }
+  for (const branch of localBranches) {
+    if (!attachedBranches.has(branch) && isBranchMergedInMain(mainWorktreePath, branch)) {
+      ancestorBranches.add(branch);
+    }
+  }
 
-  const { safe, skipped } = classifyPruneCandidates({
+  const { safe: worktreeSafe, skipped: worktreeSkipped } = classifyPruneCandidates({
     worktrees,
     mainWorktreePath,
     currentWorktreePath,
@@ -204,21 +255,32 @@ function runCli(argv) {
     dirtyMap,
     ancestorBranches
   });
+  const { safe: branchSafe, skipped: branchSkipped } = classifyUnattachedBranches({
+    localBranches,
+    attachedBranches,
+    mergedBranches,
+    openBranches,
+    ancestorBranches
+  });
+  const safe = [...worktreeSafe, ...branchSafe];
+  const skipped = [...worktreeSkipped, ...branchSkipped];
 
   const removed = [];
   if (apply) {
     for (const item of safe) {
-      const nmPath = path.join(item.path, "node_modules");
-      try {
-        if (fs.lstatSync(nmPath).isSymbolicLink()) fs.unlinkSync(nmPath);
-      } catch {
-        // 不存在或非软链则交由 git worktree remove 处理
+      if (item.path) {
+        const nmPath = path.join(item.path, "node_modules");
+        try {
+          if (fs.lstatSync(nmPath).isSymbolicLink()) fs.unlinkSync(nmPath);
+        } catch {
+          // 不存在或非软链则交由 git worktree remove 处理
+        }
+        git(["worktree", "remove", item.path], mainWorktreePath);
       }
-      git(["worktree", "remove", item.path], mainWorktreePath);
       git(["branch", "-D", item.branch], mainWorktreePath);
       removed.push(item);
     }
-    if (removed.length > 0) git(["worktree", "prune"], mainWorktreePath);
+    if (removed.some((item) => item.path)) git(["worktree", "prune"], mainWorktreePath);
   }
 
   if (asJson) {
@@ -227,11 +289,12 @@ function runCli(argv) {
   }
 
   console.log(`[git-prune] 模式=${apply ? "apply" : "dry-run"} 数据源=${source} 可安全清理=${safe.length} 保留/跳过=${skipped.length}`);
+  const where = (item) => (item.path ? `(${item.path})` : "(无 worktree 的本地分支)");
   for (const item of safe) {
-    console.log(`  ${apply ? "REMOVED" : "CAN_PRUNE"} ${item.branch} (${item.path}) —— ${item.reason}`);
+    console.log(`  ${apply ? "REMOVED" : "CAN_PRUNE"} ${item.branch} ${where(item)} —— ${item.reason}`);
   }
   for (const item of skipped) {
-    console.log(`  KEEP      ${item.branch || "(detached)"} (${item.path}) —— ${item.reason}`);
+    console.log(`  KEEP      ${item.branch || "(detached)"} ${where(item)} —— ${item.reason}`);
   }
   if (!apply && safe.length > 0) {
     console.log("[git-prune] dry-run 未修改任何目录；确认清理请加 --apply（或 npm run git:prune:apply）。");

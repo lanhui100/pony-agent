@@ -99,7 +99,7 @@ npm run release:push                 # 校验 origin/main 已含目标版本后�
 3. **提交**：`git add <paths>` → `git commit -m "<type>(<scope>): <subject>"`；钩子会自动跑暂存卫生、尾随换行、敏感信息、提交信息规范与 ADR/账本门。
 4. **推送**：`git push -u origin <分支>`；pre-push 会拒绝直推 `main`、拒绝改写远端既有历史、拒绝不合规分支名。
 5. **提 PR**：`gh pr create --fill`，Pony Agent Review 通过后自动启用 GitHub Squash auto-merge，等全部必需检查绿后自动合并（全仓统一 Squash）；命中 `.github/redline-paths.txt` 时审核通过也需人工确认合并。
-6. **收口**：切回 `main` 并 `git pull --ff-only` → 删本地分支 → 并发场景另跑 `npm run git:prune`（dry-run）再 `npm run git:prune:apply` 清孤儿 worktree。
+6. **收口**：切回 `main` 并 `git pull --ff-only` → 删本地分支 → 跑 `npm run git:prune`（dry-run）确认，再 `npm run git:prune:apply` 清孤儿 worktree **与没有挂 worktree 的已合并本地分支**（远端合并后自动删源分支，本机同名分支需自己清；判定与边界见 ADR `2026-12-31-git-prune-unattached-branches`）。
 7. **发版**：`chore/release-v*` 分支 → `npm run release` → PR 用 **Squash** 合并 → `npm run release:push`（基于 `origin/main` 打 tag 并推送）。
 
 ## 校准样例
@@ -116,7 +116,7 @@ npm run release:push                 # 校验 origin/main 已含目标版本后�
 - **预检（不用真提交）**：`npm run git:guard:selftest`（= `bash scripts/git-guard.spec.sh`，正负样本断言隔离在 mktemp 临时仓库，exit 0 = 守卫未退化）。
 - **钩子是否装配**：`git config core.hooksPath` 应为 `.githooks`；未装配时本地门禁静默失效（git 不克隆该配置，新 clone 跑 `npm run hooks:install`），CI 仍兜底。
 - **远端权威**：`gh api repos/lanhui100/pony-agent/rules/branches/main` 必须返回规则数组。
-- **收口巡检**：`npm run git:prune`（只读）→ `npm run git:prune:apply`。
+- **收口巡检**：`npm run git:prune`（只读）→ `npm run git:prune:apply`；扫描面含「无 worktree 的已合并本地分支」，`--offline` 只按 `origin/main` 祖先判定。
 - 报告格式：分支名 + 是否建 worktree + 合并方式（统一 Squash）+ `git:guard:selftest` 与 CI `verify` 的结果。**钩子绿 ≠ 分支语义正确**（是否该拆条、是否该建 worktree 属判断项，靠 review）。
 
 ## 不覆盖的边界

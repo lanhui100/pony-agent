@@ -62,7 +62,7 @@
 3. **`main` 只能经 PR 前进**：推特性分支 → 开 PR → Pony Agent Review 通过后启用 GitHub auto-merge 自动 Squash 合并（等 `verify` 等全部必需检查通过，不绕过门禁、无需人工点 Merge）；命中 `.github/redline-paths.txt` 的 PR 审核通过也不自动合并，需人工确认合并（见 ADR `2026-12-16-review-gate-hardening`）。本地 `pre-push`（`scripts/git-guard.mjs`）与远端 ruleset 双重拦截直推与历史改写；灾备确需直推时显式 `PONY_GUARD_ALLOW_MAIN_PUSH=1` 并在提交信息说明理由。
 4. **发版不改写主干（统一 Squash + 合并后打 tag）**：`npm run release`（本地 bump + commit，不提前打 tag）→ 走 PR 统一用 **Squash** 合并进 `main` → `npm run release:push`（校验 `origin/main` 已含目标版本后基于 `origin/main` 打 tag 并推送触发发布）。
 
-配套门禁：`npm run git:guard:selftest`（本地守卫正负样本自检，已接入 `npm run verify` 与 CI governance）、`npm run git:prune`（Squash 合并后的孤儿 worktree 安全清理巡检，`--apply` 执行删除）、`gh api repos/lanhui100/pony-agent/rules/branches/main`（远端 Repository Ruleset 在册且返回规则数组；注意旧 `branches/main/protection` 接口为 404）。共享文件（四处同步版本文件）合并前须确认无并发写入；账本 v3 起按会话/发布面批次**各写各的** `backlog/log/<批次>.jsonl`（合并零冲突，不要再改他人的批次文件）；并发场景下版本 bump 收敛到发版 PR（`npm run release`）一次完成。
+配套门禁：`npm run git:guard:selftest`（本地守卫正负样本自检，已接入 `npm run verify` 与 CI governance）、`npm run git:prune`（Squash 合并后的本地清理巡检：孤儿 worktree **以及没有挂 worktree 的已合并本地分支**；默认只读，`--apply` 执行删除；PR 合并后按「先 dry-run 再 apply」收口，见 ADR `2026-12-31-git-prune-unattached-branches`）、`gh api repos/lanhui100/pony-agent/rules/branches/main`（远端 Repository Ruleset 在册且返回规则数组；注意旧 `branches/main/protection` 接口为 404）。共享文件（四处同步版本文件）合并前须确认无并发写入；账本 v3 起按会话/发布面批次**各写各的** `backlog/log/<批次>.jsonl`（合并零冲突，不要再改他人的批次文件）；并发场景下版本 bump 收敛到发版 PR（`npm run release`）一次完成。
 
 <!-- BEGIN constitution -->
 
