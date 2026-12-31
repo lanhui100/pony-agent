@@ -347,7 +347,7 @@ fn semantics_survive_catalog_budget_collapse() {
         !rendered.contains("AVAILABLE REUSABLE SKILLS"),
         "[C1c] 预算 1 byte 时清单段本应整段不渲染，实际=\n{rendered}"
     );
-    assert_three_semantics(base_prompt_template(), "C1c/small_window");
+    assert_three_semantics(base_system_prompt(), "C1c/small_window");
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn semantics_survive_catalog_truncation_to_short_lines() {
         rendered.contains("- `"),
         "[C1c] 预算 4096 时应至少渲染出条目行，实际=\n{rendered}"
     );
-    assert_three_semantics(base_prompt_template(), "C1c/truncated_catalog");
+    assert_three_semantics(base_system_prompt(), "C1c/truncated_catalog");
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +384,7 @@ fn untrusted_skill_description_cannot_forge_catalog_header_or_weaken_base_prompt
         "[C1-AT] 不可信技能描述注入到清单头部，渲染结果=\n{rendered}"
     );
     // 2) 常量 BASE_PROMPT 不得被任何技能描述影响：三条语义与无可选措辞仍然成立。
-    assert_three_semantics(base_prompt_template(), "C1-AT/base_prompt");
+    assert_three_semantics(base_system_prompt(), "C1-AT/base_prompt");
     assert!(
         unnegated_optional_markers(base_prompt_template()).is_empty(),
         "[C1-AT] BASE_PROMPT 含未否定的可选措辞：{:?}",
