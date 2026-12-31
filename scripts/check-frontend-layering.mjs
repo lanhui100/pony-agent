@@ -24,10 +24,8 @@ const ALLOWED_AGENTS_IMPORTS = new Set([]);
 
 const ALLOWED_COMPONENT_DIRECT_IPC = new Set([
   "src/components/GoalBar.vue",
-  "src/components/ModelMonitorPage.vue",
   "src/components/ask/PermissionElevationCard.vue",
   "src/components/config/ConfigGeneralSection.vue",
-  "src/components/telemetry/TelemetryPage.vue",
 ]);
 
 const FORBIDDEN_IPC_NAMES = new Set(["safeInvoke", "safeListen"]);

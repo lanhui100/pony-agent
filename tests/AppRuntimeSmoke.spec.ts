@@ -64,13 +64,6 @@ describe("App runtime smoke (real components)", () => {
     const wrapper = mount(App);
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // 观测入口 → 真实观测页（观测按钮仅存在于 home 布局，需在进入配置页前验证）
-    await wrapper.get('[data-testid="workspace-observation-toggle"]').trigger("click");
-    await Promise.resolve();
-    expect(wrapper.find('[data-testid="telemetry-page"]').exists()).toBe(true);
-    await wrapper.get('[data-testid="telemetry-back"]').trigger("click");
-    await Promise.resolve();
-
     // 左栏 设置 → 配置页；再切到 模型 tab 挂载真实 ProviderConfigPage
     await wrapper.get('[data-testid="session-sidebar-nav-settings"]').trigger("click");
     await Promise.resolve();

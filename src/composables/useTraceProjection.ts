@@ -26,8 +26,8 @@ export { canonicalTraceTimelineKind, projectedTurnTimeline };
  *
  * - liveTurnEnabled 是 PA-086 冻结守卫的参数化：禁用时活跃 turn 不并入
  *   orderedTurnTraces（切断与 store 可变数组的引用共享、避免 memo 陈旧命中）。
- * - HomeSidebar 消费聚合喂状态面板（liveTurnEnabled 恒 false，与原"trace 面板
- *   折叠时聚合不含进行中 turn"行为一致）；TraceInspector 以 open 作为开关。
+ * - HomeSidebar 消费聚合喂状态面板（liveTurnEnabled 恒 false，与原"折叠时聚合
+ *   不含进行中 turn"行为一致）。
  */
 
 // 与 trace.ts 的实现共用单源（PA-096 review B-P3-3：消除逐字节重复）。
@@ -68,7 +68,7 @@ const EMPTY_SPEED_DETAIL: TurnWeightedSpeedDetail = {
   origin: null,
 };
 
-/** 剪贴板反馈：HomeSidebar（session-id 复制）与 TraceInspector（trace 复制）各自实例化。 */
+/** 剪贴板反馈：供 HomeSidebar（session-id 复制）等组件实例化。 */
 export function useCopyFeedback() {
   const copiedKey = ref("");
   let copiedTimer: number | null = null;

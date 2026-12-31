@@ -1,15 +1,13 @@
-//! 会话运行时视图、历史图与模型监控读取命令。
+//! 会话运行时视图与历史图读取命令。
 
-use crate::agent;
 use crate::agent::context::RetrievedContextState;
 use crate::agent::control_plane::{
     CheckoutHistoryNodeCommand, DeleteSessionCommand, ForkFromHistoryNodeCommand,
     ForkFromHistoryNodeResponse, GraphRunSubmissionPlan, GraphRunSubmissionPlanQuery,
     HistoryCheckoutMode, HistoryCheckoutResponse, HistoryCursorQuery, HistoryCursorState,
-    HistoryGraphQuery, HistoryGraphView, HostControlPlane, ModelMonitorSessionDrilldownQuery,
-    ModelMonitorSessionDrilldownView, ModelMonitorSummaryQuery, ModelMonitorSummaryView,
-    RestoreBranchHeadCommand, RestoreBranchHeadResponse, RetrievedContextQuery, SessionRuntimeView,
-    SessionRuntimeViewQuery, SwitchHistoryBranchCommand, SwitchHistoryBranchResponse,
+    HistoryGraphQuery, HistoryGraphView, HostControlPlane, RestoreBranchHeadCommand,
+    RestoreBranchHeadResponse, RetrievedContextQuery, SessionRuntimeView, SessionRuntimeViewQuery,
+    SwitchHistoryBranchCommand, SwitchHistoryBranchResponse,
 };
 use crate::agent::runtime::ManualCompactionOutcome;
 use crate::agent::session::SessionOverview;
@@ -17,17 +15,6 @@ use crate::blocking_helper::BlockingHelper;
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri::State;
-
-/// PA-094：大字段外置——按引用加载 build_context_observation 全量 payload。
-/// 引用格式 `bco:<turn_id>:<seq>`；未命中返回 null（legacy 内嵌数据走 trace 字段）。
-#[tauri::command]
-pub(crate) fn load_build_context_observation(
-    control_plane: State<'_, HostControlPlane>,
-    session_id: String,
-    observation_ref: String,
-) -> Option<agent::provider::BuildContextObservation> {
-    control_plane.load_build_context_observation(&session_id, &observation_ref)
-}
 
 /// 会话运行时视图加载（热路径：会话切换/历史导航，底层同步 SQLite + 快照组装）。
 ///
@@ -91,23 +78,6 @@ pub(crate) fn load_history_graph(
     session_id: Option<String>,
 ) -> HistoryGraphView {
     control_plane.load_history_graph(HistoryGraphQuery { session_id })
-}
-
-#[tauri::command]
-pub(crate) fn load_model_monitor_summary(
-    control_plane: State<'_, HostControlPlane>,
-    session_id: Option<String>,
-) -> ModelMonitorSummaryView {
-    control_plane.load_model_monitor_summary(ModelMonitorSummaryQuery { session_id })
-}
-
-#[tauri::command]
-pub(crate) fn load_model_monitor_session_drilldown(
-    control_plane: State<'_, HostControlPlane>,
-    session_id: String,
-) -> ModelMonitorSessionDrilldownView {
-    control_plane
-        .load_model_monitor_session_drilldown(ModelMonitorSessionDrilldownQuery { session_id })
 }
 
 #[tauri::command]

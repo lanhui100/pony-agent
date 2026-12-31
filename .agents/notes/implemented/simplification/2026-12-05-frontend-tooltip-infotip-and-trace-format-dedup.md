@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分取代注记（2026-12-30）**：本记录第 3 项（`src/lib/telemetry/trace-format.ts`）与第 4 项中关于 `TelemetryPage` 的约束，已随桌面端观测页面整体移除由 [2026-12-30-remove-desktop-observability-page.md](2026-12-30-remove-desktop-observability-page.md) 部分取代；第 1 项（`Tooltip.vue`）、第 2 项（`InfoTip.vue`）及 `HomeSessionSidebar` / `QueuedMessagesBubble` 的 `<TooltipProvider>` 约定继续有效。
+
 ## Context
 
 `B1795831359003` 一档已完成 `AskPanel.vue`、`src/lib/event-bus.ts` 死代码删除与断言迁移。二档聚焦以下剩余结构性重复与泄漏：

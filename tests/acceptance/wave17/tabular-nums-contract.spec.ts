@@ -1,7 +1,7 @@
 /**
  * Wave-17 冻结契约红相验收（L2-T）— C2：动态数字抖动消除（class 契约层）
  *
- * 契约源（只读）：`.dev-team/contracts/wave-17-ime-and-numeric-jitter.md` §2 C2-1 / C2-3 / C2-4。
+ * 契约源（只读）：`.dev-team/contracts/wave-17-ime-and-numeric-jitter.md` §2 C2-1 / C2-4（C2-3 随桌面端观测页面移除）。
  *
  * 缺陷类：Token / 耗时 / 速度 / 倒计时等数字在同一文本节点**原地变化**，且宿主为
  * `justify-around` / `flex-nowrap` 行，位数变化会横向推移相邻元素。
@@ -46,10 +46,8 @@ import { mount } from "@vue/test-utils";
 import type { Component } from "vue";
 import { TooltipProvider } from "reka-ui";
 import HomeStatusPanel from "@/components/HomeStatusPanel.vue";
-import HomeTracePanel from "@/components/HomeTracePanel.vue";
 import { useAskStore } from "@/stores/ask";
 import type { PendingAsk } from "@/types/ask-plan";
-import type { TraceTimelineEntry, TurnTraceRecord } from "@/types/runtime";
 
 const tauriMocks = vi.hoisted(() => ({
   mockSafeInvoke: vi.fn(),
@@ -196,126 +194,6 @@ describe("wave-17 C2-1：HomeStatusPanel 指标位 tabular-nums class 契约", (
     expect(tokenCarriers[1]!.text()).toContain("12");
     expect(tokenCarriers[2]!.text()).toContain("345");
     expect(tokenCarriers[3]!.text()).toContain("43 t/s");
-
-    wrapper.unmount();
-  });
-});
-
-// ── C2-3：HomeTracePanel turn 级与 entry 级指标行 ───────────────────────────
-
-describe("wave-17 C2-3：HomeTracePanel 指标行 tabular-nums class 契约", () => {
-  const ENTRY: TraceTimelineEntry = {
-    id: "e-1",
-    kind: "call_model",
-    label: "调用模型",
-    state: "completed",
-    sequence: 1,
-    inputTokens: 1234,
-    outputTokens: 567,
-    cacheHitInputTokens: 89,
-    firstTokenLatencyMs: 321,
-    turnDurationMs: 4200,
-    durationMs: 4200
-  };
-
-  const TURN: TurnTraceRecord = {
-    turnId: "turn-1",
-    title: "第一轮",
-    phase: "completed",
-    traceSteps: [],
-    traceTimeline: [ENTRY],
-    toolActivities: [],
-    inputTokens: 1234,
-    outputTokens: 567,
-    turnDurationMs: 4200,
-    firstTokenLatencyMs: 321
-  };
-
-  function mountTracePanel() {
-    return mountWithTooltipProvider(HomeTracePanel, {
-      turns: [TURN],
-      sessionId: "session-1",
-      copiedKey: "",
-      open: true,
-      canonicalKind: (kind: TraceTimelineEntry["kind"]) => kind,
-      turnTimeline: () => [ENTRY],
-      providerReturnedCacheHitInputTokens: () => 89
-    });
-  }
-
-  beforeEach(() => {
-    // jsdom 未实现 Element.prototype.scrollTo；HomeTracePanel 的"滚动到底部"副作用会调用它。
-    if (typeof Element.prototype.scrollTo !== "function") {
-      Element.prototype.scrollTo = function scrollToStub() {
-        /* jsdom 无布局，滚动无副作用 */
-      };
-    }
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("C2-3: turn 级与 entry 级指标行内全部数字承载 span 必须含 tabular-nums", () => {
-    // Arrange
-    const wrapper = mountTracePanel();
-
-    // 契约 C2-3 的位点 = 两个指标行（turn 级 + entry 级）。
-    const metricRows = wrapper.findAll("div.flex-nowrap.items-center.gap-x-3");
-    expect(
-      metricRows,
-      "HomeTracePanel 必须恰好渲染 2 个指标行（turn 级 + entry 级）"
-    ).toHaveLength(2);
-
-    // Assert：每行内 5 个数字承载 span（token / t·s⁻¹ / ms）。
-    metricRows.forEach((row, rowIndex) => {
-      const carriers = row.findAll("span.inline-flex.whitespace-nowrap");
-      expect(
-        carriers,
-        `指标行#${rowIndex} 必须恰好存在 5 个数字承载 span；实际 ${carriers.length}`
-      ).toHaveLength(5);
-
-      carriers.forEach((carrier, index) => {
-        const label = `指标行#${rowIndex} 承载位#${index}（文本「${carrier.text()}」）`;
-        expect(
-          hasTabularNumsAtOrAbove(carrier.element),
-          `${label} 必须由自身或 ≤2 层祖先承载 tabular-nums；实际链路：${tabularNumsFailureDetail(carrier.element)}`
-        ).toBe(true);
-      });
-    });
-
-    // Assert（数值语义自检：确认这两个行真的渲染了 token / t/s / ms 量纲）
-    const allMetricText = metricRows.map((row) => row.text()).join(" | ");
-    expect(allMetricText).toMatch(/\bt\/s\b/);
-    expect(allMetricText).toMatch(/\bms\b/);
-
-    wrapper.unmount();
-  });
-
-  it("C2-3: turn 级与 entry 级的耗时位（ms/s 量纲，契约明列 ms）同样必须含 tabular-nums", () => {
-    // Arrange
-    const wrapper = mountTracePanel();
-
-    // 耗时位与指标行同属"会原地变化并推移右侧图标/箭头"的数字位点。
-    const durationCarriers = wrapper.findAll("span.shrink-0.whitespace-nowrap");
-    expect(
-      durationCarriers,
-      "HomeTracePanel 必须恰好渲染 2 个耗时承载 span（turn 级 + entry 级）"
-    ).toHaveLength(2);
-
-    // Assert
-    durationCarriers.forEach((carrier, index) => {
-      const label = `耗时位#${index}（文本「${carrier.text()}」）`;
-      expect(
-        hasTabularNumsAtOrAbove(carrier.element),
-        `${label} 必须由自身或 ≤2 层祖先承载 tabular-nums；实际链路：${tabularNumsFailureDetail(carrier.element)}`
-      ).toBe(true);
-    });
-
-    // Assert（量纲自检）
-    for (const carrier of durationCarriers) {
-      expect(carrier.text()).toMatch(/^[\d.]+\s*(s|ms)$/);
-    }
 
     wrapper.unmount();
   });

@@ -22,7 +22,7 @@ import { useCopyFeedback, useTraceProjection } from "@/composables/useTraceProje
 /**
  * PA-096：右侧栏为纯对话过程面板（状态 / 计划）。
  *
- * - Tools 目录位于配置页（ConfigToolsSection）；Trace 位于观测页（TraceInspector）。
+ * - Tools 目录位于配置页（ConfigToolsSection）。
  * - 状态面板消费活跃/最新调用指标，在每次模型调用发生时即时刷新。
  */
 

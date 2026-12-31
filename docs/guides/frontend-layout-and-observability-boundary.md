@@ -13,7 +13,9 @@
 >
 > **ADR 0013 修订（2026-08-24）**：左栏一级导航仅剩"设置"；观测入口（原"遥测"，更名）为对话页右栏右上角浮动图标按钮（tooltip"观测"，任何窗口宽度常显，`<1000px` 时落位折叠按钮原位）；模型配置直达键删除——仅从配置页"模型" tab 可达；ProviderConfigPage 采用"扁平提供商列 + 提供商详情/模型列表双一级折叠区 + 行内模型配置详情"布局。
 >
-> 现行行为契约以 `openspec/specs/workspace-shell-navigation/spec.md` 为准，决策理由见 `docs/decisions/0013-workbench-nav-observation-entry-and-provider-hierarchy.md`（0009 已接替）。下文未修订段落中与上述冲突的表述以本注记为准。
+> **2026-12-30 修订**：桌面端独立「观测」页面（`telemetry/TelemetryPage.vue`，含 Trace 与指标两个 tab）及其右栏右上角浮动入口按钮已整体移除；深度 trace/metrics 观测统一由后台 OTel / PonySentry 上报与外部平台承担，右侧栏 `HomeStatusPanel.vue` 保留当前会话状态与 token 摘要（决策记录见 `.agents/notes/implemented/simplification/2026-12-30-remove-desktop-observability-page.md`）。
+>
+> 现行行为契约以 `openspec/specs/workspace-shell-navigation/spec.md` 为准，历史导航演进见 `docs/decisions/0013-workbench-nav-observation-entry-and-provider-hierarchy.md`（0009 已接替）。下文未修订段落中与上述冲突的表述以本注记为准。
 
 ## 首页三栏职责
 
