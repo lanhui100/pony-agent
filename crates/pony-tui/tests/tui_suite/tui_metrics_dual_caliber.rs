@@ -1,6 +1,6 @@
 //! 2027-01-01 用户口径回归：TUI header 指标 = **末次模型调用 hop** 口径。
 //!
-//! 契约（ADR `.agents/notes/implemented/bug-fix/2027-01-01-tui-header-metrics-hop.md`）：
+//! 契约（ADR `.agents/notes/implemented/feature/2027-01-01-tui-header-metrics-hop.md`）：
 //! - `↑in ↓out` 数值 token 段已移除（不再上 header）；
 //! - `缓存 x.x%` = **末次接口返回**的缓存命中率（`TurnMetricsSnapshot::cache_hit_ratio`，
 //!   官方 `cache_hit_input_tokens / context_input_tokens` 同源），一位小数；

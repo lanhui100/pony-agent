@@ -43,9 +43,6 @@ Status: implemented
    - 不再把 B116 投影账本（`context_surface`）作为 header 分子；账本本体与其它消费保留；
    - 渲染 `上下文 <12 格条> <百分比>`：条由 `hop_context_bar` 生成（`▬` 已占用实心块约 1/3 格高 / `⋯` 未占用虚点，均垂直居中、不顶满行高，向下取整 ⇒ 部分占用绝不满格），
      百分比仍走 `format_unit_fraction_percent`（诚实整数舍入，部分占用不得显示 100%）。
-4. 同步修正 K3 遗留的失效断言：`crates/pony-tui/tests/tui_suite/tui_task_visibility.rs` 断言
-   审批选项 `AllowOnce`（K3 已改中文 `允许一次`）——全量 `tui_suite` 运行暴露，随本条修正。
-
 ## Alternatives considered
 
 - **保持会话累计（`Σ命中/Σ输入`）展示**：用户明确要求「我就是要单次模型 hop 的值」；累计把
@@ -69,9 +66,12 @@ Status: implemented
   Cache → Context → Speed → FirstToken，带 `… ` 自描述。
 - 回归面：`tui_metrics_dual_caliber.rs`（重写为 hop 口径 12 例）、`tui_metrics_snapshot.rs`（C1–C3）、
   `tui_header_metrics_overflow.rs`、`tui_dialog_wave39.rs`（A5/A7/A8/A10/A12/A13）、
-  `tui_token_context_wave41.rs`（A4/A5）、`tui_task_visibility.rs`（中文选项）；
+  `tui_token_context_wave41.rs`（A4/A5）；
   core `percent_format_tests` 新增一位小数用例；`pony-storage` 新增 `last_cache_hit_input_pairs_with_last_settled_call`。
 - 会话累计与桌面端 `HomeSidebar.vue` 口径不变（仅 TUI header 展示面切换）；B116 投影账本不动。
 - 「缓存按单次 hop 显示」与旧 ADR `2026-11-12-metrics-percent-honesty` 的 `缓存 x%` 口径描述冲突，
   该处展示口径以本条为准（诚实性总原则仍沿用）。
-- 已登记 backlog 批次 `20270101T021000Z-tui-header-hop`（2 条：口径改造 + K3 断言清理）。
+- 已登记 backlog 批次 `20270101T021000Z-tui-header-hop`。其中 B1798741311419 记录的
+  「`tui_task_visibility.rs` 审批选项断言因 K3 改中文而失效」经核查**不成立**：真值渲染文案本就是
+  `AllowOnce (允许一次)`（`permission_panel.rs:107` / `render/panels.rs:785`），该断言仍有效，
+  故本 PR 不修改 `tui_task_visibility.rs`（中文断言清理属另一分支 `fix/collab-modes-hitl-followups`）。

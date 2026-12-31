@@ -140,6 +140,9 @@ pub fn last_context_input_tokens(session: &SessionSnapshot) -> Option<u64> {
 /// 恢复会话时的「末次已结算调用缓存命中」：与 [`last_context_input_tokens`] **同一条记录**
 /// 同源（同一 hop 的 input 与 cache_hit 才能相除），`/resume` 回填 header 缓存段用。
 ///
+/// 只认与该调用同一条 per-call 记录的 `cache_hit_input_tokens`，**不回落** trace 级轮累计
+/// 命中——后者是跨 hop 的轮聚合，与 per-call 输入量纲不同（会被低估或因 hit>input 被判越界）。
+///
 /// 返回 `None` = 无可用调用记录或该调用未上报缓存命中（未知，不得伪造 0%）。
 pub fn last_cache_hit_input_tokens(session: &SessionSnapshot) -> Option<u64> {
     let invalidated_turn_id = session.last_compacted_trace_turn_id.as_deref();
@@ -154,9 +157,7 @@ pub fn last_cache_hit_input_tokens(session: &SessionSnapshot) -> Option<u64> {
             .or(trace.input_tokens)
             .is_some_and(|tokens| tokens > 0);
         if has_context_input {
-            return last_record
-                .and_then(|record| record.cache_hit_input_tokens)
-                .or(trace.cache_hit_input_tokens);
+            return last_record.and_then(|record| record.cache_hit_input_tokens);
         }
     }
     None
@@ -599,6 +600,16 @@ mod tests {
             last_cache_hit_input_tokens(&session),
             None,
             "压缩后未产生新 usage 前必须返回 None"
+        );
+        // trace 级轮累计命中不得作为 per-call 兜底（量纲不同）。
+        let mut mixed = trace(vec![record(Some(900), None, Some(1))]);
+        mixed.cache_hit_input_tokens = Some(800);
+        session.turn_trace_history = vec![mixed];
+        session.last_compacted_trace_turn_id = None;
+        assert_eq!(
+            last_cache_hit_input_tokens(&session),
+            None,
+            "trace 级轮累计命中不得回落到 per-call 读数"
         );
     }
 
