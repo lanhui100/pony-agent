@@ -2062,12 +2062,12 @@ impl Inner {
                 return Err(format!("control request `{request_id}` kind mismatch"));
             }
         }
-        request.state = target_state.clone();
+        request.state = target_state;
         request.version = request.version.saturating_add(1);
         let answer = authorization.answer.clone();
         let consumed = ControlRequestConsumed {
             request: request.clone(),
-            answer: answer.clone(),
+            answer,
         };
         drop(store);
         Ok(consumed)

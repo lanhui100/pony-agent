@@ -1,6 +1,14 @@
 {
   "description": "Single source of truth for PONY_* environment variables across crates/, src-tauri/, src/, scripts/. Guarded by scripts/check-env-registry.mjs.",
   "variables": {
+    "PONY_AGENT_AUTONOMY_MODE_STORE_PATH": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/autonomy_mode.rs"
+      ]
+    },
     "PONY_AGENT_CAPTURE_LLM_PAYLOADS": {
       "domain": "agent-core",
       "in_env_example": false,

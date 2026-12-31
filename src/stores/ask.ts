@@ -464,6 +464,51 @@ export const useAskStore = defineStore("ask", {
       }
     },
 
+    /**
+     * 协作模式（审批 / 自动 / 规划）宿主 IPC 桥接。
+     *
+     * 组件禁止直调 `safeInvoke`（前端分层门禁 `frontend:layering`），协作模式与待处理 Ask
+     * 同属 HITL 协作域，统一收在这里；调用方（WorkspaceComposer）只负责把返回值写回
+     * runtime store 的 `toolAuthorizationMode`。
+     */
+    async fetchCollaborationMode(sessionId: string): Promise<string | null> {
+      const scoped = sessionId.trim();
+      if (!scoped) {
+        return null;
+      }
+      try {
+        const res = await safeInvoke<{ toolAuthorizationMode?: string } | null>(
+          "collaboration_mode_get",
+          { sessionId: scoped }
+        );
+        return res?.toolAuthorizationMode ?? null;
+      } catch {
+        // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
+        return null;
+      }
+    },
+
+    /**
+     * 写入协作模式到宿主。返回 `true` 表示宿主同时结算了待处理 Ask（切到自动模式时），
+     * 调用方应据此刷新待处理 Ask 列表。
+     */
+    async pushCollaborationMode(sessionId: string, mode: string): Promise<boolean> {
+      const scoped = sessionId.trim();
+      if (!scoped) {
+        return false;
+      }
+      try {
+        const res = await safeInvoke<{ settledAsks?: unknown[] } | null>(
+          "collaboration_mode_set",
+          { sessionId: scoped, mode }
+        );
+        return Boolean(res && Array.isArray(res.settledAsks) && res.settledAsks.length > 0);
+      } catch {
+        // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
+        return false;
+      }
+    },
+
     clearStatusNotice(): void {
       this.statusNotice = null;
     },

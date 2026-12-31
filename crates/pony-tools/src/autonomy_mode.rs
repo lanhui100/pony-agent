@@ -166,15 +166,14 @@ pub fn set_mode(session_id: &str, mode: AutonomyMode) -> AutonomyModeState {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let entry = guard.entry(trimmed.to_string()).or_default();
-    if entry.mode != mode {
-        entry.mode = mode;
-        entry.revision = entry.revision.saturating_add(1);
-        let snapshot = entry.clone();
-        save_store_to_disk(&guard);
-        snapshot
-    } else {
-        entry.clone()
+    if entry.mode == mode {
+        return entry.clone();
     }
+    entry.mode = mode;
+    entry.revision = entry.revision.saturating_add(1);
+    let snapshot = entry.clone();
+    save_store_to_disk(&guard);
+    snapshot
 }
 
 /// 若指定会话处于 `Autonomous`（自动）模式，返回尾部 `<system-reminder>` 策略段；否则返回 `None`。

@@ -13,7 +13,6 @@ import { useAskStore } from "@/stores/ask";
 import { pickFiles } from "@/lib/runtime/file-attachments";
 import { recordFrontendInstant } from "@/lib/frontend-flight-recorder";
 import { isImeComposingEvent } from "@/lib/ime";
-import { safeInvoke } from "@/lib/tauri";
 import { isMacPlatform, resolveShortcutKey, SHORTCUT_MODIFIER_TOKEN } from "@/lib/chat/keyboard-shortcuts";
 import Button from "@/components/ui/Button.vue";
 import Switch from "@/components/ui/Switch.vue";
@@ -57,6 +56,7 @@ const emit = defineEmits<{
 
 const runtimeStore = useRuntimeStore();
 const providerStore = useProviderStore();
+const askStore = useAskStore();
 const {
   draftMessage,
   isSubmitting,
@@ -160,18 +160,12 @@ function isToolAuthorizationMode(value: unknown): value is ToolAuthorizationMode
 function hydrateCollaborationModeFromBackend(sessionId: string | null | undefined) {
   const scoped = sessionId?.trim();
   if (!scoped) return;
-  void safeInvoke<{ toolAuthorizationMode?: string } | null>("collaboration_mode_get", {
-    sessionId: scoped
-  })
-    .then((res) => {
-      if (runtimeStore.sessionId?.trim() !== scoped) return;
-      if (res && isToolAuthorizationMode(res.toolAuthorizationMode)) {
-        runtimeStore.setToolAuthorizationMode(res.toolAuthorizationMode);
-      }
-    })
-    .catch(() => {
-      // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
-    });
+  void askStore.fetchCollaborationMode(scoped).then((mode) => {
+    if (runtimeStore.sessionId?.trim() !== scoped) return;
+    if (isToolAuthorizationMode(mode)) {
+      runtimeStore.setToolAuthorizationMode(mode);
+    }
+  });
 }
 
 watch(
@@ -185,18 +179,11 @@ watch(
 function syncCollaborationModeToBackend(mode: ToolAuthorizationMode) {
   const sessionId = runtimeStore.sessionId?.trim();
   if (!sessionId) return;
-  void safeInvoke<{ settledAsks?: unknown[] } | null>("collaboration_mode_set", {
-    sessionId,
-    mode
-  })
-    .then((res) => {
-      if (res && Array.isArray(res.settledAsks) && res.settledAsks.length > 0) {
-        void askStore.refresh({ sessionId });
-      }
-    })
-    .catch(() => {
-      // 浏览器预览或无 Tauri 后端的单测环境静默跳过 IPC 同步
-    });
+  void askStore.pushCollaborationMode(sessionId, mode).then((settled) => {
+    if (settled) {
+      void askStore.refresh({ sessionId });
+    }
+  });
 }
 
 function rotateCollaborationMode() {
@@ -667,8 +654,6 @@ function handleMenuEscape(event: KeyboardEvent) {
 }
 
 // ── Ask 交互面板内聚逻辑 ──────────────────────────────────────────
-const askStore = useAskStore();
-
 const activeAsk = computed<PendingAsk | null>(() => {
   const currentSessionId = runtimeStore.sessionId?.trim();
   // 契约 §6：面板只服务**当前会话**。
