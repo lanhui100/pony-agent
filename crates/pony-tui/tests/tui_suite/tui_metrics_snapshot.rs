@@ -126,7 +126,7 @@ fn c1_metrics_line_renders_percentages_from_snapshot() {
         "I6：缓存百分比必须取自快照 cacheHitRatio = 0.6 且一位小数 ⇒ 60.0%，实际：{header:?}"
     );
     assert!(
-        header.contains("上下文 ██░░░░░░ 25%"),
+        header.contains("上下文 ███░░░░░░░░░ 25%"),
         "I3/I6：上下文必须是 hop 输入 25000/窗口 100000 = 25% 的进度条+百分比，实际：{header:?}"
     );
     assert!(
@@ -215,7 +215,7 @@ fn c3_legacy_path_without_snapshot_is_unchanged() {
         "I7：旧路径不得再显示输入/输出 token 段，实际：{header:?}"
     );
     assert!(
-        header.contains("上下文 ██░░░░░░ 25%"),
+        header.contains("上下文 ███░░░░░░░░░ 25%"),
         "I7：旧路径上下文必须是 25000/100000 = 25% 的进度条+百分比，实际：{header:?}"
     );
     assert!(

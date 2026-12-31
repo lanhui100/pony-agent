@@ -705,7 +705,7 @@ fn a6_composer_geometry_is_band_padding_input_spacing_and_metrics() {
 #[test]
 fn a7_metrics_row_formats_compact_numbers_and_ratios() {
     // Arrange：2027-01-01 hop 口径 —— 同一 hop 的命中 25k / 输入 50k ⇒ 50.0%；
-    // 输入 50k / 窗口 200k ⇒ 25%，8 格进度条向下取整 2 格。
+    // 输入 50k / 窗口 200k ⇒ 25%，12 格进度条向下取整 3 格。
     let mut state = tui::TuiState::default();
     state.total_input_tokens = 50_000;
     state.last_context_tokens = 50_000;
@@ -726,7 +726,7 @@ fn a7_metrics_row_formats_compact_numbers_and_ratios() {
         "25000/50000 缓存命中必须显示一位小数 \"缓存 50.0%\"，实际 {last:?}"
     );
     assert!(
-        last.contains("上下文 ██░░░░░░ 25%"),
+        last.contains("上下文 ███░░░░░░░░░ 25%"),
         "50000/200000 上下文占用必须显示进度条 + \"25%\"，实际 {last:?}"
     );
 }
@@ -768,7 +768,7 @@ fn a8_metrics_row_hides_segments_without_values() {
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 ██░░░░░░ 25%"),
+        last.contains("上下文 ███░░░░░░░░░ 25%"),
         "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["缓存", "↑", "↓", "—"] {
@@ -1197,7 +1197,7 @@ fn a13_metrics_segments_hide_independently() {
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 ██░░░░░░ 25%"),
+        last.contains("上下文 ███░░░░░░░░░ 25%"),
         "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["↑", "↓", "缓存", "—"] {

@@ -119,8 +119,8 @@ pub(crate) fn join_metric_texts<'a>(segments: impl Iterator<Item = &'a MetricsSe
         .join(" · ")
 }
 
-/// 上下文占用进度条格数（8 格；向下取整，部分占用绝不满格）。
-pub(crate) const CONTEXT_BAR_WIDTH: usize = 8;
+/// 上下文占用进度条格数（12 格；向下取整，部分占用绝不满格）。
+pub(crate) const CONTEXT_BAR_WIDTH: usize = 12;
 
 /// 上下文占用进度条：`█` 已占用 + `░` 未占用，共 [`CONTEXT_BAR_WIDTH`] 格。
 ///

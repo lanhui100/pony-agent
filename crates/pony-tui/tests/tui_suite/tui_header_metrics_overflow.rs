@@ -132,7 +132,7 @@ fn c2_overflow_drops_whole_segments_and_keeps_speed_value_only() {
     );
     for needle in [
         "缓存 60.0%",
-        "上下文 ██░░░░░░ 25%",
+        "上下文 ███░░░░░░░░░ 25%",
         // ADR 2026-11-17-tui-speed-segment-drop-annotations：速度数值之后不留注释文字。
         "120 t/s",
         "首token 800ms",
