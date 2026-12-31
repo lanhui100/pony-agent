@@ -726,7 +726,7 @@ fn a7_metrics_row_formats_compact_numbers_and_ratios() {
         "25000/50000 缓存命中必须显示一位小数 \"缓存 50.0%\"，实际 {last:?}"
     );
     assert!(
-        last.contains("上下文 ━━━───────── 25%"),
+        last.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "50000/200000 上下文占用必须显示进度条 + \"25%\"，实际 {last:?}"
     );
 }
@@ -768,7 +768,7 @@ fn a8_metrics_row_hides_segments_without_values() {
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 ━━━───────── 25%"),
+        last.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["缓存", "↑", "↓", "—"] {
@@ -1197,7 +1197,7 @@ fn a13_metrics_segments_hide_independently() {
     let buf = screen(&mut state, 110, 30);
     let last = metrics_row(&buf);
     assert!(
-        last.contains("上下文 ━━━───────── 25%"),
+        last.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "window>0 时上下文段必须显示进度条 + 百分比（50000/200000=25%）：{last:?}"
     );
     for needle in ["↑", "↓", "缓存", "—"] {

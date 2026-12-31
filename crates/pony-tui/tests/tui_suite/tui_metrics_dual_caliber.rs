@@ -117,7 +117,7 @@ fn header_never_shows_input_output_token_counts() {
         "缓存段必须来自快照 cache_hit_ratio 且一位小数，实际 {header:?}"
     );
     assert!(
-        header.contains("上下文 ━━────────── 20%"),
+        header.contains("上下文 ▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯ 20%"),
         "上下文 = hop 输入 20000 / 窗口 100000 = 20%，12 格条向下取整 2 格，实际 {header:?}"
     );
 }
@@ -221,7 +221,7 @@ fn context_segment_shows_progress_bar_and_percent_from_hop_input() {
 
     let header = header_row(&mut state);
     assert!(
-        header.contains("上下文 ━━━───────── 25%"),
+        header.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "25000/100000 = 25%，12 格条向下取整 3 格，实际 {header:?}"
     );
 }
@@ -235,7 +235,7 @@ fn context_reading_ignores_projection_ledger() {
 
     let header = header_row(&mut state);
     assert!(
-        header.contains("上下文 ━━━━━━━━━─── 80%"),
+        header.contains("上下文 ▬▬▬▬▬▬▬▬▬⋯⋯⋯ 80%"),
         "上下文必须仍取 hop 输入 80000/100000 = 80%，不受投影账本影响，实际 {header:?}"
     );
 }
@@ -246,11 +246,11 @@ fn context_bar_never_fills_for_partial_occupancy() {
     state.apply_live_metrics(turn_snapshot(99_900, 99_900, 0, 100, None));
     let partial = header_row(&mut state);
     assert!(
-        partial.contains("上下文 ━━━━━━━━━━━─ 99.9%"),
+        partial.contains("上下文 ▬▬▬▬▬▬▬▬▬▬▬⋯ 99.9%"),
         "部分占用（0.999）必须 11 格 + 99.9%（不得满格/100%），实际 {partial:?}"
     );
     assert!(
-        !partial.contains("━━━━━━━━━━━━"),
+        !partial.contains("▬▬▬▬▬▬▬▬▬▬▬▬"),
         "部分占用绝不满格，实际 {partial:?}"
     );
 
@@ -258,7 +258,7 @@ fn context_bar_never_fills_for_partial_occupancy() {
     full.apply_live_metrics(turn_snapshot(100_000, 100_000, 0, 100, None));
     let full_header = header_row(&mut full);
     assert!(
-        full_header.contains("上下文 ━━━━━━━━━━━━ 100%"),
+        full_header.contains("上下文 ▬▬▬▬▬▬▬▬▬▬▬▬ 100%"),
         "真满窗口（ratio == 1.0）才满格 100%，实际 {full_header:?}"
     );
 }
@@ -273,14 +273,14 @@ fn turn_start_keeps_last_values_and_new_snapshot_refreshes() {
     let first = header_row(&mut state);
     assert!(first.contains("缓存 25.0%"), "第 1 轮缓存 25.0%：{first:?}");
     assert!(
-        first.contains("上下文 ━━────────── 20%"),
+        first.contains("上下文 ▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯ 20%"),
         "第 1 轮上下文 20000/100000 = 20%：{first:?}"
     );
 
     state.begin_turn_usage();
     let stale = header_row(&mut state);
     assert!(
-        stale.contains("缓存 25.0%") && stale.contains("上下文 ━━────────── 20%"),
+        stale.contains("缓存 25.0%") && stale.contains("上下文 ▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯ 20%"),
         "轮首必须保留上一轮末值（整行消失会造成抖动），实际 {stale:?}"
     );
     assert!(
@@ -296,7 +296,7 @@ fn turn_start_keeps_last_values_and_new_snapshot_refreshes() {
     );
     assert!(fresh.contains("缓存 50.0%"), "新快照刷新缓存：{fresh:?}");
     assert!(
-        fresh.contains("上下文 ━━━━━━────── 50%"),
+        fresh.contains("上下文 ▬▬▬▬▬▬⋯⋯⋯⋯⋯⋯ 50%"),
         "新快照刷新上下文到 50000/100000 = 50%，实际 {fresh:?}"
     );
 }
@@ -319,7 +319,7 @@ fn restored_session_without_snapshot_shows_last_hop_cache_and_context() {
         "恢复后缓存 = 末次 hop 6000/12000 = 50.0%，实际 {header:?}"
     );
     assert!(
-        header.contains("上下文 ━─────────── 12%"),
+        header.contains("上下文 ▬⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯ 12%"),
         "恢复后上下文 = 12000/100000 = 12%，实际 {header:?}"
     );
 }
@@ -346,7 +346,7 @@ fn snapshot_without_window_falls_back_to_resolved_window() {
     resolved.apply_live_metrics(snapshot);
     let with = header_row(&mut resolved);
     assert!(
-        with.contains("上下文 ━━━───────── 25%"),
+        with.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "回退真实窗口后 25000/100000 ⇒ 25% + 3 格进度条，实际 {with:?}"
     );
 }
@@ -403,7 +403,7 @@ fn snapshot_turn_level_sums_still_exposed_for_session_ledger() {
         "末次调用未上报命中时 header 不得用轮级 Σ 冒充 hop 缓存：{header:?}"
     );
     assert!(
-        header.contains("上下文 ──────────── 0%"),
+        header.contains("上下文 ⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯⋯ 0%"),
         "上下文取末次 hop 输入 200/100000 ⇒ 0.2% 诚实地整数舍入为 0%：{header:?}"
     );
 }

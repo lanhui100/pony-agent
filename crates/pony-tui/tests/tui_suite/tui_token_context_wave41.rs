@@ -181,7 +181,7 @@ fn a4_context_percentage_is_based_on_current_context_input() {
     let header = row_text(&buf, 0);
 
     assert!(
-        header.contains("上下文 ━━━───────── 25%"),
+        header.contains("上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%"),
         "上下文必须是 hop 输入 25000 / 100000 = 25% 的进度条+百分比，而非包含输出后的 30%，实际：{header}"
     );
     assert!(
