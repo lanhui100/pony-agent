@@ -23,7 +23,8 @@ use pony_agent_core::agent::control_plane::{
 use pony_agent_core::agent::goal::{GoalActivation as AgentGoalActivation, GoalData};
 // W3：Team 可见性数据源（全部来自真实运行时，不造数据）。
 use pony_agent_core::agent::metrics_snapshot::{
-    context_ratio_for_window, format_unit_fraction_percent, TurnMetricsSnapshot,
+    context_ratio_for_window, format_ratio_percent_tenths, format_unit_fraction_percent,
+    format_unit_fraction_percent_tenths, TurnMetricsSnapshot,
 };
 use pony_agent_core::agent::delegation::ModelTier;
 // 上下文窗口文案：模型面板徽标与 `w` 编辑器共用同一十进制口径（K=1000 / M=1_000_000），
@@ -49,9 +50,9 @@ use pony_agent_core::agent::runtime::{
     TurnInput, TurnStreamEvent,
 };
 use pony_agent_core::agent::session::{
-    estimate_tool_roundtrip_surface_tokens, is_main_session_id, last_context_input_tokens,
-    new_session_id, session_usage_totals, turn_usage_totals_from_snapshot, ContextSurfaceLedger,
-    SessionStore, SessionUsageLedger,
+    estimate_tool_roundtrip_surface_tokens, is_main_session_id, last_cache_hit_input_tokens,
+    last_context_input_tokens, new_session_id, session_usage_totals, turn_usage_totals_from_snapshot,
+    ContextSurfaceLedger, SessionStore, SessionUsageLedger,
 };
 use pony_agent_core::agent::stop_escalation::StopReason;
 // wave-60 §C8：双击 Esc 的纯判定状态机（与桌面端 `src/lib/runtime/stop-sequence.ts` 同判据）。
