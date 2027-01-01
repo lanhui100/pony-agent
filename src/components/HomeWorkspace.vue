@@ -1445,6 +1445,7 @@ watch(
             >
               <AgentRuntimeStatusBar
                 :status="agentRuntimeStatus"
+                :hide-process="hideProcess"
                 :retry-hint="failedTurnRetry"
                 @resume="handleResumeFailedTurn"
               />

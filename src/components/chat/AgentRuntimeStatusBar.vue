@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { AlertCircle, CheckCircle2, Pause } from "lucide-vue-next";
-import { formatElapsedSeconds, type AgentRuntimeStatus } from "@/lib/runtime/status";
+import {
+  formatElapsedSeconds,
+  formatRuntimeToolDetail,
+  type AgentRuntimeStatus,
+} from "@/lib/runtime/status";
 import type { TurnRetryHint } from "@/lib/runtime/turn-retry";
 
 interface Props {
   status: AgentRuntimeStatus;
+  /**
+   * 极简过程模式（Ctrl+O / hideProcess）：消息流不渲染工具调用行，
+   * 底部状态栏需同时展示工具的 description（对齐 TUI 折叠态状态行口径）。
+   */
+  hideProcess?: boolean;
   /**
    * P2-7：失败轮的可重试提示（`null` / 不可重试 ⇒ 不渲染续跑按钮）。
    *
@@ -95,10 +104,26 @@ const elapsedText = computed(() => {
   return `，用时 ${formatElapsedSeconds(elapsed)} ···`;
 });
 
+const toolDetailText = computed(() => {
+  if (!props.hideProcess) {
+    return null;
+  }
+  return formatRuntimeToolDetail(displayedStatus.value);
+});
+
 const displayLabel = computed(() => {
   const raw = displayedStatus.value.label || "";
+  const baseWithoutEllipsis = raw.replace(/[….\s]+$/, "");
+  const detail = toolDetailText.value;
+  if (detail) {
+    const combined = `${baseWithoutEllipsis} · ${detail}`;
+    if (elapsedText.value) {
+      return combined.replace(/[….\s]+$/, "");
+    }
+    return /[….]$/.test(combined) ? combined : `${combined}...`;
+  }
   // 当有耗时显示时，剥离末尾的省略号避免“思考中...，用时 5秒 ···”重复省略号
-  return elapsedText.value ? raw.replace(/[…\.\s]+$/, "") : raw;
+  return elapsedText.value ? baseWithoutEllipsis : raw;
 });
 
 // C-9：info 为中性/成功反馈（斜杠命令提示），需与 error 区分语义色，且不做 shimmer 动效。
@@ -245,7 +270,7 @@ watch(displayLabel, (nextLabel, previousLabel) => {
         <!-- wave-pds-3 §3.4 fall：旧文案在同一位置淡出下坠，纯视觉层（不参与读屏）。 -->
         <span
           v-if="fadingLabel"
-          class="runtime-status-label-fall pointer-events-none absolute top-0 left-0 min-w-0 truncate font-normal"
+          class="runtime-status-label-fall pointer-events-none absolute top-0 left-0 max-w-full min-w-0 truncate font-normal"
           aria-hidden="true"
         >{{ fadingLabel }}</span>
         <span
@@ -253,6 +278,7 @@ watch(displayLabel, (nextLabel, previousLabel) => {
           class="min-w-0 truncate font-normal"
           data-testid="agent-runtime-status-label"
           :data-pds-status="labelHandoffPhase ?? undefined"
+          :title="toolDetailText ? displayLabel : undefined"
         >{{ displayLabel }}</span>
         <span
           v-if="elapsedText && displayedStatus.mode !== 'error' && !isStoppedMode"

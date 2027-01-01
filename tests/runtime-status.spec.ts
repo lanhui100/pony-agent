@@ -172,4 +172,33 @@ describe("resolveAgentRuntimeStatus", () => {
     expect(status?.retryAttempt).toBe(2);
     expect(status?.retryMax).toBe(3);
   });
+
+  it("picks the latest running tool activity when multiple tools run concurrently", () => {
+    const status = resolveAgentRuntimeStatus({
+      isSubmitting: true,
+      phase: "calling_tool",
+      toolActivities: [
+        {
+          id: "tool-1",
+          name: "read_file",
+          canonicalToolName: "Read",
+          displayNameZh: "读取",
+          status: "running",
+          description: "读取 README.md",
+        },
+        {
+          id: "tool-2",
+          name: "exec",
+          canonicalToolName: "Run",
+          displayNameZh: "运行",
+          status: "running",
+          description: "执行全量测试",
+        },
+      ],
+      turnStartedAt: Date.now() - 2000,
+    });
+    expect(status?.mode).toBe("executing_tool");
+    expect(status?.label).toBe("执行工具: 运行...");
+    expect(status?.detail).toBe("执行全量测试");
+  });
 });

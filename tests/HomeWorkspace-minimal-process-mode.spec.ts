@@ -109,4 +109,53 @@ describe("HomeWorkspace 极简过程模式（hideProcess）集成与覆盖", () 
 
     wrapper.unmount();
   });
+
+  it("Ctrl+O 极简过程模式下，底部状态栏展示运行中工具的 description 而非仅显示工具映射名", async () => {
+    const runtimeStore = useRuntimeStore();
+    runtimeStore.sessionId = "session-minimal-status-desc";
+    runtimeStore.isSubmitting = true;
+    runtimeStore.phase = "calling_tool";
+    runtimeStore.activeTurnId = "turn-running-1";
+    runtimeStore.activeTurnStartedAtMs = Date.now() - 12_000;
+    runtimeStore.toolActivities = [
+      {
+        id: "call-run-1",
+        name: "exec",
+        canonicalToolName: "Run",
+        displayNameZh: "运行",
+        status: "running",
+        description: "执行前端状态栏单元测试",
+      },
+    ];
+    runtimeStore.messages = [
+      {
+        id: "u-run-1",
+        turnId: "turn-running-1",
+        role: "user",
+        content: "跑一下测试",
+        status: "done",
+        tokenCount: null,
+      },
+    ];
+
+    const wrapper = mountHomeWorkspace();
+    await nextTick();
+
+    // 非极简模式：消息流已有工具行，底部状态栏保持简洁映射名
+    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+
+    // 按 Ctrl+O 切入极简过程模式：底部状态栏立即补齐工具 description
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
+    await nextTick();
+    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe(
+      "执行工具: 运行 · 执行前端状态栏单元测试"
+    );
+
+    // 再次 Ctrl+O 退出极简过程模式：恢复简洁映射名
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
+    await nextTick();
+    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+
+    wrapper.unmount();
+  });
 });
