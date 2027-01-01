@@ -535,12 +535,12 @@ jobs:
           RELEASE_CHECK_RESULT: ${{ needs.release-check.result }}
         run: node scripts/verify-ci-gate.mjs
 
-  # 受信主干推送后异步预热 Pony Agent Review 二进制缓存（不进入 verify 必过门，不拖慢 PR CI）。
-  # GitHub 对 workflow_run / pull_request_target 强制 Cache mode: read，故写缓存必须由 push: main 承担；
+  # 受信主干推送或手动 dispatch 后异步预热 Pony Agent Review 二进制缓存（不进入 verify 必过门，不拖慢 PR CI）。
+  # GitHub 对 workflow_run / pull_request_target 强制 Cache mode: read，故写缓存必须由 push/workflow_dispatch: main 承担；
   # 检出路径与 hashFiles 清单与 .github/workflows/pr-review.yml 保持逐字一致（由 pr-review.spec.mjs 机械锁死）。
   warm-pony-review-cache:
     name: Warm Pony Review Binary Cache (main)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

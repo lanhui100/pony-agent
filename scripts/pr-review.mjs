@@ -719,32 +719,47 @@ export function parseSingleResultEnvelopeFromStdout(rawStdout) {
   return parsed;
 }
 
-function readFailureDiagFromStdout(filePath) {
-  if (!fs.existsSync(filePath)) return "";
+export function readFailureDiagFromStdout(filePath) {
+  const empty = { excerpt: "", sessionId: "", turnId: "" };
+  if (!fs.existsSync(filePath)) return empty;
   try {
     const stat = fs.statSync(filePath);
-    if (stat.size === 0) return "";
+    if (stat.size === 0) return empty;
     if (stat.size > 2 * 1024 * 1024) {
-      return `envelope stdout 过大（${stat.size} 字节，超出 2MB 诊断解析上限）`;
+      return {
+        excerpt: `envelope stdout 过大（${stat.size} 字节，超出 2MB 诊断解析上限）`,
+        sessionId: "",
+        turnId: "",
+      };
     }
     const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(filePath, "utf8"));
+    const sessionId = typeof envelope.session_id === "string" ? envelope.session_id.trim() : "";
+    const turnId = typeof envelope.turn_id === "string" ? envelope.turn_id.trim() : "";
     if (typeof envelope.failure_reason === "string" && envelope.failure_reason.trim()) {
-      return `envelope.failure_reason=${formatStderrExcerpt(envelope.failure_reason, STDERR_TAIL_LIMIT)}`;
+      return {
+        excerpt: `envelope.failure_reason=${formatStderrExcerpt(envelope.failure_reason, STDERR_TAIL_LIMIT)}`,
+        sessionId,
+        turnId,
+      };
     }
     if (typeof envelope.status === "string" && envelope.status.trim()) {
       const parts = [`envelope.status=${envelope.status.trim()}`];
       if (Number.isInteger(envelope.exit_code)) {
         parts.push(`exit_code=${envelope.exit_code}`);
       }
-      if (typeof envelope.turn_id === "string" && envelope.turn_id.trim()) {
-        parts.push(`turn_id=${envelope.turn_id.trim()}`);
+      if (sessionId) {
+        parts.push(`session_id=${sessionId}`);
       }
-      return parts.join(", ");
+      if (turnId) {
+        parts.push(`turn_id=${turnId}`);
+      }
+      return { excerpt: parts.join(", "), sessionId, turnId };
     }
+    return { excerpt: "", sessionId, turnId };
   } catch {
     // 忽略非 JSON stdout，回退 stderr 诊断
   }
-  return "";
+  return empty;
 }
 
 export function extractReviewTextFromEnvelope(envelope) {
@@ -867,7 +882,29 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
   return sections.join("\n\n");
 }
 
-export function renderMarkdownReport({ report, redlineMatched, mergeDecision, providerLabel, model, reviewedHead = "" }) {
+export function formatRunMetaParts(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  const sanitizeId = (val) => (typeof val === "string" ? val.replace(/[\r\n`]/g, "").trim() : "");
+  const parts = [];
+  const sessionId = sanitizeId(meta.sessionId);
+  if (sessionId) parts.push(`session=\`${sessionId}\``);
+  const turnId = sanitizeId(meta.turnId);
+  if (turnId) parts.push(`turn_id=\`${turnId}\``);
+  if (Number.isFinite(meta.durationMs) && meta.durationMs >= 0) {
+    parts.push(`耗时=${Math.round(meta.durationMs / 1000)}s`);
+  }
+  return parts;
+}
+
+export function renderMarkdownReport({
+  report,
+  redlineMatched,
+  mergeDecision,
+  providerLabel,
+  model,
+  reviewedHead = "",
+  runMeta = null,
+}) {
   const badge = !report.pass
     ? "❌ CHANGES_REQUESTED"
     : mergeDecision === "needs_human_approval"
@@ -880,6 +917,10 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
     `- **合并判定**：\`${mergeDecision}\``,
     `- **审核模型**：\`${providerLabel} / ${model}\``,
   ];
+  const metaParts = formatRunMetaParts(runMeta);
+  if (metaParts.length > 0) {
+    lines.push(`- **运行元数据**：${metaParts.join("，")}`);
+  }
   if (redlineMatched.length > 0) {
     lines.push(`- **命中红线路径（需人工确认合并，不自动合并）**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
   }
@@ -926,13 +967,7 @@ export function renderFailClosedMarkdown({ errorMessage, providerLabel, model, d
     `- **审核模型**：\`${providerLabel} / ${model}\``,
   ];
   if (diagMeta && typeof diagMeta === "object") {
-    const metaParts = [];
-    if (typeof diagMeta.turnId === "string" && diagMeta.turnId.trim()) {
-      metaParts.push(`turn_id=\`${diagMeta.turnId.trim()}\``);
-    }
-    if (Number.isFinite(diagMeta.durationMs)) {
-      metaParts.push(`耗时=${Math.round(diagMeta.durationMs / 1000)}s`);
-    }
+    const metaParts = formatRunMetaParts(diagMeta);
     if (metaParts.length > 0) {
       lines.push(`- **运行元数据**：${metaParts.join("，")}`);
     }
@@ -1166,6 +1201,12 @@ function main() {
         const elapsedSecs = Math.floor((Date.now() - overallStartMs) / 1000);
         const remainingSecs = opts.timeoutSecs - elapsedSecs;
         if (remainingSecs < 1) {
+          failClosedDiagMeta = {
+            sessionId: failClosedDiagMeta?.sessionId || "",
+            turnId: failClosedDiagMeta?.turnId || "",
+            durationMs: Math.max(0, Date.now() - overallStartMs),
+            replyExcerpt: "",
+          };
           throw new Error(`总审核超时预算已耗尽（${opts.timeoutSecs}s，已尝试 ${attempt - 1}/${totalAttempts} 次）`);
         }
         fs.rmSync(stdoutLogPath, { force: true });
@@ -1199,7 +1240,14 @@ function main() {
           break;
         }
         const stderrTail = readStderrTail(stderrLogPath);
-        const envelopeDiag = readFailureDiagFromStdout(stdoutLogPath);
+        const failureDiag = readFailureDiagFromStdout(stdoutLogPath);
+        const envelopeDiag = failureDiag.excerpt;
+        failClosedDiagMeta = {
+          sessionId: failureDiag.sessionId,
+          turnId: failureDiag.turnId,
+          durationMs: Math.max(0, Date.now() - overallStartMs),
+          replyExcerpt: "",
+        };
         const hasStderr = stderrTail !== "(stderr 为空)";
         const diagExcerpt = envelopeDiag
           ? (hasStderr && !stderrTail.includes(envelopeDiag)
@@ -1231,9 +1279,11 @@ function main() {
         throw new Error("pony stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
       }
       const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(stdoutLogPath, "utf8"));
+      const sessionId = typeof envelope.session_id === "string" && envelope.session_id.trim() ? envelope.session_id.trim() : "";
       const turnId = typeof envelope.turn_id === "string" && envelope.turn_id.trim() ? envelope.turn_id.trim() : "";
-      const durationMs = Date.now() - overallStartMs;
-      failClosedDiagMeta = { turnId, durationMs, replyExcerpt: "" };
+      const durationMs = Math.max(0, Date.now() - overallStartMs);
+      const runMeta = { sessionId, turnId, durationMs };
+      failClosedDiagMeta = { ...runMeta, replyExcerpt: "" };
       const replyText = extractReviewTextFromEnvelope(envelope);
       let report;
       try {
@@ -1250,6 +1300,9 @@ function main() {
         model: opts.model,
         redline_matched: redlineMatched,
         merge_decision: mergeDecision,
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(turnId ? { turn_id: turnId } : {}),
+        duration_ms: durationMs,
       };
       if (opts.outJson) {
         fs.writeFileSync(opts.outJson, `${JSON.stringify(finalPayload, null, 2)}\n`, "utf8");
@@ -1262,6 +1315,7 @@ function main() {
           providerLabel,
           model: opts.model,
           reviewedHead: opts.head,
+          runMeta,
         });
         fs.writeFileSync(opts.outMarkdown, md, "utf8");
       }

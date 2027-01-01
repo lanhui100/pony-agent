@@ -16,6 +16,7 @@ import {
   extractEmbeddedReviewJson,
   extractJsonPayload,
   formatReplyDiagExcerpt,
+  formatRunMetaParts,
   normalizeBlockerPattern,
   extractReviewTextFromEnvelope,
   formatStderrExcerpt,
@@ -29,6 +30,7 @@ import {
   parseNonNegativeInt,
   parseSingleResultEnvelopeFromStdout,
   parseTimeoutSecs,
+  readFailureDiagFromStdout,
   readStderrTail,
   renderFailClosedMarkdown,
   renderMarkdownReport,
@@ -1045,11 +1047,19 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.doesNotMatch(prWf, /uses:\s*actions\/cache\/save@v4/);
   assert.doesNotMatch(prWf, /^\s*actions:\s*write\s*$/m);
 
-  // 12b. ci.yml 必须具备 push:main 专属预热 job，且不进 verify.needs
+  // 12b. ci.yml 必须具备 push/workflow_dispatch:main 专属预热 job，且不进 verify.needs
   assert.match(ciWf, /^\s*warm-pony-review-cache:\s*$/m);
-  assert.match(ciWf, /if:\s*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(
+    ciWf,
+    /if:\s*\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\) && github\.ref == 'refs\/heads\/main'/,
+  );
   assert.match(ciWf, /uses:\s*actions\/cache\/restore@v4/);
   assert.match(ciWf, /uses:\s*actions\/cache\/save@v4/);
+  // 12b2. pr-review.yml 在 pony 二进制缓存未命中时，必须以纯只读方式（save-if: "false"）复用同一 prefix-key 的 Rust 编译缓存
+  assert.match(prWf, /uses:\s*Swatinem\/rust-cache@v2/);
+  assert.match(prWf, /prefix-key:\s*v0-rust-review-warm/);
+  assert.match(prWf, /workspaces:\s*trusted-base -> target/);
+  assert.match(prWf, /save-if:\s*"false"/);
   const verifyNeedsMatch = ciWf.match(/^\s*verify:\s*\r?\n\s*needs:\s*\[([^\]]+)\]/m);
   assert.ok(verifyNeedsMatch, "ci.yml 必须存在 verify.needs");
   assert.ok(
@@ -1320,14 +1330,83 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     fs.rmSync(nonGitDir, { recursive: true, force: true });
   }
 
-  // 14c4. SKILL.md 必须明确声明前轮评论正文为不可信历史数据
+  // 14c4. SKILL.md 必须明确声明前轮评论正文为不可信历史数据，并区分 ADR 治理 P1 阻断与 P2 非阻断粒度
   const skillText = fs.readFileSync(path.join(REPO_ROOT, ".agents", "skills", "pr-review", "SKILL.md"), "utf8");
   assert.match(skillText, /不可信/);
+  assert.match(skillText, /P1 阻断/);
+  assert.match(skillText, /严禁仅因“缺少 ADR”阻断合并/);
 
   // 14f. pr-review.yml 接线契约：必须严格过滤 github-actions[bot] 且向 pr-review.mjs 传入 --prior-review
   const prWf = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "pr-review.yml"), "utf8");
   assert.match(prWf, /c\.user\?\.login === "github-actions\[bot\]" && c\.user\?\.type === "Bot"/);
   assert.match(prWf, /--prior-review/);
+
+  // 15. CI OTel/Langfuse 可选上报接线（fail-open）与运行元数据透出
+  assert.match(prWf, /PONY_OTEL_TOKEN:\s*\$\{\{\s*secrets\.PONY_OTEL_TOKEN\s*\}\}/);
+  assert.match(prWf, /export PONY_OTEL_FORCE_REPORT="1"/);
+  assert.match(prWf, /export PONY_OTEL_ENVIRONMENT="ci-pr-review"/);
+  assert.match(prWf, /unset PONY_OTEL_FORCE_REPORT PONY_OTEL_TOKEN OTEL_EXPORTER_OTLP_ENDPOINT/);
+  assert.doesNotMatch(prWf, /echo[^\n]*\$\{?PONY_OTEL_TOKEN/);
+
+  assert.deepEqual(formatRunMetaParts(null), []);
+  assert.deepEqual(
+    formatRunMetaParts({ sessionId: " ` \n ` ", turnId: 123, durationMs: -5 }),
+    [],
+    "纯空白/反引号/非字符串 ID 与负耗时必须被安全丢弃",
+  );
+  assert.deepEqual(
+    formatRunMetaParts({ sessionId: "pa_ok", turnId: "", durationMs: Number.NaN }),
+    ["session=`pa_ok`"],
+  );
+
+  const mdWithMeta = renderMarkdownReport({
+    report: { pass: true, summary: "all good", blockers: [], notes: [] },
+    redlineMatched: [],
+    mergeDecision: "auto_merge",
+    providerLabel: "gateway",
+    model: "deepseek-free",
+    reviewedHead: shaB,
+    runMeta: { sessionId: "pa_test-123\n`bad`", turnId: "turn-456", durationMs: 42400 },
+  });
+  assert.match(mdWithMeta, /- \*\*运行元数据\*\*：session=`pa_test-123bad`，turn_id=`turn-456`，耗时=42s/);
+  const extractedWithMeta = extractEmbeddedReviewJson(mdWithMeta);
+  assert.equal(normalizePriorReviewPayload(extractedWithMeta)?.mergeDecision, "auto_merge");
+
+  const failMdWithSession = renderFailClosedMarkdown({
+    errorMessage: "timeout",
+    providerLabel: "gateway",
+    model: "deepseek-free",
+    diagMeta: { sessionId: "pa_fail-1", turnId: "turn-9", durationMs: 120000, replyExcerpt: "" },
+  });
+  assert.match(failMdWithSession, /- \*\*运行元数据\*\*：session=`pa_fail-1`，turn_id=`turn-9`，耗时=120s/);
+
+  const diagTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-review-diag-"));
+  try {
+    const diagFile1 = path.join(diagTmpDir, "fail-reason.json");
+    fs.writeFileSync(
+      diagFile1,
+      `${JSON.stringify({ session_id: "pa_err_1", turn_id: "turn_err_1", failure_reason: "upstream 502", exit_code: 5 })}\n`,
+      "utf8",
+    );
+    const parsedDiag1 = readFailureDiagFromStdout(diagFile1);
+    assert.equal(parsedDiag1.sessionId, "pa_err_1");
+    assert.equal(parsedDiag1.turnId, "turn_err_1");
+    assert.match(parsedDiag1.excerpt, /envelope\.failure_reason=upstream 502/);
+
+    const diagFile2 = path.join(diagTmpDir, "status-only.json");
+    fs.writeFileSync(
+      diagFile2,
+      `${JSON.stringify({ session_id: "pa_err_2", turn_id: "turn_err_2", status: "error", exit_code: 7 })}\n`,
+      "utf8",
+    );
+    const parsedDiag2 = readFailureDiagFromStdout(diagFile2);
+    assert.equal(parsedDiag2.sessionId, "pa_err_2");
+    assert.equal(parsedDiag2.turnId, "turn_err_2");
+    assert.match(parsedDiag2.excerpt, /session_id=pa_err_2/);
+    assert.match(parsedDiag2.excerpt, /turn_id=turn_err_2/);
+  } finally {
+    fs.rmSync(diagTmpDir, { recursive: true, force: true });
+  }
 }
 
 console.log("pr-review.spec.mjs: ALL PASS");
