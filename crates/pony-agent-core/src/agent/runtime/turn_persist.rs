@@ -1304,7 +1304,7 @@ impl AgentRuntime {
         hook_trace_records: Vec<HookTraceRecord>,
         turn_duration_ms: Option<u64>,
         error: String,
-        partial_text: Option<String>,
+        partial_text: Option<&str>,
         failed_turn_native_transcript: Option<Vec<Value>>,
         pending_calls: Vec<PendingToolCall>,
         trigger: Option<&'static str>,
@@ -1328,7 +1328,7 @@ impl AgentRuntime {
         let (assistant_message, transcript) = Self::build_failed_turn_close_out(
             user_message,
             &tool_activities,
-            partial_text.as_deref(),
+            partial_text,
             &error,
             failed_turn_native_transcript,
             pending_calls,
@@ -1344,12 +1344,12 @@ impl AgentRuntime {
             provider_call_records,
             hook_trace_records,
             provider_meta,
-            attribution.provider_source.clone(),
-            attribution.provider_mode.clone(),
+            attribution.provider_source,
+            attribution.provider_mode,
             build_context_observation,
             None,
             None,
-            attribution.fallback_reason.clone(),
+            attribution.fallback_reason,
             None,
             None,
             None,
@@ -1605,7 +1605,7 @@ impl AgentRuntime {
         session_id: Option<&str>,
         turn_id: &str,
         user_message: &str,
-        has_real_user_message: bool,
+        resolved_turn_user: Option<&str>,
         partial_assistant_text: Option<&str>,
         provider_meta: Option<&ProviderEventMeta>,
         trace_steps: Vec<TurnTraceStep>,
@@ -1701,6 +1701,7 @@ impl AgentRuntime {
             provider_fallback: None,
             updated_at: 0,
         };
+        let has_real_user_message = resolved_turn_user.is_some();
         let has_progress = !tool_activities.is_empty()
             || partial_assistant_text.is_some_and(|text| !text.trim().is_empty());
         let mut store = self.sessions.write().unwrap_or_else(|e| {

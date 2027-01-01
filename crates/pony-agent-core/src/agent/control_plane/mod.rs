@@ -1903,8 +1903,8 @@ impl HostControlPlane {
             session_id.as_deref(),
             &command.turn_id,
         );
-        let has_real_user_message = resolved_turn_user.is_some();
         let user_message = resolved_turn_user
+            .clone()
             .unwrap_or_else(|| self.watchdog_user_message(session_id.as_deref(), &command.turn_id));
 
         // 必需行为 3：request_stop（返回接受结果）。在 mark-failed 之前调用——
@@ -1935,7 +1935,7 @@ impl HostControlPlane {
                 session_id.as_deref(),
                 &command.turn_id,
                 &user_message,
-                has_real_user_message,
+                resolved_turn_user.as_deref(),
                 partial_assistant_text.as_deref(),
                 provider_meta.as_ref(),
                 trace_steps,
