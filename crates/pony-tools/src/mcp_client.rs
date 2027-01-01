@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,10 +34,10 @@ pub const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
 
 /// UTF-8 字符边界安全截断 server instructions / description。
 pub fn truncate_instruction_bytes(raw: &str, max_bytes: usize) -> String {
+    const SUFFIX: &str = "...[truncated]";
     if raw.len() <= max_bytes {
         return raw.to_string();
     }
-    const SUFFIX: &str = "...[truncated]";
     if max_bytes <= SUFFIX.len() {
         return SUFFIX[..max_bytes].to_string();
     }
@@ -604,38 +604,39 @@ impl McpClient {
     /// 排空过程中遇到的带 id 响应会暂存到 `pending`，绝不丢弃或驱逐活跃调用方的响应；
     /// 若 `pending` 已达上限则提前停止排空。
     pub fn take_tools_list_changed(&self) -> bool {
-        if let Ok(_serial) = self.request_lock.lock() {
-            if let Ok(receiver) = self.responses.lock() {
-                for _ in 0..64 {
-                    if self
-                        .pending
-                        .lock()
-                        .map(|pending| pending.len() >= 32)
-                        .unwrap_or(true)
-                    {
-                        break;
-                    }
-                    match receiver.try_recv() {
-                        Ok(line) => {
-                            if line.trim().is_empty() {
-                                continue;
-                            }
-                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                                if let Some(response_id) = Self::response_id(&value) {
-                                    if let Ok(mut pending) = self.pending.lock() {
-                                        pending.insert(response_id, value);
-                                    }
-                                } else if value.get("id").is_none()
-                                    && value.get("method").and_then(Value::as_str)
-                                        == Some("notifications/tools/list_changed")
-                                {
-                                    self.tools_list_changed.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-                    }
+        let Ok(_serial) = self.request_lock.lock() else {
+            return self.tools_list_changed.swap(false, Ordering::AcqRel);
+        };
+        let Ok(receiver) = self.responses.lock() else {
+            return self.tools_list_changed.swap(false, Ordering::AcqRel);
+        };
+        for _ in 0..64 {
+            let pending_full = self
+                .pending
+                .lock()
+                .map(|pending| pending.len() >= 32)
+                .unwrap_or(true);
+            if pending_full {
+                break;
+            }
+            let Ok(line) = receiver.try_recv() else {
+                break;
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(response_id) = Self::response_id(&value) {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.insert(response_id, value);
                 }
+            } else if value.get("id").is_none()
+                && value.get("method").and_then(Value::as_str)
+                    == Some("notifications/tools/list_changed")
+            {
+                self.tools_list_changed.store(true, Ordering::Release);
             }
         }
         self.tools_list_changed.swap(false, Ordering::AcqRel)

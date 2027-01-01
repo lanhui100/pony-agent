@@ -804,145 +804,7 @@ fn parse_server_entry_full(
     };
 
     if is_streamable_http {
-        let Some(raw_url) = object.get("url").and_then(Value::as_str) else {
-            return Err(McpConfigDiagnostic::new(
-                Some(id),
-                "invalid_url",
-                format!("MCP server `{id}` 声明为 Streamable-HTTP 但缺少合法的 `url` 字段，已禁用该 server。"),
-            ));
-        };
-        let trimmed_url = raw_url.trim();
-        let parsed_url = Url::parse(trimmed_url).map_err(|_| {
-            McpConfigDiagnostic::new(
-                Some(id),
-                "invalid_url",
-                format!("MCP server `{id}` 的 `url` 不是合法 URL，已禁用该 server。"),
-            )
-        })?;
-        let scheme = parsed_url.scheme();
-        if scheme != "http" && scheme != "https" {
-            return Err(McpConfigDiagnostic::new(
-                Some(id),
-                "invalid_url",
-                format!(
-                    "MCP server `{id}` 的 `url` 协议 `{scheme}` 不受支持（仅支持 http/https），已禁用该 server。"
-                ),
-            ));
-        }
-        if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
-            return Err(McpConfigDiagnostic::new(
-                Some(id),
-                "invalid_url",
-                format!("MCP server `{id}` 的 `url` 禁止内嵌 userinfo 凭据，已禁用该 server。"),
-            ));
-        }
-
-        let timeout_ms = object
-            .get("timeoutMs")
-            .or_else(|| object.get("timeout_ms"))
-            .and_then(Value::as_u64)
-            .map(|ms| ms.clamp(MIN_MCP_TIMEOUT_MS, MAX_MCP_TIMEOUT_MS))
-            .unwrap_or(DEFAULT_MCP_TIMEOUT_MS);
-
-        let mut headers = Vec::new();
-        if let Some(raw_headers) = object.get("headers") {
-            let Some(map) = raw_headers.as_object() else {
-                return Err(McpConfigDiagnostic::new(
-                    Some(id),
-                    "invalid_headers",
-                    format!(
-                        "MCP server `{id}` 的 `headers` 必须是对象（头名 → `${{env:VAR}}`），已禁用该 server。"
-                    ),
-                ));
-            };
-            for (header_name, value) in map {
-                let trimmed_name = header_name.trim();
-                if trimmed_name.is_empty()
-                    || header_name.contains(['\r', '\n', '\0'])
-                    || FORBIDDEN_HTTP_HEADER_OVERRIDES
-                        .iter()
-                        .any(|forbidden| trimmed_name.eq_ignore_ascii_case(forbidden))
-                {
-                    return Err(McpConfigDiagnostic::new(
-                        Some(id),
-                        "forbidden_header",
-                        format!(
-                            "MCP server `{id}` 的请求头 `{header_name}` 属于受保护或非法头，已禁用该 server。"
-                        ),
-                    ));
-                }
-                let Some(raw_value) = value.as_str() else {
-                    return Err(McpConfigDiagnostic::new(
-                        Some(id),
-                        "invalid_headers",
-                        format!(
-                            "MCP server `{id}` 的请求头 `{header_name}` 必须是字符串，已禁用该 server。"
-                        ),
-                    ));
-                };
-                let Some(var_name) = env_placeholder_var(raw_value) else {
-                    return Err(McpConfigDiagnostic::new(
-                        Some(id),
-                        "literal_secret_forbidden",
-                        format!(
-                            "MCP server `{id}` 的请求头 `{header_name}` 使用了字面量值；配置只允许 `${{env:VAR}}` 间接引用（避免凭据落盘），已禁用该 server。"
-                        ),
-                    ));
-                };
-                let namespace_allowed = var_name.starts_with(MCP_ENV_NAMESPACE)
-                    || env_allowlist.iter().any(|allowed| allowed == &var_name);
-                if !namespace_allowed {
-                    return Err(McpConfigDiagnostic::new(
-                        Some(id),
-                        "env_var_not_allowlisted",
-                        format!(
-                            "MCP server `{id}` 的请求头 `{header_name}` 引用了未列入命名空间 `{MCP_ENV_NAMESPACE}*` \
-                             的环境变量 `{var_name}`；若确需引用，请在该 server 的 `envAllowlist` 显式列出，\
-                             已禁用该 server。"
-                        ),
-                    ));
-                }
-                if is_denied_spec_env_key(&var_name) {
-                    return Err(McpConfigDiagnostic::new(
-                        Some(id),
-                        "denied_env_key",
-                        format!(
-                            "MCP server `{id}` 的请求头 `{header_name}` 引用了受禁环境变量，已禁用该 server。"
-                        ),
-                    ));
-                }
-                match std::env::var(&var_name) {
-                    Ok(resolved) if !resolved.is_empty() => {
-                        if resolved.contains(['\r', '\n', '\0']) {
-                            return Err(McpConfigDiagnostic::new(
-                                Some(id),
-                                "forbidden_header",
-                                format!(
-                                    "MCP server `{id}` 的请求头 `{header_name}` 解析值含非法控制字符，已禁用该 server。"
-                                ),
-                            ));
-                        }
-                        headers.push((trimmed_name.to_string(), resolved));
-                    }
-                    _ => {
-                        return Err(McpConfigDiagnostic::new(
-                            Some(id),
-                            "env_var_missing",
-                            format!(
-                                "MCP server `{id}` 的请求头 `{header_name}` 引用的环境变量 `{var_name}` 未设置，已禁用该 server。"
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-
-        let transport = McpTransportSpec::StreamableHttp {
-            id: id.to_string(),
-            url: parsed_url,
-            headers,
-            timeout_ms,
-        };
+        let transport = parse_streamable_http_transport(id, object, &env_allowlist)?;
         return Ok(Some((
             McpServerEntry {
                 id: id.to_string(),
@@ -958,6 +820,174 @@ fn parse_server_entry_full(
         )));
     }
 
+    let spec = parse_stdio_server_spec(id, object, &env_allowlist)?;
+    Ok(Some((
+        McpServerEntry {
+            id: id.to_string(),
+            transport: McpTransportSpec::Stdio(spec.clone()),
+            spec,
+            source,
+            requires_approval,
+            tool_loading,
+            connect_mode,
+            description,
+        },
+        trust_read_only_hint,
+    )))
+}
+
+fn parse_streamable_http_transport(
+    id: &str,
+    object: &serde_json::Map<String, Value>,
+    env_allowlist: &[String],
+) -> Result<McpTransportSpec, McpConfigDiagnostic> {
+    let Some(raw_url) = object.get("url").and_then(Value::as_str) else {
+        return Err(McpConfigDiagnostic::new(
+            Some(id),
+            "invalid_url",
+            format!("MCP server `{id}` 声明为 Streamable-HTTP 但缺少合法的 `url` 字段，已禁用该 server。"),
+        ));
+    };
+    let trimmed_url = raw_url.trim();
+    let parsed_url = Url::parse(trimmed_url).map_err(|_| {
+        McpConfigDiagnostic::new(
+            Some(id),
+            "invalid_url",
+            format!("MCP server `{id}` 的 `url` 不是合法 URL，已禁用该 server。"),
+        )
+    })?;
+    let scheme = parsed_url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(McpConfigDiagnostic::new(
+            Some(id),
+            "invalid_url",
+            format!(
+                "MCP server `{id}` 的 `url` 协议 `{scheme}` 不受支持（仅支持 http/https），已禁用该 server。"
+            ),
+        ));
+    }
+    if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+        return Err(McpConfigDiagnostic::new(
+            Some(id),
+            "invalid_url",
+            format!("MCP server `{id}` 的 `url` 禁止内嵌 userinfo 凭据，已禁用该 server。"),
+        ));
+    }
+
+    let timeout_ms = object
+        .get("timeoutMs")
+        .or_else(|| object.get("timeout_ms"))
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_MCP_TIMEOUT_MS, |ms| {
+            ms.clamp(MIN_MCP_TIMEOUT_MS, MAX_MCP_TIMEOUT_MS)
+        });
+
+    let mut headers = Vec::new();
+    if let Some(raw_headers) = object.get("headers") {
+        let Some(map) = raw_headers.as_object() else {
+            return Err(McpConfigDiagnostic::new(
+                Some(id),
+                "invalid_headers",
+                format!(
+                    "MCP server `{id}` 的 `headers` 必须是对象（头名 → `${{env:VAR}}`），已禁用该 server。"
+                ),
+            ));
+        };
+        for (header_name, value) in map {
+            let trimmed_name = header_name.trim();
+            if trimmed_name.is_empty()
+                || header_name.contains(['\r', '\n', '\0'])
+                || FORBIDDEN_HTTP_HEADER_OVERRIDES
+                    .iter()
+                    .any(|forbidden| trimmed_name.eq_ignore_ascii_case(forbidden))
+            {
+                return Err(McpConfigDiagnostic::new(
+                    Some(id),
+                    "forbidden_header",
+                    format!(
+                        "MCP server `{id}` 的请求头 `{header_name}` 属于受保护或非法头，已禁用该 server。"
+                    ),
+                ));
+            }
+            let Some(raw_value) = value.as_str() else {
+                return Err(McpConfigDiagnostic::new(
+                    Some(id),
+                    "invalid_headers",
+                    format!(
+                        "MCP server `{id}` 的请求头 `{header_name}` 必须是字符串，已禁用该 server。"
+                    ),
+                ));
+            };
+            let Some(var_name) = env_placeholder_var(raw_value) else {
+                return Err(McpConfigDiagnostic::new(
+                    Some(id),
+                    "literal_secret_forbidden",
+                    format!(
+                        "MCP server `{id}` 的请求头 `{header_name}` 使用了字面量值；配置只允许 `${{env:VAR}}` 间接引用（避免凭据落盘），已禁用该 server。"
+                    ),
+                ));
+            };
+            let namespace_allowed = var_name.starts_with(MCP_ENV_NAMESPACE)
+                || env_allowlist.iter().any(|allowed| allowed == &var_name);
+            if !namespace_allowed {
+                return Err(McpConfigDiagnostic::new(
+                    Some(id),
+                    "env_var_not_allowlisted",
+                    format!(
+                        "MCP server `{id}` 的请求头 `{header_name}` 引用了未列入命名空间 `{MCP_ENV_NAMESPACE}*` \
+                         的环境变量 `{var_name}`；若确需引用，请在该 server 的 `envAllowlist` 显式列出，\
+                         已禁用该 server。"
+                    ),
+                ));
+            }
+            if is_denied_spec_env_key(&var_name) {
+                return Err(McpConfigDiagnostic::new(
+                    Some(id),
+                    "denied_env_key",
+                    format!(
+                        "MCP server `{id}` 的请求头 `{header_name}` 引用了受禁环境变量，已禁用该 server。"
+                    ),
+                ));
+            }
+            match std::env::var(&var_name) {
+                Ok(resolved) if !resolved.is_empty() => {
+                    if resolved.contains(['\r', '\n', '\0']) {
+                        return Err(McpConfigDiagnostic::new(
+                            Some(id),
+                            "forbidden_header",
+                            format!(
+                                "MCP server `{id}` 的请求头 `{header_name}` 解析值含非法控制字符，已禁用该 server。"
+                            ),
+                        ));
+                    }
+                    headers.push((trimmed_name.to_string(), resolved));
+                }
+                _ => {
+                    return Err(McpConfigDiagnostic::new(
+                        Some(id),
+                        "env_var_missing",
+                        format!(
+                            "MCP server `{id}` 的请求头 `{header_name}` 引用的环境变量 `{var_name}` 未设置，已禁用该 server。"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(McpTransportSpec::StreamableHttp {
+        id: id.to_string(),
+        url: parsed_url,
+        headers,
+        timeout_ms,
+    })
+}
+
+fn parse_stdio_server_spec(
+    id: &str,
+    object: &serde_json::Map<String, Value>,
+    env_allowlist: &[String],
+) -> Result<McpServerSpec, McpConfigDiagnostic> {
     let Some(command) = object.get("command").and_then(Value::as_str) else {
         return Err(McpConfigDiagnostic::new(
             Some(id),
@@ -1059,25 +1089,12 @@ fn parse_server_entry_full(
         }
     }
 
-    let spec = McpServerSpec {
+    Ok(McpServerSpec {
         id: id.to_string(),
         command: command.to_string(),
         args,
         env,
-    };
-    Ok(Some((
-        McpServerEntry {
-            id: id.to_string(),
-            transport: McpTransportSpec::Stdio(spec.clone()),
-            spec,
-            source,
-            requires_approval,
-            tool_loading,
-            connect_mode,
-            description,
-        },
-        trust_read_only_hint,
-    )))
+    })
 }
 
 /// 解析 `${env:VAR}` 形式（严格：整串必须恰好是一个占位符）。
@@ -1096,8 +1113,8 @@ fn env_placeholder_var(value: &str) -> Option<String> {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 enum McpProviderClient {
-    Stdio(McpClient),
-    StreamableHttp(BlockingStreamableHttpMcpClient),
+    Stdio(Box<McpClient>),
+    StreamableHttp(Box<BlockingStreamableHttpMcpClient>),
 }
 
 impl McpProviderClient {
@@ -1187,7 +1204,7 @@ fn connect_provider_client(
         McpTransportSpec::Stdio(spec) => {
             let stdio = McpClient::connect_with_timeouts(spec, timeout, timeout)
                 .map_err(|err| provider_error_string(&err))?;
-            Ok(McpProviderClient::Stdio(stdio))
+            Ok(McpProviderClient::Stdio(Box::new(stdio)))
         }
         McpTransportSpec::StreamableHttp {
             url,
@@ -1195,7 +1212,9 @@ fn connect_provider_client(
             timeout_ms,
             ..
         } => {
-            let caller_ms = timeout.as_millis().clamp(1, u64::MAX as u128) as u64;
+            let caller_ms = u64::try_from(timeout.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
             let effective_ms = (*timeout_ms).min(caller_ms);
             let mut cfg = StreamableHttpConfig::new(url.clone())
                 .map_err(|err| provider_error_string(&err))?
@@ -1211,7 +1230,7 @@ fn connect_provider_client(
                 env!("CARGO_PKG_VERSION"),
             )
             .map_err(|err| provider_error_string(&err))?;
-            Ok(McpProviderClient::StreamableHttp(http))
+            Ok(McpProviderClient::StreamableHttp(Box::new(http)))
         }
     }
 }
@@ -1385,8 +1404,8 @@ impl McpToolProvider {
         self.deferred.load(Ordering::Acquire)
     }
 
-    pub(crate) fn set_deferred(&self, deferred: bool) {
-        self.deferred.store(deferred, Ordering::Release);
+    pub(crate) fn mark_deferred(&self) {
+        self.deferred.store(true, Ordering::Release);
     }
 
     /// 当前工具快照修订号（供 `McpResourceSurface` 绑定 `source_revision`）。
@@ -2214,7 +2233,7 @@ impl McpToolChannel {
         if total_tools > AUTO_DEFER_TOTAL_TOOL_THRESHOLD {
             for provider in &providers {
                 if provider.tool_loading() == McpToolLoadingMode::Auto {
-                    provider.set_deferred(true);
+                    provider.mark_deferred();
                 }
             }
         }
@@ -2579,9 +2598,12 @@ impl McpToolChannel {
             out.push_str(&line);
         }
         if omitted > 0 {
-            out.push_str(&format!(
-                "- ... ({omitted} additional deferred MCP servers omitted; use `tool_search` to discover)\n"
-            ));
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "- ... ({omitted} additional deferred MCP servers omitted; use `tool_search` to discover)\n"
+                ),
+            );
         }
         Some(out)
     }

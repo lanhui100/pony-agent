@@ -538,8 +538,7 @@ impl HostControlPlaneBuilder {
         self
     }
 
-    /// Phase 3（P2）：在生产宿主装配时自动装载 `.mcp.json` / `$PONY_AGENT_HOME/mcp.json` 并连接（fail-soft；
-    /// `connectMode: "lazy"` 零建连，工作区级配置继续受 `PONY_MCP_TRUST_WORKSPACE` 门控）。
+    /// 生产宿主启动时自动装载 MCP 配置（fail-soft；`lazy` 零建连，工作区级受 `PONY_MCP_TRUST_WORKSPACE` 门控）。
     #[must_use] pub fn with_mcp_sources(mut self, workspace_root: Option<std::path::PathBuf>) -> Self {
         self.load_mcp_sources = true;
         self.mcp_workspace_root = workspace_root;
@@ -647,18 +646,9 @@ impl HostControlPlaneBuilder {
             team_registry,
         };
         if self.load_mcp_sources {
-            let summary = plane.load_mcp_sources(
-                self.mcp_workspace_root
-                    .map(|path| path.display().to_string()),
-            );
-            tracing::info!(
-                target: "control_plane",
-                workspace_root = %summary.workspace_root,
-                server_count = summary.servers.len(),
-                health_count = summary.health.len(),
-                diagnostic_count = summary.diagnostics.len(),
-                "[pony-agent] MCP sources initialized on startup"
-            );
+            let ws = self.mcp_workspace_root.map(|p| p.display().to_string());
+            let s = plane.load_mcp_sources(ws);
+            tracing::info!(target: "control_plane", workspace_root = %s.workspace_root, servers = s.servers.len(), diagnostics = s.diagnostics.len(), "[pony-agent] MCP sources initialized");
         }
         plane
     }

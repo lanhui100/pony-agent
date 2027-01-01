@@ -1133,17 +1133,8 @@ impl AgentRuntime {
             if let Some(immutable) = self.immutable_system_prompt.as_ref() {
                 (Arc::clone(immutable), None, None)
             } else {
-                // 渐进式披露：将延迟加载 MCP server 级紧凑目录注入固定系统提示词前缀（按 ExecutionPolicy 过滤，不含单工具 schema，跨轮不变保 KV-cache）。
                 let rendered_base_prompt = if allow_mcp_for_runtime {
-                    if let Some(catalog) =
-                        crate::agent::mcp_config::deferred_server_catalog_prompt_for_policy(
-                            exec_policy,
-                        )
-                    {
-                        Arc::from(format!("{rendered_base_prompt}\n\n{catalog}"))
-                    } else {
-                        rendered_base_prompt
-                    }
+                    Self::append_deferred_mcp_catalog_prompt(rendered_base_prompt, exec_policy)
                 } else {
                     rendered_base_prompt
                 };
@@ -1165,16 +1156,32 @@ impl AgentRuntime {
             execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 
-        let mut planner_skills = if harness_mode.is_minimal()
-            || !snapshot.active_primitives.contains("skill_load")
-        {
-            Vec::new()
-        } else {
-            self.capability_registry
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .list_skills_for_planner()
-        };
+        let planner_skills = self.collect_planner_skills_for_snapshot(
+            harness_mode,
+            &snapshot,
+            &effective_policy,
+            exec_policy,
+            &policy_allows_tool,
+        );
+        (snapshot, planner_skills)
+    }
+
+    fn collect_planner_skills_for_snapshot<F: Fn(&str) -> bool>(
+        &self,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+        snapshot: &crate::agent::capabilities::TurnCapabilitySnapshot,
+        effective_policy: &super::ToolSurfacePolicy,
+        exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+        policy_allows_tool: &F,
+    ) -> Vec<SkillDescriptor> {
+        if harness_mode.is_minimal() || !snapshot.active_primitives.contains("skill_load") {
+            return Vec::new();
+        }
+        let mut planner_skills = self
+            .capability_registry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .list_skills_for_planner();
         if !effective_policy.is_unrestricted() {
             planner_skills.retain(|skill| {
                 effective_policy.is_allowed(&skill.skill_id)
@@ -1195,10 +1202,21 @@ impl AgentRuntime {
                     })
             });
         }
-        (snapshot, planner_skills)
+        planner_skills
     }
 
 
+
+    /// 渐进式披露：将延迟加载 MCP server 级紧凑目录注入固定系统提示词前缀（按 ExecutionPolicy 过滤，不含单工具 schema，跨轮不变保 KV-cache）。
+    fn append_deferred_mcp_catalog_prompt(
+        rendered_base_prompt: Arc<str>,
+        exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+    ) -> Arc<str> {
+        match crate::agent::mcp_config::deferred_server_catalog_prompt_for_policy(exec_policy) {
+            Some(catalog) => Arc::from(format!("{rendered_base_prompt}\n\n{catalog}")),
+            None => rendered_base_prompt,
+        }
+    }
 
     fn freeze_turn_request_header(
         retrieved: &RetrievedContextState,

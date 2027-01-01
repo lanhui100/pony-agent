@@ -39,6 +39,57 @@ struct MockMcpHttpServer {
     handle: Option<JoinHandle<()>>,
 }
 
+fn handle_mock_http_connection(
+    mut stream: std::net::TcpStream,
+    server_name: &str,
+    instructions: &str,
+    tools: &[Value],
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let Some((method_http, body)) = read_request(&mut stream) else {
+        return;
+    };
+    if method_http == "DELETE" {
+        write_empty(&mut stream, "204 No Content");
+        return;
+    }
+    let rpc_id = body.get("id").cloned().unwrap_or(json!(null));
+    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "initialize" => {
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "serverInfo": { "name": server_name, "version": "1.0.0" },
+                    "instructions": instructions
+                }
+            });
+            write_json(&mut stream, &resp, Some("sess-wave2"));
+        }
+        "notifications/initialized" => write_empty(&mut stream, "202 Accepted"),
+        "tools/list" => {
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": { "tools": tools }
+            });
+            write_json(&mut stream, &resp, None);
+        }
+        _ => {
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": { "code": -32601, "message": method }
+            });
+            write_json(&mut stream, &resp, None);
+        }
+    }
+}
+
 impl MockMcpHttpServer {
     fn spawn(server_name: &'static str, instructions: &'static str, tool_count: usize) -> Self {
         let tools: Vec<Value> = (0..tool_count)
@@ -66,52 +117,8 @@ impl MockMcpHttpServer {
             let deadline = Instant::now() + Duration::from_secs(15);
             while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
                 match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                        let Some((method_http, body)) = read_request(&mut stream) else {
-                            continue;
-                        };
-                        if method_http == "DELETE" {
-                            write_empty(&mut stream, "204 No Content");
-                            continue;
-                        }
-                        let rpc_id = body.get("id").cloned().unwrap_or(json!(null));
-                        let method = body.get("method").and_then(Value::as_str).unwrap_or("");
-                        match method {
-                            "initialize" => {
-                                let resp = json!({
-                                    "jsonrpc": "2.0",
-                                    "id": rpc_id,
-                                    "result": {
-                                        "protocolVersion": "2025-03-26",
-                                        "capabilities": {},
-                                        "serverInfo": { "name": server_name, "version": "1.0.0" },
-                                        "instructions": instructions
-                                    }
-                                });
-                                write_json(&mut stream, &resp, Some("sess-wave2"));
-                            }
-                            "notifications/initialized" => {
-                                write_empty(&mut stream, "202 Accepted");
-                            }
-                            "tools/list" => {
-                                let resp = json!({
-                                    "jsonrpc": "2.0",
-                                    "id": rpc_id,
-                                    "result": { "tools": tools }
-                                });
-                                write_json(&mut stream, &resp, None);
-                            }
-                            _ => {
-                                let resp = json!({
-                                    "jsonrpc": "2.0",
-                                    "id": rpc_id,
-                                    "error": { "code": -32601, "message": method }
-                                });
-                                write_json(&mut stream, &resp, None);
-                            }
-                        }
+                    Ok((stream, _)) => {
+                        handle_mock_http_connection(stream, server_name, instructions, &tools);
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
