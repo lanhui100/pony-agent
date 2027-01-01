@@ -75,6 +75,7 @@ pub struct SessionLiveView {
     pub total_cache_hit_tokens: u64,
     pub turn_cache_hit_tokens: u64,
     pub last_context_tokens: u64,
+    pub last_cache_hit_tokens: Option<u64>,
     pub context_surface: ContextSurfaceLedger,
     pub scroll_offset: u32,
     pub auto_scroll: bool,
@@ -119,6 +120,7 @@ impl Default for SessionLiveView {
             total_cache_hit_tokens: 0,
             turn_cache_hit_tokens: 0,
             last_context_tokens: 0,
+            last_cache_hit_tokens: None,
             context_surface: ContextSurfaceLedger::default(),
             scroll_offset: 0,
             auto_scroll: true,
@@ -200,6 +202,7 @@ impl SessionLiveView {
             total_cache_hit_tokens: state.total_cache_hit_tokens,
             turn_cache_hit_tokens: state.turn_cache_hit_tokens,
             last_context_tokens: state.last_context_tokens,
+            last_cache_hit_tokens: state.last_cache_hit_tokens,
             context_surface: state.context_surface,
             scroll_offset: state.scroll_offset,
             auto_scroll: state.auto_scroll,
@@ -244,6 +247,7 @@ impl SessionLiveView {
         state.total_cache_hit_tokens = self.total_cache_hit_tokens;
         state.turn_cache_hit_tokens = self.turn_cache_hit_tokens;
         state.last_context_tokens = self.last_context_tokens;
+        state.last_cache_hit_tokens = self.last_cache_hit_tokens;
         state.context_surface = self.context_surface;
         state.scroll_offset = self.scroll_offset;
         state.auto_scroll = self.auto_scroll;
@@ -445,6 +449,7 @@ impl SessionLiveView {
             .map_or((0, 0), |(_, out, cache, _)| (out, cache));
         self.total_input_tokens = input_tokens;
         self.last_context_tokens = input_tokens;
+        self.last_cache_hit_tokens = Some(cache_hit_input_tokens);
         self.total_output_tokens = self
             .total_output_tokens
             .saturating_sub(prev_out)

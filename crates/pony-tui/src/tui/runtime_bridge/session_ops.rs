@@ -7,7 +7,8 @@ use crate::tui::{
     SubSessionCandidate, SubSessionContext, SubSessionStep, TaskCenterState, TaskCenterTab,
     TuiState, agent_roster_state_for_session, effective_host_session_id, format_session_row_time, format_tool_display,
     history_tool_detail, interrupted_record_status_line, is_main_session_id, jobs_panel,
-    last_context_input_tokens, match_command_token, new_session_id, now_epoch_ms, projection,
+    last_cache_hit_input_tokens, last_context_input_tokens, match_command_token, new_session_id,
+    now_epoch_ms, projection,
     resolve_context_window_tokens, resume_from_checkpoint, resume_interrupted_status_line,
     resume_list, sanitize_model_protocol_text, session_history, session_usage_totals,
     step_sub_session_target, sub_session_candidates,
@@ -1717,6 +1718,8 @@ pub(crate) fn hydrate_state_from_session(
     state.total_output_tokens = restored.output_tokens;
     state.total_cache_hit_tokens = restored.cache_hit_input_tokens;
     state.turn_cache_hit_tokens = 0;
+    // 2027-01-01：header 缓存段改为末次 hop 口径 ⇒ 回填末次调用的缓存命中（与上下文输入同一条记录）。
+    state.last_cache_hit_tokens = last_cache_hit_input_tokens(&session_snapshot);
     let restored_context = last_context_input_tokens(&session_snapshot).unwrap_or(0);
     state.total_input_tokens = restored_context;
     state.last_context_tokens = restored_context;

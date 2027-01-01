@@ -156,6 +156,52 @@ pub fn format_unit_fraction_percent(ratio: f64) -> Option<String> {
     Some(percent_text(ratio))
 }
 
+/// [`format_unit_fraction_percent`] 的**一位小数**版（TUI header 缓存段用，用户 2027-01-01 口径）。
+///
+/// 诚实性契约延续 [`format_ratio_percent`]（ADR 2026-11-12-metrics-percent-honesty）：
+/// - 非有限 / `< 0` / `> 1` ⇒ `None`（fail-closed）；
+/// - 真全量 `1.0` ⇒ `"100.0"`；
+/// - 普通值 ⇒ 四舍五入到一位小数（`0.993` ⇒ `"99.3"`、`0.6` ⇒ `"60.0"`）；
+/// - 部分命中四舍五入会顶到 `"100.0"` ⇒ **向下取整到一位小数**（`0.9996` ⇒ `"99.9"`），
+///   永不高报成满命中。
+pub fn format_unit_fraction_percent_tenths(ratio: f64) -> Option<String> {
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+        return None;
+    }
+    if ratio >= 1.0 {
+        return Some("100.0".to_string());
+    }
+    let raw_tenths = ratio * 1000.0;
+    let rounded = raw_tenths.round();
+    let tenths_float = if rounded >= 1000.0 {
+        raw_tenths.floor()
+    } else {
+        rounded
+    };
+    if !(0.0..=999.0).contains(&tenths_float) {
+        return None;
+    }
+    // 走十进制文本再解析为整数：范围已由上面的检查锁定在 0..=999，避免浮点→整型 cast。
+    let tenths: u32 = format!("{tenths_float:.0}").parse().ok()?;
+    Some(format!("{}.{}", tenths / 10, tenths % 10))
+}
+
+/// [`format_unit_fraction_percent_tenths`] 的 `(分子, 分母)` 版：TUI 在无快照兜底时
+/// 直接传同一 hop 的命中 / 输入 token（整数→浮点转换留在 core，TUI 不自算）。
+///
+/// 口径同 [`format_ratio_percent`]：`denominator == 0` 或 `numerator > denominator` ⇒ `None`（fail-closed）。
+#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+#[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
+pub fn format_ratio_percent_tenths(numerator: u64, denominator: u64) -> Option<String> {
+    if denominator == 0 || numerator > denominator {
+        return None;
+    }
+    if numerator == denominator {
+        return Some("100.0".to_string());
+    }
+    format_unit_fraction_percent_tenths(numerator as f64 / denominator as f64)
+}
+
 /// 单位分数 → 百分比文本（**只在 `ratio < 1` 时调用**，`100` 由调用方判定）。
 fn percent_text(ratio: f64) -> String {
     let percent = ratio * 100.0;
@@ -373,5 +419,31 @@ mod percent_format_tests {
         assert_eq!(format_unit_fraction_percent(f64::INFINITY), None);
         assert_eq!(format_unit_fraction_percent(-0.1), None);
         assert_eq!(format_unit_fraction_percent(1.2), None);
+    }
+
+    #[test]
+    fn tenths_formatter_rounds_to_one_decimal_and_never_overstates_full_hit() {
+        use super::format_unit_fraction_percent_tenths;
+
+        assert_eq!(format_unit_fraction_percent_tenths(0.993).as_deref(), Some("99.3"));
+        assert_eq!(format_unit_fraction_percent_tenths(0.6).as_deref(), Some("60.0"));
+        assert_eq!(format_unit_fraction_percent_tenths(0.0).as_deref(), Some("0.0"));
+        assert_eq!(format_unit_fraction_percent_tenths(1.0).as_deref(), Some("100.0"));
+        // 部分命中：四舍五入会顶到 100.0 ⇒ 向下取整到 99.9（永不高报）。
+        assert_eq!(format_unit_fraction_percent_tenths(0.9996).as_deref(), Some("99.9"));
+        assert_eq!(format_unit_fraction_percent_tenths(0.99999).as_deref(), Some("99.9"));
+        // (分子, 分母) 版与单位分数版同口径，且 fail-closed 不 clamp。
+        use super::format_ratio_percent_tenths;
+        assert_eq!(format_ratio_percent_tenths(993, 1_000).as_deref(), Some("99.3"));
+        assert_eq!(format_ratio_percent_tenths(3, 5).as_deref(), Some("60.0"));
+        assert_eq!(format_ratio_percent_tenths(5, 5).as_deref(), Some("100.0"));
+        assert_eq!(format_ratio_percent_tenths(9_996, 10_000).as_deref(), Some("99.9"));
+        assert_eq!(format_ratio_percent_tenths(6, 5), None);
+        assert_eq!(format_ratio_percent_tenths(1, 0), None);
+        // fail-closed：不可信输入一律 None，不 clamp。
+        assert_eq!(format_unit_fraction_percent_tenths(f64::NAN), None);
+        assert_eq!(format_unit_fraction_percent_tenths(f64::INFINITY), None);
+        assert_eq!(format_unit_fraction_percent_tenths(-0.1), None);
+        assert_eq!(format_unit_fraction_percent_tenths(1.2), None);
     }
 }

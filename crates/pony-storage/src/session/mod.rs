@@ -101,7 +101,8 @@ pub use bundle::{
 
 pub use usage::{
     estimate_surface_message_tokens, estimate_surface_text_tokens,
-    estimate_tool_roundtrip_surface_tokens, last_context_input_tokens, session_usage_totals,
+    estimate_tool_roundtrip_surface_tokens, last_cache_hit_input_tokens, last_context_input_tokens,
+    session_usage_totals,
     turn_usage_totals, turn_usage_totals_from_snapshot, ContextSurfaceLedger, SessionUsageLedger,
     SessionUsageTotals,
 };

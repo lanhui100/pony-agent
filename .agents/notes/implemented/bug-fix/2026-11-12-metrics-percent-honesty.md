@@ -68,3 +68,5 @@ TUI 右上角指标（`crates/pony-agent-core/src/bin/tui.rs::metrics_segments`�
 - 遗留（另立卡片，不属本条）：上下文占用的「下一跳预估」口径；DeepSeek `prompt_cache_miss_tokens`
   作为一等字段进入 `ProviderCallCacheRecord`（当前只做分母回退）。
 - 桌面端 `contextPercent` 仍为整数字段（类型冻结），本轮不动；其消费点为侧栏刻度，非本诉点。
+
+> Superseded (partial): TUI header 缓存段已改按末次模型调用 hop 口径并固定一位小数，见 `.agents/notes/implemented/feature/2027-01-01-tui-header-metrics-hop.md`；本条的诚实性总原则（部分命中不得显示满命中）仍沿用。
