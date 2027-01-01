@@ -111,6 +111,7 @@ fn spawn_args(
         reasoning_effort: None,
         preset: None,
         timeout: None,
+        external_agent: None,
     }
 }
 
