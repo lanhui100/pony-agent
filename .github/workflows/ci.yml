@@ -129,18 +129,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-check
-          workspaces: . -> target-check
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0-rust-clippy
-          workspaces: . -> target-check-clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0-rust-test
-          workspaces: . -> target-test
+          prefix-key: v1-rust-verify
+          workspaces: |
+            . -> target-check
+            . -> target-check-clippy
+            . -> target-test
 
       - name: Linux 系统依赖（core + tauri 2 合并单次安装）
         run: |
@@ -248,18 +241,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-check
-          workspaces: . -> target-check
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0-rust-clippy
-          workspaces: . -> target-check-clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0-rust-test
-          workspaces: . -> target-test
+          prefix-key: v1-rust-verify
+          workspaces: |
+            . -> target-check
+            . -> target-check-clippy
+            . -> target-test
 
       # 版本一致性本体已由 ponygo-governance（ubuntu）必跑，此处顺带验证 Windows pwsh 薄壳入口。
       - name: 版本同步校验（Windows pwsh 薄壳入口）
@@ -442,13 +428,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-check
-          workspaces: . -> target-check
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v0-rust-clippy
-          workspaces: . -> target-check-clippy
+          prefix-key: v1-rust-verify
+          workspaces: |
+            . -> target-check
+            . -> target-check-clippy
 
       - name: macOS 工作区编译检查（deny-warnings 与发版构建对齐）
         env:

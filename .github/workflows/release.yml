@@ -154,6 +154,30 @@ jobs:
           fi
           node scripts/check-cli-manifest-advances.mjs --current "$cur" --previous "$prev"
 
+  # P1-1：将前端单测从慢速 Windows build-and-release 关键路径拆出，在 ubuntu-latest 上与构建并行执行。
+  frontend-check:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会验证 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend unit tests
+        run: npm run test:unit
+
   build-and-release:
     needs: preflight
     runs-on: windows-latest
@@ -184,6 +208,17 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Exclude workspace and Cargo cache from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoDir -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions: $env:GITHUB_WORKSPACE, $cargoDir"
+          } catch {
+            Write-Host "::warning::Could not add Windows Defender exclusions: $_"
+          }
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -196,21 +231,54 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-release
+          prefix-key: v1-rust-release
           workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup sccache (optional MinIO S3 remote cache)
+        if: vars.SCCACHE_BUCKET != ''
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Enable sccache wrapper
+        if: vars.SCCACHE_BUCKET != ''
+        shell: pwsh
+        env:
+          SCCACHE_BUCKET_VAL: ${{ vars.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT_VAL: ${{ vars.SCCACHE_ENDPOINT || 'https://s3.ponyjob.top' }}
+          SCCACHE_KEY_SET: ${{ secrets.SCCACHE_S3_ACCESS_KEY != '' && secrets.SCCACHE_S3_SECRET_KEY != '' }}
+          SCCACHE_ACCESS_KEY_VAL: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_SECRET_KEY_VAL: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          if ($env:SCCACHE_KEY_SET -ne 'true') {
+            Write-Host "::warning::SCCACHE_BUCKET is set but SCCACHE_S3_ACCESS_KEY / SCCACHE_S3_SECRET_KEY are missing; skipping sccache (least-privilege isolation from MINIO_S3_*)"
+            exit 0
+          }
+          if ($env:SCCACHE_BUCKET_VAL -match '[\r\n]' -or $env:SCCACHE_ENDPOINT_VAL -match '[\r\n]') {
+            throw "SCCACHE_BUCKET / SCCACHE_ENDPOINT must not contain newlines"
+          }
+          "RUSTC_WRAPPER=sccache" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCCACHE_BUCKET=$($env:SCCACHE_BUCKET_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCCACHE_ENDPOINT=$($env:SCCACHE_ENDPOINT_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCCACHE_REGION=us-east-1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCCACHE_S3_KEY_PREFIX=pony-agent/release-desktop" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCCACHE_S3_USE_SSL=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # sccache 的 S3 后端走 AWS 凭据链：先打 mask 再导出，避免日志泄露
+          Write-Host "::add-mask::$($env:SCCACHE_ACCESS_KEY_VAL)"
+          Write-Host "::add-mask::$($env:SCCACHE_SECRET_KEY_VAL)"
+          "AWS_ACCESS_KEY_ID=$($env:SCCACHE_ACCESS_KEY_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AWS_SECRET_ACCESS_KEY=$($env:SCCACHE_SECRET_KEY_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Frontend checks
-        run: |
-          # vue-tsc --noEmit 已由 tauri.conf.json 的 beforeBuildCommand (npm run build) 执行，避免重复类型检查
-          npm run test:unit
 
       # 显式调用本地 .\node_modules\.bin\tauri.cmd，绕开 pwsh 下 npx.ps1 剥离 `--` 参数终止符的缺陷；
       # tauri.conf.json 内部的 beforeBuildCommand 会自动构建前端，避免双重执行。
       - name: Build Windows desktop bundle with signed updater artifacts
         shell: pwsh
+        env:
+          # 仅向编译进程暴露独立最小权限的 SCCACHE_S3_* 凭据（严禁复用生产发版写凭据 MINIO_S3_*）
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: |
           .\node_modules\.bin\tauri.cmd build --bundles nsis -- --locked
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
@@ -409,6 +477,18 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Exclude workspace and Cargo cache from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cargoDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoDir -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions: $env:GITHUB_WORKSPACE, $cargoDir"
+          } catch {
+            Write-Host "::warning::Could not add Windows Defender exclusions: $_"
+          }
+
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: "1.91.1"
@@ -416,19 +496,76 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-release-cli
+          prefix-key: v1-rust-release-cli
           workspaces: . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup sccache (optional MinIO S3 remote cache)
+        if: vars.SCCACHE_BUCKET != ''
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Enable sccache wrapper
+        if: vars.SCCACHE_BUCKET != ''
+        shell: bash
+        env:
+          SCCACHE_BUCKET_VAL: ${{ vars.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT_VAL: ${{ vars.SCCACHE_ENDPOINT || 'https://s3.ponyjob.top' }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          SCCACHE_KEY_SET: ${{ secrets.SCCACHE_S3_ACCESS_KEY != '' && secrets.SCCACHE_S3_SECRET_KEY != '' }}
+          SCCACHE_ACCESS_KEY_VAL: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_SECRET_KEY_VAL: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$SCCACHE_KEY_SET" != "true" ]; then
+            echo "::warning::SCCACHE_BUCKET is set but SCCACHE_S3_ACCESS_KEY / SCCACHE_S3_SECRET_KEY are missing; skipping sccache (least-privilege isolation from MINIO_S3_*)"
+            exit 0
+          fi
+          case "${SCCACHE_BUCKET_VAL}${SCCACHE_ENDPOINT_VAL}${TARGET_PLATFORM}" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::sccache config values must not contain newlines"
+              exit 1
+              ;;
+          esac
+          echo "::add-mask::$SCCACHE_ACCESS_KEY_VAL"
+          echo "::add-mask::$SCCACHE_SECRET_KEY_VAL"
+          {
+            printf 'RUSTC_WRAPPER=sccache\n'
+            printf 'SCCACHE_BUCKET=%s\n' "$SCCACHE_BUCKET_VAL"
+            printf 'SCCACHE_ENDPOINT=%s\n' "$SCCACHE_ENDPOINT_VAL"
+            printf 'SCCACHE_REGION=us-east-1\n'
+            printf 'SCCACHE_S3_KEY_PREFIX=pony-agent/release-cli-%s\n' "$TARGET_PLATFORM"
+            printf 'SCCACHE_S3_USE_SSL=true\n'
+            # sccache 的 S3 后端走 AWS 凭据链：先打 mask 再导出，避免日志泄露
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_ACCESS_KEY_VAL"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_SECRET_KEY_VAL"
+          } >> "$GITHUB_ENV"
 
       - name: Install Linux build deps
         if: matrix.linux_deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
 
-      - name: Build pony CLI binary (${{ matrix.platform }})
+      - name: Build pony CLI binary (${{ matrix.platform }} — Linux)
+        if: matrix.linux_deps
         env:
           PONY_RELEASE_BUILD: "1"
           PONY_OTEL_BUILD_TOKEN: ${{ secrets.PONY_OTEL_TOKEN }}
           CARGO_INCREMENTAL: "0"
           RUSTFLAGS: "-D warnings"
+          # 仅向编译进程暴露独立最小权限的 SCCACHE_S3_* 凭据（严禁复用生产发版写凭据 MINIO_S3_*）
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: cargo build --release --locked -p pony-tui --bin pony
+
+      - name: Build pony CLI binary (${{ matrix.platform }} — Windows, preserve rust-lld)
+        if: runner.os == 'Windows'
+        env:
+          PONY_RELEASE_BUILD: "1"
+          PONY_OTEL_BUILD_TOKEN: ${{ secrets.PONY_OTEL_TOKEN }}
+          CARGO_INCREMENTAL: "0"
+          # 不设全局 RUSTFLAGS（会静默覆盖 .cargo/config.toml 的 target 级 rust-lld），改用 target 级变量合并 -C linker=rust-lld 与 -D warnings
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C linker=rust-lld -D warnings"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: cargo build --release --locked -p pony-tui --bin pony
 
       # 版本链 fail-closed：CLI 二进制只承载 `pony-agent-core` 的版本（本仓是 core / tauri-app 两条独立
@@ -472,9 +609,200 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # P0-2：CLI 制品构建完成后立即与 build-and-release 并行镜像到 MinIO（仅上传版本键资产、.sha256 与归档清单，
+  # 严禁写入可变 latest 指针），将原 publish-release 尾部 ~8.5m 的大文件上传移出关键路径。
+  mirror-cli:
+    needs: [build-cli]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会装配 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download per-platform CLI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          path: dist-cli
+          merge-multiple: true
+
+      - name: Resolve core version
+        id: core
+        run: |
+          set -euo pipefail
+          core="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
+          if ! printf '%s' "$core" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$'; then
+            echo "::error::crates/pony-agent-core/Cargo.toml 的 version 非法或为空: '${core}'"
+            exit 1
+          fi
+          echo "core=$core" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble CLI manifest and sha256 sidecars
+        env:
+          CORE_VER: ${{ steps.core.outputs.core }}
+        run: |
+          set -euo pipefail
+          node scripts/build-cli-manifest.mjs \
+            --version "$CORE_VER" \
+            --dir dist-cli \
+            --out dist-cli/pony-cli-manifest.json
+
+      - name: Upload versioned CLI assets to MinIO in parallel
+        env:
+          CORE_VER: ${{ steps.core.outputs.core }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          MIRROR_ENDPOINT: https://s3.ponyjob.top
+          MIRROR_BUCKET: pony-agent
+          MIRROR_URL_PREFIX: https://s3.ponyjob.top/pony-agent/
+        run: |
+          set -euo pipefail
+          cli_ver="$CORE_VER"
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          printf '%s\n' \
+            '[default]' \
+            'retry_mode = standard' \
+            'max_attempts = 5' \
+            's3 =' \
+            '  preferred_transfer_client = classic' \
+            '  max_concurrent_requests = 2' \
+            '  multipart_chunksize = 5MB' \
+            > "${workdir}/aws-config"
+          export AWS_CONFIG_FILE="${workdir}/aws-config"
+
+          upload() {
+            local src="$1" key="$2" ctype="$3" cache="$4"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if aws --endpoint-url "$MIRROR_ENDPOINT" \
+                --cli-connect-timeout 30 --cli-read-timeout 300 \
+                s3 cp "$src" "s3://${MIRROR_BUCKET}/${key}" \
+                --only-show-errors --content-type "$ctype" --cache-control "$cache"; then
+                return 0
+              fi
+              echo "::warning::upload of ${key} failed on attempt ${attempt}/5; retrying..."
+              sleep $((attempt * 5))
+            done
+            echo "::error::failed to upload ${key} to MinIO after 5 attempts"
+            return 1
+          }
+
+          verify_public_object() {
+            local key="$1" expected_bytes="$2"
+            local url="${MIRROR_URL_PREFIX}${key}"
+            local attempt headers content_len
+            for attempt in $(seq 1 10); do
+              if headers="$(curl -fsSI -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 30 "$url" 2>/dev/null | tr -d '\r')"; then
+                content_len="$(printf '%s\n' "$headers" | awk 'tolower($1) == "content-length:" { print $2; exit }')"
+                if [ -n "$content_len" ] && [ "$content_len" = "$expected_bytes" ]; then
+                  return 0
+                fi
+                echo "::warning::public HEAD ${key} attempt ${attempt}/10 content-length=${content_len:-missing} expected=${expected_bytes}"
+              else
+                echo "::warning::public HEAD ${key} attempt ${attempt}/10 failed"
+              fi
+              sleep 3
+            done
+            echo "::error::public verification failed for ${url} (expected ${expected_bytes} bytes)"
+            return 1
+          }
+
+          # 重放保护：若线上公网 pony-cli-latest.json 已指向同一 cli_ver，禁止在 build-and-release / frontend-check
+          # 通过前提前覆写线上正在服务的版本键对象（改由 publish-release 在全部门禁通过后统一原子更新）。
+          live_cli_ver="$(curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}pony-cli-latest.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+          if [ -n "$live_cli_ver" ] && [ "$live_cli_ver" = "$cli_ver" ]; then
+            echo "::notice::live pony-cli-latest.json already serves ${cli_ver}; deferring CLI overwrite to publish-release after all gates pass"
+            exit 0
+          fi
+
+          VERSIONED_CACHE_CONTROL="public, max-age=300, must-revalidate"
+          shopt -s nullglob
+          cli_files=(dist-cli/pony-tui_"${cli_ver}"_*)
+          if [ "${#cli_files[@]}" -eq 0 ]; then
+            echo "::error::dist-cli 里没有任何 CLI 制品（build-cli 全矩阵失败或被跳过）"
+            exit 1
+          fi
+
+          # 收集待上传任务（仅版本键资产 + .sha256 + 归档清单；绝不写可变 latest 指针）
+          upload_tasks=()
+          verify_tasks=()
+          for f in "${cli_files[@]}"; do
+            name="$(basename "$f")"
+            if ! printf '%s' "$name" | grep -qE '^[A-Za-z0-9._-]+$' || printf '%s' "$name" | grep -qF '..'; then
+              echo "::error::unexpected CLI asset name '${name}'"
+              exit 1
+            fi
+            upload_tasks+=("${f}|${name}|application/octet-stream|${VERSIONED_CACHE_CONTROL}")
+            verify_tasks+=("${name}|$(wc -c < "$f" | tr -d '[:space:]')")
+          done
+
+          archived_cli_key="manifests/pony-cli-${cli_ver}.json"
+          upload_tasks+=("dist-cli/pony-cli-manifest.json|${archived_cli_key}|application/json|${VERSIONED_CACHE_CONTROL}")
+          verify_tasks+=("${archived_cli_key}|$(wc -c < dist-cli/pony-cli-manifest.json | tr -d '[:space:]')")
+
+          # 并行上传（上限 4 并发）
+          pids=()
+          failed=0
+          for entry in "${upload_tasks[@]}"; do
+            IFS='|' read -r src key ctype cache <<< "$entry"
+            upload "$src" "$key" "$ctype" "$cache" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
+          done
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::one or more CLI MinIO uploads failed"
+            exit 1
+          fi
+
+          # 并行公网 HEAD 回验（上限 4 并发）
+          pids=()
+          failed=0
+          for entry in "${verify_tasks[@]}"; do
+            IFS='|' read -r key expected_bytes <<< "$entry"
+            verify_public_object "$key" "$expected_bytes" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
+          done
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::one or more CLI MinIO public verifications failed"
+            exit 1
+          fi
+          echo "early CLI mirror synced and verified (${#upload_tasks[@]} objects, version=${cli_ver})"
+
   # 清单只在这里装配并上传：单一实现（scripts/build-cli-manifest.mjs，本机有单测）+ 单点写入。
   publish-cli:
-    needs: [build-and-release, build-cli]
+    needs: [build-and-release, build-cli, mirror-cli, frontend-check]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -506,8 +834,8 @@ jobs:
         run: |
           set -euo pipefail
           core="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
-          if [ -z "$core" ]; then
-            echo "::error::读不到 crates/pony-agent-core/Cargo.toml 的 version"
+          if ! printf '%s' "$core" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$'; then
+            echo "::error::crates/pony-agent-core/Cargo.toml 的 version 非法或为空: '${core}'"
             exit 1
           fi
           echo "core=$core" >> "$GITHUB_OUTPUT"
@@ -586,10 +914,10 @@ jobs:
             }
           done <<< "$manifest_platforms"
 
-  # 原子公开门：仅当桌面端（build-and-release）与 CLI（publish-cli）全部上传校验通过后，
+  # 原子公开门：仅当桌面端（build-and-release）、CLI（publish-cli）与前端单测（frontend-check）全部通过后，
   # 先将全部产物与清单镜像同步到 MinIO 首选存储，校验公网可读后再将 draft release 转为正式发布并设为 latest。
   publish-release:
-    needs: [build-and-release, publish-cli]
+    needs: [build-and-release, publish-cli, frontend-check]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -629,18 +957,26 @@ jobs:
             exit 1
           fi
           rows="$(gh api "repos/${repo}/releases/${rel_id}/assets?per_page=100" --paginate \
-            --jq '.[] | [.name, (.id | tostring)] | @tsv')"
+            --jq '.[] | [.name, (.id | tostring), (.size | tostring)] | @tsv')"
           if [ -z "$rows" ]; then
             echo "::error::no assets found on draft release ${tag}"
             exit 1
           fi
-          while IFS=$'\t' read -r name id; do
+          declare -A draft_asset_sizes=()
+          while IFS=$'\t' read -r name id size; do
             [ -n "$name" ] || continue
             # 严格白名单：防止异常资产名注入路径或 S3 key
             if ! printf '%s' "$name" | grep -qE '^[A-Za-z0-9._-]+$' || printf '%s' "$name" | grep -qF '..'; then
               echo "::error::unexpected asset name '${name}' on draft release ${tag}"
               exit 1
             fi
+            draft_asset_sizes["$name"]="$size"
+            # CLI 二进制与 .sha256 已由前置 mirror-cli 并行上传到 MinIO，正常发版跳过回拉以节省关键路径时间。
+            case "$name" in
+              pony-tui_*)
+                continue
+                ;;
+            esac
             gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/${id}" > "${workdir}/${name}"
           done <<< "$rows"
 
@@ -720,49 +1056,148 @@ jobs:
             return 1
           }
 
-          # 1) 先上传全部版本键制品（桌面安装器 + .sig + CLI 二进制 + .sha256）与按版本归档 CLI 清单。
+          # 检测是否为已上线版本的重放：若线上 pony-cli-latest.json 已服务同一 cli_ver，
+          # 前置 mirror-cli 已安全延后覆盖，此处在全部门禁通过后补拉并并行更新 CLI 资产。
+          live_cli_ver="$(curl -fsS -H 'Cache-Control: no-cache' --connect-timeout 10 --max-time 20 "${MIRROR_URL_PREFIX}pony-cli-latest.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+          is_live_cli_replay=0
+          if [ -n "$live_cli_ver" ] && [ "$live_cli_ver" = "$cli_ver" ]; then
+            is_live_cli_replay=1
+            echo "::notice::live CLI replay detected (${cli_ver}); downloading CLI assets from draft release for final atomic refresh"
+            while IFS=$'\t' read -r name id _size; do
+              case "$name" in
+                pony-tui_*)
+                  gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/${id}" > "${workdir}/${name}"
+                  ;;
+              esac
+            done <<< "$rows"
+          fi
+
+          # 1) 并行上传桌面端版本键制品（NSIS 安装器 + .sig）、归档 CLI 清单与版本化更新说明。
+          #    正常发版时 CLI 二进制与 .sha256 已由 mirror-cli 提前上传到 MinIO，这里不再重复上传。
           #    版本键可能被 workflow_dispatch 重放覆盖（构建非比特可复现），严禁使用一年期 immutable，
           #    统一采用短缓存 + must-revalidate（5 分钟）。
           VERSIONED_CACHE_CONTROL="public, max-age=300, must-revalidate"
+          upload_tasks=()
           uploaded_keys=()
-          while IFS=$'\t' read -r name _id; do
+          while IFS=$'\t' read -r name _id _size; do
             [ -n "$name" ] || continue
-            if [ "$name" = "latest.json" ] || [ "$name" = "pony-cli-latest.json" ]; then
-              continue
+            if [ "$is_live_cli_replay" -eq 1 ]; then
+              case "$name" in
+                latest.json|pony-cli-latest.json)
+                  continue
+                  ;;
+              esac
+            else
+              case "$name" in
+                latest.json|pony-cli-latest.json|pony-tui_*)
+                  continue
+                  ;;
+              esac
             fi
-            upload "${workdir}/${name}" "$name" application/octet-stream "$VERSIONED_CACHE_CONTROL"
+            upload_tasks+=("${workdir}/${name}|${name}|application/octet-stream|${VERSIONED_CACHE_CONTROL}")
             uploaded_keys+=("${name}|${workdir}/${name}")
           done <<< "$rows"
 
           archived_cli_key="manifests/pony-cli-${cli_ver}.json"
-          upload "${workdir}/pony-cli-latest.json" "$archived_cli_key" application/json "$VERSIONED_CACHE_CONTROL"
+          upload_tasks+=("${workdir}/pony-cli-latest.json|${archived_cli_key}|application/json|${VERSIONED_CACHE_CONTROL}")
           uploaded_keys+=("${archived_cli_key}|${workdir}/pony-cli-latest.json")
 
           # 同步独立的版本化 CLI 更新说明（绝不改 pony-cli-latest.json schema，保持旧版 install.sh 严格白名单兼容）。
           if [ -s "target/release/bundle/nsis/release-notes.md" ]; then
             cp "target/release/bundle/nsis/release-notes.md" "${workdir}/pony-cli-${cli_ver}.md"
             notes_key="notes/pony-cli-${cli_ver}.md"
-            upload "${workdir}/pony-cli-${cli_ver}.md" "$notes_key" "text/markdown; charset=utf-8" "$VERSIONED_CACHE_CONTROL"
+            upload_tasks+=("${workdir}/pony-cli-${cli_ver}.md|${notes_key}|text/markdown; charset=utf-8|${VERSIONED_CACHE_CONTROL}")
             uploaded_keys+=("${notes_key}|${workdir}/pony-cli-${cli_ver}.md")
           fi
 
-          # 2) 在翻新可变 latest 指针之前，逐一公网 HEAD 回验每个上传对象的 HTTP 200 与字节数（fail-closed）；
-          #    并额外核验 pony-cli-latest.json 声明的每个平台资产字节数与本地/公网一致。
+          pids=()
+          failed=0
+          for entry in "${upload_tasks[@]}"; do
+            IFS='|' read -r src key ctype cache <<< "$entry"
+            upload "$src" "$key" "$ctype" "$cache" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
+          done
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::one or more desktop/metadata MinIO uploads failed"
+            exit 1
+          fi
+
+          # 2) 在翻新可变 latest 指针之前，并行公网 HEAD 回验每个上传对象的 HTTP 200 与字节数（fail-closed）；
+          #    并额外对 pony-cli-latest.json 声明的每个 CLI 平台资产执行公网 Content-Length 回验。
+          pids=()
+          failed=0
           for item in "${uploaded_keys[@]}"; do
             key="${item%%|*}"
             local_file="${item#*|}"
             expected_bytes="$(wc -c < "$local_file" | tr -d '[:space:]')"
-            verify_public_object "$key" "$expected_bytes"
+            verify_public_object "$key" "$expected_bytes" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
           done
+          cli_manifest_rows="$(jq -r '.platforms | to_entries[] | [.key, .value.asset, (.value.size | tostring)] | @tsv' "${workdir}/pony-cli-latest.json")"
+          if [ -z "$cli_manifest_rows" ]; then
+            echo "::error::pony-cli-latest.json declares 0 platform assets"
+            exit 1
+          fi
           while IFS=$'\t' read -r plat asset declared_size; do
             [ -n "$plat" ] || continue
-            actual_size="$(wc -c < "${workdir}/${asset}" | tr -d '[:space:]')"
-            if [ "$actual_size" != "$declared_size" ]; then
-              echo "::error::CLI asset ${asset} size mismatch vs manifest (actual=${actual_size}, manifest=${declared_size})"
+            if ! printf '%s' "$asset" | grep -qE '^[A-Za-z0-9._-]+$' || printf '%s' "$asset" | grep -qF '..'; then
+              echo "::error::unexpected CLI asset name '${asset}' in pony-cli-latest.json"
               exit 1
             fi
-            verify_public_object "$asset" "$declared_size"
-          done <<< "$(jq -r '.platforms | to_entries[] | [.key, .value.asset, (.value.size | tostring)] | @tsv' "${workdir}/pony-cli-latest.json")"
+            draft_size="${draft_asset_sizes[$asset]:-}"
+            if [ -z "$draft_size" ] || [ "$draft_size" != "$declared_size" ]; then
+              echo "::error::CLI asset ${asset} size mismatch vs GitHub draft release (draft=${draft_size:-missing}, manifest=${declared_size})"
+              exit 1
+            fi
+            verify_public_object "$asset" "$declared_size" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
+            sha_asset="${asset}.sha256"
+            sha_size="${draft_asset_sizes[$sha_asset]:-}"
+            if [ -z "$sha_size" ]; then
+              echo "::error::missing sidecar ${sha_asset} on GitHub draft release ${tag}"
+              exit 1
+            fi
+            verify_public_object "$sha_asset" "$sha_size" &
+            pids+=("$!")
+            if [ "${#pids[@]}" -ge 4 ]; then
+              if ! wait "${pids[0]}"; then
+                failed=1
+              fi
+              pids=("${pids[@]:1}")
+            fi
+          done <<< "$cli_manifest_rows"
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::one or more MinIO public HEAD verifications failed before flipping latest manifests"
+            exit 1
+          fi
 
           # 3) 翻新可变 latest 指针前先备份既有公网清单，回验失败时自动写回以防半发布态。
           had_prev_latest=0

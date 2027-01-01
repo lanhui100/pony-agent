@@ -100,7 +100,7 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
     const notifySection = workflow.slice(notifyIdx);
 
     expect(buildSection).not.toContain("--draft=false");
-    expect(publishRelSection).toContain("needs: [build-and-release, publish-cli]");
+    expect(publishRelSection).toContain("needs: [build-and-release, publish-cli, frontend-check]");
     expect(publishRelSection).toContain("--draft=false");
     expect(publishRelSection).toContain("--latest");
     expect(notifySection).toContain("needs: [publish-release]");

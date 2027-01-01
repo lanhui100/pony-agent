@@ -8,7 +8,7 @@ default-run = "pony-agent"
 
 [lib]
 name = "pony_agent_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.0.0", features = [] }

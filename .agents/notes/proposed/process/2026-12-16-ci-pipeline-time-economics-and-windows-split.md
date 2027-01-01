@@ -92,7 +92,7 @@ Status: proposed
 - **Feature-Unification 切换闸门（Phase 2 必做）**：单条 `cargo clippy --workspace ...` 会统一整个非 Tauri workspace 的 feature set（不止 `pony-test-support` 与 `src-tauri`）。切换基线前，必须在 Linux 与 Windows 上跑一次 `rust:lint:json` 与旧 9 份基线做逐键 diff，**任何新增键均需人工 review，严禁批量 `--allow-growth` 放行**。
 - **`target-check-clippy` 槽位与显式缓存契约**：
   - 槽位命名 `target-check-clippy`（天然命中 `.gitignore:44`、`scripts/git-guard.mjs:36`、`scripts/clean-targets.sh:45` 的 `target-check*` 规则，同步登记到 `scripts/invoke-rust-target.{mjs,ps1}`、`tests/invoke-rust-target-slots.spec.ts` 与 `scripts/artifacts-status.sh:32`）。
-  - **CI 显式缓存映射**：在 `verify-linux` 与 Windows job 中均配置 `Swatinem/rust-cache@v2`：`prefix-key: v0-rust-clippy`，`workspaces: . -> target-check-clippy`（绝不让 Clippy 槽位每次 PR 冷编）。
+  - **CI 显式缓存映射**：原提案为在 `verify-linux` 与 Windows job 中均配置 `Swatinem/rust-cache@v2`：`prefix-key: v0-rust-clippy`，`workspaces: . -> target-check-clippy`（绝不让 Clippy 槽位每次 PR 冷编）；该映射已由 [ADR 2027-01-01 CI/发版流水线缓存合并、主干预热、可选 sccache 与 release 瘦身](../../implemented/process/2027-01-01-ci-release-pipeline-cache-warm-and-strip.md) 取代——`verify-linux` / `verify-win` / `verify-macos` 合并为单步 `prefix-key: v1-rust-verify`，`workspaces` 同时覆盖 `target-check`、`target-check-clippy` 与 `target-test`（macOS 只覆盖前两者）。
   - 保持 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS` 严格为 `cargo check` 的 step 级 env，并在 `scripts/check-clippy-baseline.mjs:488` 的 `childEnv()` 中防御性删除所有 `/^CARGO_TARGET_.*_RUSTFLAGS$/`。
 
 ### 5. 前端覆盖率去重、L5 低频回归与机械防漏检守卫
