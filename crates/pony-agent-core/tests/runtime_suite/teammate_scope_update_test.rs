@@ -246,6 +246,45 @@ fn lead_updates_teammate_write_scopes_and_next_turn_enforces_new_scope() {
         assert_eq!(third.write_scopes, Some(vec![]));
         assert!(!path_allowed(&third.write_scopes, "crates/new/lib.rs"));
         assert!(!path_allowed(&third.write_scopes, "crates/old/lib.rs"));
+
+        // 显式传 allowed_tools: [] ⇒ 清除自定义工具白名单限制（恢复队友默认可用工具集，下发 None 而非 Some([]) 全禁）。
+        let clear_tools_resp = call_update_scope(
+            &router,
+            None,
+            json!({
+                "target": target,
+                "allowed_tools": [],
+            }),
+        );
+        assert_eq!(
+            clear_tools_resp["ok"],
+            json!(true),
+            "清空工具白名单应成功: {clear_tools_resp}"
+        );
+        assert!(
+            clear_tools_resp.get("allowed_tools").is_none()
+                || clear_tools_resp["allowed_tools"].is_null(),
+            "清空后响应中的 allowed_tools 必须缺席/为 null（None）: {clear_tools_resp}"
+        );
+
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "restored default tools task".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("restored default tools send_message 必须成功");
+        let turns = engine.wait_for_turns(4, Duration::from_secs(5));
+        let fourth = &turns[3];
+        assert_eq!(fourth.session_id, initial_session_id);
+        assert_eq!(
+            fourth.allowed_tools, None,
+            "allowed_tools=[] 必须清除白名单限制（下发 None 以恢复队友默认工具集，而非 Some([]) 全禁）"
+        );
+        assert_eq!(
+            fourth.write_scopes,
+            Some(vec![]),
+            "未传 write_scopes 时既有只读写域必须保持不变"
+        );
     });
 }
 

@@ -345,7 +345,13 @@ pub fn update_teammate_scope_as_for_host(
         set_teammate_write_scopes(&target, Some(scopes));
     }
     if let Some(tools) = validated_allowed_tools {
-        set_teammate_allowed_tools(&target, Some(tools));
+        // 显式传空数组（或全空白归一化后为空）表示清除自定义工具白名单限制、恢复队友默认工具集
+        // （调用 `set_teammate_allowed_tools(..., None)` 删条目，避免落成 `SessionToolPolicy.allowed_tools = Some([])` 全禁）。
+        if tools.is_empty() {
+            set_teammate_allowed_tools(&target, None);
+        } else {
+            set_teammate_allowed_tools(&target, Some(tools));
+        }
     }
 
     let effective_write_scopes = teammate_write_scopes(&target);

@@ -21,18 +21,18 @@ Status: implemented
    - **契约与 fail-fast 无半更新**：`UpdateTeammateScopeArgs` 启用 `#[serde(deny_unknown_fields)]`，拒绝 `write_scopes` 与 `allowed_tools` 同时省略的空补丁；在写入 `TeamRegistry` 前先对 `write_scopes` 调用 `tasks::normalize_write_scopes` 全量校验，任一模式非法立即返回错误，确保 `write_scopes` 与 `allowed_tools` 均保持原值不被半更新污染。
    - **显式区分两字段空数组 `[]` 语义**：
      - `write_scopes: None`（省略）保持原值；`write_scopes: Some([])` 写入空列表，与 `enforce_allowed_write_scopes` 既有的 `Some([]) => 严格只读（禁止任何文件写）` 语义完全对齐；
-     - `allowed_tools: None`（省略）保持原值；`allowed_tools: Some([])` 经 `normalize_optional_allowed_tools` 归一为清除自定义白名单限制（恢复队友默认可用工具集，不代表禁止所有工具），并在工具 `schema.rs` 描述中显式说明以防 Lead 误判。
+     - `allowed_tools: None`（省略）保持原值；`allowed_tools: Some([])`（或全空白经 `normalize_optional_allowed_tools` 过滤后为空）在 `update_teammate_scope_as_for_host` 中显式映射为 `set_teammate_allowed_tools(&target, None)`（删除注册表白名单条目），使下一轮驱动下发 `allowed_tools = None` 以恢复队友默认可用工具集（避免透传为 `governed_executor` 中 `SessionToolPolicy.allowed_tools = Some([])` 的全禁语义），并在工具 `schema.rs` 描述中显式说明以防 Lead 误判。
    - **即时生效与可观测性**：更新直接落入 `active_team_registry()`（`crates/pony-agent-core/src/agent/orchestration/write_scope.rs`），下一次 `run_drive_turn` 重构回合请求时自动读取最新写域与工具白名单，沿用原 `session_id` 不重建会话；`list_agents()` 在 `TeammateMember.write_scopes` 中回显读时快照（同步镜像至 `src/types/team.ts`），并在变更时记录 `tracing::info!` 审计日志。
 
 2. **配套补齐 `backlog annotate --write-scopes` CLI 契约**
-   - `backlog/lib/backlog.mjs` 与 `backlog/cli.mjs` 支持 `backlog annotate <id> --write-scopes <p1,p2>` 覆写及 `--write-scopes ""` 清空；对 `done` 态任务拒绝修改，并校验 `Array.isArray` 与 `validateWriteScopes`，同步更新 `backlog/README.md` 与 `tests/backlog-cli.spec.ts`。
+   - `scripts/backlog.mjs` 支持 `backlog annotate <id> --write-scopes <p1,p2>` 覆写及 `--write-scopes ""` 清空；对 `done` 态任务拒绝修改，并校验 `Array.isArray` 与 `validateWriteScopes`，同步更新 `backlog/README.md` 与 `tests/backlog-cli.spec.ts`。
 
 ## Alternatives considered
 
 - **不新增工具，要求 Lead 先 `interrupt_agent` 再重新 `spawn_teammate`**：实现零改动，但会丢弃队友已积累的会话上下文与 KV-cache，导致长任务交接成本过高，且诱使 Lead 在初始 spawn 时授予过宽写域，违背最小权限原则。
 - **重建队友 `session_id` 来应用新写域**：虽然隔离了旧会话历史，但同样破坏上下文连续性；当前 `run_drive_turn` 本就在每轮驱动边界按注册表重新构建 `SubagentRunRequest`，因此直接更新注册表即可在下一轮自然生效且不破坏进行中的单轮不变式。
 - **允许队友自举调用 `update_teammate_scope` 申请扩权**：直接打破安全边界（队友可自行突破 Lead 划定的 `write_scopes`），必须严格禁止，保持 Lead 单点授权。
-- **统一把 `allowed_tools: []` 也定义为“禁止全部工具”**：会导致队友连 `Read`/`send_message` 都无法调用而彻底瘫痪，与既有 `normalize_optional_allowed_tools` 约定冲突；改为在 schema 描述中明示两个空数组的真实语义差异，兼顾安全与兼容性。
+- **把 `allowed_tools: []` 透传为 `SessionToolPolicy.allowed_tools = Some([])`（禁止全部工具）**：会导致队友连 `Read`/`send_message` 都无法调用而彻底瘫痪，且本工具将没有任何途径将队友白名单清回 `None`；因此在 `update_teammate_scope_as_for_host` 中显式将空数组映射为删除白名单条目（`None`），并在 schema 描述中明示两个空数组的真实语义差异，兼顾安全与可用性。
 
 ## Consequences
 

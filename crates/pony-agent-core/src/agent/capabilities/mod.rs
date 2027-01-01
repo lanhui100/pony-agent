@@ -96,7 +96,7 @@ impl CapabilityModule for AcpDelegateModule {
 /// 队友协作能力（6 项非派生团队协作 primitive：收发消息、查成员、认领/更新共享任务）。
 ///
 /// 专供 `spawn_teammate` 派生的队友回合使用：不暴露 `subagent` / `workflow` / `spawn_teammate` /
-/// `interrupt_agent` / `acp_delegate` / `team_task_create`，防止嵌套派生与越权控制。
+/// `interrupt_agent` / `update_teammate_scope` / `acp_delegate` / `team_task_create`，防止嵌套派生与越权控制。
 #[derive(Debug)]
 pub struct TeammateCollaborationModule;
 
