@@ -463,14 +463,16 @@ async fn dispatch_turn_and_ask_rpc(
                 Ok(v) => v,
                 Err(r) => return Some(*r),
             };
+            let sid = match req_str(args, "sessionId", "session_id") {
+                Ok(v) => v,
+                Err(r) => return Some(*r),
+            };
             let version = opt_u64(args, "version", "expectedVersion")
                 .or_else(|| opt_u64(args, "expected_version", "version"))
                 .unwrap_or(1);
-            let sid = opt_str(args, "sessionId", "session_id");
             Some(
-                blocking_json(state, move || match sid.as_deref() {
-                    Some(s) => plane.approve_control_request_in_session(s, &req_id, version),
-                    None => plane.approve_control_request(&req_id, version),
+                blocking_json(state, move || {
+                    plane.approve_control_request_in_session(&sid, &req_id, version)
                 })
                 .await,
             )
@@ -834,7 +836,6 @@ where
 }
 
 fn is_forbidden_authorize_path(raw: &str) -> bool {
-    const SENSITIVE_SEGMENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
     let trimmed = raw.trim();
     if trimmed == "/" || trimmed == "\\" || trimmed.ends_with(":\\") || trimmed.ends_with(":/") {
         return true;
@@ -843,13 +844,7 @@ fn is_forbidden_authorize_path(raw: &str) -> bool {
     if path.parent().is_none() {
         return true;
     }
-    path.components().any(|c| {
-        c.as_os_str().to_str().is_some_and(|s| {
-            SENSITIVE_SEGMENTS
-                .iter()
-                .any(|bad| s.eq_ignore_ascii_case(bad))
-        })
-    })
+    crate::web_fs::has_sensitive_segment(path)
 }
 
 fn map_core_error(msg: &str) -> Response<ServerBody> {

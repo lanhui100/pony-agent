@@ -221,6 +221,7 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
     let config = HttpServerConfig {
         bind_addr: SocketAddr::new(parsed.host, parsed.port),
         bearer_token: parsed.bearer_token.clone(),
+        fs_root: parsed.workspace.clone(),
         ..HttpServerConfig::loopback(parsed.port)
     };
     if let Err(err) = config.validate() {

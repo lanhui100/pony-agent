@@ -287,6 +287,28 @@ pub(crate) fn check_cswsh_for_cookie_ws(
     Err(csrf_rejected_response())
 }
 
+/// 针对 Ticket 鉴权的 WebSocket 升级请求执行 CSWSH 防护：
+/// - 若不存在任何 `Origin` 请求头（CLI / 桌面 / 移动端等非浏览器原生客户端），放行；
+/// - 只要存在至少 1 个 `Origin` 请求头，则复用 `check_cswsh_for_cookie_ws` 的严格校验。
+#[expect(
+    clippy::result_large_err,
+    reason = "HTTP error Response<ServerBody> returned directly on rejection"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
+pub(crate) fn check_cswsh_for_ticket_ws(
+    headers: &HeaderMap,
+    is_https: bool,
+    web_auth: &WebAuthState,
+) -> Result<(), Response<ServerBody>> {
+    if headers.get_all(header::ORIGIN).iter().next().is_none() {
+        return Ok(());
+    }
+    check_cswsh_for_cookie_ws(headers, is_https, web_auth)
+}
+
 fn csrf_rejected_response() -> Response<ServerBody> {
     error_response(
         StatusCode::FORBIDDEN,
@@ -803,5 +825,61 @@ mod tests {
             .unwrap();
         let out_img = maybe_compress_response(Some("gzip"), &Method::GET, img);
         assert!(out_img.headers().get(header::CONTENT_ENCODING).is_none());
+    }
+
+    #[test]
+    fn check_cswsh_for_ticket_ws_enforces_origin_when_present() {
+        let web_auth =
+            WebAuthState::new(vec!["https://allowed.example".to_string()], false, false);
+
+        // 1. 无 Origin 请求头 -> 非浏览器原生客户端放行
+        let no_origin = HeaderMap::new();
+        assert!(check_cswsh_for_ticket_ws(&no_origin, false, &web_auth).is_ok());
+
+        // 2. 恶意跨站 Origin -> 拒绝 403
+        let mut evil = HeaderMap::new();
+        evil.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        evil.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+        let err = check_cswsh_for_ticket_ws(&evil, false, &web_auth).unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        // 3. "null" Origin -> 拒绝 403
+        let mut null_origin = HeaderMap::new();
+        null_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        let err = check_cswsh_for_ticket_ws(&null_origin, false, &web_auth).unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        // 4. 重复 Origin -> 拒绝 403
+        let mut dup_origin = HeaderMap::new();
+        dup_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:8787"),
+        );
+        dup_origin.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:8787"),
+        );
+        let err = check_cswsh_for_ticket_ws(&dup_origin, false, &web_auth).unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        // 5. 同源 Origin -> 放行
+        let mut same_origin = HeaderMap::new();
+        same_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        same_origin.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:8787"),
+        );
+        assert!(check_cswsh_for_ticket_ws(&same_origin, false, &web_auth).is_ok());
+
+        // 6. CORS 白名单 Origin -> 放行
+        let mut cors_origin = HeaderMap::new();
+        cors_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8787"));
+        cors_origin.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://allowed.example"),
+        );
+        assert!(check_cswsh_for_ticket_ws(&cors_origin, false, &web_auth).is_ok());
     }
 }

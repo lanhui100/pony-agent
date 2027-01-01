@@ -85,6 +85,7 @@ pub struct HttpServerConfig {
     pub tls_key_path: Option<std::path::PathBuf>,
     pub auth_rate_limit_max_failures: u32,
     pub auth_rate_limit_window: Duration,
+    pub fs_root: Option<std::path::PathBuf>,
 }
 
 impl HttpServerConfig {
@@ -110,7 +111,14 @@ impl HttpServerConfig {
             auth_rate_limit_max_failures:
                 crate::web_hardening::DEFAULT_AUTH_RATE_LIMIT_MAX_FAILURES,
             auth_rate_limit_window: crate::web_hardening::DEFAULT_AUTH_RATE_LIMIT_WINDOW,
+            fs_root: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_fs_root(mut self, fs_root: Option<std::path::PathBuf>) -> Self {
+        self.fs_root = fs_root;
+        self
     }
 
     #[must_use]
@@ -334,6 +342,7 @@ pub(crate) struct ServerState {
     pub(crate) web_auth: Arc<crate::web_auth::WebAuthState>,
     auth_rate_limiter: Arc<crate::web_hardening::AuthRateLimiter>,
     tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
+    pub(crate) fs_root: Option<std::path::PathBuf>,
 }
 
 /// 生产级 HTTP/SSE 控制面服务入口。
@@ -424,6 +433,7 @@ impl HttpControlPlaneServer {
             web_auth,
             auth_rate_limiter,
             tls_acceptor,
+            fs_root: config.fs_root.clone(),
         });
 
         let join_handle = tokio::spawn(run_accept_loop(listener, state, shutdown_rx));
@@ -920,6 +930,10 @@ async fn try_handle_public_or_static(
     None
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit transport scheme flag"
+)]
 async fn try_handle_pre_auth_routes(
     req: Request<Incoming>,
     method: &Method,
@@ -927,6 +941,7 @@ async fn try_handle_pre_auth_routes(
     query: Option<&str>,
     state: &Arc<ServerState>,
     peer_addr: SocketAddr,
+    is_https: bool,
 ) -> Result<Response<ServerBody>, Request<Incoming>> {
     let peer_ip = peer_addr.ip();
     if path == "/v1/auth/exchange" {
@@ -1022,6 +1037,13 @@ async fn try_handle_pre_auth_routes(
         if let Err(resp) = crate::web_ws::validate_upgrade_headers(req.headers()) {
             return Ok(resp);
         }
+        if let Err(resp) = crate::web_hardening::check_cswsh_for_ticket_ws(
+            req.headers(),
+            is_https,
+            &state.web_auth,
+        ) {
+            return Ok(resp);
+        }
         let ticket = query_param(query, "ticket").unwrap_or_default();
         let Some(principal) = state.web_auth.consume_ws_ticket(&ticket) else {
             state.auth_rate_limiter.record_failure(peer_ip);
@@ -1056,13 +1078,20 @@ async fn dispatch_request(
     }
 
     let peer_ip = peer_addr.ip();
-    let req =
-        match try_handle_pre_auth_routes(req, &method, &path, query.as_deref(), state, peer_addr)
-            .await
-        {
-            Ok(resp) => return resp,
-            Err(req) => req,
-        };
+    let req = match try_handle_pre_auth_routes(
+        req,
+        &method,
+        &path,
+        query.as_deref(),
+        state,
+        peer_addr,
+        is_https,
+    )
+    .await
+    {
+        Ok(resp) => return resp,
+        Err(req) => req,
+    };
     let raw_segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
     if state.bearer_token.is_some() {
@@ -1116,6 +1145,7 @@ async fn dispatch_request(
 
     if seg_refs.first() == Some(&"v1") && seg_refs.get(1) == Some(&"nodes") {
         return crate::node_hub_http::handle_node_request(
+            &principal,
             method,
             &seg_refs,
             query.as_deref(),

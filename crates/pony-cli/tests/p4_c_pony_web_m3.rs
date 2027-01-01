@@ -479,3 +479,61 @@ async fn m3_health_probes_livez_readyz_and_spa_bypass() {
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&web_dir);
 }
+
+#[tokio::test]
+async fn m3_fs_list_web_mode_enforces_workspace_fs_root_boundary() {
+    let base = make_temp_dir("pony_web_m3_fs_root");
+    let web_dir = base.join("dist");
+    let workspace_dir = base.join("workspace");
+    let outside_dir = base.join("outside");
+    std::fs::create_dir_all(&web_dir).expect("mkdir web_dir");
+    std::fs::create_dir_all(workspace_dir.join("src")).expect("mkdir workspace/src");
+    std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
+    std::fs::write(
+        web_dir.join("index.html"),
+        "<html><head></head><body>SPA</body></html>",
+    )
+    .expect("write index");
+
+    let token = generate_launch_token();
+    let cfg = HttpServerConfig::loopback(0)
+        .with_bearer_token(Some(token.clone()))
+        .with_web_dir(Some(web_dir))
+        .with_fs_root(Some(workspace_dir.clone()));
+    let handle = HttpControlPlaneServer::bind(make_test_plane(), cfg)
+        .await
+        .expect("bind");
+    let addr = handle.local_addr();
+
+    // 默认路径落在 workspace_dir，且 parent_path 钳制为 null
+    let (st, _, body) = send_http(addr, "GET", "/v1/fs/list", Some(&token), None).await;
+    assert_eq!(st, 200, "body={body}");
+    let v: Value = serde_json::from_str(&body).expect("json");
+    assert!(v["parent_path"].is_null(), "parent_path={}", v["parent_path"]);
+    let names: Vec<&str> = v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"src"), "names={names:?}");
+
+    // 请求 workspace_dir 之外的路径必须返回 403 forbidden_path
+    let outside_q = outside_dir.to_string_lossy();
+    let (st, _, body) = send_http(
+        addr,
+        "GET",
+        &format!("/v1/fs/list?path={outside_q}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(st, 403, "expected 403 outside workspace, got {st}: {body}");
+    assert!(
+        body.contains("forbidden_path"),
+        "expected forbidden_path, got: {body}"
+    );
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}

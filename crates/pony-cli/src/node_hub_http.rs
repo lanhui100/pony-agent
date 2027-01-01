@@ -12,9 +12,10 @@
 //! 9. `GET  /v1/nodes/{node_id}/events`
 
 use crate::http_server::{
-    error_response, json_response, method_not_allowed_response, query_param, read_json_body,
-    ServerBody,
+    error_response, is_valid_identifier, json_response, method_not_allowed_response, query_param,
+    read_json_body, ServerBody,
 };
+use crate::web_auth::AuthPrincipal;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use pony_agent_core::agent::star_node::{
@@ -33,6 +34,7 @@ struct IngestEventsBody {
 
 /// 处理所有 `/v1/nodes/...` 路由（调用方已完成 Bearer 鉴权）。
 pub(crate) async fn handle_node_request(
+    principal: &AuthPrincipal,
     method: Method,
     segments: &[&str],
     query: Option<&str>,
@@ -40,6 +42,14 @@ pub(crate) async fn handle_node_request(
     hub: &Arc<StarNodeHub>,
     max_body_bytes: usize,
 ) -> Response<ServerBody> {
+    if !principal.can_manage_devices() {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_principal",
+            "device tokens cannot access node hub management routes",
+        );
+    }
+
     match (method, segments) {
         (Method::GET, ["v1", "nodes"]) => {
             let nodes = hub.list_nodes(now_unix_ms());
@@ -56,6 +66,13 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::POST, ["v1", "nodes", node_id, "heartbeat"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let body: NodeHeartbeatRequest = match read_json_body(req, max_body_bytes).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -66,6 +83,13 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::POST, ["v1", "nodes", node_id, "commands"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let body: NodeCommand = match read_json_body(req, max_body_bytes).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -83,9 +107,18 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::GET, ["v1", "nodes", node_id, "commands"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let limit = match parse_optional_usize(query, "limit", MAX_COMMAND_POLL_LIMIT) {
                 Ok(v) => v,
-                Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
+                Err(msg) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg)
+                }
             };
             match hub.poll_commands(node_id, limit) {
                 Ok(commands) => json_response(
@@ -96,6 +129,13 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::POST, ["v1", "nodes", node_id, "results"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let body: NodeCommandResult = match read_json_body(req, max_body_bytes).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -106,12 +146,33 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::GET, ["v1", "nodes", node_id, "results", command_id]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
+            if !is_valid_identifier(command_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_command_id",
+                    "invalid command_id",
+                );
+            }
             match hub.get_command_result(node_id, command_id) {
                 Ok(result) => json_response(StatusCode::OK, &json!({ "result": result })),
                 Err(err) => map_star_node_error(err),
             }
         }
         (Method::POST, ["v1", "nodes", node_id, "events"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let body: IngestEventsBody = match read_json_body(req, max_body_bytes).await {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -122,13 +183,24 @@ pub(crate) async fn handle_node_request(
             }
         }
         (Method::GET, ["v1", "nodes", node_id, "events"]) => {
+            if !is_valid_identifier(node_id) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_node_id",
+                    "invalid node_id",
+                );
+            }
             let after_seq = match parse_optional_u64(query, "after_seq", 0) {
                 Ok(v) => v,
-                Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
+                Err(msg) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg)
+                }
             };
             let limit = match parse_optional_usize(query, "limit", MAX_EVENT_BATCH_SIZE) {
                 Ok(v) => v,
-                Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
+                Err(msg) => {
+                    return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg)
+                }
             };
             match hub.list_events(node_id, after_seq, limit) {
                 Ok((acked_seq, events)) => json_response(

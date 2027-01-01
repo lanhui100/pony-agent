@@ -398,6 +398,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         }
         .with_bearer_token(Some(launch_token.clone()))
         .with_web_dir(Some(web_dir.clone()))
+        .with_fs_root(parsed.workspace_dir.clone())
         .with_cors_origins(parsed.cors_origins)
         .with_trust_proxy_proto(parsed.trust_proxy_proto)
         .with_tls_paths(parsed.tls_cert.clone(), parsed.tls_key.clone());
