@@ -598,6 +598,13 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: Download release notes artifact for MinIO mirror
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: release-notes
+          path: target/release/bundle/nsis
+
       - name: Mirror release assets and manifests to MinIO
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_S3_ACCESS_KEY }}
@@ -730,6 +737,14 @@ jobs:
           archived_cli_key="manifests/pony-cli-${cli_ver}.json"
           upload "${workdir}/pony-cli-latest.json" "$archived_cli_key" application/json "$VERSIONED_CACHE_CONTROL"
           uploaded_keys+=("${archived_cli_key}|${workdir}/pony-cli-latest.json")
+
+          # 同步独立的版本化 CLI 更新说明（绝不改 pony-cli-latest.json schema，保持旧版 install.sh 严格白名单兼容）。
+          if [ -s "target/release/bundle/nsis/release-notes.md" ]; then
+            cp "target/release/bundle/nsis/release-notes.md" "${workdir}/pony-cli-${cli_ver}.md"
+            notes_key="notes/pony-cli-${cli_ver}.md"
+            upload "${workdir}/pony-cli-${cli_ver}.md" "$notes_key" "text/markdown; charset=utf-8" "$VERSIONED_CACHE_CONTROL"
+            uploaded_keys+=("${notes_key}|${workdir}/pony-cli-${cli_ver}.md")
+          fi
 
           # 2) 在翻新可变 latest 指针之前，逐一公网 HEAD 回验每个上传对象的 HTTP 200 与字节数（fail-closed）；
           #    并额外核验 pony-cli-latest.json 声明的每个平台资产字节数与本地/公网一致。

@@ -15,15 +15,16 @@ pub enum CliAction {
     Version,
     Help,
     Doctor,
-    /// `pony update [--check] [--force] [--pin <ver>] [--json]`（wave-67 CLI 自更新）。
+    /// `pony update [--check] [--force] [--pin <ver>] [--json] [--verbose]`（wave-67 CLI 自更新）。
     ///
     /// `check` = 只检查不安装；`force` = 允许降级/同版本重装；`pin` = 指定版本；
-    /// `json` = stdout 只输出一行 JSON 收据。
+    /// `json` = stdout 只输出一行 JSON 收据；`verbose` = 实时输出各阶段诊断日志。
     Update {
         check: bool,
         force: bool,
         pin: Option<String>,
         json: bool,
+        verbose: bool,
     },
     /// `pony update --help`：打印自更新子命令的说明后退出（0）。
     UpdateHelp,
@@ -49,6 +50,7 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
             let mut check = false;
             let mut force = false;
             let mut json = false;
+            let mut verbose = false;
             let mut pin: Option<String> = None;
             let mut rest = args.iter().skip(1);
             while let Some(flag) = rest.next() {
@@ -58,6 +60,7 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
                     "--check" => check = true,
                     "--force" => force = true,
                     "--json" => json = true,
+                    "--verbose" | "-v" => verbose = true,
                     "--pin" => match rest.next() {
                         Some(version) if !version.is_empty() && !version.starts_with('-') => {
                             pin = Some(version.clone());
@@ -70,7 +73,7 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
                     },
                     other => {
                         return CliAction::Invalid(format!(
-                            "{other}（pony update 仅支持 --check / --force / --pin <ver> / --json）"
+                            "{other}（pony update 仅支持 --check / --force / --pin <ver> / --json / --verbose）"
                         ))
                     }
                 }
@@ -80,6 +83,7 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
                 force,
                 pin,
                 json,
+                verbose,
             }
         }
         "--version" | "-V" => CliAction::Version,
@@ -174,7 +178,7 @@ fn update_help_string() -> String {
     format!(
         "pony update {} — 把本机 pony 二进制升级到最新 CLI 版本\n\n\
 用法: pony update [选项]\n\n\
-选项:\n  --check                只检查是否有更新，不下载、不安装\n  --force                允许降级 / 同版本重装（默认拒绝降级）；版本相同但本机内容与官方件不同时，也要给 --force 才会覆盖\n  --pin <版本>           指定目标 CLI 版本（core 版本线，如 0.1.157；降级需同时给 --force）\n  --json                 stdout 只输出一行 JSON 收据（日志一律走 stderr）\n  --help, -h             显示本帮助后退出\n\n\
+选项:\n  --check                只检查是否有更新，不下载、不安装\n  --force                允许降级 / 同版本重装（默认拒绝降级）；版本相同但本机内容与官方件不同时，也要给 --force 才会覆盖\n  --pin <版本>           指定目标 CLI 版本（core 版本线，如 0.1.157；降级需同时给 --force）\n  --json                 stdout 只输出一行 JSON 收据（日志一律走 stderr）\n  --verbose, -v          实时显示各阶段诊断日志（默认静默，仅出错时输出 debug 轨迹）\n  --help, -h             显示本帮助后退出\n\n\
 退出码: 0 成功（含「已是最新」）· 1 校验失败（sha256 / 回验 / 回验超时）· 2 用法错误（含拒绝降级）\n        3 网络 / HTTP / 清单 / 无可用平台资产 · 4 安装失败（目标不可写 / 并发锁 / rename 失败）\n\n\
 环境变量（非法值一律回退默认）:\n  PONY_UPDATE_MIRROR_BASE            首选镜像基址，默认 https://s3.ponyjob.top/pony-agent（设 off 禁用镜像）\n  PONY_UPDATE_API_BASE               兜底 GitHub API 基址，默认 https://api.github.com\n  PONY_UPDATE_REPO                   默认 lanhui100/pony-agent\n  PONY_UPDATE_MANIFEST_URL           指定清单地址（镜像/测试；http 需同时设 ALLOW_INSECURE）\n  PONY_UPDATE_ALLOW_INSECURE=1       仅与本地 MANIFEST_URL/MIRROR_BASE 同时设置时放开 http/localhost\n  PONY_UPDATE_DOWNLOAD_BUDGET_SECS   制品下载预算，默认 300，范围 1..=1800\n  PONY_UPDATE_INSTALL_PATH           指定安装目标（测试/CI 用；默认当前可执行文件）\n\n\
 完整性: 强制校验清单 sha256 与字节数，失败不触碰现有二进制；安装后跑新二进制 --version 回验（10s 超时即回滚）。\n\
@@ -386,9 +390,13 @@ pub(crate) fn format_update_outcome(
     outcome: &pony_agent_core::agent::updater::UpdateOutcome,
     json: bool,
 ) -> String {
+    use pony_agent_core::agent::updater::{
+        format_release_notes_summary, DEFAULT_MAX_SUMMARY_ITEMS, DEFAULT_UPDATE_REPO,
+    };
+
     if json {
         // `--json`：stdout 只出一行收据（阶段日志一律走 stderr）。
-        return serde_json::json!({
+        let mut receipt = serde_json::json!({
             "ok": true,
             "previous": outcome.previous_version,
             "latest": outcome.latest_version,
@@ -396,13 +404,30 @@ pub(crate) fn format_update_outcome(
             "content_mismatch": outcome.content_mismatch,
             "path": outcome.install_path.display().to_string(),
             "sha256": outcome.sha256,
-        })
-        .to_string();
+        });
+        if let Some(notes) = outcome.release_notes.as_deref() {
+            receipt["release_notes"] = serde_json::Value::String(notes.to_string());
+        }
+        return receipt.to_string();
     }
+    let notes_suffix = outcome
+        .release_notes
+        .as_deref()
+        .and_then(|raw| {
+            format_release_notes_summary(
+                raw,
+                &outcome.previous_version,
+                &outcome.latest_version,
+                DEFAULT_UPDATE_REPO,
+                DEFAULT_MAX_SUMMARY_ITEMS,
+            )
+        })
+        .map_or_else(String::new, |summary| format!("\n\n{summary}"));
+
     if outcome.updated {
         let short_sha: String = outcome.sha256.chars().take(12).collect();
         return format!(
-            "已更新 pony: v{} → v{}，sha256={short_sha}…，路径 {}",
+            "已更新 pony: v{} → v{}，sha256={short_sha}…，路径 {}{notes_suffix}",
             outcome.previous_version,
             outcome.latest_version,
             outcome.install_path.display()
@@ -419,26 +444,54 @@ pub(crate) fn format_update_outcome(
     }
     if is_newer_semver(&outcome.latest_version, &outcome.previous_version) {
         return format!(
-            "发现新版本 v{}（当前 v{}），运行 pony update 安装",
+            "发现新版本 v{}（当前 v{}），运行 pony update 安装{notes_suffix}",
             outcome.latest_version, outcome.previous_version
         );
     }
     format!("当前已是最新版本（v{}）", outcome.latest_version)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateOutputFormat {
+    Human,
+    Json,
+}
+
+#[cfg(test)]
 #[expect(clippy::fn_params_excessive_bools, reason = "保持自更新 CLI 选项参数")]
 pub(crate) fn run_update_action(check: bool, force: bool, pin: Option<String>, json: bool) -> i32 {
-    use super::update_progress::{ProgressMode, TerminalUpdateProgress};
-    use pony_agent_core::agent::updater::{run_self_update_with_progress, UpdateOptions};
+    use pony_agent_core::agent::updater::UpdateOptions;
 
-    let options = UpdateOptions { check, force, pin };
-    let mode = TerminalUpdateProgress::detect_stderr_mode(if json {
+    run_update_action_with_options(
+        &UpdateOptions {
+            check,
+            force,
+            pin,
+            verbose: false,
+        },
+        if json {
+            UpdateOutputFormat::Json
+        } else {
+            UpdateOutputFormat::Human
+        },
+    )
+}
+
+pub(crate) fn run_update_action_with_options(
+    options: &pony_agent_core::agent::updater::UpdateOptions,
+    format: UpdateOutputFormat,
+) -> i32 {
+    use super::update_progress::{ProgressMode, TerminalUpdateProgress};
+    use pony_agent_core::agent::updater::run_self_update_with_progress;
+
+    let json = format == UpdateOutputFormat::Json;
+    let mode = TerminalUpdateProgress::detect_stderr_mode(if json || options.verbose {
         ProgressMode::Silent
     } else {
         ProgressMode::Tty
     });
     let mut progress = TerminalUpdateProgress::for_stderr(mode);
-    let result = run_self_update_with_progress(&options, |event| progress.on_event(&event));
+    let result = run_self_update_with_progress(options, |event| progress.on_event(&event));
     progress.finish();
     match result {
         Ok(outcome) => {
@@ -506,7 +559,20 @@ pub fn run_main() -> i32 {
             force,
             pin,
             json,
-        } => run_update_action(check, force, pin, json),
+            verbose,
+        } => run_update_action_with_options(
+            &pony_agent_core::agent::updater::UpdateOptions {
+                check,
+                force,
+                pin,
+                verbose,
+            },
+            if json {
+                UpdateOutputFormat::Json
+            } else {
+                UpdateOutputFormat::Human
+            },
+        ),
         CliAction::DemoAskUser => {
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             if let Err(e) = run_tui_demo_ask() {

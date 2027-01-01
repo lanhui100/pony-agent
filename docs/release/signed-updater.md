@@ -44,7 +44,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
    - 校验：tag == 四处版本、version:check、typecheck、vitest、cargo check。
    - 构建：Windows x64 NSIS bundle + updater artifacts（setup.exe + .sig）。
    - 上传：draft release → 先上传安装器 + .sig + CLI 二进制。
-   - 组装 latest.json：**上传后**用 `gh api` 查询 release 上真实存在的资产名（GitHub 会上传时规范化文件名：空格 → 点，本地名 `Pony Agent_...` 在 release 上实际为 `Pony.Agent_...`），manifest 的 `url` 只引用真实资产名 → 上传 GitHub 版 `latest.json` → 在 `publish-release` 公开前同步全部桌面/CLI 制品到 MinIO `https://s3.ponyjob.top/pony-agent/`（桌面端 `latest.json` URL 改写为 MinIO 前缀，另传 `pony-cli-latest.json` 与 `manifests/pony-cli-<ver>.json`），公网 `curl` 校验版本与 URL 前缀一致后再原子公开 GitHub Release。
+   - 组装 latest.json：**上传后**用 `gh api` 查询 release 上真实存在的资产名（GitHub 会上传时规范化文件名：空格 → 点，本地名 `Pony Agent_...` 在 release 上实际为 `Pony.Agent_...`），manifest 的 `url` 只引用真实资产名 → 上传 GitHub 版 `latest.json` → 在 `publish-release` 公开前同步全部桌面/CLI 制品到 MinIO `https://s3.ponyjob.top/pony-agent/`（桌面端 `latest.json` URL 改写为 MinIO 前缀，另传 `pony-cli-latest.json`、`manifests/pony-cli-<ver>.json` 与独立版本化更新说明 `notes/pony-cli-<ver>.md`，**不改动 `pony-cli-latest.json` schema** 以保持旧版 `install.sh` 严格顶层白名单兼容），公网 `curl` HEAD 回验每个上传对象的 HTTP 200、字节数及版本/URL 前缀一致后再原子公开 GitHub Release。
    - 任一步失败 → 删除 draft release、job fail；不产生半成品 manifest。
 4. 失败重放（tag 已推送但流水线未完成）：tag 不可变（`git-guard` 拦删除/改写），
    因此**只能**用 dispatch 重跑，不要「删 tag 再推」：
@@ -71,6 +71,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 ```
 
 - `signature` 必须与产物 `*.sig` 完全一致（workflow 内做字节比对，防止手抄漂移）。
+- `notes`：桌面端 `latest.json` 的 `notes` 字段与 GitHub Release `body` 由 `src/lib/update-check.ts` 剥离 ANSI/控制字符并按分组解析为纯文本数组，`ConfigGeneralSection.vue` 仅使用 Vue 模板插值渲染（严禁 `v-html`）；CLI 侧通过独立文件 `notes/pony-cli-<ver>.md`（MinIO 首选，3s 超时 / 64 KiB 上限 / 失败静默降级）或 GitHub Release `body`（兜底）拉取，终端展示前剥离 ANSI 与控制字符。
 - `surface`：桌面端 `latest.json` 固定为 `"desktop"`；CLI 清单 `pony-cli-latest.json` 顶层由 `scripts/build-cli-manifest.mjs` 写入 `"surface": "cli"`。两块清单因此可在当前运行面维度上区分；老清单缺该字段时消费侧兼容放行，出现非本端取值即 fail-closed（Rust `parse_cli_manifest`、`install.sh`、`install.ps1` 与发布后验证 gate 均校验）。
 - `url` 使用静态 `releases/download/<tag>/<asset>` 形式，资产名必须是 **release 上真实存在的上传后名称**：
   GitHub 上传 release 资产时会规范化文件名（空格 → 点），本地构建名含空格的（如 `Pony Agent_0.1.97_x64-setup.exe`）上传后变成 `Pony.Agent_0.1.97_x64-setup.exe`。**严禁**用本地构建名拼 URL——否则 updater 下载 404，客户端表现为"签名更新安装失败，请稍后重试。"（2026-10-04 v0.1.96/0.1.97 线上事故即因此，修复见同次提交的 release.yml）。

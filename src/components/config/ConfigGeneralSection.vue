@@ -20,6 +20,7 @@ import Input from "@/components/ui/Input.vue";
 import Switch from "@/components/ui/Switch.vue";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import { openExternalUrl } from "@/lib/open-external-url";
+import { parseReleaseNotesSections } from "@/lib/update-check";
 
 /**
  * PA-096：配置页"通用" tab 内容（原 SettingsPanel 去壳版）。
@@ -43,6 +44,36 @@ const signedUpdateAvailable = computed(() => updateStore.signedStatus === "avail
 /** 仅在 available 态非空，模板内免空值收窄问题。 */
 const availableRelease = computed(() =>
   updateStore.status === "available" ? updateStore.latest : null
+);
+const COLLAPSED_NOTES_LIMIT = 6;
+const releaseNotesExpanded = ref(false);
+const releaseNoteSections = computed(() =>
+  parseReleaseNotesSections(availableRelease.value?.notes)
+);
+const totalReleaseNoteItems = computed(() =>
+  releaseNoteSections.value.reduce((acc, section) => acc + section.items.length, 0)
+);
+const visibleReleaseNoteSections = computed(() => {
+  if (releaseNotesExpanded.value) {
+    return releaseNoteSections.value;
+  }
+  let remaining = COLLAPSED_NOTES_LIMIT;
+  const sliced: Array<{ title: string; items: string[] }> = [];
+  for (const section of releaseNoteSections.value) {
+    if (remaining <= 0) break;
+    const items = section.items.slice(0, remaining);
+    if (items.length > 0) {
+      sliced.push({ title: section.title, items });
+      remaining -= items.length;
+    }
+  }
+  return sliced;
+});
+watch(
+  () => availableRelease.value?.tagName,
+  () => {
+    releaseNotesExpanded.value = false;
+  }
 );
 const lastCheckedLabel = computed(() => formatTimestamp(updateStore.lastCheckedAtMs));
 
@@ -497,6 +528,38 @@ async function commitSubagentConcurrency() {
                 >
                   查看发布页
                   <ExternalLink class="h-3 w-3" />
+                </button>
+              </div>
+              <div
+                v-if="visibleReleaseNoteSections.length > 0"
+                class="mt-1.5 space-y-1.5 rounded-[0.4rem] border border-stone-200/80 bg-stone-50/80 px-2.5 py-2 text-[11.5px] leading-5 text-stone-700"
+                data-testid="config-update-release-notes"
+              >
+                <div class="font-medium text-stone-600">更新内容</div>
+                <div
+                  v-for="section in visibleReleaseNoteSections"
+                  :key="section.title"
+                  class="space-y-0.5"
+                >
+                  <div class="text-[11px] font-medium text-stone-500">{{ section.title }}</div>
+                  <ul class="list-disc space-y-0.5 pl-4">
+                    <li v-for="(item, idx) in section.items" :key="`${section.title}-${idx}`">
+                      {{ item }}
+                    </li>
+                  </ul>
+                </div>
+                <button
+                  v-if="totalReleaseNoteItems > COLLAPSED_NOTES_LIMIT"
+                  type="button"
+                  class="text-[11px] font-medium text-stone-500 transition hover:text-stone-800"
+                  data-testid="config-update-notes-toggle"
+                  @click="releaseNotesExpanded = !releaseNotesExpanded"
+                >
+                  {{
+                    releaseNotesExpanded
+                      ? "收起更新内容"
+                      : `展开全部 ${totalReleaseNoteItems} 项变更`
+                  }}
                 </button>
               </div>
             </template>

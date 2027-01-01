@@ -8,7 +8,10 @@ import {
   isNewerVersion,
   loadUpdateCache,
   loadUpdatePrefs,
+  parseReleaseNotesSections,
+  parseReleasePayload,
   parseVersionTag,
+  sanitizeReleaseNotes,
   saveUpdateCache,
   saveUpdatePrefs,
   UpdateCheckError,
@@ -482,5 +485,130 @@ describe("update prefs", () => {
     expect(
       loadUpdatePrefs(memoryStorage({ [UPDATE_PREFS_STORAGE_KEY]: JSON.stringify({ autoCheck: "yes" }) }))
     ).toEqual({ autoCheck: true });
+  });
+});
+
+describe("release notes sanitization and parsing", () => {
+  it("sanitizeReleaseNotes 剥离 ANSI/控制字符/C1/BiDi、归一换行并截断超长载荷", () => {
+    const dirty =
+      "\x1b[32m## ✨ Features\x1b[0m\r\n- hello\x07\x00\u0085\u202eworld\r- \x1b]0;title\x07next";
+    expect(sanitizeReleaseNotes(dirty)).toBe("## ✨ Features\n- helloworld\n- next");
+
+    expect(sanitizeReleaseNotes(null)).toBeNull();
+    expect(sanitizeReleaseNotes(123)).toBeNull();
+    expect(sanitizeReleaseNotes("   \x1b[31m\x00  ")).toBeNull();
+
+    const oversized = "a".repeat(20_000);
+    const truncated = sanitizeReleaseNotes(oversized);
+    expect(truncated).not.toBeNull();
+    expect(truncated!.length).toBe(16_000);
+  });
+
+  it("parseReleaseNotesSections 合并归一化后同名的分组，避免重复 key", () => {
+    const md = [
+      "- 顶部未归节条目",
+      "## ✨ Features",
+      "- feat A",
+      "## 新功能",
+      "- feat B",
+      "## 主要变更",
+      "- 显式主要变更条目"
+    ].join("\n");
+
+    expect(parseReleaseNotesSections(md)).toEqual([
+      { title: "主要变更", items: ["顶部未归节条目", "显式主要变更条目"] },
+      { title: "新功能", items: ["feat A", "feat B"] }
+    ]);
+  });
+
+  it("parseReleaseNotesSections 归类分组、还原转义并剥离末尾短 SHA", () => {
+    const md = [
+      "# v0.1.221",
+      "## ✨ Features / 新功能",
+      "- feat(update): 新增更新说明 \\#410 \\`code\\` ([deadbeef])",
+      "## 🐛 Bug Fixes",
+      "* fix(cli): 静默阶段日志 \\\\ 转义 ([1234567])",
+      "## ⚡ Performance",
+      "- perf: 减少拉取延迟",
+      "## Docs",
+      "- docs: 同步运行手册",
+      "## Maintenance",
+      "- chore: 清理死代码",
+      "## 自定义标题",
+      "- 其他改进"
+    ].join("\n");
+
+    expect(parseReleaseNotesSections(md)).toEqual([
+      { title: "新功能", items: ["feat(update): 新增更新说明 #410 `code`"] },
+      { title: "修复", items: ["fix(cli): 静默阶段日志 \\ 转义"] },
+      { title: "性能", items: ["perf: 减少拉取延迟"] },
+      { title: "文档", items: ["docs: 同步运行手册"] },
+      { title: "维护", items: ["chore: 清理死代码"] },
+      { title: "自定义标题", items: ["其他改进"] }
+    ]);
+  });
+
+  it("parseReleaseNotesSections 处理无标题列表、纯文本兜底与空输入", () => {
+    expect(parseReleaseNotesSections("- 第一项\n- 第二项")).toEqual([
+      { title: "主要变更", items: ["第一项", "第二项"] }
+    ]);
+    expect(parseReleaseNotesSections("普通更新摘要\n第二行摘要")).toEqual([
+      { title: "更新内容", items: ["普通更新摘要", "第二行摘要"] }
+    ]);
+    expect(parseReleaseNotesSections(null)).toEqual([]);
+    expect(parseReleaseNotesSections(undefined)).toEqual([]);
+    expect(parseReleaseNotesSections("# 仅标题")).toEqual([]);
+  });
+
+  it("parseReleasePayload 同时兼容 MinIO notes 与 GitHub body 并清洗", () => {
+    const fromMirror = parseReleasePayload({
+      version: "0.1.221",
+      pub_date: "2026-12-31T12:00:00Z",
+      notes: "\x1b[33m## Features\x1b[0m\n- mirror item"
+    });
+    expect(fromMirror).toEqual({
+      tagName: "v0.1.221",
+      name: null,
+      publishedAtMs: Date.parse("2026-12-31T12:00:00Z"),
+      notes: "## Features\n- mirror item"
+    });
+
+    const fromGithub = parseReleasePayload({
+      tag_name: "v0.1.221",
+      name: "Release 221",
+      published_at: "2026-12-31T12:00:00Z",
+      body: "## Bug Fixes\n- github item"
+    });
+    expect(fromGithub.notes).toBe("## Bug Fixes\n- github item");
+
+    const withoutNotes = parseReleasePayload({
+      version: "0.1.221",
+      notes: "   "
+    });
+    expect("notes" in withoutNotes).toBe(false);
+  });
+
+  it("update cache 持久化并防御性清洗 release.notes", () => {
+    const storage = memoryStorage({
+      [UPDATE_CHECK_STORAGE_KEY]: JSON.stringify({
+        checkedAtMs: 1_756_000_000_000,
+        release: {
+          tagName: "v9.9.9",
+          name: "Big",
+          publishedAtMs: 1_755_000_000_000,
+          notes: "\x1b[31m- cached note\x00\x1b[0m"
+        }
+      })
+    });
+
+    expect(loadUpdateCache(storage)).toEqual({
+      checkedAtMs: 1_756_000_000_000,
+      release: {
+        tagName: "v9.9.9",
+        name: "Big",
+        publishedAtMs: 1_755_000_000_000,
+        notes: "- cached note"
+      }
+    });
   });
 });

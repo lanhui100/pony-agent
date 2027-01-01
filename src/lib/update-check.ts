@@ -9,7 +9,7 @@
  * - 无自动重试、无定时器：自动检查只发生在 store.initialize() 的单次判定里。
  */
 
-import type { AppReleaseInfo, UpdateCacheFile, UpdatePrefs } from "@/types/update";
+import type { AppReleaseInfo, ReleaseNotesSection, UpdateCacheFile, UpdatePrefs } from "@/types/update";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import { isWebBackendAvailable } from "@/lib/webTransport";
 
@@ -27,9 +27,101 @@ export const MIRROR_PROBE_TIMEOUT_MS = 3_000;
 export interface ReleasePayload {
   version?: unknown;
   pub_date?: unknown;
+  notes?: unknown;
   tag_name?: unknown;
   name?: unknown;
   published_at?: unknown;
+  body?: unknown;
+}
+
+const MAX_RELEASE_NOTES_CHARS = 16_000;
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)/g;
+const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** 清洗不可信的更新说明文本：剥离 ANSI 与控制字符、归一换行并截断超长载荷。 */
+export function sanitizeReleaseNotes(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const normalized = raw
+    .slice(0, MAX_RELEASE_NOTES_CHARS)
+    .replace(/\r\n?/g, "\n")
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(CONTROL_CHAR_RE, "")
+    .trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function unescapeReleaseNoteLine(line: string): string {
+  return line
+    .replace(/\\([#`\\])/g, "$1")
+    .replace(/\s+\(\[[0-9a-f]{7,}\]\)$/i, "")
+    .trim();
+}
+
+function normalizeSectionTitle(rawHeading: string): string {
+  const lower = rawHeading.toLowerCase();
+  if (lower.includes("feature") || rawHeading.includes("新功能")) return "新功能";
+  if (lower.includes("bug fix") || lower.includes("fixes") || rawHeading.includes("修复")) return "修复";
+  if (lower.includes("performance") || rawHeading.includes("性能")) return "性能";
+  if (lower.includes("doc") || rawHeading.includes("文档")) return "文档";
+  if (lower.includes("maintenance") || rawHeading.includes("维护")) return "维护";
+  return rawHeading.trim() || "变更内容";
+}
+
+/** 将 Markdown 更新日志解析为纯文本分组条目（供 Vue 模板插值渲染，禁止 v-html）。 */
+export function parseReleaseNotesSections(notes: string | null | undefined): ReleaseNotesSection[] {
+  const cleaned = sanitizeReleaseNotes(notes);
+  if (!cleaned) {
+    return [];
+  }
+
+  const sectionMap = new Map<string, ReleaseNotesSection>();
+  const fallbackLines: string[] = [];
+  let current: ReleaseNotesSection | null = null;
+
+  const getOrCreateSection = (title: string): ReleaseNotesSection => {
+    const existing = sectionMap.get(title);
+    if (existing) {
+      return existing;
+    }
+    const created: ReleaseNotesSection = { title, items: [] };
+    sectionMap.set(title, created);
+    return created;
+  };
+
+  for (const rawLine of cleaned.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("# ")) {
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      current = getOrCreateSection(normalizeSectionTitle(line.slice(3)));
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      const item = unescapeReleaseNoteLine(line.slice(2));
+      if (!item) continue;
+      if (!current) {
+        current = getOrCreateSection("主要变更");
+      }
+      current.items.push(item);
+      continue;
+    }
+    const plain = unescapeReleaseNoteLine(line);
+    if (plain) {
+      fallbackLines.push(plain);
+    }
+  }
+
+  const populated = Array.from(sectionMap.values()).filter((section) => section.items.length > 0);
+  if (populated.length > 0) {
+    return populated;
+  }
+  if (fallbackLines.length > 0) {
+    return [{ title: "更新内容", items: fallbackLines }];
+  }
+  return [];
 }
 
 function normalizeTagName(raw: string): string {
@@ -37,7 +129,7 @@ function normalizeTagName(raw: string): string {
   return /^[vV]/.test(trimmed) ? trimmed : `v${trimmed}`;
 }
 
-/** 校验并归一化不可信更新载荷（兼容 `version`/`pub_date` 与 `tag_name`/`published_at`）。 */
+/** 校验并归一化不可信更新载荷（兼容 `version`/`pub_date`/`notes` 与 `tag_name`/`published_at`/`body`）。 */
 export function parseReleasePayload(payload: unknown): AppReleaseInfo {
   if (payload === null || typeof payload !== "object") {
     throw new UpdateCheckError("malformed", `release payload is not an object: ${String(payload)}`);
@@ -56,11 +148,16 @@ export function parseReleasePayload(payload: unknown): AppReleaseInfo {
     );
   }
   const publishedRaw = record.pub_date ?? record.published_at;
-  return {
+  const notes = sanitizeReleaseNotes(record.notes ?? record.body);
+  const release: AppReleaseInfo = {
     tagName: normalizeTagName(rawVersion),
     name: typeof record.name === "string" && record.name.trim().length > 0 ? record.name : null,
     publishedAtMs: toFiniteMs(publishedRaw)
   };
+  if (notes !== null) {
+    release.notes = notes;
+  }
+  return release;
 }
 
 function mapRustManifestError(error: unknown): UpdateCheckError {
@@ -370,7 +467,8 @@ function sanitizeRelease(raw: unknown): AppReleaseInfo | null {
     return null;
   }
 
-  return {
+  const notes = sanitizeReleaseNotes(record.notes);
+  const release: AppReleaseInfo = {
     tagName: String(tagName),
     // 与 fetch 路径同口径：trim 后非空才算有效名。
     name: typeof record.name === "string" && record.name.trim().length > 0 ? record.name : null,
@@ -379,6 +477,10 @@ function sanitizeRelease(raw: unknown): AppReleaseInfo | null {
         ? record.publishedAtMs
         : null
   };
+  if (notes !== null) {
+    release.notes = notes;
+  }
+  return release;
 }
 
 /**
