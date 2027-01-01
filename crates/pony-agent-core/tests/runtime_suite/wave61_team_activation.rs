@@ -101,7 +101,7 @@ const TEAM_POLICY_ANCHOR: &str = "Agent Teams is available in this session";
 /// 顺序真值源：registry 排序键 `(!visible, product_first_index)`（`tools.rs:555-566`）
 /// ＋ `builtin_tools()` 定义序（团队工具注册于 `tools.rs:5925-6138`，夹在 `view_image`
 /// `:5894` 与 `todo_write` `:6147` 之间），故团队工具插入 `ViewImage` 之后、`TodoWrite` 之前。
-const EXPECTED_40: [&str; 40] = [
+const EXPECTED_40: [&str; 41] = [
     "Run",
     "Ask",
     "Read",
@@ -123,6 +123,7 @@ const EXPECTED_40: [&str; 40] = [
     "list_agents",
     "send_message",
     "interrupt_agent",
+    "update_teammate_scope",
     "drain_inbox",
     "team_task_create",
     "team_task_update",
@@ -155,11 +156,11 @@ fn c1_team_tools_are_model_visible() {
     let views = builtin_turn_tool_contract_views();
     let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
 
-    // Assert 1：总数必须为 40（39 项基线 + P2-2 的 team_task_get；`workflow` 退回 Internal）。
+    // Assert 1：总数必须为 41（40 项基线 + B1797337463915 的 update_teammate_scope；`workflow` 退回 Internal）。
     assert_eq!(
         names.len(),
-        40,
-        "C1-A1 失败：模型可见工具面必须为 40 项（39 项基线 + P2-2 的 team_task_get；`workflow` v1.2 退回 Internal）。\
+        41,
+        "C1-A1 失败：模型可见工具面必须为 41 项（40 项基线 + B1797337463915 的 update_teammate_scope；`workflow` v1.2 退回 Internal）。\
          实际 {} 项：{names:?}",
         names.len()
     );
@@ -558,9 +559,9 @@ fn c5_same_gate_source() {
     }
     tools_hits += orchestration_src.matches("subagent_runtime_wired()").count();
     assert_eq!(
-        tools_hits, 12,
+        tools_hits, 13,
         "C5-A3 失败：`pony-tools/src/tools/` + `agent/tools_orchestration.rs` 内 `subagent_runtime_wired()` \
-         必须出现 12 次（1 处定义 + 11 处 fail-closed 门，含 P2-2 的 team_task_get），实际 {tools_hits} 次"
+         必须出现 13 次（1 处定义 + 12 处 fail-closed 门，含 B1797337463915 的 update_teammate_scope），实际 {tools_hits} 次"
     );
 
     // Assert 2：锚串所在文件的同源门控。

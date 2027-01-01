@@ -1,6 +1,6 @@
-use crate::agent::orchestration::{SubagentArgs, WorkflowArgs, workflow, SpawnTeammateArgs, WaitAgentResult, WaitAgentArgs, SendMessageArgs, InterruptAgentArgs, ReadInboxArgs, drain_inbox, TeamTaskCreateArgs, TeamTaskUpdateArgs, TeamTaskAction, TeamTaskGetArgs};
+use crate::agent::orchestration::{SubagentArgs, WorkflowArgs, workflow, SpawnTeammateArgs, WaitAgentResult, WaitAgentArgs, SendMessageArgs, InterruptAgentArgs, UpdateTeammateScopeArgs, ReadInboxArgs, drain_inbox, TeamTaskCreateArgs, TeamTaskUpdateArgs, TeamTaskAction, TeamTaskGetArgs};
 use crate::agent::tools::exec::{capability_unavailable_result, error_result, json_string};
-use crate::agent::tools::{ToolCall, ToolExecutionContext, ToolResult, TOOL_SUBAGENT, TOOL_ACP_DELEGATE, TOOL_WORKFLOW, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_DRAIN_INBOX, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, subagent_runtime_wired};
+use crate::agent::tools::{ToolCall, ToolExecutionContext, ToolResult, TOOL_SUBAGENT, TOOL_ACP_DELEGATE, TOOL_WORKFLOW, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_UPDATE_TEAMMATE_SCOPE, TOOL_DRAIN_INBOX, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, subagent_runtime_wired};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +29,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             TOOL_LIST_AGENTS => execute_list_agents(router, call, context),
             TOOL_SEND_MESSAGE => execute_send_message(router, call, context),
             TOOL_INTERRUPT_AGENT => execute_interrupt_agent(router, call, context),
+            TOOL_UPDATE_TEAMMATE_SCOPE => execute_update_teammate_scope(router, call, context),
             TOOL_DRAIN_INBOX => execute_drain_inbox(router, call, context),
             TOOL_TEAM_TASK_CREATE => execute_team_task_create(router, call, context),
             TOOL_TEAM_TASK_UPDATE => execute_team_task_update(router, call, context),
@@ -579,6 +580,56 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 TOOL_INTERRUPT_AGENT,
                 "invalid_arguments",
                 format!("Failed to parse interrupt_agent arguments: {err}"),
+                None,
+            ),
+        }
+    }
+
+    pub(super) fn execute_update_teammate_scope(
+        _router: &pony_tools::tools::ToolRouter,
+        call: &ToolCall,
+        context: &ToolExecutionContext,
+    ) -> ToolResult {
+        if !subagent_runtime_wired() {
+            return capability_unavailable_result(TOOL_UPDATE_TEAMMATE_SCOPE);
+        }
+
+        let args: Result<UpdateTeammateScopeArgs, _> = serde_json::from_value(call.arguments.clone());
+        let caller_host = crate::agent::orchestration::host_session_for_caller(
+            context.session_id.as_deref(),
+        );
+        let caller = crate::agent::orchestration::TeamCaller::from_session(
+            context.session_id.as_deref(),
+        );
+        match args {
+            Ok(args) => match crate::agent::orchestration::update_teammate_scope_as_for_host(
+                args,
+                &caller,
+                caller_host.as_deref(),
+            ) {
+                Ok(res) => ToolResult {
+                    tool_name: TOOL_UPDATE_TEAMMATE_SCOPE.to_string(),
+                    status: "ok".to_string(),
+                    output: json_string(json!({
+                        "ok": true,
+                        "tool": TOOL_UPDATE_TEAMMATE_SCOPE,
+                        "result": res,
+                    })),
+                    duration_ms: 0,
+                },
+                Err(err) => {
+                    let code = if !caller.is_lead {
+                        "update_teammate_scope_denied"
+                    } else {
+                        "update_teammate_scope_failed"
+                    };
+                    error_result(TOOL_UPDATE_TEAMMATE_SCOPE, code, err, None)
+                }
+            },
+            Err(err) => error_result(
+                TOOL_UPDATE_TEAMMATE_SCOPE,
+                "invalid_arguments",
+                format!("Failed to parse update_teammate_scope arguments: {err}"),
                 None,
             ),
         }

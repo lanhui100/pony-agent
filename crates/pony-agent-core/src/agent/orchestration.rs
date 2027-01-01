@@ -150,6 +150,29 @@ pub struct TeammateMember {
     pub finished_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
+    /// 读时快照：该队友当前生效的工作区写域白名单（`None` = 全写权限；`Some([])` = 只读）。
+    /// 只由 `list_agents` 在返回前填充，真值源是 `TeamRegistry::teammate_write_scopes`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scopes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateTeammateScopeArgs {
+    pub target: String,
+    #[serde(default)]
+    pub write_scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateTeammateScopeResult {
+    pub target: String,
+    pub updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1694,6 +1717,7 @@ fn register_teammate(
         model: None,
         started_at_ms: None,
         finished_at_ms: None, preset_id: args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        write_scopes: None,
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
@@ -1712,6 +1736,7 @@ fn register_teammate(
             model: None,
             started_at_ms: None,
             finished_at_ms: None, preset_id: None,
+            write_scopes: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1791,6 +1816,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None, preset_id: None,
+                write_scopes: None,
             },
         );
         *lock = Some(map);
@@ -1805,6 +1831,9 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
     agents.sort_by(|left, right| left.target.cmp(&right.target));
     for member in &mut agents {
         member.is_driving = is_driving(&member.target);
+        if member.target != LEAD_TARGET {
+            member.write_scopes = teammate_write_scopes(&member.target);
+        }
     }
     Ok(ListAgentsResult {
         agents,
@@ -2354,6 +2383,92 @@ pub fn interrupt_agent_as_for_host(
     caller_host: Option<&str>,
 ) -> Result<InterruptAgentResult, String> {
     interrupt_agent_inner(args, caller, caller_host, HostEnforcement::Enforce)
+}
+
+/// 仅限 Team Lead 调用：动态更新已派生队友的 `write_scopes` / `allowed_tools`（B1797337463915）。
+///
+/// - 省略字段（`None`）保持不变；`Some(vec![])` 显式清空（`write_scopes: Some([])` = 只读）；
+/// - 校验前置（fail-fast）：任一字段非法时直接返回错误，不改动既有 `write_scopes` 或 `allowed_tools`；
+/// - 更新写入 `active_team_registry()` 后，该队友下一次 `run_drive_turn` 即时生效，无需重建会话。
+pub fn update_teammate_scope_as(
+    args: UpdateTeammateScopeArgs,
+    caller: &TeamCaller,
+) -> Result<UpdateTeammateScopeResult, String> {
+    update_teammate_scope_as_for_host(args, caller, None)
+}
+
+pub fn update_teammate_scope_as_for_host(
+    args: UpdateTeammateScopeArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+) -> Result<UpdateTeammateScopeResult, String> {
+    caller.require_resolved()?;
+    if !caller.is_lead {
+        return Err(format!(
+            "update_teammate_scope requires the Team Lead; caller `{}` is a teammate",
+            caller.name
+        ));
+    }
+    if args.write_scopes.is_none() && args.allowed_tools.is_none() {
+        return Err(
+            "update_teammate_scope requires at least one of `write_scopes` or `allowed_tools`"
+                .to_string(),
+        );
+    }
+    let target = normalize_target(&args.target);
+    if target.is_empty() {
+        return Err("target must not be empty".to_string());
+    }
+    if target == LEAD_TARGET {
+        return Err("cannot update scope for `lead`".to_string());
+    }
+
+    // 先验证队友存在（短持锁并立即释放，避免与写域/宿主表嵌套加锁）。
+    let exists = {
+        let team_reg = crate::agent::orchestration_registry::active_team_registry();
+        let lock = team_reg.teammates();
+        lock.as_ref().is_some_and(|map| map.contains_key(&target))
+    };
+    if !exists {
+        return Err(format!("teammate `{target}` does not exist"));
+    }
+
+    // 跨会话归属门：只要调用方或目标任一方绑定了宿主会话，就必须严格一致（fail-closed）。
+    let has_caller_host = caller_host.map(str::trim).is_some_and(|id| !id.is_empty());
+    let has_target_host = teammate_host_session(&target).is_some();
+    if has_caller_host || has_target_host {
+        ensure_target_in_caller_host(caller_host, &target)?;
+    }
+
+    // Fail-fast 校验：先校验全部待更新字段，再一次性写入，避免半更新污染原状态。
+    let validated_write_scopes = match args.write_scopes {
+        Some(raw) => Some(tasks::normalize_write_scopes(raw)?),
+        None => None,
+    };
+    let validated_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools);
+
+    if let Some(scopes) = validated_write_scopes {
+        set_teammate_write_scopes(&target, Some(scopes));
+    }
+    if let Some(tools) = validated_allowed_tools {
+        set_teammate_allowed_tools(&target, Some(tools));
+    }
+
+    let effective_write_scopes = teammate_write_scopes(&target);
+    let effective_allowed_tools = teammate_allowed_tools(&target);
+    tracing::info!(
+        target: "pony_core",
+        teammate = %target,
+        write_scopes = ?effective_write_scopes,
+        allowed_tools = ?effective_allowed_tools,
+        "[team] updated teammate scope"
+    );
+    Ok(UpdateTeammateScopeResult {
+        target,
+        updated: true,
+        write_scopes: effective_write_scopes,
+        allowed_tools: effective_allowed_tools,
+    })
 }
 
 fn interrupt_agent_inner(

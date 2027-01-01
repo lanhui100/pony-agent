@@ -1,6 +1,6 @@
 //! 内置工具 JSON schema 装配：`builtin_tools()`、`with_description`、
 //! `ToolDefinition` contract view 与展示优先级。
-use super::{json, ToolDefinition, ToolDefinitionContractView, product_visible_tool_name, canonical_tool_name, tool_kind_for_name, tool_exposure_for_name, tool_display_metadata_for_name, default_permission_facts_for_name, Value, TOOL_TIME_NOW, TOOL_ECHO_INPUT, TOOL_ASK_USER, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_DOCUMENT, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_PATH_INFO, TOOL_WORKSPACE_SEARCH_TEXT, TOOL_WORKSPACE_GLOB_FILES, TOOL_WEB_FETCH_URL, TOOL_WEB_SEARCH_QUERY, TOOL_MCP_RESOURCE_READ, TOOL_TOOL_SEARCH, TOOL_WORKSPACE_WRITE_FILE, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_RUN_COMMAND, TOOL_WORKSPACE_BATCH, TOOL_WORKSPACE_GATHER_CONTEXT, TOOL_PLAN_CONTROL, TOOL_VIEW_IMAGE, TOOL_TODO_WRITE, TOOL_TODO_LIST, TOOL_SPILL_READ, TOOL_CREATE_GOAL, TOOL_GET_GOAL, TOOL_UPDATE_GOAL, TOOL_PRESENT, TOOL_FUZZY_FILE_SEARCH, TOOL_GIT_DIFF_REMOTE, TOOL_JOB_START, TOOL_JOB_OUTPUT, TOOL_JOB_KILL, TOOL_JOB_LIST, TOOL_SKILL_LOAD, TOOL_SUBAGENT, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_DRAIN_INBOX, TOOL_WORKFLOW, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, TOOL_ACP_DELEGATE};
+use super::{json, ToolDefinition, ToolDefinitionContractView, product_visible_tool_name, canonical_tool_name, tool_kind_for_name, tool_exposure_for_name, tool_display_metadata_for_name, default_permission_facts_for_name, Value, TOOL_TIME_NOW, TOOL_ECHO_INPUT, TOOL_ASK_USER, TOOL_WORKSPACE_READ_FILE, TOOL_WORKSPACE_READ_DOCUMENT, TOOL_WORKSPACE_READ_FILE_SEGMENT, TOOL_WORKSPACE_LIST_FILES, TOOL_WORKSPACE_PATH_INFO, TOOL_WORKSPACE_SEARCH_TEXT, TOOL_WORKSPACE_GLOB_FILES, TOOL_WEB_FETCH_URL, TOOL_WEB_SEARCH_QUERY, TOOL_MCP_RESOURCE_READ, TOOL_TOOL_SEARCH, TOOL_WORKSPACE_WRITE_FILE, TOOL_WORKSPACE_EDIT_FILE, TOOL_WORKSPACE_RUN_COMMAND, TOOL_WORKSPACE_BATCH, TOOL_WORKSPACE_GATHER_CONTEXT, TOOL_PLAN_CONTROL, TOOL_VIEW_IMAGE, TOOL_TODO_WRITE, TOOL_TODO_LIST, TOOL_SPILL_READ, TOOL_CREATE_GOAL, TOOL_GET_GOAL, TOOL_UPDATE_GOAL, TOOL_PRESENT, TOOL_FUZZY_FILE_SEARCH, TOOL_GIT_DIFF_REMOTE, TOOL_JOB_START, TOOL_JOB_OUTPUT, TOOL_JOB_KILL, TOOL_JOB_LIST, TOOL_SKILL_LOAD, TOOL_SUBAGENT, TOOL_SPAWN_TEAMMATE, TOOL_LIST_AGENTS, TOOL_SEND_MESSAGE, TOOL_INTERRUPT_AGENT, TOOL_UPDATE_TEAMMATE_SCOPE, TOOL_DRAIN_INBOX, TOOL_WORKFLOW, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_GET, TOOL_ACP_DELEGATE};
 
 impl ToolDefinition {
     pub fn contract_view(&self) -> ToolDefinitionContractView {
@@ -992,6 +992,31 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "reason": {
                         "type": "string",
                         "description": "中断原因说明"
+                    }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_UPDATE_TEAMMATE_SCOPE,
+            description: "仅限 Team Lead 调用：动态更新已派生队友的 write_scopes 与/或 allowed_tools（下一次驱动该队友时立即生效，不重建会话）。省略字段表示保持不变；传空数组 [] 表示清空（write_scopes=[] 即切换为严格只读）。非法 write_scopes 会 fail-fast 拒绝且不改动既有状态。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "目标队友名称或 target"
+                    },
+                    "write_scopes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "新的工作区写域白名单（仓内相对路径，支持尾部 /**）；省略保持不变，[] 清空为只读"
+                    },
+                    "allowed_tools": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "新的工具白名单；省略保持不变，[] 清空"
                     }
                 },
                 "required": ["target"],
