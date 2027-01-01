@@ -198,4 +198,70 @@ describe("AgentRuntimeStatusBar", () => {
     });
     expect(retryingWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("正在重试（1/3）...");
   });
+
+  it("locks fixed height, line-height, and overflow across status transitions and retry action to prevent layout shift", async () => {
+    const wrapper = mount(AgentRuntimeStatusBar, {
+      props: {
+        hideProcess: true,
+        status: {
+          mode: "thinking",
+          label: "思考中...",
+          startTime: Date.now() - 2000,
+        },
+        retryHint: null,
+      },
+    });
+
+    const assertFixedGeometry = () => {
+      const bar = wrapper.get('[data-testid="agent-runtime-status-bar"]');
+      expect(bar.classes()).toContain("h-7");
+      expect(bar.classes()).toContain("leading-5");
+      expect(bar.classes()).toContain("overflow-hidden");
+      expect(bar.classes()).toContain("pr-1");
+      const label = wrapper.get('[data-testid="agent-runtime-status-label"]');
+      expect(label.classes()).toContain("h-5");
+      expect(label.classes()).toContain("leading-5");
+    };
+
+    assertFixedGeometry();
+
+    // 切换到长工具描述（触发 fadingLabel 幽灵节点与 rise/fall 交接）
+    await wrapper.setProps({
+      status: {
+        mode: "executing_tool",
+        label: "执行工具: 运行...",
+        toolName: "exec",
+        canonicalToolName: "Run",
+        detail: "npm run test:unit && cargo test --workspace",
+        startTime: Date.now() - 4000,
+      },
+    });
+    assertFixedGeometry();
+    const ghost = wrapper.find(".runtime-status-label-fall");
+    expect(ghost.exists()).toBe(true);
+    expect(ghost.classes()).toContain("h-5");
+    expect(ghost.classes()).toContain("leading-5");
+    const elapsed = wrapper.find('[data-testid="agent-runtime-status-elapsed"]');
+    expect(elapsed.exists()).toBe(true);
+    expect(elapsed.classes()).toContain("h-5");
+    expect(elapsed.classes()).toContain("leading-5");
+
+    // 切换到带「重试」按钮的错误终态：按钮高度同样严格约束在 h-5，不撑高状态条
+    await wrapper.setProps({
+      status: {
+        mode: "error",
+        label: "上游连接超时，请稍后重试",
+        startTime: null,
+      },
+      retryHint: {
+        retryable: true,
+        title: "重试本轮",
+        reason: "timeout",
+      },
+    });
+    assertFixedGeometry();
+    const retryBtn = wrapper.get('[data-testid="agent-runtime-status-retry"]');
+    expect(retryBtn.classes()).toContain("h-5");
+    expect(retryBtn.classes()).toContain("leading-none");
+  });
 });
