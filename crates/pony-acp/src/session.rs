@@ -949,7 +949,7 @@ impl AcpAgentSession {
             Err(_) => {
                 return self.error_result(
                     "acp_unavailable",
-                    "会话串行闸已中毒（此前有 prompt 线程 panic）。".to_string(),
+                    "会话串行闸已中毒（此前有 prompt 线程 panic）。",
                     started,
                 )
             }
@@ -1083,7 +1083,7 @@ impl AcpAgentSession {
             // 传输层失败：保留 §3.2.9 的 `acp_*` 错误码来源，不塌缩成通用错误。
             Err(error) => self.error_result_with_retry(
                 error.code(),
-                error.to_string(),
+                &error.to_string(),
                 error.retry_after_ms(),
                 started,
             ),
@@ -1521,21 +1521,21 @@ impl AcpAgentSession {
                 &labels,
                 "error",
                 ACP_ERROR_AGENT_REFUSED,
-                "外部 agent 拒绝执行该任务（stopReason: refusal）。".to_string(),
+                "外部 agent 拒绝执行该任务（stopReason: refusal）。",
                 started,
             ),
             AcpTurnOutcome::Cancelled => build_failure_result(
                 &labels,
                 "aborted",
                 ACP_TOOL_CANCELLED,
-                "外部 agent 轮次已被取消（stopReason: cancelled）。".to_string(),
+                "外部 agent 轮次已被取消（stopReason: cancelled）。",
                 started,
             ),
         }
     }
 
     /// 传输层 / 会话层失败 → `ToolResult`（保留 `acp_*` 错误码来源，不塌缩）。
-    fn error_result(&self, code: &str, message: String, started: Instant) -> ToolResult {
+    fn error_result(&self, code: &str, message: &str, started: Instant) -> ToolResult {
         self.error_result_with_retry(code, message, None, started)
     }
 
@@ -1543,7 +1543,7 @@ impl AcpAgentSession {
     fn error_result_with_retry(
         &self,
         code: &str,
-        message: String,
+        message: &str,
         retry_after_ms: Option<u64>,
         started: Instant,
     ) -> ToolResult {
@@ -1633,14 +1633,11 @@ fn build_ok_result_with_final_text(
     }
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
-#[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
-#[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 fn build_failure_result(
     labels: &Labels,
     status: &str,
     code: &str,
-    message: String,
+    message: &str,
     started: Instant,
 ) -> ToolResult {
     build_failure_result_with_retry(labels, status, code, message, None, started)
@@ -1650,7 +1647,7 @@ fn build_failure_result_with_retry(
     labels: &Labels,
     status: &str,
     code: &str,
-    message: String,
+    message: &str,
     retry_after_ms: Option<u64>,
     started: Instant,
 ) -> ToolResult {
@@ -1682,7 +1679,7 @@ fn build_failure_result_with_retry(
         .unwrap_or_else(|error| {
             format!("{{\"ok\":false,\"tool\":\"acp_delegate\",\"error\":{{\"code\":\"{code}\",\"kind\":\"{code}\",\"message\":\"序列化输出失败：{error}\"}}}}")
         }),
-        duration_ms: started.elapsed().as_millis() as u64,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     }
 }
 

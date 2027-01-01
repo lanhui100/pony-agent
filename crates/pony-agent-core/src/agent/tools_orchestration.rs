@@ -226,9 +226,13 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         };
 
         // 保留 worktree 租约在函数作用域内；仅在 spawn/load_session 成功并执行完本轮后才 keep()，避免早期失败泄漏空 worktree。
-        let mut worktree_lease = match create_acp_delegate_worktree(&cwd, args.use_worktree.unwrap_or(false)) {
-            Ok(lease) => lease,
-            Err(err) => return error_result(TOOL_ACP_DELEGATE, "worktree_error", err, None),
+        let mut worktree_lease = if args.use_worktree.unwrap_or(false) {
+            match create_acp_delegate_worktree(&cwd) {
+                Ok(lease) => Some(lease),
+                Err(err) => return error_result(TOOL_ACP_DELEGATE, "worktree_error", err, None),
+            }
+        } else {
+            None
         };
         let (effective_cwd, worktree_path) = worktree_lease.as_ref().map_or_else(|| (cwd, None), |l| { let p = l.worktree_path().to_path_buf(); (p.clone(), Some(p)) });
 
@@ -966,16 +970,11 @@ fn parent_turn_ref(
 
 fn create_acp_delegate_worktree(
     cwd: &std::path::Path,
-    use_worktree: bool,
-) -> Result<Option<crate::agent::subagent_runtime::GitWorktreeLease>, String> {
-    if !use_worktree {
-        return Ok(None);
-    }
+) -> Result<crate::agent::subagent_runtime::GitWorktreeLease, String> {
     crate::agent::subagent_runtime::GitWorktreeLease::create(
         cwd,
         &format!("acp-delegate-{}", uuid::Uuid::new_v4().simple()),
     )
-    .map(Some)
 }
 
 fn inject_acp_delegate_metadata(

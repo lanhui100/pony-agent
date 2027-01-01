@@ -115,6 +115,10 @@ pub(super) fn teammate_external_last_reply(target: &str) -> Option<String> {
     clippy::too_many_arguments,
     reason = "validates all mutually exclusive caller fields against external_agent in one place"
 )]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "validates caller fork_context flag alongside optional string fields"
+)]
 pub(super) fn validate_external_agent_args(
     external_agent: Option<&str>,
     provider_id: Option<&str>,
@@ -164,6 +168,10 @@ pub(super) struct ExternalAcpTurnOutcome {
     clippy::too_many_arguments,
     reason = "unified external ACP turn entry shared by subagent and teammate runners"
 )]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "explicit worktree and reuse switches for subagent vs teammate ACP turns"
+)]
 pub(super) fn run_external_acp_turn(
     agent_id: &str,
     prompt: &str,
@@ -174,7 +182,7 @@ pub(super) fn run_external_acp_turn(
     resume_session_id: Option<&str>,
     fallback_prior_summary: Option<&str>,
     timeout_ms: u64,
-    cancellation: Option<Arc<CancellationToken>>,
+    cancellation: Option<&Arc<CancellationToken>>,
     host_session_id: Option<String>,
     description: Option<String>,
 ) -> Result<ExternalAcpTurnOutcome, String> {
@@ -265,13 +273,13 @@ pub(super) fn run_external_acp_turn(
         default_budget_ms
     };
     session.set_turn_budget(Duration::from_millis(budget_ms));
-    if let Some(token) = cancellation.as_ref() {
+    if let Some(token) = cancellation {
         session.set_cancellation_token(Arc::clone(token));
     }
 
     let _delegate_guard = ActiveDelegateGuard::register_with_description(
         DelegateRegistration {
-            agent_id: spec.id.clone(),
+            agent_id: spec.id,
             acp_session_id: session.session_id().to_string(),
             host_session_id,
             cwd: effective_cwd.display().to_string(),
@@ -288,7 +296,7 @@ pub(super) fn run_external_acp_turn(
     let ext_sid = session.session_id().to_string();
     session.close();
 
-    if result.status == "aborted" || cancellation.as_ref().is_some_and(|t| t.is_cancelled()) {
+    if result.status == "aborted" || cancellation.is_some_and(|t| t.is_cancelled()) {
         if worktree_reuse {
             if let Some(ref mut lease) = worktree_lease {
                 lease.keep();
@@ -337,6 +345,10 @@ pub(super) fn run_external_acp_turn(
 #[expect(
     clippy::too_many_arguments,
     reason = "delegated subagent dispatch extracted from orchestration.rs for file-size hygiene"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "forwards caller background, worktree, and reuse switches to external ACP runner"
 )]
 pub(super) fn dispatch_external_subagent(
     ext_agent_id: String,
@@ -391,7 +403,7 @@ pub(super) fn dispatch_external_subagent(
                     None,
                     None,
                     effective_timeout_ms,
-                    bg_cancellation,
+                    bg_cancellation.as_ref(),
                     bg_parent_session_id.clone(),
                     Some(bg_description.clone()),
                 )
@@ -438,7 +450,7 @@ pub(super) fn dispatch_external_subagent(
         None,
         None,
         effective_timeout_ms,
-        parent_cancellation.cloned(),
+        parent_cancellation,
         host_session_owned,
         Some(description),
     ) {
@@ -500,7 +512,7 @@ pub(super) fn execute_teammate_turn_with_external_agent(
         resume_sid.as_deref(),
         prior_summary.as_deref(),
         DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
-        Some(Arc::clone(&cancel_guard.token)),
+        Some(&cancel_guard.token),
         host_sid,
         Some(format!("teammate:{target}")),
     ) {

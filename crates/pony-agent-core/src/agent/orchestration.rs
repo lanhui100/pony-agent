@@ -1601,7 +1601,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     if target != pre_target {
         set_teammate_write_scopes(&target, normalized_write_scopes); set_teammate_allowed_tools(&target, normalized_allowed_tools);
         set_teammate_use_worktree(&target, declared_use_worktree); set_teammate_parent_policy(&target, captured_parent_policy);
-        external_agent::set_teammate_external_agent(&target, ext_agent_id.clone());
+        external_agent::set_teammate_external_agent(&target, ext_agent_id);
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {

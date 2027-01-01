@@ -281,23 +281,24 @@ fn harness() -> &'static TestHarness {
         let script_str = script_path.to_string_lossy().to_string();
         let log_str = log_path.to_string_lossy().to_string();
 
+        let python_cmd = if cfg!(windows) { "python" } else { "python3" };
         let acp_config = json!([
             {
                 "id": "fake-phase1b",
                 "label": "Fake Phase 1B",
-                "command": "python3",
+                "command": python_cmd,
                 "args": [&script_str, "--name", "fake-phase1b", "--log", &log_str]
             },
             {
                 "id": "fake-phase1b-noload",
                 "label": "Fake Phase 1B No-Load",
-                "command": "python3",
+                "command": python_cmd,
                 "args": [&script_str, "--name", "fake-phase1b-noload", "--log", &log_str, "--no-load"]
             },
             {
                 "id": "fake-phase1b-slow",
                 "label": "Fake Phase 1B Slow",
-                "command": "python3",
+                "command": python_cmd,
                 "args": [&script_str, "--name", "fake-phase1b-slow", "--log", &log_str, "--slow"]
             }
         ]);
@@ -316,6 +317,17 @@ fn harness() -> &'static TestHarness {
             log_path,
         }
     })
+}
+
+static HARNESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_test_harness() -> std::sync::MutexGuard<'static, ()> {
+    let guard = HARNESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let h = harness();
+    let _ = fs::write(&h.log_path, "");
+    guard
 }
 
 fn read_log_entries() -> Vec<Value> {
@@ -475,7 +487,7 @@ fn contract_builtin_tool_schemas_expose_phase1b_fields() {
 
 #[test]
 fn contract_acp_delegate_worktree_additional_dirs_resume_and_validation() {
-    let _ = harness();
+    let _guard = lock_test_harness();
     let repo = init_git_repo("acp_delegate_repo");
     let extra = TempDir::new("acp_delegate_extra");
     let router = ToolRouter::with_workspace_root(repo.path().to_path_buf());
@@ -628,7 +640,7 @@ fn contract_acp_delegate_worktree_additional_dirs_resume_and_validation() {
 
 #[test]
 fn contract_subagent_external_agent_mutual_exclusion_and_sync_routing() {
-    let _ = harness();
+    let _guard = lock_test_harness();
     let ws = TempDir::new("subagent_ext");
 
     let conflict_cases: [(&str, fn(&mut SubagentArgs)); 4] = [
@@ -714,7 +726,7 @@ fn contract_spawn_teammate_external_agent_mutual_exclusion() {
 
 #[test]
 fn contract_external_teammate_turn1_turn2_resume_and_worktree_reuse() {
-    let _ = harness();
+    let _guard = lock_test_harness();
     let repo = init_git_repo("ext_teammate_repo");
     let registry = Arc::new(TeamRegistry::new());
 
@@ -828,7 +840,7 @@ fn contract_external_teammate_turn1_turn2_resume_and_worktree_reuse() {
 
 #[test]
 fn contract_external_teammate_load_unsupported_falls_back_cleanly() {
-    let _ = harness();
+    let _guard = lock_test_harness();
     let ws = TempDir::new("ext_teammate_noload");
     let registry = Arc::new(TeamRegistry::new());
 
@@ -900,7 +912,7 @@ fn contract_external_teammate_load_unsupported_falls_back_cleanly() {
 
 #[test]
 fn contract_external_teammate_interrupt_cancels_in_flight_turn() {
-    let _ = harness();
+    let _guard = lock_test_harness();
     let ws = TempDir::new("ext_teammate_slow");
     let registry = Arc::new(TeamRegistry::new());
 
