@@ -41,6 +41,18 @@ export interface ResolveRuntimeStatusOptions {
   retryMax?: number;
 }
 
+function findLastToolByStatus(
+  toolActivities: ToolActivity[],
+  status: ToolActivity["status"]
+): ToolActivity | undefined {
+  for (let i = toolActivities.length - 1; i >= 0; i -= 1) {
+    if (toolActivities[i].status === status) {
+      return toolActivities[i];
+    }
+  }
+  return undefined;
+}
+
 export function resolveAgentRuntimeStatus(
   options: ResolveRuntimeStatusOptions
 ): AgentRuntimeStatus | null {
@@ -95,8 +107,8 @@ export function resolveAgentRuntimeStatus(
     };
   }
 
-  // 2. 检查是否有正在执行的工具
-  const runningTool = toolActivities.find((t) => t.status === "running");
+  // 2. 检查是否有正在执行的工具（并行工具调用时取最新启动的活跃工具，对齐 TUI 口径）
+  const runningTool = findLastToolByStatus(toolActivities, "running");
   if (runningTool) {
     const name = runningTool.canonicalToolName || runningTool.name;
     const displayName = runningTool.displayNameZh || name;
@@ -112,7 +124,7 @@ export function resolveAgentRuntimeStatus(
   }
 
   // 3. 检查是否有计划中/生成中的工具调用（模型下发 tool_calls 参数中，或 planned 状态）
-  const plannedTool = toolActivities.find((t) => t.status === "planned");
+  const plannedTool = findLastToolByStatus(toolActivities, "planned");
   if (plannedTool) {
     const name = plannedTool.canonicalToolName || plannedTool.name;
     const displayName = plannedTool.displayNameZh || name;
@@ -189,4 +201,51 @@ export function formatElapsedSeconds(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return remainingSeconds > 0 ? `${minutes}分${remainingSeconds}秒` : `${minutes}分钟`;
+}
+
+/**
+ * 协议层在工具未携带 `description` 时写入的兜底句（对齐 TUI `is_placeholder_tool_description`）：
+ * 不是面向用户的动作摘要，不得冒充工具描述展示在底部状态栏。
+ */
+export function isPlaceholderToolDescription(detail: string): boolean {
+  const trimmed = detail.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === "tool call in progress." ||
+    lower.startsWith("tool call finished with status") ||
+    (trimmed.includes("当前待执行") && trimmed.includes("个子调用"))
+  );
+}
+
+/**
+ * 规范化工具状态栏描述文本（折叠换行与多余空白，过滤协议占位句与重复工具名）。
+ * 仅用于 `executing_tool` / `tool_drafting` 两种工具运行态。
+ */
+export function formatRuntimeToolDetail(
+  status: Pick<AgentRuntimeStatus, "mode" | "label" | "detail" | "toolName" | "canonicalToolName">
+): string | null {
+  if (status.mode !== "executing_tool" && status.mode !== "tool_drafting") {
+    return null;
+  }
+  const normalized = (status.detail ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const normalizedWithoutTrailingDots = normalized.replace(/[….\s]+$/, "");
+  if (!normalizedWithoutTrailingDots || isPlaceholderToolDescription(normalized)) {
+    return null;
+  }
+  const lower = normalizedWithoutTrailingDots.toLowerCase();
+  const candidates: Array<string | null | undefined> = [status.toolName, status.canonicalToolName];
+  const labelNameMatch = status.label
+    .replace(/[….\s]+$/, "")
+    .match(/^(?:执行工具|准备调用工具):\s*(.+)$/);
+  if (labelNameMatch?.[1]) {
+    candidates.push(labelNameMatch[1].trim());
+  }
+  if (candidates.some((name) => name && name.trim().toLowerCase() === lower)) {
+    return null;
+  }
+  return normalized;
 }

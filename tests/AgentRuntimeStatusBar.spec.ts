@@ -113,4 +113,89 @@ describe("AgentRuntimeStatusBar", () => {
     expect(icon.find('[data-testid="agent-runtime-status-braille-svg"]').exists()).toBe(false);
     expect(icon.findAll('[data-testid="agent-runtime-status-braille-dot"]')).toHaveLength(0);
   });
+
+  it("shows tool description in hideProcess (Ctrl+O) mode and keeps normal mode concise", () => {
+    const status: AgentRuntimeStatus = {
+      mode: "executing_tool",
+      label: "执行工具: 运行...",
+      toolName: "exec",
+      canonicalToolName: "Run",
+      detail: "运行全量单元测试\n  cargo test",
+      startTime: Date.now() - 5000,
+    };
+
+    const normalWrapper = mount(AgentRuntimeStatusBar, {
+      props: { status, hideProcess: false },
+    });
+    expect(normalWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+
+    const minimalWrapper = mount(AgentRuntimeStatusBar, {
+      props: { status, hideProcess: true },
+    });
+    const minimalLabel = minimalWrapper.find('[data-testid="agent-runtime-status-label"]');
+    expect(minimalLabel.text()).toBe("执行工具: 运行 · 运行全量单元测试 cargo test");
+    expect(minimalLabel.attributes("title")).toBe("执行工具: 运行 · 运行全量单元测试 cargo test");
+  });
+
+  it("filters protocol placeholder descriptions and duplicate tool names in hideProcess mode", () => {
+    const placeholderCases = [
+      "Tool call in progress.",
+      "Tool call finished with status ok.",
+      "复合调用 当前待执行 3 个子调用。",
+      "运行",
+      "Run",
+      "exec",
+    ];
+
+    for (const detail of placeholderCases) {
+      const wrapper = mount(AgentRuntimeStatusBar, {
+        props: {
+          hideProcess: true,
+          status: {
+            mode: "executing_tool",
+            label: "执行工具: 运行...",
+            toolName: "exec",
+            canonicalToolName: "Run",
+            detail,
+            startTime: null,
+          },
+        },
+      });
+      expect(wrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行...");
+    }
+  });
+
+  it("supports tool_drafting detail and does not leak detail on non-tool modes in hideProcess mode", () => {
+    const draftingWrapper = mount(AgentRuntimeStatusBar, {
+      props: {
+        hideProcess: true,
+        status: {
+          mode: "tool_drafting",
+          label: "准备调用工具: 读取...",
+          toolName: "read_file",
+          canonicalToolName: "Read",
+          detail: "读取 Cargo.toml...",
+          startTime: Date.now() - 1000,
+        },
+      },
+    });
+    expect(draftingWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe(
+      "准备调用工具: 读取 · 读取 Cargo.toml"
+    );
+
+    const retryingWrapper = mount(AgentRuntimeStatusBar, {
+      props: {
+        hideProcess: true,
+        status: {
+          mode: "retrying",
+          label: "正在重试（1/3）...",
+          detail: "网络超时",
+          retryAttempt: 1,
+          retryMax: 3,
+          startTime: null,
+        },
+      },
+    });
+    expect(retryingWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("正在重试（1/3）...");
+  });
 });
