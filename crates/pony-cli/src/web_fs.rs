@@ -16,7 +16,9 @@ use std::sync::Arc;
 pub const MAX_FS_LIST_ENTRIES: usize = 500;
 
 /// 禁止远程浏览或授权的敏感凭证目录名（ASCII 大小写不敏感）。
-pub(crate) const SENSITIVE_DIR_SEGMENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
+pub(crate) const SENSITIVE_DIR_SEGMENTS: &[&str] = &[
+    ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".gcloud",
+];
 
 /// 目录列举单条记录。
 #[derive(Debug, Clone, Serialize)]
@@ -37,15 +39,56 @@ pub struct FsListResponse {
     pub truncated: bool,
 }
 
-/// 判断路径中是否包含敏感凭证目录段（`.ssh` / `.gnupg` / `.aws` / `.kube`）。
+/// 判断路径中是否包含敏感凭证目录段（`SENSITIVE_DIR_SEGMENTS` 或相邻两段 `.config/gcloud`）。
 pub(crate) fn has_sensitive_segment(path: &Path) -> bool {
-    path.components().any(|c| {
-        c.as_os_str().to_str().is_some_and(|s| {
-            SENSITIVE_DIR_SEGMENTS
-                .iter()
-                .any(|bad| s.eq_ignore_ascii_case(bad))
-        })
-    })
+    let mut prev_is_config = false;
+    for component in path.components() {
+        let Some(seg) = component.as_os_str().to_str() else {
+            prev_is_config = false;
+            continue;
+        };
+        if SENSITIVE_DIR_SEGMENTS
+            .iter()
+            .any(|bad| seg.eq_ignore_ascii_case(bad))
+        {
+            return true;
+        }
+        if prev_is_config && seg.eq_ignore_ascii_case("gcloud") {
+            return true;
+        }
+        prev_is_config = seg.eq_ignore_ascii_case(".config");
+    }
+    false
+}
+
+/// 判断文件名是否为敏感凭证文件（ASCII 大小写不敏感）。
+fn is_sensitive_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        ".env"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".htpasswd"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "credentials"
+            | "credentials.json"
+    ) || [
+        ".env.",
+        "id_rsa.",
+        "id_ed25519.",
+        "id_ecdsa.",
+        "id_dsa.",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+        || [".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
 }
 
 /// 处理 `GET /v1/fs/list?path=...&show_hidden=true|false&dirs_only=true|false`。
@@ -74,8 +117,9 @@ pub(crate) async fn handle_fs_list(
         Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
     };
 
+    let fs_root = state.fs_root.clone();
     let outcome = run_blocking(state, move || {
-        list_directory_blocking(raw_path, show_hidden, dirs_only)
+        list_directory_blocking(raw_path, fs_root, show_hidden, dirs_only)
     })
     .await;
 
@@ -130,11 +174,17 @@ fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> Result<boo
 )]
 fn list_directory_blocking(
     raw_path: Option<String>,
+    fs_root: Option<PathBuf>,
     show_hidden: bool,
     dirs_only: bool,
 ) -> Result<FsListResponse, (StatusCode, &'static str, String)> {
-    let raw_home = resolve_home_dir();
-    let home_dir = std::fs::canonicalize(&raw_home).unwrap_or(raw_home);
+    let canonical_root = fs_root.map(|root| std::fs::canonicalize(&root).unwrap_or(root));
+    let home_dir = if let Some(ref root) = canonical_root {
+        root.clone()
+    } else {
+        let raw_home = resolve_home_dir();
+        std::fs::canonicalize(&raw_home).unwrap_or(raw_home)
+    };
     let target = raw_path.map_or_else(|| home_dir.clone(), PathBuf::from);
 
     if has_sensitive_segment(&target) {
@@ -169,6 +219,16 @@ fn list_directory_blocking(
             "forbidden_path",
             "browsing sensitive credential directories is not allowed".to_string(),
         ));
+    }
+
+    if let Some(ref root) = canonical_root {
+        if !canonical.starts_with(root) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "forbidden_path",
+                "browsing outside configured workspace root is not allowed".to_string(),
+            ));
+        }
     }
 
     if !canonical.is_dir() {
@@ -208,18 +268,39 @@ fn list_directory_blocking(
             continue;
         }
         let entry_path = entry.path();
+        if has_sensitive_segment(&entry_path) {
+            continue;
+        }
         let is_symlink = std::fs::symlink_metadata(&entry_path)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
-        if is_symlink
-            && std::fs::canonicalize(&entry_path)
-                .is_ok_and(|resolved| has_sensitive_segment(&resolved))
-        {
-            continue;
+        if is_symlink {
+            if let Ok(resolved) = std::fs::canonicalize(&entry_path) {
+                if has_sensitive_segment(&resolved) {
+                    continue;
+                }
+                if canonical_root
+                    .as_ref()
+                    .is_some_and(|root| !resolved.starts_with(root))
+                {
+                    continue;
+                }
+                if !resolved.is_dir()
+                    && resolved
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .is_some_and(is_sensitive_file_name)
+                {
+                    continue;
+                }
+            }
         }
         let is_dir = std::fs::metadata(&entry_path)
             .map(|m| m.is_dir())
             .unwrap_or(false);
+        if (!is_dir || is_symlink) && is_sensitive_file_name(&name) {
+            continue;
+        }
         if dirs_only && !is_dir {
             continue;
         }
@@ -247,7 +328,18 @@ fn list_directory_blocking(
         entries.truncate(MAX_FS_LIST_ENTRIES);
     }
 
-    let parent_path = canonical.parent().map(|p| p.to_string_lossy().into_owned());
+    let parent_path = if let Some(ref root) = canonical_root {
+        if canonical == *root {
+            None
+        } else {
+            canonical
+                .parent()
+                .filter(|p| p.starts_with(root))
+                .map(|p| p.to_string_lossy().into_owned())
+        }
+    } else {
+        canonical.parent().map(|p| p.to_string_lossy().into_owned())
+    };
 
     Ok(FsListResponse {
         current_path: canonical.to_string_lossy().into_owned(),
