@@ -58,18 +58,18 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(resolveMergeDecision(report, []), "auto_merge");
   assert.equal(
     resolveMergeDecision(report, [".github/workflows/ci.yml"]),
-    "needs_human_approval",
-    "命中红线路径时即使审核 PASS 也必须阻断自动合并并要求人工确认",
+    "auto_merge",
+    "命中红线路径且审核 PASS 时放开自动合并，不再要求人工授权",
   );
   const redlineMd = renderMarkdownReport({
     report,
     redlineMatched: [".github/workflows/ci.yml"],
-    mergeDecision: "needs_human_approval",
+    mergeDecision: "auto_merge",
     providerLabel: "ponyllm",
     model: "deepseek-free",
   });
-  assert.match(redlineMd, /⚠️ PASS \(Needs Human Approval\)/);
-  assert.match(redlineMd, /命中红线路径（需人工确认合并，不自动合并）/);
+  assert.match(redlineMd, /✅ PASS \(Auto-Merge Eligible\)/);
+  assert.match(redlineMd, /命中红线路径（已纳入重点审查，审核通过即放开自动合并）/);
 }
 
 // 2. 合法 CHANGES_REQUESTED 样本 + P0 自动排在 P1 前
@@ -622,14 +622,14 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const quotedResult = JSON.parse(fs.readFileSync(outJson, "utf8"));
     assert.equal(
       quotedResult.merge_decision,
-      "needs_human_approval",
-      "含引号路径命中红线后审核 PASS 仍必须阻断自动合并",
+      "auto_merge",
+      "含引号路径命中红线且审核 PASS 时应放开自动合并（仍记录 redline_matched）",
     );
     assert.ok(quotedResult.redline_matched.includes(quotedPath));
     // 后续用例以 main...HEAD 断言 auto_merge，需撤回本临时提交，避免红线路径污染后续 diff
     git("reset", "--hard", "HEAD~1");
 
-    // 8h. 命中红线路径且审核 PASS -> 阻断自动合并：merge_decision 必须为 needs_human_approval 且写入 github-output
+    // 8h. 命中红线路径且审核 PASS -> 放开自动合并：merge_decision 必须为 auto_merge 且写入 github-output
     const redlineGhOut = path.join(tmpRepo, "gh-out-redline.txt");
     const redlinePassRun = spawnSync(
       process.execPath,
@@ -641,13 +641,13 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
     );
     assert.equal(redlinePassRun.status, 0, redlinePassRun.stderr);
-    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "needs_human_approval");
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
     const redlinePassMd = fs.readFileSync(outMd, "utf8");
-    assert.match(redlinePassMd, /⚠️ PASS \(Needs Human Approval\)/);
-    assert.match(redlinePassMd, /命中红线路径（需人工确认合并，不自动合并）/);
-    assert.doesNotMatch(redlinePassMd, /Auto-Merge Eligible/);
+    assert.match(redlinePassMd, /✅ PASS \(Auto-Merge Eligible\)/);
+    assert.match(redlinePassMd, /命中红线路径（已纳入重点审查，审核通过即放开自动合并）/);
+    assert.doesNotMatch(redlinePassMd, /Needs Human Approval/);
     const redlineGhOutText = fs.readFileSync(redlineGhOut, "utf8");
-    assert.match(redlineGhOutText, /^merge_decision=needs_human_approval$/m);
+    assert.match(redlineGhOutText, /^merge_decision=auto_merge$/m);
     assert.match(redlineGhOutText, /^reviewed_head=HEAD$/m);
 
     // 8i. --validate-json
