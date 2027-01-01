@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct AcpCliArgs {
     agent: Option<String>,
     list: bool,
+    doctor: bool,
     /// B185：`--list-sessions`（列**该 agent 的会话**；与 `--list` 的 agent 清单语义严格区分）。
     list_sessions: bool,
     /// B185：`--list-sessions` 的分页游标（原样透传给 `session/list`）。
@@ -70,7 +71,7 @@ fn acp_early_log_redirection(args: &[String]) {
     }
 }
 
-/// `pony acp [--agent <id>] [--list] [-p|--prompt <text>] [--output-format jsonl|sse]
+/// `pony acp [--agent <id>] [--list] [--doctor] [-p|--prompt <text>] [--output-format jsonl|sse]
 ///              [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]`
 ///
 /// 失败一律「非 0 + stderr 带真源错误码」，绝不 panic、绝不在 stdin 上等输入（无 REPL）。
@@ -92,6 +93,12 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
             "--list 与 --list-sessions 互斥（前者列 agent 清单，后者列某 agent 的会话）",
         );
     }
+    if parsed.doctor && (parsed.list || parsed.list_sessions || parsed.prompt.is_some()) {
+        return acp_usage_error(
+            program_name,
+            "--doctor 与 --list / --list-sessions / --prompt 互斥",
+        );
+    }
 
     if parsed.output_format == OutputFormat::Json {
         return acp_usage_error(
@@ -103,14 +110,22 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
         );
     }
 
-    // 1) `--list`：内置 + 用户清单逐行 JSON（缺文件回落内置两条默认）。
+    // 1) `--list`：内置 + 用户清单逐行 JSON（缺文件回落内置默认）。
     if parsed.list {
         return acp_list_agents(program_name);
     }
 
-    // 2) 非 `--list` 必须显式 --agent（不静默进入默认流程）。
+    // 1.5) `--doctor`：只读体检所有已配置外部 ACP agent 的本机可用性与版本。
+    if parsed.doctor {
+        return acp_doctor_agents(program_name);
+    }
+
+    // 2) 非 `--list` / `--doctor` 必须显式 --agent（不静默进入默认流程）。
     let Some(agent_id) = parsed.agent.clone() else {
-        return acp_usage_error(program_name, "acp 模式必须显式给出 --agent <id>（--list 除外）");
+        return acp_usage_error(
+            program_name,
+            "acp 模式必须显式给出 --agent <id>（--list / --doctor 除外）",
+        );
     };
     let spec = match pony_agent_core::acp::config::resolve_agent(&agent_id) {
         Ok(spec) => spec,
@@ -206,6 +221,7 @@ fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs,
     let mut parsed = AcpCliArgs {
         agent: None,
         list: false,
+        doctor: false,
         list_sessions: false,
         session_cursor: None,
         session_limit: None,
@@ -223,6 +239,7 @@ fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs,
                 return Err(ExitCode::Success.code());
             }
             "--list" => parsed.list = true,
+            "--doctor" => parsed.doctor = true,
             "--list-sessions" => parsed.list_sessions = true,
             "--session-cursor" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.session_cursor = Some(value),
@@ -454,7 +471,7 @@ fn acp_list_sessions(
 fn acp_usage_error(program_name: &str, message: &str) -> i32 {
     eprintln!("\x1b[31mArgument Error:\x1b[0m {message}");
     eprintln!(
-        "用法：{prog} acp [--agent <id>] [--list] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout <duration>] [--timeout-secs <n>] [--resume <session-id>]",
+        "用法：{prog} acp [--agent <id>] [--list] [--doctor] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout <duration>] [--timeout-secs <n>] [--resume <session-id>]",
         prog = program_label(program_name)
     );
     ExitCode::Usage.code()
@@ -491,6 +508,38 @@ fn acp_list_agents(program_name: &str) -> i32 {
             Err(error) => {
                 eprintln!(
                     "[{prog}] acp_unavailable: --list 序列化失败：{error}",
+                    prog = program_label(program_name)
+                );
+                return ExitCode::Internal.code();
+            }
+        }
+    }
+    ExitCode::Success.code()
+}
+
+/// `--doctor`：逐条 JSON 输出已配置外部 ACP agent 的本机可用性与版本（只读体检）。
+fn acp_doctor_agents(program_name: &str) -> i32 {
+    let reports = match pony_agent_core::acp::host::probe_agents() {
+        Ok(reports) => reports,
+        Err(error) => {
+            eprintln!(
+                "[{prog}] {}: {error}",
+                error.code(),
+                prog = program_label(program_name)
+            );
+            return ExitCode::Config.code();
+        }
+    };
+    for report in reports {
+        match serde_json::to_string(&report) {
+            Ok(text) => {
+                if emit_stdout_line(&text, program_name) {
+                    return ExitCode::Success.code();
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "[{prog}] acp_unavailable: --doctor 序列化失败：{error}",
                     prog = program_label(program_name)
                 );
                 return ExitCode::Internal.code();
@@ -623,9 +672,11 @@ fn acp_session_error(
         AcpTransportError::AuthRequired(_) => ExitCode::PermissionDenied.code(),
         AcpTransportError::Timeout(_) => ExitCode::Timeout.code(),
         AcpTransportError::Protocol(_) => ExitCode::Internal.code(),
-        AcpTransportError::Agent(_) | AcpTransportError::Refused(_) | AcpTransportError::Unavailable(_) => {
-            ExitCode::ToolFailure.code()
-        }
+        AcpTransportError::Agent(_)
+        | AcpTransportError::Refused(_)
+        | AcpTransportError::Unavailable(_)
+        | AcpTransportError::RateLimited { .. }
+        | AcpTransportError::QuotaExceeded { .. } => ExitCode::ToolFailure.code(),
         AcpTransportError::Unsupported(message) => {
             eprintln!(
                 "[{prog}] acp_method_not_supported: {message}",
@@ -681,9 +732,11 @@ fn print_acp_usage(program_name: &str) {
     println!();
     println!("Options:");
     println!("  --agent <id>               ACP agent id from the acp-agents.json list (opencode | antigravity | ...)");
-    println!("                             required unless --list is given (no REPL in this mode)");
+    println!("                             required unless --list or --doctor is given (no REPL in this mode)");
     println!("  --list                     Print every configured ACP agent as one JSON object per line");
     println!("                             {{id,label,command,args,builtin}}; exit 0");
+    println!("  --doctor                   Probe configured ACP agents for local availability and version as JSONL");
+    println!("                             (mutually exclusive with --list / --list-sessions / --prompt); exit 0");
     println!("  -p, --prompt <text>        Run a single delegated turn with the given prompt");
     println!("  --output-format <fmt>      text | jsonl | sse (default: text; jsonl/sse: stdout = events only)");
     println!("  --workspace <dir>          Absolute workspace root for session/new (default: current dir)");

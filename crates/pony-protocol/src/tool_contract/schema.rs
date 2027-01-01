@@ -897,7 +897,8 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "tier": { "type": "string", "enum": ["workhorse", "flagship"], "description": "可选模型等级：workhorse（主力，默认：探索/检索/编码/测试/重构等日常子任务）| flagship（旗舰，配额稀缺：仅用于复杂架构规划/深度评审/疑难诊断或 workhorse 失败后升级接力）。已配置智选池且非 fork 续跑时省略默认优先路由至 workhorse（无可用 workhorse 时回落宿主/全局默认）" },
                     "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "可选必需能力标签（如 image_input/img, video_input/vid, audio_input/aud, reasoning/reason, tools）；不满足时严格失败拒绝" },
                     "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）" },
-                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 fork_from 互斥" }
+                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 fork_from 互斥" },
+                    "external_agent": { "type": "string", "description": "可选外部 ACP agent ID（如 opencode、gemini、cursor、deepseek-harness、claude-acp、codex-acp、antigravity 或自定义 ID）；传入时由外部 ACP agent 执行该子任务，与 provider_id/model_id/model/tier 互斥" }
                 },
                 "required": ["prompt", "description"],
                 "additionalProperties": false
@@ -935,7 +936,8 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "tier": { "type": "string", "enum": ["workhorse", "flagship"], "description": "可选模型等级：workhorse（主力，默认：所有并行队友的编码/测试/调研/执行任务）| flagship（旗舰，配额稀缺：禁止批量分配给并行队友，仅限单点架构评审或疑难升级）。已配置智选池且为 fresh 上下文时省略默认优先路由至 workhorse（无可用 workhorse 时回落宿主/全局默认）" },
                     "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "可选必需能力标签（如 image_input/img, video_input/vid, audio_input/aud, reasoning/reason, tools）；不满足时严格失败拒绝" },
                     "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）。并行队友常规任务优先 low 或 medium" },
-                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 context=fork 互斥" }
+                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 context=fork 互斥" },
+                    "external_agent": { "type": "string", "description": "可选外部 ACP agent ID（如 opencode、gemini、cursor、deepseek-harness、claude-acp、codex-acp、antigravity 或自定义 ID）；传入时该队友由外部 ACP agent 驱动（Host-Driven 模式，支持 send_message 续接与 interrupt_agent 取消），与 provider_id/model_id/model/tier 互斥" }
                 },
                 "required": ["name", "description", "prompt"],
                 "additionalProperties": false
@@ -1171,13 +1173,13 @@ fn acp_delegate_tool_definition() -> ToolDefinition {
             // C0.5：结果契约必须对模型可见 —— 成功轮与截断轮都回传 `finalText`（外部 agent 最终
             // 正文，超 32000 字符只保留前缀），空正文时 summary 明示未返回文本；仅拒绝/取消/错误
             // 不产 `finalText`，须按 `error.code` 处置。
-            description: "把一段任务委派给外部 ACP agent 执行，返回该 agent 的最终结果：成功轮与截断轮（stopReason=`max_tokens`/`max_turn_requests`）都回传 `finalText`（外部 agent 最终正文，超过 32000 字符只保留前缀并置 `finalTextTruncated=true`；截断轮另带 `truncated=true`），并含可选 `usage`（used/size/cost）；无正文时 `finalText` 为空串且 summary 明示未返回文本。仅拒绝/取消/错误不返回 `finalText`，须按 `error.code` 处置。可用 agent id：`opencode`、`antigravity`（内置）；自定义 agent 见 `pony acp --list`。",
+            description: "把一段任务委派给外部 ACP agent 执行，返回该 agent 的最终结果：成功轮与截断轮（stopReason=`max_tokens`/`max_turn_requests`）都回传 `finalText`（外部 agent 最终正文，超过 32000 字符只保留前缀并置 `finalTextTruncated=true`；截断轮另带 `truncated=true`），并含可选 `usage`（used/size/cost）、`externalSessionId` 与可选 `worktreePath`；无正文时 `finalText` 为空串且 summary 明示未返回文本。仅拒绝/取消/错误不返回 `finalText`，须按 `error.code` 处置。可用 agent id：`opencode`、`antigravity`、`gemini`、`cursor`、`deepseek-harness`、`claude-acp`、`codex-acp`（内置）；自定义 agent 见 `pony acp --list`。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "ACP agent id：`opencode` 或 `antigravity`（内置）；自定义 agent 见 `pony acp --list`"
+                        "description": "ACP agent id：`opencode`、`antigravity`、`gemini`、`cursor`、`deepseek-harness`、`claude-acp`、`codex-acp`（内置）；自定义 agent 见 `pony acp --list`"
                     },
                     "prompt": {
                         "type": "string",
@@ -1190,6 +1192,19 @@ fn acp_delegate_tool_definition() -> ToolDefinition {
                     "timeoutMs": {
                         "type": "integer",
                         "description": "整轮委派超时毫秒数（缺省由执行策略决定）"
+                    },
+                    "resumeSessionId": {
+                        "type": "string",
+                        "description": "可选：要恢复的既有外部 ACP 会话 ID（通过 session/load 续接上下文）"
+                    },
+                    "useWorktree": {
+                        "type": "boolean",
+                        "description": "可选：是否为本次委派创建独立 Git Worktree 隔离目录执行并返回 worktreePath"
+                    },
+                    "additionalDirectories": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选：向外部 ACP agent 额外暴露的绝对目录路径列表（禁止 glob）"
                     }
                 },
                 "required": ["agent", "prompt"],

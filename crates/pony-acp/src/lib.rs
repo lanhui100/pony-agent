@@ -18,6 +18,8 @@ pub mod delegate_events;
 pub mod handlers;
 /// ACP 宿主桥（B163）：Tauri 命令 / 前端用的薄入口（list / run / cancel）。
 pub mod host;
+/// 外部 ACP agent 可用性探测（`pony acp --doctor` / `acp_probe_agents`）。
+pub mod probe;
 /// ACP agent 子进程树回收（B165）：Windows 用 Job Object 纳管孙进程。
 pub mod process_tree;
 pub mod protocol;

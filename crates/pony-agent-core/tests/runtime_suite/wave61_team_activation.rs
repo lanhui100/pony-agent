@@ -984,6 +984,7 @@ fn spawn_inert_teammate(engine: Arc<ScenarioEngine>, tag: &str) -> (Arc<Scenario
         required_capabilities: None,
         reasoning_effort: None, preset: None,
         timeout: None,
+        external_agent: None,
     })
     .expect("C7 前置失败：spawn_teammate 必须成功");
     assert_eq!(
@@ -1633,6 +1634,7 @@ fn run_c8_body() {
         required_capabilities: None,
         reasoning_effort: None, preset: None,
         timeout: None,
+        external_agent: None,
     };
 
     // (1) Some(root)：父根必须逐字透传。

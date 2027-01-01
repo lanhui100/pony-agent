@@ -96,6 +96,7 @@ fn fake_spec(mode: &str, arg: Option<&str>) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env: true,
         mcp_servers: None,
+        protocol: None,
     }
 }
 
@@ -314,10 +315,10 @@ fn contract_nfr_constants_match_baseline() {
 
 // ───────────────────────────── config 契约（内置回退 / 未知字段 / 错误码） ─────────────────────────────
 
-/// 内置两条默认 agent 是**数据契约**（opencode → `opencode acp`、antigravity → `agy acp`）。
+/// 内置默认 agent 是**数据契约**（首两条保持 opencode → `opencode acp`、antigravity → `agy acp`，Phase 1A 扩展至 7 条）。
 #[test]
 fn contract_config_builtin_agents_data() {
-    assert_eq!(BUILTIN_AGENTS.len(), 2, "内置 agent 必须恰好两条");
+    assert_eq!(BUILTIN_AGENTS.len(), 7, "内置 agent 必须恰好七条");
     assert_eq!(BUILTIN_AGENTS[0].id, "opencode");
     assert_eq!(BUILTIN_AGENTS[0].command, "opencode");
     assert_eq!(BUILTIN_AGENTS[0].args, &["acp"]);
@@ -326,7 +327,7 @@ fn contract_config_builtin_agents_data() {
     assert_eq!(BUILTIN_AGENTS[1].args, &["acp"]);
 
     let specs = builtin_agent_specs();
-    assert_eq!(specs.len(), 2, "builtin_agent_specs 必须物化两条默认");
+    assert_eq!(specs.len(), 7, "builtin_agent_specs 必须物化七条默认");
     assert_eq!(specs[0].id, "opencode");
     assert_eq!(specs[0].command, "opencode");
     assert_eq!(specs[0].args, vec!["acp".to_string()]);
@@ -382,6 +383,7 @@ fn sample_spec(id: &str, command: &str) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint { fs: false, terminal: false },
         inherit_proxy_env: true,
         mcp_servers: None,
+        protocol: None,
     }
 }
 
@@ -394,7 +396,7 @@ fn contract_config_missing_file_falls_back_to_builtin() {
         assert_eq!(agents_file_path(), expected_file, "配置路径必须落在隔离的 XDG 配置目录");
 
         let agents = load_agents().expect("缺文件时必须回落到内置默认，而不是报错");
-        assert_eq!(agents.len(), 2, "缺文件回落后必须恰好两条内置默认");
+        assert_eq!(agents.len(), 7, "缺文件回落后必须恰好七条内置默认");
         assert!(agents.iter().any(|spec| spec.id == "opencode"));
         assert!(agents.iter().any(|spec| spec.id == "antigravity"));
 

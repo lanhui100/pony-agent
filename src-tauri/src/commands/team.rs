@@ -373,6 +373,7 @@ pub(crate) fn team_spawn_teammate(
         allowed_tools,
         use_worktree,
         preset: None,
+        external_agent: None,
     };
     control_plane.with_team_registry(|| {
         spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
@@ -797,6 +798,7 @@ mod tests {
             allowed_tools: None,
             use_worktree: None,
             preset: None,
+            external_agent: None,
         };
 
         // 未登记 team-* 伪造会话不得派生

@@ -390,6 +390,7 @@ fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
         required_capabilities: None,
         reasoning_effort: None, preset: None,
         timeout: None,
+        external_agent: None,
     }
 }
 

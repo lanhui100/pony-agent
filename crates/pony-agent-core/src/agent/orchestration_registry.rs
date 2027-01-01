@@ -42,6 +42,9 @@ pub struct TeamRegistry {
     teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
     teammate_parent_policies:
         Mutex<Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>,
+    teammate_external_agents: Mutex<Option<HashMap<String, String>>>,
+    teammate_external_sessions: Mutex<Option<HashMap<String, String>>>,
+    teammate_external_last_replies: Mutex<Option<HashMap<String, String>>>,
     settlement_signal_listeners:
         Mutex<Vec<(u64, crate::agent::orchestration::SettlementSignalListener)>>,
     activity_version: Mutex<u64>,
@@ -105,6 +108,9 @@ impl TeamRegistry {
             teammate_use_worktree: Mutex::new(None),
             teammate_last_active_ms: Mutex::new(None),
             teammate_parent_policies: Mutex::new(None),
+            teammate_external_agents: Mutex::new(None),
+            teammate_external_sessions: Mutex::new(None),
+            teammate_external_last_replies: Mutex::new(None),
             settlement_signal_listeners: Mutex::new(Vec::new()),
             activity_version: Mutex::new(0),
             activity_changed: Condvar::new(),
@@ -234,6 +240,24 @@ impl TeamRegistry {
 
     pub(crate) fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
         recover(&self.teammate_last_active_ms)
+    }
+
+    pub(crate) fn teammate_external_agents(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, String>>> {
+        recover(&self.teammate_external_agents)
+    }
+
+    pub(crate) fn teammate_external_sessions(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, String>>> {
+        recover(&self.teammate_external_sessions)
+    }
+
+    pub(crate) fn teammate_external_last_replies(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, String>>> {
+        recover(&self.teammate_external_last_replies)
     }
 
     pub(crate) fn settlement_signal_listeners(

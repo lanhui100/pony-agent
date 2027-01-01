@@ -127,6 +127,7 @@ fn spec_for_env_dump(out_file: &Path, inherit_proxy_env: bool) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env,
         mcp_servers: Some(Vec::new()),
+        protocol: None,
     }
 }
 

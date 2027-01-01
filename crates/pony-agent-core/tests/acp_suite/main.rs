@@ -24,3 +24,4 @@ mod acp_realtime_permission;
 mod acp_session_lifecycle;
 mod acp_tool_permission_e2e;
 mod acp_updates_meta;
+mod acp_v2_phase1a_contract;
