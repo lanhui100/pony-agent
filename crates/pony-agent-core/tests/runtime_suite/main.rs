@@ -43,6 +43,7 @@ mod team_state_observability_test;
 mod team_task_order_contract;
 mod teammate_e2e_communication_test;
 mod teammate_git_identity_test;
+mod teammate_scope_update_test;
 mod three_faults_red_contract;
 mod ts_contract_snapshot;
 mod w2_provider_inheritance_test;

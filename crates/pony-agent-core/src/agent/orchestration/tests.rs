@@ -360,6 +360,7 @@ pub(super) mod subagent_and_host_session_tests {
             model: None,
             started_at_ms: None,
             finished_at_ms: None, preset_id: None,
+            write_scopes: None,
         };
         {
             let mut lock = TEAM_STATE.teammates();
@@ -1217,6 +1218,7 @@ pub(super) mod cross_session_authorization_tests {
                     started_at_ms: None,
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }
@@ -1301,6 +1303,7 @@ pub(super) mod cross_session_authorization_tests {
                     started_at_ms: None,
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }
@@ -1534,6 +1537,7 @@ pub(super) mod task_reopen_reassign_tests {
                     started_at_ms: None,
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }
@@ -1714,6 +1718,7 @@ pub(super) mod task_reopen_reassign_tests {
                     started_at_ms: None,
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }
@@ -2475,6 +2480,7 @@ mod adversarial_lifecycle_regression_tests {
                     started_at_ms: None,
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }
@@ -2742,6 +2748,7 @@ mod adversarial_lifecycle_regression_tests {
                     started_at_ms: Some(1),
                     finished_at_ms: None,
                     preset_id: None,
+                    write_scopes: None,
                 },
             );
         }

@@ -95,6 +95,7 @@ fn team_registry_is_instance_scoped_and_isolated() {
             started_at_ms: None,
             finished_at_ms: None,
             preset_id: None,
+            write_scopes: None,
         },
     );
 

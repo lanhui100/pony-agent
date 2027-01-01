@@ -355,6 +355,8 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
     // interrupt_agent target 描述补充支持 subagent_id ⇒ 同提交更新 golden hash。
     ("builtin:interrupt_agent", "interrupt_agent", "interactive", "model_visible", 0x28e51aec831fc0cb),
+    // B1797337463915：Lead 动态更新已派生队友写域/工具白名单。
+    ("builtin:update_teammate_scope", "update_teammate_scope", "interactive", "model_visible", 0x5dc31440e9054dd4),
     ("builtin:drain_inbox", "drain_inbox", "interactive", "model_visible", 0xff4f114de2906fae),
     ("builtin:team_task_create", "team_task_create", "write", "model_visible", 0x7d98c38564e6279b),
     ("builtin:team_task_update", "team_task_update", "write", "model_visible", 0xbd3f3a3f0d64c27c),
@@ -413,8 +415,8 @@ fn t1_builtin_surface_identity_is_frozen() {
     // Assert 1 — 数量冻结
     assert_eq!(
         registry.descriptors.len(),
-        47,
-        "内建 descriptor 数量必须保持 47，实际 {}",
+        48,
+        "内建 descriptor 数量必须保持 48，实际 {}",
         registry.descriptors.len()
     );
     assert_eq!(
@@ -515,8 +517,8 @@ fn t1_all_46_builtin_primitives_reach_a_handler() {
     );
     assert_eq!(
         descriptors.len(),
-        47,
-        "遍历基数必须恰好是 47 个内建 primitive，实际 {}",
+        48,
+        "遍历基数必须恰好是 48 个内建 primitive，实际 {}",
         descriptors.len()
     );
 }
@@ -1610,17 +1612,17 @@ fn t1_appending_one_external_tool_keeps_the_builtin_provider_view_byte_identical
     let baseline_views = surface_contract_views(&baseline_tools);
     let observed_views = surface_contract_views(&with_external);
 
-    // Assert 1 — 内建模型可见面必须是 40 项（数量不因外部追加而漂移）
+    // Assert 1 — 内建模型可见面必须是 41 项（数量不因外部追加而漂移）
     assert_eq!(
         baseline_views.len(),
-        40,
-        "内建模型可见工具面必须恰好 40 项，实际 {}",
+        41,
+        "内建模型可见工具面必须恰好 41 项，实际 {}",
         baseline_views.len()
     );
     assert_eq!(
         observed_views.len(),
-        41,
-        "追加 1 个外部工具后必须恰好 41 项（40 内建 + 1 外部），实际 {}（疑似落入 legacy fallback）",
+        42,
+        "追加 1 个外部工具后必须恰好 42 项（41 内建 + 1 外部），实际 {}（疑似落入 legacy fallback）",
         observed_views.len()
     );
 
