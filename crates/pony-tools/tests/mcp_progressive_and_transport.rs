@@ -617,8 +617,8 @@ fn blocking_streamable_http_client_connects_from_std_thread_and_inside_tokio_run
 #[test]
 fn parse_mcp_config_supports_streamable_http_tool_loading_and_rejects_invalid_entries() {
     let _env = EnvGuard::new(&[
-        ("PONY_MCP_TEST_WAVE1_TOKEN", "tok-wave1-xyz"),
-        ("PONY_MCP_TEST_WAVE1_HOST", "evil.example"),
+        ("MCP_TEST_WAVE1_TOKEN", "tok-wave1-xyz"),
+        ("MCP_TEST_WAVE1_HOST", "evil.example"),
     ]);
 
     let config_json = json!({
@@ -628,7 +628,7 @@ fn parse_mcp_config_supports_streamable_http_tool_loading_and_rejects_invalid_en
                 "transport": "streamable-http",
                 "url": "http://127.0.0.1:8787/mcp",
                 "headers": {
-                    "Authorization": "${env:PONY_MCP_TEST_WAVE1_TOKEN}"
+                    "Authorization": "${env:MCP_TEST_WAVE1_TOKEN}"
                 },
                 "timeoutMs": 4500,
                 "toolLoading": "on-demand",
@@ -649,7 +649,7 @@ fn parse_mcp_config_supports_streamable_http_tool_loading_and_rejects_invalid_en
             "bad-forbidden-header": {
                 "url": "http://127.0.0.1:8787/mcp",
                 "headers": {
-                    "Host": "${env:PONY_MCP_TEST_WAVE1_HOST}"
+                    "Host": "${env:MCP_TEST_WAVE1_HOST}"
                 }
             },
             "bad-tool-loading": {
