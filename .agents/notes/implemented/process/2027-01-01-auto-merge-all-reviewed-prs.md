@@ -13,7 +13,7 @@ Status: implemented
 1. **经过 Pony Agent Review 且通过的 PR 全部放开自动合并**：`scripts/pr-review.mjs` 中的 `resolveMergeDecision(report, _redlineMatched)` 在 `!report.pass` 时返回 `changes_requested`，在 `report.pass === true` 时一律返回 `auto_merge`，不再因命中红线路径返回 `needs_human_approval`。
 2. **保留红线强制审查与高风险提示**：`.github/redline-paths.txt` 与 `redline-gate` / `resolve-review-target` 保持不变——命中红线路径的 PR 依然**不可**走纯文案跳过路径，必须经过 Pony Agent Review 审查，且评审提示词与评论中继续标明命中的红线路径（`redline_matched`），仅将合并判定放开为自动合并。
 3. **保留历史评论向后兼容**：`scripts/pr-review.mjs` 的 `VALID_MERGE_DECISIONS` 仍保留 `"needs_human_approval"`，确保增量复审读取历史 PR 审核评论时不会解析失败。
-4. **同步文档与测试契约**：更新 `.github/redline-paths.txt`、`.github/workflows/pr-review.yml`、`.agents/skills/pr-review/SKILL.md` 及 `scripts/pr-review.spec.mjs`，使脚本、工作流注释、审核技能与单测/端到端断言保持一致。
+4. **同步文档与测试契约**：更新 `AGENTS.md`（§4 第 3 条）、`.github/redline-paths.txt`、`.github/workflows/pr-review.yml`、`.agents/skills/pr-review/SKILL.md` 及 `scripts/pr-review.spec.mjs`，使治理根文档、脚本、工作流注释、审核技能与单测/端到端断言保持一致。
 
 ## Alternatives considered
 
