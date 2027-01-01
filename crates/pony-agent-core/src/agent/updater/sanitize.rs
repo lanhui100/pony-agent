@@ -129,8 +129,10 @@ pub fn sanitize_error_text(raw: &str) -> String {
     while let Some(rel) = raw[cursor..].find("://") {
         let scheme_end = cursor + rel;
         let scheme_start = raw[cursor..scheme_end]
-            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
-            .map_or(cursor, |idx| cursor + idx + 1);
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+            .map_or(cursor, |(idx, ch)| cursor + idx + ch.len_utf8());
         let scheme = &raw[scheme_start..scheme_end];
 
         if scheme.is_empty() || !scheme.as_bytes()[0].is_ascii_alphabetic() {

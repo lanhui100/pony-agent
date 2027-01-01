@@ -838,6 +838,20 @@ fn sanitize_error_text_handles_ipv6_literals_and_bracketed_urls() {
 
     let wrapped = "failed [https://example.com/a?sig=leak123]";
     assert_eq!(sanitize_error_text(wrapped), "failed [https://example.com/a]");
+
+    // 回归：中文/全角标点紧邻 URL 时不得在非 UTF-8 字符边界切片 panic
+    assert_eq!(
+        sanitize_error_text("更新地址非法：https://h/p?sig=leak"),
+        "更新地址非法：https://h/p"
+    );
+    assert_eq!(
+        sanitize_error_text("（https://h/x?token=t）"),
+        "（https://h/x）"
+    );
+    assert_eq!(
+        sanitize_error_text("代理错误：http://alice:secret@proxy.local:7890/path?sig=1（重试）"),
+        "代理错误：http://***@proxy.local:7890/path（重试）"
+    );
 }
 
 #[test]
