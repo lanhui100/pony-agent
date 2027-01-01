@@ -194,6 +194,9 @@ impl<W: Write> TerminalUpdateProgress<W> {
                 let _ = writeln!(self.writer, "回验 v{version}...");
                 let _ = self.writer.flush();
             }
+            UpdateProgressEvent::Finished => {
+                self.finish();
+            }
         }
     }
 

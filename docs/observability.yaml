@@ -7,7 +7,7 @@
 
 service: pony-agent
 kind: desktop
-reviewed_at: "2026-12-31"
+reviewed_at: "2027-01-01"
 
 dimensions:
   tracing:
@@ -1861,3 +1861,22 @@ note: >-
   (3) 行为门落在测试层：`crates/pony-tui/tests/bots_composer_input_contract.rs`、`crates/pony-tui/src/tui/bots/*` 内单测、
   `crates/pony-tui/src/tui/tests/shortcuts_help_tests.rs` 与 `history_agents_backfill_tests.rs`。
   提交信息须带 [decl-change-approved]。
+
+  【update-ux-and-release-notes 归属登记（2027-01-01）｜CLI 更新默认静默 + 出错脱敏 debug + 跨端更新内容展示（ADR：.agents/notes/implemented/feature/2027-01-01-update-ux-and-release-notes.md）】
+  一行结论：**在既有 `pony update` 与桌面端更新检测链路内收敛日志噪声、补齐 URL/凭据脱敏并新增独立只读更新说明拉取（3s 超时 / 64 KiB 上限 / 失败静默降级），不新增常驻后台任务、不新增指标或远端日志出口**，四维归属维持不变。
+  (1) 四维归属：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 仍结构性 N-A（理由同本文档维度声明：
+      桌面/CLI 进程随用户启停、无常驻监听地址、无 Service、无容器日志路径）。
+  (2) 变更事实：① `crates/pony-agent-core/src/agent/updater/sanitize.rs` 新增 `PhaseLogBuffer`（默认静默缓冲，
+      `--verbose`/`-v` 实时直出 stderr，失败时一次性吐出 `诊断日志（debug）：`）与 `sanitize_url_for_log` /
+      `sanitize_error_text` / `sanitize_path_for_display`（剥离 URL `userinfo`、`query`、`fragment` 并缩写主目录为 `~`）；
+      ② `crates/pony-agent-core/src/agent/updater/notes.rs` 复用既有 `get_following_redirects` 白名单客户端最佳努力拉取
+      `{mirror_base}/notes/pony-cli-<X.Y.Z>.md`（3s 超时、64 KiB 硬上限、剥离 ANSI/控制字符，不改动 `pony-cli-latest.json` schema），
+      GitHub 兜底复用 release `body`；③ 桌面端 `src/lib/update-check.ts` 与 `src/components/config/ConfigGeneralSection.vue`
+      解析清洗 `notes`/`body` 并以纯文本插值渲染（禁止 `v-html`）；④ `.github/workflows/release.yml` 同步上传版本化
+      `notes/pony-cli-<ver>.md` 至 MinIO 并纳入公网 HEAD 回验。
+  (3) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` / `error_classifier` 与 `cli_update_artifact` 必经点均未放宽。
+  (4) 行为门：`crates/pony-agent-core/src/agent/updater/tests.rs`、`crates/pony-tui/src/tui/tests/cli_self_update_tests.rs`、
+      `crates/pony-tui/tests/cli_update_stderr_contract.rs`、`tests/update-check.spec.ts`、`tests/ConfigGeneralSectionUpdate.spec.ts`、
+      `npm run contract:cli` 与 `npm run install-script:selftest`。
+  (5) 声明变更批准：本段随实现同提交落定（提交信息携带 `[decl-change-approved]`）。

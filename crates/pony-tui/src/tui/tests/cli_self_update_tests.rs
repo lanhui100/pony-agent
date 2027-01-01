@@ -349,11 +349,13 @@
                 force,
                 pin,
                 json,
+                verbose,
             } => {
                 assert!(!check, "裸 `pony update` 必须是「检查并安装」而非 --check");
                 assert!(!force, "默认不得允许降级/重装");
                 assert!(pin.is_none(), "默认不得指定版本");
                 assert!(!json, "默认输出人可读收据而非 JSON");
+                assert!(!verbose, "默认静默阶段日志，不得自动开启 verbose");
             }
             other => panic!("`pony update` 必须解析为 CliAction::Update，实际={other:?}"),
         }
@@ -363,9 +365,15 @@
     fn parse_cli_action_update_recognises_each_flag() {
         // --check
         match parse_cli_action(&args(&["update", "--check"])) {
-            CliAction::Update { check, force, pin, json } => {
+            CliAction::Update {
+                check,
+                force,
+                pin,
+                json,
+                verbose,
+            } => {
                 assert!(check, "--check 必须置位 check");
-                assert!(!force && pin.is_none() && !json);
+                assert!(!force && pin.is_none() && !json && !verbose);
             }
             other => panic!("`update --check` 必须解析为 Update，实际={other:?}"),
         }
@@ -377,6 +385,16 @@
                 assert!(!check);
             }
             other => panic!("`update --json` 必须解析为 Update，实际={other:?}"),
+        }
+
+        // --verbose / -v
+        for flag in ["--verbose", "-v"] {
+            match parse_cli_action(&args(&["update", flag])) {
+                CliAction::Update { verbose, .. } => {
+                    assert!(verbose, "{flag} 必须置位 verbose");
+                }
+                other => panic!("`update {flag}` 必须解析为 Update，实际={other:?}"),
+            }
         }
 
         // --force --pin <ver>
@@ -906,6 +924,7 @@
                 check: false,
                 force: false,
                 pin: None,
+                verbose: false,
             },
         )
         .expect_err("超限制品必须被拒绝（run_self_update 不得返回 Ok）");
@@ -1111,6 +1130,7 @@
             content_mismatch: true,
             install_path: PathBuf::from("/home/u/.local/bin/pony"),
             sha256: "a".repeat(64),
+            release_notes: None,
         };
 
         let mismatch_text = format_update_outcome(&base, false);
@@ -1362,6 +1382,7 @@
                 check: false,
                 force: false,
                 pin: Some(pinned_version.clone()),
+                verbose: false,
             },
         )
         .expect("镜像 --pin 未命中时应自动回退 GitHub 精确安装目标版本");
@@ -1370,4 +1391,132 @@
         assert_eq!(outcome.latest_version, pinned_version);
         assert_eq!(std::fs::read(&target).expect("读新二进制"), pinned_payload);
         assert!(dir.leftover_artifacts().is_empty());
+    }
+
+    /// MinIO 镜像含独立 `notes/pony-cli-<ver>.md` 时：成功安装与 `--check` 均透出清洗后的更新内容；
+    /// 同时在人可读与 `--json` 收据中展示。
+    #[test]
+    fn minio_mirror_fetches_and_formats_release_notes() {
+        let dir = TempDir::new("mirror-notes");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let sha = sha256_hex(&payload);
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha, payload.len() as u64);
+        let notes_md = "\x1b[32m## ✨ Features/新功能\x1b[0m\n- feat(update): 支持展示更新内容 \\#410 ([deadbeef])\n";
+
+        let mirror = MockServer::start(vec![
+            ("/pony-agent/pony-cli-latest.json".to_string(), Route::Json(manifest)),
+            (
+                format!("/pony-agent/notes/pony-cli-{version}.md"),
+                Route::Json(notes_md.to_string()),
+            ),
+            (format!("/pony-agent/{asset}"), Route::Bytes(payload)),
+        ]);
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+        ]);
+
+        let checked = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions {
+                check: true,
+                force: false,
+                pin: None,
+                verbose: false,
+            },
+        )
+        .expect("--check 应成功并附带更新内容");
+        assert!(!checked.updated);
+        let notes = checked
+            .release_notes
+            .as_deref()
+            .expect("MinIO 存在独立 notes 文件时应读取到 release_notes");
+        assert!(!notes.contains('\x1b'), "ANSI 转义必须已被剥离：{notes:?}");
+        assert!(notes.contains("支持展示更新内容"));
+
+        let human = format_update_outcome(&checked, false);
+        assert!(human.contains("更新内容"), "人可读输出应展示更新内容：{human}");
+        assert!(human.contains("支持展示更新内容 #410"), "{human}");
+
+        let json_receipt = format_update_outcome(&checked, true);
+        assert!(
+            json_receipt.contains("\"release_notes\""),
+            "JSON 收据应透出 release_notes：{json_receipt}"
+        );
+    }
+
+    /// GitHub 兜底路径复用 Release 的 `body` 作为更新内容，且 MinIO notes 缺失不阻断更新。
+    #[test]
+    fn github_fallback_reuses_release_body_as_notes() {
+        let dir = TempDir::new("github-notes");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let sha = sha256_hex(&payload);
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha, payload.len() as u64);
+
+        let mirror = MockServer::start(vec![]);
+        let (gh_listener, gh_base) = MockServer::bind();
+        let releases_payload = json!([
+            {
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-31T12:00:00Z",
+                "body": "## 🐛 Bug Fixes/修复\n- fix(updater): 修复日志噪声 (#411)",
+                "assets": [
+                    {
+                        "name": "pony-cli-latest.json",
+                        "browser_download_url": format!("{gh_base}/download/pony-cli-latest.json")
+                    },
+                    {
+                        "name": asset,
+                        "browser_download_url": format!("{gh_base}/download/{asset}")
+                    }
+                ]
+            }
+        ])
+        .to_string();
+        let github = MockServer::serve(
+            gh_listener,
+            gh_base,
+            vec![
+                (
+                    "/repos/lanhui100/pony-agent/releases?per_page=20".to_string(),
+                    Route::Json(releases_payload),
+                ),
+                (
+                    "/download/pony-cli-latest.json".to_string(),
+                    Route::Json(manifest),
+                ),
+                (format!("/download/{asset}"), Route::Bytes(payload)),
+            ],
+        );
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+        ]);
+
+        let outcome = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect("GitHub 兜底更新应成功");
+        assert!(outcome.updated);
+        assert!(
+            outcome
+                .release_notes
+                .as_deref()
+                .is_some_and(|n| n.contains("修复日志噪声")),
+            "应复用 GitHub release body：{:?}",
+            outcome.release_notes
+        );
     }

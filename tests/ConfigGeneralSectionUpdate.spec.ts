@@ -263,4 +263,118 @@ describe("ConfigGeneralSection 软件更新卡片", () => {
       expect.stringContaining("url_allowlist_rejected")
     );
   });
+
+  it("发现新版本且含更新说明时以纯插值渲染分组条目且不注入 HTML（无 v-html）", async () => {
+    const xssPayload = '<img src=x onerror="alert(1)"><script>window.__xss=1</script>';
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          version: "99.0.0",
+          pub_date: "2026-12-31T00:00:00Z",
+          notes: `## ✨ Features\n- 新增更新说明展示 \\#410 ([deadbeef])\n## 🐛 Bug Fixes\n- ${xssPayload}`
+        })
+      )
+    );
+
+    const wrapper = mountSection();
+    await wrapper.get('[data-testid="config-update-check-button"]').trigger("click");
+    await flushPromises();
+
+    const notesBox = wrapper.get('[data-testid="config-update-release-notes"]');
+    expect(notesBox.text()).toContain("更新内容");
+    expect(notesBox.text()).toContain("新功能");
+    expect(notesBox.text()).toContain("新增更新说明展示 #410");
+    expect(notesBox.text()).toContain("修复");
+    expect(notesBox.text()).toContain(xssPayload);
+    // 严格纯插值：不得解析为真实 DOM 节点
+    expect(notesBox.find("img").exists()).toBe(false);
+    expect(notesBox.find("script").exists()).toBe(false);
+    expect(wrapper.find('[data-testid="config-update-notes-toggle"]').exists()).toBe(false);
+  });
+
+  it("更新说明超过 6 项时默认折叠，支持展开/收起，并在切换版本时重置折叠态", async () => {
+    const items = Array.from({ length: 8 }, (_, idx) => `- 变更项 ${idx + 1}`).join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          version: "99.0.0",
+          pub_date: "2026-12-31T00:00:00Z",
+          notes: `## ✨ Features\n${items}`
+        })
+      )
+    );
+
+    const wrapper = mountSection();
+    await wrapper.get('[data-testid="config-update-check-button"]').trigger("click");
+    await flushPromises();
+
+    const notesBox = wrapper.get('[data-testid="config-update-release-notes"]');
+    expect(notesBox.findAll("li")).toHaveLength(6);
+    const toggle = wrapper.get('[data-testid="config-update-notes-toggle"]');
+    expect(toggle.text()).toContain("展开全部 8 项变更");
+
+    await toggle.trigger("click");
+    expect(notesBox.findAll("li")).toHaveLength(8);
+    expect(toggle.text()).toContain("收起更新内容");
+
+    // 切换到新版本时应自动重置回折叠态
+    const store = useUpdateStore();
+    store.latest = {
+      tagName: "v99.1.0",
+      name: null,
+      publishedAtMs: Date.parse("2026-12-31T00:00:00Z"),
+      notes: `## ✨ Features\n${items}`
+    };
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="config-update-release-notes"]').findAll("li")).toHaveLength(6);
+    expect(wrapper.get('[data-testid="config-update-notes-toggle"]').text()).toContain("展开全部 8 项变更");
+  });
+
+  it("无更新说明时不渲染更新内容块", async () => {
+    const wrapper = mountSection();
+    await wrapper.get('[data-testid="config-update-check-button"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="config-update-release-notes"]').exists()).toBe(false);
+  });
+
+  it("更新说明恰好 6 项不显示折叠按钮，7 项时默认折叠至 6 项且展开后为 7 项", async () => {
+    const sixItems = Array.from({ length: 6 }, (_, idx) => `- 条目 ${idx + 1}`).join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          version: "99.2.0",
+          pub_date: "2026-12-31T00:00:00Z",
+          notes: `## ✨ Features\n${sixItems}`
+        })
+      )
+    );
+
+    const wrapper = mountSection();
+    await wrapper.get('[data-testid="config-update-check-button"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="config-update-release-notes"]').findAll("li")).toHaveLength(6);
+    expect(wrapper.find('[data-testid="config-update-notes-toggle"]').exists()).toBe(false);
+
+    const store = useUpdateStore();
+    const sevenItems = Array.from({ length: 7 }, (_, idx) => `- 条目 ${idx + 1}`).join("\n");
+    store.latest = {
+      tagName: "v99.3.0",
+      name: null,
+      publishedAtMs: Date.parse("2026-12-31T00:00:00Z"),
+      notes: `## ✨ Features\n${sevenItems}`
+    };
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="config-update-release-notes"]').findAll("li")).toHaveLength(6);
+    const toggle = wrapper.get('[data-testid="config-update-notes-toggle"]');
+    expect(toggle.text()).toContain("展开全部 7 项变更");
+    await toggle.trigger("click");
+    expect(wrapper.get('[data-testid="config-update-release-notes"]').findAll("li")).toHaveLength(7);
+  });
 });
