@@ -71,6 +71,9 @@ fn is_sensitive_file_name(name: &str) -> bool {
             | ".npmrc"
             | ".pypirc"
             | ".htpasswd"
+            | ".git-credentials"
+            | ".pgpass"
+            | "kubeconfig"
             | "id_rsa"
             | "id_ed25519"
             | "id_ecdsa"
@@ -86,7 +89,7 @@ fn is_sensitive_file_name(name: &str) -> bool {
     ]
     .iter()
     .any(|prefix| lower.starts_with(prefix))
-        || [".pem", ".key", ".p12", ".pfx"]
+        || [".pem", ".key", ".p12", ".pfx", ".ppk"]
             .iter()
             .any(|suffix| lower.ends_with(suffix))
 }
@@ -275,24 +278,26 @@ fn list_directory_blocking(
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
         if is_symlink {
-            if let Ok(resolved) = std::fs::canonicalize(&entry_path) {
-                if has_sensitive_segment(&resolved) {
-                    continue;
-                }
-                if canonical_root
-                    .as_ref()
-                    .is_some_and(|root| !resolved.starts_with(root))
-                {
-                    continue;
-                }
-                if !resolved.is_dir()
-                    && resolved
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .is_some_and(is_sensitive_file_name)
-                {
-                    continue;
-                }
+            let Ok(resolved) = std::fs::canonicalize(&entry_path) else {
+                // 断链或不可解析的符号链接按 fail-closed 隐藏
+                continue;
+            };
+            if has_sensitive_segment(&resolved) {
+                continue;
+            }
+            if canonical_root
+                .as_ref()
+                .is_some_and(|root| !resolved.starts_with(root))
+            {
+                continue;
+            }
+            if !resolved.is_dir()
+                && resolved
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .is_some_and(is_sensitive_file_name)
+            {
+                continue;
             }
         }
         let is_dir = std::fs::metadata(&entry_path)
