@@ -232,6 +232,7 @@ fn drawer_agents_tab_reads_attached_control_plane_team_registry() {
                 use_worktree: None,
                 preset: None,
                 timeout: None,
+                external_agent: None,
             },
             None,
             None,

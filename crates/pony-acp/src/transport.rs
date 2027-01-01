@@ -182,6 +182,16 @@ pub enum AcpTransportError {
     /// B179：`session/delete` / `session/fork` 在 agy 上回 `-32601`；这是「不支持」而非会话
     /// 故障，调用方据此降级（跳过/隐藏能力），不得当通用 `acp_agent_error` 报错。
     Unsupported(String),
+    /// agent 触发限流（如 429 / `-32029` / rate limit）。
+    RateLimited {
+        message: String,
+        retry_after_ms: Option<u64>,
+    },
+    /// agent 配额或额度耗尽（quota / credit / billing）。
+    QuotaExceeded {
+        message: String,
+        retry_after_ms: Option<u64>,
+    },
     /// 单次请求超过 deadline。
     Timeout(String),
     /// 会话不可用（stdin 已关 / 进程已退出）。
@@ -199,6 +209,8 @@ impl std::fmt::Display for AcpTransportError {
             Self::Refused(message) => (self.code(), message),
             Self::AuthRequired(message) => (self.code(), message),
             Self::Unsupported(message) => (self.code(), message),
+            Self::RateLimited { message, .. } => (self.code(), message),
+            Self::QuotaExceeded { message, .. } => (self.code(), message),
             Self::Timeout(message) => (self.code(), message),
             Self::Unavailable(message) => (self.code(), message),
         };
@@ -211,7 +223,8 @@ impl std::error::Error for AcpTransportError {}
 impl AcpTransportError {
     /// 稳定的机器可读错误码：
     /// `acp_spawn_failed` / `acp_initialize_failed` / `acp_protocol_error` / `acp_agent_error`
-    /// / `acp_agent_refused` / `acp_auth_required` / `acp_timeout` / `acp_unavailable`。
+    /// / `acp_agent_refused` / `acp_auth_required` / `acp_method_not_supported`
+    /// / `acp_rate_limited` / `acp_quota_exceeded` / `acp_timeout` / `acp_unavailable`。
     pub fn code(&self) -> &'static str {
         match self {
             Self::Spawn(_) => "acp_spawn_failed",
@@ -221,8 +234,20 @@ impl AcpTransportError {
             Self::Refused(_) => "acp_agent_refused",
             Self::AuthRequired(_) => "acp_auth_required",
             Self::Unsupported(_) => "acp_method_not_supported",
+            Self::RateLimited { .. } => "acp_rate_limited",
+            Self::QuotaExceeded { .. } => "acp_quota_exceeded",
             Self::Timeout(_) => "acp_timeout",
             Self::Unavailable(_) => "acp_unavailable",
+        }
+    }
+
+    /// 当错误为限流或配额耗尽且响应携带建议冷却时长时，返回建议重试毫秒数。
+    #[must_use]
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_ms, .. }
+            | Self::QuotaExceeded { retry_after_ms, .. } => *retry_after_ms,
+            _ => None,
         }
     }
 }
@@ -1123,53 +1148,114 @@ fn response_id(value: &Value) -> Option<u64> {
     }
 }
 
+/// 把 JSON-RPC error 归类为稳定的 [`AcpTransportError`]（供传输层与契约测试共用）。
+pub fn classify_jsonrpc_error(
+    code: Option<i64>,
+    message: &str,
+    data: Option<&Value>,
+) -> AcpTransportError {
+    let code_label = code.map_or_else(|| "unknown".to_string(), |code| code.to_string());
+    // B179：`-32601` 是「方法不存在/不支持」的协议语义（agy 对 session/delete|fork 即如此），
+    // 先于认证归类，降级为 `Unsupported`（`acp_method_not_supported`），调用方可跳过该能力。
+    if code == Some(JSONRPC_METHOD_NOT_FOUND) {
+        return AcpTransportError::Unsupported(format!(
+            "agent 不支持该方法（code=-32601）：{message}。"
+        ));
+    }
+
+    let lowered = message.to_ascii_lowercase();
+    let auth_marker = [
+        "auth",
+        "authenticate",
+        "unauthorized",
+        "unauthenticated",
+        "login",
+        "credential",
+        "登录",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker));
+    // i3 复审：归因不得过宽。
+    // - `-32000`：ACP 规范即 auth required ⇒ AuthRequired；
+    // - `-32603`：**仅当**文案命中认证关键词才 AuthRequired，否则继续往下分类。
+    let auth_required = code == Some(JSONRPC_AUTH_REQUIRED)
+        || (code == Some(JSONRPC_INTERNAL_ERROR) && auth_marker);
+    if auth_required {
+        return AcpTransportError::AuthRequired(format!(
+            "agent 要求先认证（code={code_label}）：{message}。"
+        ));
+    }
+
+    let retry_after_ms = extract_retry_after_ms(data);
+
+    let is_quota = [
+        "quota",
+        "credit",
+        "billing",
+        "usage limit",
+        "limit reached",
+        "exhausted",
+        "额度",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker));
+    if is_quota {
+        return AcpTransportError::QuotaExceeded {
+            message: format!("agent 配额耗尽（code={code_label}）：{message}。"),
+            retry_after_ms,
+        };
+    }
+
+    let is_rate_limited = [
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "http 429",
+        "status 429",
+        "error 429",
+        "throttl",
+        "限流",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
+        || code == Some(-32029)
+        || code == Some(429);
+    if is_rate_limited {
+        return AcpTransportError::RateLimited {
+            message: format!("agent 触发限流（code={code_label}）：{message}。"),
+            retry_after_ms,
+        };
+    }
+
+    AcpTransportError::Agent(format!(
+        "agent 返回 JSON-RPC error（{code_label}）：{message}。"
+    ))
+}
+
+fn extract_retry_after_ms(data: Option<&Value>) -> Option<u64> {
+    let obj = data?.as_object()?;
+    if let Some(ms) = obj
+        .get("retryAfterMs")
+        .or_else(|| obj.get("retry_after_ms"))
+        .and_then(Value::as_u64)
+    {
+        return Some(ms);
+    }
+    obj.get("retryAfterSeconds")
+        .or_else(|| obj.get("retry_after_seconds"))
+        .and_then(Value::as_u64)
+        .map(|seconds| seconds.saturating_mul(1000))
+}
+
 /// 把响应帧归约为 `result` 或真源错误（`error` 分支按 JSON-RPC 码分源）。
 fn extract_result(value: &Value) -> Result<Value, AcpTransportError> {
     if let Some(error) = value.get("error") {
         let code = error.get("code").and_then(Value::as_i64);
         let message = error
             .get("message")
-            .and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string);
-        // B178-3 如实归因：agent 明确回了 error 帧时，绝不归成超时。
-        // - `-32000`（既有 ACP auth_required）或 `-32603`（internal error；真机 agy/opencode
-        //   在「未登录 / 内部初始化失败」时用它）⇒ AuthRequired；
-        // - 文案含认证/登录语义（auth / authenticate / unauthorized / login / credential / 登录）
-        //   ⇒ AuthRequired；
-        // - 其余 ⇒ Agent（`acp_agent_error`，保留原始码与文案）。
-        // B179：`-32601` 是「方法不存在/不支持」的协议语义（agy 对 session/delete|fork 即如此），
-        // 先于认证归类，降级为 `Unsupported`（`acp_method_not_supported`），调用方可跳过该能力。
-        if code == Some(JSONRPC_METHOD_NOT_FOUND) {
-            return Err(AcpTransportError::Unsupported(format!(
-                "agent 不支持该方法（code=-32601）：{message}。"
-            )));
-        }
-        let lowered = message.to_ascii_lowercase();
-        let auth_marker = [
-            "auth",
-            "authenticate",
-            "unauthorized",
-            "login",
-            "credential",
-            "登录",
-        ]
-        .iter()
-        .any(|marker| lowered.contains(marker));
-        // i3 复审：归因不得过宽。
-        // - `-32000`：ACP 规范即 auth required ⇒ AuthRequired；
-        // - `-32603`：**仅当**文案命中认证关键词才 AuthRequired，否则如实归 Agent；
-        // - 其余码（含无码）⇒ Agent（`acp_agent_error`）。
-        let auth_required = code == Some(JSONRPC_AUTH_REQUIRED)
-            || (code == Some(JSONRPC_INTERNAL_ERROR) && auth_marker);
-        if auth_required {
-            return Err(AcpTransportError::AuthRequired(format!(
-                "agent 要求先认证（code={}）：{message}。",
-                code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
-            )));
-        }
-        return Err(AcpTransportError::Agent(format!(
-            "agent 返回 JSON-RPC error（{}）：{message}。",
-            code.map_or_else(|| "unknown".to_string(), |code| code.to_string())
-        )));
+            .and_then(Value::as_str)
+            .map_or_else(|| error.to_string(), str::to_string);
+        return Err(classify_jsonrpc_error(code, &message, error.get("data")));
     }
     value.get("result").cloned().ok_or_else(|| {
         AcpTransportError::Protocol(format!("响应帧既缺 result 也缺 error：{value}"))
@@ -1255,6 +1341,7 @@ mod tests {
             capabilities_hint: AcpCapabilitiesHint::default(),
             inherit_proxy_env: false,
             mcp_servers: Some(Vec::new()),
+            protocol: None,
         }
     }
 

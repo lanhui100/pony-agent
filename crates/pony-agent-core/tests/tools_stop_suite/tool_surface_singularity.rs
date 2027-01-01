@@ -346,10 +346,12 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
     // subagent 增领域无关三模式 + workhorse/flagship 二级路由与 reasoning_effort 契约更新
     // + B1798594296751 新增可选人类可读 `timeout` 字段 ⇒ 同提交更新 golden hash。
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0x40ac033117c13338),
+    // + Phase 1B（external-agent-integration-v2）新增可选 `external_agent` 字段 ⇒ 同提交更新 golden hash。
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0x16d89153b458f5fe),
     // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 + 队友命名与简短 role 引导文案更新
     // + B1798594296751 新增可选人类可读 `timeout` 字段 ⇒ 同提交更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x61335c3be0354214),
+    // + Phase 1B（external-agent-integration-v2）新增可选 `external_agent` 字段 ⇒ 同提交更新 golden hash。
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x37306ef072bdda55),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
@@ -380,7 +382,8 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // B237 委派结果/trace 波次给 acp_delegate schema 追加字段（additive）⇒ 同提交更新 golden hash。
     // P5（B1797495326833）协议文案迁移：可用 agent id 提示由旧兼容名 `acp --list` 改为 `pony acp --list`
     // （description 与 input_schema agent.description 两处）⇒ 同提交更新 golden hash。
-    ("builtin:acp_delegate", "acp_delegate", "composite", "model_visible", 0x31a6d76011df5c42),
+    // Phase 1B（external-agent-integration-v2）：acp_delegate 增 resumeSessionId / useWorktree / additionalDirectories 与 7 内置 agent 说明 ⇒ 同提交更新 golden hash。
+    ("builtin:acp_delegate", "acp_delegate", "composite", "model_visible", 0x84fc4dae7d880b81),
     ("builtin:time_now", "Run", "read", "internal", 0x439ad3b9da88d665),
     ("builtin:echo_input", "Ask", "interactive", "internal", 0x71e16d17e1847e86),
     ("builtin:workspace_read_file", "Read", "read", "internal", 0xbdd5da7930910554),

@@ -194,6 +194,11 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 None,
             );
         }
+        let (resume_session_id, additional_dirs) =
+            match parse_acp_delegate_resume_and_dirs(args.resume_session_id, args.additional_directories) {
+                Ok(parsed) => parsed,
+                Err(message) => return error_result(TOOL_ACP_DELEGATE, "invalid_arguments", message, None),
+            };
 
         // 清单解析（用户清单 → 内置默认）；未知 agent 保留 `acp_config_agent_not_found` 来源。
         let spec = match crate::acp::config::resolve_agent(args.agent.trim()) {
@@ -219,6 +224,13 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             }
         };
 
+        // 保留 worktree 租约在函数作用域内；仅在 spawn/load_session 成功并执行完本轮后才 keep()，避免早期失败泄漏空 worktree。
+        let mut worktree_lease = match create_acp_delegate_worktree(&cwd, args.use_worktree.unwrap_or(false)) {
+            Ok(lease) => lease,
+            Err(err) => return error_result(TOOL_ACP_DELEGATE, "worktree_error", err, None),
+        };
+        let (effective_cwd, worktree_path) = worktree_lease.as_ref().map_or_else(|| (cwd, None), |l| { let p = l.worktree_path().to_path_buf(); (p.clone(), Some(p)) });
+
         // B175：fs/terminal 能力 handler 必须在握手**前**决定存在性（initialize 是第一条报文）。
         // 本层同时持有 `authorize_store`（PA-080 授权清单）与 `process_manager`（进程编排唯一口），
         // 因此可以真装配：`caps = hint ∧ handler 存在`（hint 只是上限；hint=false 时即使 handler
@@ -228,12 +240,12 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             .as_ref()
             .and_then(|dc| dc.execution_policy.as_ref());
         let (fs_handler, terminal_handler) =
-            build_acp_capability_handlers(router, &spec, &cwd, parent_policy);
+            build_acp_capability_handlers(router, &spec, &effective_cwd, parent_policy);
         let fs_declared = fs_handler.is_some();
         let terminal_declared = terminal_handler.is_some();
 
         // B174：mcpServers 三态（inherit / 显式 [] / 显式条目）在本层解析后随 session/new 下发。
-        let mcp_servers = match crate::acp::config::resolve_mcp_servers_in(&spec, &cwd) {
+        let mcp_servers = match crate::acp::config::resolve_mcp_servers_in(&spec, &effective_cwd) {
             Ok(servers) => servers,
             Err(error) => {
                 return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
@@ -251,18 +263,18 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             } else {
                 context.acp_permission.clone()
             };
-        let mut session = match crate::acp::session::AcpAgentSession::spawn_with_full_options(
+        let mut session = match open_acp_delegate_session(
             &spec,
-            &cwd,
+            &effective_cwd,
             mcp_servers,
             fs_handler,
             terminal_handler,
             permission,
+            resume_session_id.as_deref(),
+            &additional_dirs,
         ) {
             Ok(session) => session,
-            Err(error) => {
-                return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
-            }
+            Err((code, message)) => return error_result(TOOL_ACP_DELEGATE, code, message, None),
         };
 
         // 预算与取消令牌统一由 session 裁决（单一真源）：本层只做注入。宿主 `stop_turn` 的令牌
@@ -295,7 +307,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 agent_id: spec.id.clone(),
                 acp_session_id: session.session_id().to_string(),
                 host_session_id: context.session_id.clone(),
-                cwd: cwd.display().to_string(),
+                cwd: effective_cwd.display().to_string(),
             },
             args.description.clone(),
         );
@@ -317,8 +329,13 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         let blocks = vec![crate::acp::protocol::ContentBlock::Text {
             text: args.prompt,
         }];
-        let result = run_delegate_prompt(&session, blocks);
+        let mut result = run_delegate_prompt(&session, blocks);
+        let external_session_id = session.session_id().to_string();
         session.close();
+        if let Some(ref mut lease) = worktree_lease {
+            lease.keep();
+        }
+        inject_acp_delegate_metadata(&mut result.output, &external_session_id, worktree_path.as_deref());
         result
     }
 
@@ -896,6 +913,118 @@ fn parent_turn_ref(
     })
 }
 
+fn create_acp_delegate_worktree(
+    cwd: &std::path::Path,
+    use_worktree: bool,
+) -> Result<Option<crate::agent::subagent_runtime::GitWorktreeLease>, String> {
+    if !use_worktree {
+        return Ok(None);
+    }
+    crate::agent::subagent_runtime::GitWorktreeLease::create(
+        cwd,
+        &format!("acp-delegate-{}", uuid::Uuid::new_v4().simple()),
+    )
+    .map(Some)
+}
+
+fn inject_acp_delegate_metadata(
+    output: &mut String,
+    external_session_id: &str,
+    worktree_path: Option<&std::path::Path>,
+) {
+    if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(output) {
+        map.insert("externalSessionId".to_string(), json!(external_session_id));
+        if let Some(wt_path) = worktree_path {
+            map.insert(
+                "worktreePath".to_string(),
+                json!(wt_path.display().to_string()),
+            );
+        }
+        *output = serde_json::Value::Object(map).to_string();
+    }
+}
+
+fn parse_acp_delegate_resume_and_dirs(
+    raw_resume: Option<String>,
+    raw_dirs: Option<Vec<String>>,
+) -> Result<(Option<String>, Vec<std::path::PathBuf>), String> {
+    let resume_session_id = match raw_resume {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("acp_delegate 的 resumeSessionId 不能为空白字符串。".to_string());
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    let mut additional_dirs = Vec::new();
+    if let Some(dirs) = raw_dirs {
+        for raw in dirs {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("acp_delegate 的 additionalDirectories 不能包含空或纯空白路径。".to_string());
+            }
+            additional_dirs.push(std::path::PathBuf::from(trimmed));
+        }
+    }
+    Ok((resume_session_id, additional_dirs))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session open/resume helper extracted from execute_acp_delegate for function-size hygiene"
+)]
+fn open_acp_delegate_session(
+    spec: &crate::acp::config::AcpAgentSpec,
+    effective_cwd: &std::path::Path,
+    mcp_servers: Vec<pony_protocol::acp_protocol::McpServer>,
+    fs_handler: Option<std::sync::Arc<dyn crate::acp::client::FsHandler>>,
+    terminal_handler: Option<std::sync::Arc<dyn crate::acp::client::TerminalHandler>>,
+    permission: Option<std::sync::Arc<dyn crate::acp::protocol::PermissionHandler>>,
+    resume_session_id: Option<&str>,
+    additional_dirs: &[std::path::PathBuf],
+) -> Result<crate::acp::session::AcpAgentSession, (&'static str, String)> {
+    if let Some(resume_id) = resume_session_id {
+        let mut session = crate::acp::session::AcpAgentSession::connect_with_full_options(
+            spec,
+            effective_cwd,
+            fs_handler,
+            terminal_handler,
+            permission,
+        )
+        .map_err(|error| (error.code(), error.to_string()))?;
+        let load_req = pony_protocol::acp_protocol::LoadSessionRequest {
+            cwd: effective_cwd.display().to_string(),
+            session_id: resume_id.to_string(),
+            mcp_servers,
+            additional_directories: (!additional_dirs.is_empty()).then(|| {
+                additional_dirs
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect()
+            }),
+            meta: None,
+        };
+        if let Err(error) = session.load_session(load_req) {
+            session.close();
+            return Err((error.code(), error.to_string()));
+        }
+        Ok(session)
+    } else {
+        crate::acp::session::AcpAgentSession::spawn_with_full_options_and_dirs(
+            spec,
+            effective_cwd,
+            mcp_servers,
+            fs_handler,
+            terminal_handler,
+            permission,
+            additional_dirs,
+        )
+        .map_err(|error| (error.code(), error.to_string()))
+    }
+}
+
 /// `acp_delegate` 参数（schema 见 `agent/tools/schema.rs`；`description` 由全局
 /// `with_description()` 注入，故不在此声明——未知字段 serde 默认忽略）。
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -907,6 +1036,12 @@ struct AcpDelegateArgs {
     cwd: Option<String>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    #[serde(default)]
+    resume_session_id: Option<String>,
+    #[serde(default)]
+    use_worktree: Option<bool>,
+    #[serde(default)]
+    additional_directories: Option<Vec<String>>,
     /// 面向用户的中文描述（schema 已强制模型提供）：TUI Agents 页签优先展示它。
     #[serde(default)]
     description: Option<String>,

@@ -542,21 +542,14 @@ impl AcpAgentSession {
         )
     }
 
-    /// B181 additive：`spawn_with_full_options` + `additionalDirectories` 透传。
-    ///
-    /// `additional_directories` 经 [`AcpAgentClient::new_session_with_dirs`] 校验/规范化：
-    /// 必须绝对路径、禁 glob、存在且是目录 ⇒ canonical 化后下行；任一失败 fail-closed
-    /// （`AcpTransportError::Spawn`，不静默丢弃）。能力声明/装配顺序与
-    /// [`Self::spawn_with_full_options`] 完全一致（声明在 connect 前定稿，handler 在
-    /// `new_session` 前装配）。
-    pub fn spawn_with_full_options_and_dirs(
+    /// 仅完成握手与能力 handler 装配（不调用 `session/new`），供调用方显式选择
+    /// `load_session`（恢复既有会话，避免制造孤儿会话）或 `open_new_session`。
+    pub fn connect_with_full_options(
         spec: &AcpAgentSpec,
         cwd: &Path,
-        mcp_servers: Vec<McpServer>,
         fs: Option<Arc<dyn FsHandler>>,
         terminal: Option<Arc<dyn TerminalHandler>>,
         permission: Option<Arc<dyn PermissionHandler>>,
-        additional_directories: &[PathBuf],
     ) -> Result<Self, AcpTransportError> {
         // 1) 握手前的能力推导（initialize 是第一条报文）。
         let capabilities = capabilities_for_handlers(spec, fs.as_ref(), terminal.as_ref());
@@ -574,13 +567,8 @@ impl AcpAgentSession {
             ));
         }
         // 握手（含 protocolVersion == 1 的 fail-closed 校验）由 client 收口。
-        let mut client = AcpAgentClient::connect_with_capabilities(spec, cwd, capabilities)?;
+        let client = AcpAgentClient::connect_with_capabilities(spec, cwd, capabilities)?;
         // 3) 同一时点装配：permission（缺省 fail-closed）+ 已声明的 fs/terminal。
-        //
-        // 注意：`session/request_permission` **不属于** `clientCapabilities` 面（ACP v1 只声明
-        // fs/terminal），因此 permission **恒装配、不受 `HandlerSlots.declared` 闸门限制**
-        //（闸门只作用于 fs/terminal 两项声明能力）；无 permission handler 时装配的
-        // FailClosedPermissionHandler 保证「一律 cancelled」。
         let permission = permission.unwrap_or_else(|| Arc::new(FailClosedPermissionHandler));
         client.install_handlers(permission, None, None);
         if let Some(handler) = fs {
@@ -589,22 +577,56 @@ impl AcpAgentSession {
         if let Some(handler) = terminal {
             client.install_terminal_handler(handler);
         }
-        // 4) 会话建立在装配完成之后（杜绝「new_session 期间反向请求无 handler」窗口）。
-        // B181：additionalDirectories 的校验与 canonical 化在 client 内收口。
-        let response = if additional_directories.is_empty() {
-            client.new_session(cwd, mcp_servers)?
-        } else {
-            client.new_session_with_dirs(cwd, mcp_servers, additional_directories)?
-        };
         Ok(Self {
             client,
             prompt_gate: Mutex::new(()),
-            session_id: response.session_id,
+            session_id: String::new(),
             cancellation: Mutex::new(Some(Arc::new(CancellationToken::new()))),
             pending_permissions: Mutex::new(Vec::new()),
             local_cancel: AtomicBool::new(false),
             parent_turn: Mutex::new(None),
         })
+    }
+
+    /// 在已完成建连与 handler 装配的会话上显式创建新会话（`session/new`）。
+    pub fn open_new_session(
+        &mut self,
+        cwd: &Path,
+        mcp_servers: Vec<McpServer>,
+        additional_directories: &[PathBuf],
+    ) -> Result<(), AcpTransportError> {
+        let response = if additional_directories.is_empty() {
+            self.client.new_session(cwd, mcp_servers)?
+        } else {
+            self.client
+                .new_session_with_dirs(cwd, mcp_servers, additional_directories)?
+        };
+        self.session_id = response.session_id;
+        Ok(())
+    }
+
+    /// B181 additive：`spawn_with_full_options` + `additionalDirectories` 透传。
+    ///
+    /// `additional_directories` 经 [`AcpAgentClient::new_session_with_dirs`] 校验/规范化：
+    /// 必须绝对路径、禁 glob、存在且是目录 ⇒ canonical 化后下行；任一失败 fail-closed
+    /// （`AcpTransportError::Spawn`，不静默丢弃）。能力声明/装配顺序与
+    /// [`Self::spawn_with_full_options`] 完全一致（声明在 connect 前定稿，handler 在
+    /// `new_session` 前装配）。
+    pub fn spawn_with_full_options_and_dirs(
+        spec: &AcpAgentSpec,
+        cwd: &Path,
+        mcp_servers: Vec<McpServer>,
+        fs: Option<Arc<dyn FsHandler>>,
+        terminal: Option<Arc<dyn TerminalHandler>>,
+        permission: Option<Arc<dyn PermissionHandler>>,
+        additional_directories: &[PathBuf],
+    ) -> Result<Self, AcpTransportError> {
+        let mut session = Self::connect_with_full_options(spec, cwd, fs, terminal, permission)?;
+        if let Err(err) = session.open_new_session(cwd, mcp_servers, additional_directories) {
+            session.close();
+            return Err(err);
+        }
+        Ok(session)
     }
 
     /// B176：CLI 宿主形态（`pony acp`）的会话入口（additive）。
@@ -1059,7 +1081,12 @@ impl AcpAgentSession {
                 )
             }
             // 传输层失败：保留 §3.2.9 的 `acp_*` 错误码来源，不塌缩成通用错误。
-            Err(error) => self.error_result(error.code(), error.to_string(), started),
+            Err(error) => self.error_result_with_retry(
+                error.code(),
+                error.to_string(),
+                error.retry_after_ms(),
+                started,
+            ),
         }
     }
 
@@ -1509,6 +1536,17 @@ impl AcpAgentSession {
 
     /// 传输层 / 会话层失败 → `ToolResult`（保留 `acp_*` 错误码来源，不塌缩）。
     fn error_result(&self, code: &str, message: String, started: Instant) -> ToolResult {
+        self.error_result_with_retry(code, message, None, started)
+    }
+
+    /// 传输层 / 会话层失败（可选附带 `retryAfterMs`）→ `ToolResult`。
+    fn error_result_with_retry(
+        &self,
+        code: &str,
+        message: String,
+        retry_after_ms: Option<u64>,
+        started: Instant,
+    ) -> ToolResult {
         let labels = Labels {
             agent: self.client.agent_id().to_string(),
             session_id: self.session_id.clone(),
@@ -1516,7 +1554,7 @@ impl AcpAgentSession {
             updates: 0,
             warnings: Vec::new(),
         };
-        build_failure_result(&labels, "error", code, message, started)
+        build_failure_result_with_retry(&labels, "error", code, message, retry_after_ms, started)
     }
 }
 
@@ -1605,6 +1643,28 @@ fn build_failure_result(
     message: String,
     started: Instant,
 ) -> ToolResult {
+    build_failure_result_with_retry(labels, status, code, message, None, started)
+}
+
+fn build_failure_result_with_retry(
+    labels: &Labels,
+    status: &str,
+    code: &str,
+    message: String,
+    retry_after_ms: Option<u64>,
+    started: Instant,
+) -> ToolResult {
+    let mut error_obj = json!({
+        "code": code,
+        "kind": code,
+        "message": message,
+        "hint": Value::Null,
+    });
+    if let Some(ms) = retry_after_ms {
+        if let Some(map) = error_obj.as_object_mut() {
+            map.insert("retryAfterMs".to_string(), Value::from(ms));
+        }
+    }
     ToolResult {
         tool_name: TOOL_ACP_DELEGATE.to_string(),
         status: status.to_string(),
@@ -1616,12 +1676,7 @@ fn build_failure_result(
             "stopReason": labels.stop_reason,
             "updates": labels.updates,
             "warnings": labels.warnings,
-            "error": {
-                "code": code,
-                "kind": code,
-                "message": message,
-                "hint": Value::Null,
-            },
+            "error": error_obj,
             "summary": { "text": message },
         }))
         .unwrap_or_else(|error| {

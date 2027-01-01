@@ -307,6 +307,7 @@ fn host_control_plane_shares_runtime_team_registry_and_isolates_from_default() {
                 use_worktree: None,
                 preset: None,
                 timeout: None,
+                external_agent: None,
             },
             None,
             None,

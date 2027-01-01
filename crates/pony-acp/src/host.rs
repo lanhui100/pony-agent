@@ -74,7 +74,7 @@ pub struct AcpAgentSummary {
 }
 
 /// 一次宿主侧委派请求（字段与 Tauri 命令参数一一对应）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DelegateRequest {
     /// 宿主侧分配的委派 id（取消时用它定位；同一进程内必须唯一）。
     pub delegation_id: String,
@@ -91,6 +91,11 @@ pub struct DelegateRequest {
 /// 列出可用 agent（用户清单 → 内置默认，缺文件即内置）。
 pub fn list_agents() -> Result<Vec<AcpAgentSummary>, AcpConfigError> {
     Ok(config::load_agents()?.iter().map(summarize).collect())
+}
+
+/// 探测所有已配置外部 ACP agent 的本机可用性与版本（只读体检）。
+pub fn probe_agents() -> Result<Vec<crate::probe::AcpAgentProbeResult>, AcpConfigError> {
+    Ok(crate::probe::probe_all_agents(&config::load_agents()?))
 }
 
 fn summarize(spec: &AcpAgentSpec) -> AcpAgentSummary {
@@ -141,6 +146,17 @@ pub fn cancel_delegation(delegation_id: &str) -> bool {
 /// `acp_delegate` 工具面同形：`status` ∈ `ok` / `aborted` / `error`，`output` 是同一份
 /// JSON（含 `ok` / `error.code` / `stopReason`）。
 pub fn run_delegation(request: DelegateRequest, sink: &dyn TurnEventSink) -> ToolResult {
+    run_delegation_with_permission(request, sink, None)
+}
+
+/// 跑一次委派并允许注入可选的 [`crate::client::PermissionHandler`] 审批接缝。
+///
+/// `permission` 为 `None` 时行为与 [`run_delegation`] 完全一致（fail-closed cancelled）。
+pub fn run_delegation_with_permission(
+    request: DelegateRequest,
+    sink: &dyn TurnEventSink,
+    permission: Option<Arc<dyn crate::client::PermissionHandler>>,
+) -> ToolResult {
     let started = std::time::Instant::now();
     let delegation_id = request.delegation_id.trim().to_string();
     if delegation_id.is_empty() {
@@ -199,10 +215,33 @@ pub fn run_delegation(request: DelegateRequest, sink: &dyn TurnEventSink) -> Too
     // 登记后任何返回路径都必须注销：用 guard 保证"错误 / panic / 正常结束"三条路都清理。
     let _registered = RegistrationGuard { delegation_id };
 
-    let mut session = match AcpAgentSession::spawn(&spec, &cwd) {
-        Ok(session) => session,
-        Err(error) => {
-            return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
+    let mut session = match permission {
+        None => match AcpAgentSession::spawn(&spec, &cwd) {
+            Ok(session) => session,
+            Err(error) => {
+                return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
+            }
+        },
+        Some(handler) => {
+            let mcp_servers = match config::resolve_mcp_servers_in(&spec, &cwd) {
+                Ok(servers) => servers,
+                Err(error) => {
+                    return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
+                }
+            };
+            match AcpAgentSession::spawn_with_full_options(
+                &spec,
+                &cwd,
+                mcp_servers,
+                None,
+                None,
+                Some(handler),
+            ) {
+                Ok(session) => session,
+                Err(error) => {
+                    return error_result(TOOL_ACP_DELEGATE, error.code(), error.to_string(), None)
+                }
+            }
         }
     };
     // 预算与取消：与工具面同源（缺省 120s，绝不回落到单请求 5s 硬顶）。
@@ -315,6 +354,7 @@ mod tests {
             capabilities_hint: AcpCapabilitiesHint::default(),
             mcp_servers: None,
             inherit_proxy_env: true,
+            protocol: None,
         }
     }
 

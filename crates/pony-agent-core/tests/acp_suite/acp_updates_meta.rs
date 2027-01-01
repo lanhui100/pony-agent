@@ -61,6 +61,7 @@ fn spec_with(mode: &str, extra: &[&str]) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env: true,
         mcp_servers: Some(Vec::new()),
+        protocol: None,
     }
 }
 

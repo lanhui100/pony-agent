@@ -85,6 +85,9 @@ pub struct AcpAgentSpec {
     /// 代理」场景；`true` ⇒ spawn 时把 `resolve_proxy_env()` 结果并入子进程 env。
     #[serde(default = "default_true", rename = "inheritProxyEnv")]
     pub inherit_proxy_env: bool,
+    /// 可选协议标识（additive，缺省 `None` 表示默认 `"acp"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
 }
 
 /// 清单里的环境变量条目（独立于协议 `EnvVariable`，避免与线上 wire 类型耦合）。
@@ -114,21 +117,59 @@ pub struct BuiltinAcpAgent {
     pub label: &'static str,
     pub command: &'static str,
     pub args: &'static [&'static str],
+    pub default_env: &'static [(&'static str, &'static str)],
 }
 
-/// 内置两条默认 agent（真源 §1/§4：`opencode acp`、`agy acp`）。
+/// 内置默认 ACP agent 清单。
 pub const BUILTIN_AGENTS: &[BuiltinAcpAgent] = &[
     BuiltinAcpAgent {
         id: "opencode",
         label: "opencode",
         command: "opencode",
         args: &["acp"],
+        default_env: &[("OPENCODE_ENABLE_QUESTION_TOOL", "false")],
     },
     BuiltinAcpAgent {
         id: "antigravity",
         label: "Antigravity",
         command: "agy",
         args: &["acp"],
+        default_env: &[],
+    },
+    BuiltinAcpAgent {
+        id: "gemini",
+        label: "Gemini CLI",
+        command: "gemini",
+        args: &["--acp"],
+        default_env: &[],
+    },
+    BuiltinAcpAgent {
+        id: "cursor",
+        label: "Cursor CLI",
+        command: "cursor-agent",
+        args: &["acp"],
+        default_env: &[],
+    },
+    BuiltinAcpAgent {
+        id: "deepseek-harness",
+        label: "DeepSeek Harness",
+        command: "dsh",
+        args: &["--profile", "acp"],
+        default_env: &[],
+    },
+    BuiltinAcpAgent {
+        id: "claude-acp",
+        label: "Claude Code (ACP)",
+        command: "npx",
+        args: &["-y", "@agentclientprotocol/claude-agent-acp"],
+        default_env: &[],
+    },
+    BuiltinAcpAgent {
+        id: "codex-acp",
+        label: "Codex CLI (ACP)",
+        command: "npx",
+        args: &["-y", "@agentclientprotocol/codex-acp"],
+        default_env: &[],
     },
 ];
 
@@ -258,11 +299,19 @@ pub fn builtin_agent_specs() -> Vec<AcpAgentSpec> {
             label: builtin.label.to_string(),
             command: builtin.command.to_string(),
             args: builtin.args.iter().map(|arg| (*arg).to_string()).collect(),
-            env: Vec::new(),
+            env: builtin
+                .default_env
+                .iter()
+                .map(|(name, value)| AcpEnvVariable {
+                    name: (*name).to_string(),
+                    value: (*value).to_string(),
+                })
+                .collect(),
             default_cwd: None,
             capabilities_hint: AcpCapabilitiesHint::default(),
             mcp_servers: None,
             inherit_proxy_env: true,
+            protocol: None,
         })
         .collect()
 }

@@ -195,6 +195,7 @@ pub fn run() {
             system::usage_governance_summary,
             update::fetch_latest_release_manifest,
             acp::acp_list_agents,
+            acp::acp_probe_agents,
             acp::acp_delegate_start,
             acp::acp_delegate_cancel
         ])

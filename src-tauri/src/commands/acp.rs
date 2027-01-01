@@ -4,6 +4,7 @@ use crate::blocking_helper::BlockingHelper;
 use crate::tauri_adapter;
 use pony_agent_core::acp::host::AcpAgentSummary;
 use pony_agent_core::acp::host::DelegateRequest;
+use pony_agent_core::acp::probe::AcpAgentProbeResult;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::AppHandle;
@@ -24,6 +25,15 @@ pub(crate) async fn acp_list_agents() -> Result<Vec<AcpAgentSummary>, String> {
         .await?
         .map_err(|error| format!("{}: {error}", error.code()))?;
     Ok(agents)
+}
+
+/// 探测已配置外部 ACP agent 的本机可用性与版本（只读体检，走阻塞池）。
+#[tauri::command]
+pub(crate) async fn acp_probe_agents() -> Result<Vec<AcpAgentProbeResult>, String> {
+    let reports = BlockingHelper::spawn(pony_agent_core::acp::host::probe_agents)
+        .await?
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+    Ok(reports)
 }
 
 /// 发起一次宿主侧 ACP 委派（**阻塞到本轮结束**，故走阻塞池，不占 IPC 线程）。

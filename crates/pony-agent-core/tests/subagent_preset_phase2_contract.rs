@@ -121,6 +121,7 @@ fn base_subagent_args(preset: Option<&str>) -> SubagentArgs {
         reasoning_effort: None,
         preset: preset.map(str::to_string),
         timeout: None,
+        external_agent: None,
     }
 }
 
@@ -347,6 +348,7 @@ fn write_scopes_injection_is_rejected_and_spawn_teammate_fork_preset_is_forbidde
             reasoning_effort: None,
             preset: Some("reviewer".to_string()),
             timeout: None,
+            external_agent: None,
         },
         Some(&ws),
     )

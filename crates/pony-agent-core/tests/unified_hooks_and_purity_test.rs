@@ -366,6 +366,7 @@ fn team_registry_isolates_real_orchestration_functions() {
             reasoning_effort: None,
             preset: None,
             timeout: None,
+            external_agent: None,
         })
         .expect("spawn in rt_a");
         team_task_create(TeamTaskCreateArgs {

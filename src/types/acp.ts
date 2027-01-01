@@ -41,6 +41,8 @@ export type AcpAgentSpec = {
   mcpServers?: unknown[] | null;
   /** 是否继承 `~/.pony/proxy.env` 的 `*_proxy`（缺省 true）。 */
   inheritProxyEnv: boolean;
+  /** 可选协议标识（后端 additive 字段，缺省向后兼容）。 */
+  protocol?: string | null;
 };
 
 /** `acp_list_agents` 的返回项：**不含 env 值**（只回键名，值永不出宿主）。 */
@@ -55,6 +57,15 @@ export type AcpAgentSummary = {
   /** 清单声明的 env **键名**。 */
   envKeys: string[];
   capabilities: AcpCapabilitiesHint;
+};
+
+/** `acp_probe_agents` / `pony acp --doctor` 的单条体检结果（后端 `acp::probe::AcpAgentProbeResult`）。 */
+export type AcpAgentProbeResult = {
+  id: string;
+  available: boolean;
+  resolvedPath?: string;
+  version?: string;
+  reason?: string;
 };
 
 /**

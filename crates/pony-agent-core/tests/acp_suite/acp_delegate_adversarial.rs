@@ -627,6 +627,7 @@ fn at_03a_same_session_prompts_are_serialized_on_the_wire() {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env: true,
         mcp_servers: None,
+        protocol: None,
     };
     let mut session = match AcpAgentSession::spawn(&spec, &cwd) {
         Ok(session) => session,

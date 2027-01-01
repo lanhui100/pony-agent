@@ -963,6 +963,7 @@ mod tests {
                 use_worktree: use_wt,
                 timeout_ms: None,
                 timeout: None,
+                external_agent: None,
             };
 
             // 1) fork_from="parent"

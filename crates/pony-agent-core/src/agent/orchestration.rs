@@ -62,6 +62,8 @@ pub struct SubagentArgs {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +191,8 @@ pub struct SpawnTeammateArgs {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1210,18 +1214,14 @@ pub fn subagent_in_workspace_with_cancellation(
     let resume_bound_preset = if resume_existing { in_mem_bound_preset.or_else(|| crate::agent::subagent_runtime::active_subagent_engine().and_then(|e| e.bound_preset_id(&subagent_id))) } else { None };
     let call_mode = if fork_from_session_id.is_some() { crate::agent::subagent_preset::SubagentCallMode::Fork } else if resume_existing { crate::agent::subagent_preset::SubagentCallMode::Resume { bound_preset_id: resume_bound_preset.as_deref() } } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
     let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), call_mode)?;
+    let ext_agent_id = external_agent::validate_external_agent_args(args.external_agent.as_deref(), args.provider_id.as_deref(), args.model_id.as_deref(), args.model.as_deref(), args.tier.as_deref(), args.fork_from.as_deref(), args.fork_context.unwrap_or(false), args.resume_subagent_id.as_deref(), None)?;
     let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes, use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools), model: args.model, tier: args.tier, reasoning_effort: args.reasoning_effort, max_tool_followups: None })?;
     let (normalized_write_scopes, use_worktree, normalized_allowed_tools, denied_tools, effective_max_followups) = (merged.write_scopes, merged.use_worktree, merged.allowed_tools, merged.denied_tools, merged.max_tool_followups);
     if resume_existing { worktree_reuse = use_worktree; }
+    if let Some(ext_agent_id) = ext_agent_id { return external_agent::dispatch_external_subagent(ext_agent_id, subagent_id, args.prompt, args.description, args.run_in_background.unwrap_or(false), use_worktree, worktree_reuse, args.timeout.as_deref(), args.timeout_ms, resolved_preset.map(|p| p.id), workspace_root, parent_session_id, parent_cancellation); }
     let default_policy = if fork_from_session_id.is_some() || resume_existing { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
-    let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
-        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
-    })?;
-    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
-        Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
-        None => (None, None, None, None, None),
-    };
+    let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay { provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(), tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy })?;
+    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation { Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason), None => (None, None, None, None, None) };
 
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（同步与后台两条路径都继承同一 trace）。
     // P3：工具层若已预创建 `tool.call` span，这里拿到的是该 span —— 子 turn 因此成为工具的子节点。
@@ -1552,14 +1552,11 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), tm_mode)?;
     let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes.clone(), use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools.clone()), model: args.model.clone(), tier: args.tier.clone(), reasoning_effort: args.reasoning_effort.clone(), max_tool_followups: None })?;
     let (normalized_write_scopes, normalized_allowed_tools) = (merged.write_scopes, merged.allowed_tools);
-    let default_policy = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
-    let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
-        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
-    })?;
-    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
-        Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
-        None => (None, None, None, None, None),
+    let ext_agent_id = external_agent::validate_external_agent_args(args.external_agent.as_deref(), args.provider_id.as_deref(), args.model_id.as_deref(), args.model.as_deref(), args.tier.as_deref(), None, false, None, args.context.as_deref())?;
+    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = if let Some(ref ext_id) = ext_agent_id { (None, Some(format!("acp:{ext_id}")), None, None, None) } else {
+        let default_policy = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
+        let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay { provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(), tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy })?;
+        match delegation { Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason), None => (None, None, None, None, None) }
     };
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
@@ -1570,6 +1567,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
     let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
+    let prev_external_agent = if pre_target.is_empty() { None } else { external_agent::teammate_external_agent(&pre_target) };
     let captured_parent_policy = apply_teammate_timeout_to_policy(
         crate::agent::subagent_runtime::current_parent_execution_policy(),
         args.timeout.as_deref(),
@@ -1580,9 +1578,10 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
         set_teammate_use_worktree(&pre_target, declared_use_worktree);
         set_teammate_parent_policy(&pre_target, captured_parent_policy.clone());
+        external_agent::set_teammate_external_agent(&pre_target, ext_agent_id.clone());
     }
 
-    let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
+    let auto_drive = ext_agent_id.is_some() || crate::agent::subagent_runtime::active_subagent_engine().is_some();
     let (result, target, initial_prompt) = match register_teammate(args, caller) {
         Ok(ok) => ok,
         Err(err) => {
@@ -1591,10 +1590,13 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
                 set_teammate_allowed_tools(&pre_target, prev_tools);
                 set_teammate_use_worktree(&pre_target, prev_worktree);
                 set_teammate_parent_policy(&pre_target, prev_parent_policy);
+                external_agent::set_teammate_external_agent(&pre_target, prev_external_agent);
             }
             return Err(err);
         }
     };
+    external_agent::set_teammate_external_session(&target, None);
+    external_agent::set_teammate_external_last_reply(&target, None);
 
     // 2) 登记成功后在启动后台驱动之前完成宿主会话、provider、traceparent 等元数据绑定。
     if let Some(host) = host_session_id {
@@ -1888,7 +1890,7 @@ where
 {
     let (mut result, drive_target) = enqueue(args)?;
 
-    if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::active_subagent_engine().is_some() {
+    if drive_target != LEAD_TARGET && (external_agent::teammate_external_agent(&drive_target).is_some() || crate::agent::subagent_runtime::active_subagent_engine().is_some()) {
         // Wave-61 C10.1：**每 target 单飞**。已有驱动在跑时只入队并返回，由在跑的循环消费；
         // 绝不为同一 target 派生第二个 detached 线程（会造成并发多驱动与状态抖动）。
         if let Some(guard) = begin_driving(&drive_target) {
@@ -2853,14 +2855,19 @@ pub fn drive_teammate_turn_in(
     combined_prompt
         .push_str("\nProcess these messages and provide your response or action report.");
 
+    // Phase 1B：若该队友绑定了外部 ACP agent，优先走 Host-Driven 外部会话驱动（无需 HostTurnEngine）。
+    let ext_agent = external_agent::teammate_external_agent(target);
     // 如果挂载了真实模型引擎，则执行真实 Turn（C8：以父会话工作区根建栈）。
     let engine = crate::agent::subagent_runtime::active_subagent_engine();
-    let engine_was_wired = engine.is_some();
+    let engine_was_wired = ext_agent.is_some() || engine.is_some();
     // W2：派生阶段登记的 provider 选择在此消费；无登记 ⇒ `None`（引擎走 `run_turn_in` 旧链）。
     let selection = teammate_provider_selection(target);
     // W3 trace：派发时捕获的宿主 traceparent 在此消费；无登记 ⇒ `None`（队友 turn 自起 root）。
     let parent_traceparent = teammate_traceparent(target);
-    let final_reply = if let Some(engine) = engine { match execute_teammate_turn_with_engine(
+    let final_reply = if let Some(ext_agent_id) = ext_agent {
+        let Some(reply) = external_agent::execute_teammate_turn_with_external_agent(&ext_agent_id, target, workspace_root, &combined_prompt)? else { return Ok(None); };
+        reply
+    } else if let Some(engine) = engine { match execute_teammate_turn_with_engine(
         engine.as_ref(),
         target,
         workspace_root,
@@ -2968,6 +2975,7 @@ use tasks::{
 #[cfg(test)]
 mod tests;
 
+mod external_agent;
 mod write_scope;
 
 #[cfg(test)]

@@ -82,6 +82,7 @@ fn fake_spec(mode: &str, arg: Option<&str>) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env: true,
         mcp_servers: None,
+        protocol: None,
     }
 }
 

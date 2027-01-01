@@ -101,6 +101,7 @@ fn fake_spec(mode: &str, extra: &[&str]) -> AcpAgentSpec {
         capabilities_hint: AcpCapabilitiesHint::default(),
         inherit_proxy_env: true,
         mcp_servers: None,
+        protocol: None,
     }
 }
 
@@ -736,10 +737,20 @@ fn p1_08_acp_delegate_tool_surface() {
     keys.sort_unstable();
     // 仓库全局惯例：`with_description()` 给每个内置工具注入必填的 `description` 参数
     // （schema.rs:23-50，模型侧 UI 摘要用），因此它属于**结构性**参数而非业务参数。
+    // Phase 1B（external-agent-integration-v2）：新增 resumeSessionId / useWorktree / additionalDirectories 三个可选参数。
     assert_eq!(
         keys,
-        vec!["agent", "cwd", "description", "prompt", "timeoutMs"],
-        "P1-8 违约：业务参数面必须是 agent/prompt/cwd?/timeoutMs?（+ 全局 description），实际 {schema}"
+        vec![
+            "additionalDirectories",
+            "agent",
+            "cwd",
+            "description",
+            "prompt",
+            "resumeSessionId",
+            "timeoutMs",
+            "useWorktree",
+        ],
+        "P1-8 违约：业务参数面必须是 agent/prompt/cwd?/timeoutMs?/resumeSessionId?/useWorktree?/additionalDirectories?（+ 全局 description），实际 {schema}"
     );
     let required: Vec<&str> = schema["required"]
         .as_array()
