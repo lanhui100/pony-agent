@@ -208,10 +208,8 @@ fn time_now_returns_unix_timestamp_and_local_iso() {
         .expect("localIso should exist");
     let current_year = chrono::Local::now().format("%Y").to_string();
     assert!(
-        local_iso.contains(&current_year),
-        "localIso should contain current year ({}): {}",
-        current_year,
-        local_iso
+        local_iso.starts_with(&format!("{current_year}-")),
+        "localIso should start with current year ({current_year}-): {local_iso}"
     );
     assert!(
         local_iso.len() > 16,
