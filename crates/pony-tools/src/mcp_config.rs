@@ -334,9 +334,10 @@ impl std::fmt::Debug for McpTransportSpec {
                 timeout_ms,
             } => {
                 let header_names: Vec<&str> = headers.iter().map(|(k, _)| k.as_str()).collect();
+                let sanitized_url = url.as_str().split('?').next().unwrap_or(url.as_str());
                 f.debug_struct("StreamableHttp")
                     .field("id", id)
-                    .field("url", &url.as_str())
+                    .field("url", &sanitized_url)
                     .field("header_names", &header_names)
                     .field("timeout_ms", timeout_ms)
                     .finish()

@@ -418,3 +418,14 @@ plus the frontend vitest suites (328 tests). Two known environment flakes are
 recorded in the PA-076 task card Blockers:
 `provider_registry_regression::resolve_selection_*` (stale config.rs assertion)
 and an intermittent mock-server streaming flake (passes in isolation).
+
+## MCP Progressive Disclosure & `tool_search` Contract
+
+External MCP tools follow graded progressive disclosure (see `.agents/notes/implemented/architecture/2027-01-01-mcp-progressive-disclosure-and-streamable-http.md` and `docs/contracts/mcp-config.v1.schema.json`):
+
+- **Deferral thresholds (`toolLoading`)**: `auto` defers servers with `> 15` tools or when total connected MCP tools exceed `25`; `on-demand` always defers; `eager` always projects upfront. Deferred servers contribute only a compact server-level catalog entry to the system prompt prefix (filtered by `ExecutionPolicy`, no individual tool schemas).
+- **`tool_search` parameters & response fields**:
+  - Optional inputs: `serverId` (or `server_id`), `select` (exact model tool name list), `loadAll` (or `load_all`, guarded by `MAX_LOAD_ALL_SERVER_TOOLS = 10`).
+  - Additional response fields: `elevatedCount` (number of deferred MCP tools promoted into the current `AgentRuntime` instance) and `loadAllRefusedReason` (present when `loadAll` exceeds the 10-tool budget).
+- **Single admission gate**: Both turn-time projection (`turn_prep.rs`) and `tool_search` (`tool_exec.rs`) share `AgentRuntime::is_mcp_overlay_allowed(harness_mode)`, blocking MCP discovery and elevation completely in `HarnessMode::Minimal` or whenever `mcp_overlay` is unmounted.
+- **Lazy connect & resource surface**: Servers configured with `connectMode: "lazy"` perform zero startup spawn/network I/O and wake on demand during `tool_search` (blocked under `ReadOnly` execution policy for untrusted servers). Live resource listing, template discovery, and bounded reading are wired through `McpResourceSurface`.

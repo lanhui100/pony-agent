@@ -601,24 +601,18 @@ impl McpClient {
 
     /// 非阻塞排空 stdout 通知通道并返回并清除 `notifications/tools/list_changed` 标记。
     ///
-    /// 排空过程中遇到的带 id 响应会暂存到 `pending`，绝不丢弃或驱逐活跃调用方的响应；
-    /// 若 `pending` 已达上限则提前停止排空。
+    /// 排空过程中遇到的带 id 迟到响应会暂存到 `pending`，并沿用 `request()` 的有界淘汰语义
+    /// （超出 32 条时淘汰最旧响应并记录告警日志），避免无主响应堆积导致动态刷新永久失效。
     pub fn take_tools_list_changed(&self) -> bool {
-        let Ok(_serial) = self.request_lock.lock() else {
-            return self.tools_list_changed.swap(false, Ordering::AcqRel);
-        };
-        let Ok(receiver) = self.responses.lock() else {
-            return self.tools_list_changed.swap(false, Ordering::AcqRel);
-        };
+        let _serial = self
+            .request_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let receiver = self
+            .responses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for _ in 0..64 {
-            let pending_full = self
-                .pending
-                .lock()
-                .map(|pending| pending.len() >= 32)
-                .unwrap_or(true);
-            if pending_full {
-                break;
-            }
             let Ok(line) = receiver.try_recv() else {
                 break;
             };
@@ -629,8 +623,21 @@ impl McpClient {
                 continue;
             };
             if let Some(response_id) = Self::response_id(&value) {
-                if let Ok(mut pending) = self.pending.lock() {
-                    pending.insert(response_id, value);
+                let mut pending = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.insert(response_id, value);
+                if pending.len() > 32 {
+                    if let Some(oldest) = pending.keys().copied().min() {
+                        pending.remove(&oldest);
+                        tracing::warn!(
+                            target: "mcp_client",
+                            server_id = %self.spec_id,
+                            evicted_response_id = oldest,
+                            "MCP pending response buffer exceeded 32 during list_changed drain; evicted oldest orphan response"
+                        );
+                    }
                 }
             } else if value.get("id").is_none()
                 && value.get("method").and_then(Value::as_str)

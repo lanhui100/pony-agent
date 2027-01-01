@@ -613,3 +613,53 @@ fn wave3_host_control_plane_with_mcp_sources_initializes_fail_soft() {
     let _health = plane.mcp_health();
     let _ = std::fs::remove_dir_all(&empty_ws);
 }
+
+#[test]
+fn wave2_tool_search_minimal_harness_mode_blocks_mcp_overlay() {
+    let _lock = MCP_GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = McpChannelGuard;
+
+    let server = MockMcpHttpServer::spawn("min-ops-srv", "Minimal guard test", 12);
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "min-ops": {
+                "url": server.url(),
+                "toolLoading": "on-demand"
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty());
+    let channel = McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: diags,
+        },
+        Duration::from_secs(5),
+    );
+    install_mcp_tool_channel(Arc::new(channel));
+
+    let rt = AgentRuntime::new();
+    let (res, _) = rt.execute_tool_search_registry_tool_call_with_mode(
+        &ToolCall {
+            call_id: None,
+            name: "tool_search".to_string(),
+            arguments: json!({ "serverId": "min-ops", "query": "tool_01" }),
+            plan: None,
+        },
+        pony_protocol::harness_mode::HarnessMode::Minimal,
+    );
+    assert_eq!(res.status, "ok");
+    let payload: Value = serde_json::from_str(&res.output).expect("json output");
+    assert_eq!(payload["elevatedCount"], json!(0));
+    let candidates = payload["candidates"].as_array().expect("candidates array");
+    assert!(
+        !candidates
+            .iter()
+            .any(|item| item["sourceKind"].as_str() == Some("mcp")),
+        "minimal mode must never surface mcp candidates: {payload}"
+    );
+    assert!(rt.elevated_mcp_tools().is_empty());
+}

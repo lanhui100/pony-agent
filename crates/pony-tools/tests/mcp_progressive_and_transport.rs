@@ -1218,3 +1218,68 @@ for line in sys.stdin:
     assert_eq!(read.contents.len(), 1);
     assert_eq!(read.contents[0].text, "Hello from real MCP resource!");
 }
+
+#[test]
+fn take_tools_list_changed_evicts_orphan_responses_and_never_latches() {
+    let dir = TempDir::new("orphan-burst");
+    let script = r#"
+import json, sys
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {"listChanged": True}},
+                "serverInfo": {"name": "orphan-burst", "version": "1.0"}
+            }
+        }), flush=True)
+    elif method == "notifications/initialized":
+        # Inject 35 orphan responses (> 32 pending cap) followed by list_changed
+        for orphan_id in range(9001, 9036):
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": orphan_id,
+                "result": {"orphan": orphan_id}
+            }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"tools": []}
+        }), flush=True)
+"#;
+    let spec = stdio_mock_spec(&dir, "orphan_burst.py", "orphan-burst", script);
+    let client = McpClient::connect_with_timeouts(
+        &spec,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    )
+    .expect("connect orphan-burst server");
+
+    // Wait briefly for the server to flush 35 orphan responses + list_changed
+    let mut observed = false;
+    for _ in 0..20 {
+        if client.take_tools_list_changed() {
+            observed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        observed,
+        "take_tools_list_changed must evict oldest orphan responses instead of permanently latching at 32"
+    );
+}

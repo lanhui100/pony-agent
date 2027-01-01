@@ -1002,11 +1002,7 @@ impl AgentRuntime {
         let policy_allows_tool = |name: &str| execution_policy_allows_tool(name, exec_policy);
         let elevated_mcp_names: Vec<String> = self.elevated_mcp_tools();
 
-        let allow_mcp_for_runtime = !harness_mode.is_minimal()
-            && self
-                .assembled_capabilities
-                .as_ref()
-                .is_none_or(|assembled| assembled.mounted_modules.contains("mcp_overlay"));
+        let allow_mcp_for_runtime = self.is_mcp_overlay_allowed(harness_mode);
 
         let collect_external_tools = || -> Vec<crate::agent::tools::ToolDefinition> {
             let mut external =

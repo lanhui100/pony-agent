@@ -482,8 +482,11 @@ impl AgentRuntime {
                 arguments: mediation.arguments,
                 ..tool_call.clone()
             };
-            let (tool_result, invocation_record) =
-                self.execute_tool_search_registry_tool_call(&mediated_tool_call);
+            let (tool_result, invocation_record) = self
+                .execute_tool_search_registry_tool_call_with_mode(
+                    &mediated_tool_call,
+                    context.harness_mode,
+                );
             let mut hook_trace_records = mediation.trace_records;
             hook_trace_records.push(build_observe_hook_trace_record(
                 "capability.resolve.observe",
@@ -757,10 +760,38 @@ impl AgentRuntime {
         true
     }
 
-    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    /// MCP 外部工具面与 `tool_search` 延迟提升的单一准入谓词：
+    /// minimal 模式下整体关闭 MCP 工具面，非 minimal 模式下要求装配清单包含 `mcp_overlay`（或未装配自定义清单）。
+    pub(crate) fn is_mcp_overlay_allowed(
+        &self,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+    ) -> bool {
+        !harness_mode.is_minimal()
+            && self
+                .assembled_capabilities
+                .as_ref()
+                .is_none_or(|assembled| assembled.mounted_modules.contains("mcp_overlay"))
+    }
+
+    #[cfg(test)]
     pub(crate) fn execute_tool_search_registry_tool_call(
         &self,
         tool_call: &ToolCall,
+    ) -> (
+        crate::agent::tools::ToolResult,
+        crate::agent::telemetry::CapabilityInvocationRecord,
+    ) {
+        self.execute_tool_search_registry_tool_call_with_mode(
+            tool_call,
+            pony_protocol::harness_mode::HarnessMode::default(),
+        )
+    }
+
+    #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
+    pub(crate) fn execute_tool_search_registry_tool_call_with_mode(
+        &self,
+        tool_call: &ToolCall,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
     ) -> (
         crate::agent::tools::ToolResult,
         crate::agent::telemetry::CapabilityInvocationRecord,
@@ -872,15 +903,10 @@ impl AgentRuntime {
             .collect::<Vec<_>>();
 
         // Wave 2 渐进式披露：检索已连接 MCP 通道中的延迟工具，经 ExecutionPolicy + ToolSurfacePolicy
-        // + mcp_overlay 过滤后提升至当前 runtime 实例，避免策略旁路与跨实例污染。
+        // + 统一 mcp_overlay/harness_mode 准入谓词过滤后提升至当前 runtime 实例，避免策略旁路与跨实例污染。
         let mut elevated_tools: Vec<String> = Vec::new();
         let mut load_all_refused_reason: Option<String> = None;
-        let mcp_overlay_allowed = self
-            .assembled_capabilities
-            .as_ref()
-            .is_none_or(|assembled| assembled.mounted_modules.contains("mcp_overlay"));
-
-        if mcp_overlay_allowed {
+        if self.is_mcp_overlay_allowed(harness_mode) {
             let mut seen_names: std::collections::BTreeSet<String> = candidates
                 .iter()
                 .filter_map(|item| item.get("tool_name").and_then(Value::as_str).map(String::from))
