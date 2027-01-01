@@ -37,8 +37,9 @@
 
 use pony_agent_core::agent::mcp_client::McpServerSpec;
 use pony_agent_core::agent::mcp_config::{
-    load_mcp_config, load_mcp_config_from, McpConfigLoad, McpConfigSource, McpServerEntry,
-    McpToolChannel, McpToolLoadingMode, McpToolProvider, McpTransportSpec, WorkspaceMcpTrust,
+    load_mcp_config, load_mcp_config_from, McpConfigLoad, McpConfigSource, McpConnectMode,
+    McpServerEntry, McpToolChannel, McpToolLoadingMode, McpToolProvider, McpTransportSpec,
+    WorkspaceMcpTrust,
     MCP_CONFIG_SCHEMA_VERSION,
 };
 use pony_agent_core::agent::mcp_config::workspace_trust_from_env;
@@ -612,6 +613,7 @@ fn t2_crashed_server_surfaces_mcp_server_unavailable() {
         source: McpConfigSource::Workspace,
         requires_approval: false,
         tool_loading: McpToolLoadingMode::Auto,
+        connect_mode: McpConnectMode::Eager,
         description: None,
     };
 
@@ -644,6 +646,7 @@ fn t2_unknown_tool_surfaces_mcp_tool_not_found() {
         source: McpConfigSource::Workspace,
         requires_approval: false,
         tool_loading: McpToolLoadingMode::Auto,
+        connect_mode: McpConnectMode::Eager,
         description: None,
     };
     let provider = McpToolProvider::connect(&entry, Duration::from_secs(10))
@@ -678,6 +681,7 @@ fn t2_timeout_surfaces_mcp_timeout() {
         source: McpConfigSource::Workspace,
         requires_approval: false,
         tool_loading: McpToolLoadingMode::Auto,
+        connect_mode: McpConnectMode::Eager,
         description: None,
     };
     let provider = McpToolProvider::connect(&entry, Duration::from_secs(2))
@@ -725,6 +729,7 @@ fn t2_resource_surface_stays_fail_closed_with_dedicated_code() {
         source: McpConfigSource::Workspace,
         requires_approval: false,
         tool_loading: McpToolLoadingMode::Auto,
+        connect_mode: McpConnectMode::Eager,
         description: None,
     };
     let provider = McpToolProvider::connect(&entry, Duration::from_secs(10))
@@ -758,6 +763,7 @@ fn t2_shutdown_reclaims_the_child_process() {
         source: McpConfigSource::Workspace,
         requires_approval: false,
         tool_loading: McpToolLoadingMode::Auto,
+        connect_mode: McpConnectMode::Eager,
         description: None,
     };
     let provider = McpToolProvider::connect(&entry, Duration::from_secs(10))

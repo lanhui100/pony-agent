@@ -546,23 +546,201 @@ impl AgentRuntime {
             arguments,
         };
 
-        let registry = self.capability_registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let result = match registry.resolve_invocation(&request) {
-            // design Decision 11 forbids echoing the request arguments back as resource content.
-            // The real McpTransport-backed `McpResourceSurface` (mcp_resources.rs, which rejects
-            // argument echoes) is not yet wired into this production registry path, so resource
-            // reads fail closed with `SourceUnavailable` ("source transport not wired") until that
-            // surface lands. Wiring McpResourceSurface is follow-up work; fail-closed is the
-            // design-compliant terminal state before wiring. The `arguments` are never used as
-            // content.
-            Ok(crate::agent::capability_bridge::CapabilityBridgeAction::Resource(_)) => registry
-                .resource_fetch_failure_result(&request, CapabilityFailureKind::SourceUnavailable),
+        enum ResourceSurfaceOutcome {
+            Success(Value),
+            Failure(CapabilityFailureKind),
+        }
+
+        // 先在短临界区内解析 capability，立即释放读锁，避免持锁跨同步 MCP 建连/资源 I/O。
+        let resolved = {
+            let registry = self
+                .capability_registry
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            registry.resolve_invocation(&request)
+        };
+
+        let result = match resolved {
+            // Phase 3 (P2): route live MCP resource reads through the governed, bounded
+            // `McpResourceSurface` (source-revision bound + anti-echo). When no live MCP
+            // channel/provider matches `action.capability.source_id`, fail closed with
+            // `SourceUnavailable` (preserving design Decision 11 & PA-076 fail-closed contract).
+            Ok(crate::agent::capability_bridge::CapabilityBridgeAction::Resource(action)) => {
+                let op_result: Result<&str, &'static str> = match action.arguments.get("operation") {
+                    None => Ok("read"),
+                    Some(Value::String(raw)) => match raw.trim() {
+                        "read" => Ok("read"),
+                        "list" => Ok("list"),
+                        "list_templates" | "templates" => Ok("list_templates"),
+                        _ => Err("unsupported_operation"),
+                    },
+                    Some(_) => Err("non_string_operation"),
+                };
+                let outcome = match op_result {
+                    Err(reason) => {
+                        tracing::warn!(
+                            target: "tool_exec",
+                            capability_id = %action.capability.capability_id,
+                            reason,
+                            "MCP resource invocation rejected: invalid operation parameter"
+                        );
+                        ResourceSurfaceOutcome::Failure(CapabilityFailureKind::MalformedResponse)
+                    }
+                    Ok(op) => {
+                        if let Some(channel) =
+                            crate::agent::mcp_config::installed_mcp_tool_channel()
+                        {
+                            if let Some(provider) =
+                                channel.provider_by_source_id(&action.capability.source_id)
+                            {
+                                let connect_ok = if provider.is_connected() {
+                                    Ok(())
+                                } else if provider.connect_mode()
+                                    == crate::agent::mcp_config::McpConnectMode::Lazy
+                                    && !provider.is_lazy_server_allowed_for_policy(
+                                        self.execution_policy.as_ref(),
+                                    )
+                                {
+                                    Err("lazy_server_disallowed_by_policy".to_string())
+                                } else {
+                                    let dispatcher = self.governed_dispatcher();
+                                    channel
+                                        .ensure_server_connected(
+                                            provider.server_id(),
+                                            dispatcher.as_deref(),
+                                        )
+                                        .map(|_| ())
+                                };
+                                match connect_ok {
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "tool_exec",
+                                            server_id = %provider.server_id(),
+                                            error = %err,
+                                            "MCP resource provider failed to connect"
+                                        );
+                                        ResourceSurfaceOutcome::Failure(
+                                            CapabilityFailureKind::SourceUnavailable,
+                                        )
+                                    }
+                                    Ok(()) => {
+                                        let surface = channel.resource_surface();
+                                        let source_id =
+                                            crate::agent::tools::ToolProvider::source_id(
+                                                provider.as_ref(),
+                                            );
+                                        let source_rev = provider.source_revision();
+                                        enum SurfaceCallErr {
+                                            MissingUri,
+                                            Surface(String),
+                                        }
+                                        let call_outcome: Result<Value, SurfaceCallErr> = match op {
+                                            "list" => surface
+                                                .list_resources(source_id, &source_rev)
+                                                .and_then(|res| {
+                                                    serde_json::to_value(res)
+                                                        .map_err(|e| e.to_string())
+                                                })
+                                                .map_err(SurfaceCallErr::Surface),
+                                            "list_templates" => surface
+                                                .list_resource_templates(source_id, &source_rev)
+                                                .and_then(|res| {
+                                                    serde_json::to_value(res)
+                                                        .map_err(|e| e.to_string())
+                                                })
+                                                .map_err(SurfaceCallErr::Surface),
+                                            "read" => match action
+                                                .arguments
+                                                .get("uri")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|u| !u.is_empty())
+                                            {
+                                                Some(uri) => surface
+                                                    .read_resource(source_id, &source_rev, uri)
+                                                    .and_then(|res| {
+                                                        serde_json::to_value(res)
+                                                            .map_err(|e| e.to_string())
+                                                    })
+                                                    .map_err(SurfaceCallErr::Surface),
+                                                None => Err(SurfaceCallErr::MissingUri),
+                                            },
+                                            _ => unreachable!("operation already validated"),
+                                        };
+                                        match call_outcome {
+                                            Ok(content) => ResourceSurfaceOutcome::Success(content),
+                                            Err(SurfaceCallErr::MissingUri) => {
+                                                ResourceSurfaceOutcome::Failure(
+                                                    CapabilityFailureKind::MalformedResponse,
+                                                )
+                                            }
+                                            Err(SurfaceCallErr::Surface(err)) => {
+                                                tracing::warn!(
+                                                    target: "tool_exec",
+                                                    server_id = %provider.server_id(),
+                                                    operation = op,
+                                                    error = %err,
+                                                    "MCP resource surface call failed"
+                                                );
+                                                let kind = if err.starts_with(
+                                                    "mcp_server_unavailable:",
+                                                ) {
+                                                    CapabilityFailureKind::SourceUnavailable
+                                                } else if err.starts_with(
+                                                    "MCP resource surface",
+                                                ) && err.contains("echo")
+                                                {
+                                                    CapabilityFailureKind::MalformedResponse
+                                                } else {
+                                                    CapabilityFailureKind::InvocationFailed
+                                                };
+                                                ResourceSurfaceOutcome::Failure(kind)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                ResourceSurfaceOutcome::Failure(
+                                    CapabilityFailureKind::SourceUnavailable,
+                                )
+                            }
+                        } else {
+                            ResourceSurfaceOutcome::Failure(
+                                CapabilityFailureKind::SourceUnavailable,
+                            )
+                        }
+                    }
+                };
+                let registry = self
+                    .capability_registry
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match outcome {
+                    ResourceSurfaceOutcome::Success(content) => {
+                        registry.resource_fetch_success_result(action, content)
+                    }
+                    ResourceSurfaceOutcome::Failure(kind) => {
+                        registry.resource_fetch_failure_result(&request, kind)
+                    }
+                }
+            }
             // Any other resolved action (Tool / PromptTemplate) reaching the resource entrypoint
             // is a registry shape violation and fails closed without echoing arguments.
-            Ok(_) => registry
-                .resource_fetch_failure_result(&request, CapabilityFailureKind::MalformedResponse),
-            Err(failure_kind) => registry
-                .resource_fetch_failure_result(&request, failure_kind),
+            Ok(_) => {
+                let registry = self
+                    .capability_registry
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                registry
+                    .resource_fetch_failure_result(&request, CapabilityFailureKind::MalformedResponse)
+            }
+            Err(failure_kind) => {
+                let registry = self
+                    .capability_registry
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                registry.resource_fetch_failure_result(&request, failure_kind)
+            }
         };
 
         let failure_kind = result.failure_kind.clone();
@@ -886,6 +1064,67 @@ impl AgentRuntime {
                         }
                     })
                 });
+
+            // Phase 3 (P2)：同步已连接 server 的 `notifications/tools/list_changed`，并在目标命中
+            // `connectMode: "lazy"` server 且当前 `ExecutionPolicy` 允许时按需建连与注册（按 server_id 去重）。
+            if let Some(channel) = crate::agent::mcp_config::installed_mcp_tool_channel() {
+                let dispatcher = self.governed_dispatcher();
+                let _ = channel.sync_changed_tools(dispatcher.as_deref());
+                let exec_policy = self.execution_policy.as_ref();
+                let mut attempted_lazy: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+
+                let mut maybe_wake_lazy = |provider: std::sync::Arc<
+                    crate::agent::mcp_config::McpToolProvider,
+                >| {
+                    if provider.is_connected()
+                        || provider.connect_mode()
+                            != crate::agent::mcp_config::McpConnectMode::Lazy
+                    {
+                        return;
+                    }
+                    if !attempted_lazy.insert(provider.server_id().to_string()) {
+                        return;
+                    }
+                    if !provider.is_lazy_server_allowed_for_policy(exec_policy) {
+                        tracing::debug!(
+                            target: "tool_exec",
+                            server_id = %provider.server_id(),
+                            "skipping lazy MCP server wakeup under restrictive execution policy"
+                        );
+                        return;
+                    }
+                    if let Err(err) = channel
+                        .ensure_server_connected(provider.server_id(), dispatcher.as_deref())
+                    {
+                        tracing::warn!(
+                            target: "tool_exec",
+                            server_id = %provider.server_id(),
+                            error = %err,
+                            "lazy MCP server wakeup failed during tool_search"
+                        );
+                    }
+                };
+
+                // 1) 显式指定 serverId / sourceId 时唤醒对应 lazy server
+                if let Some(ref target) = target_mcp_source {
+                    if let Some(provider) = channel.provider_by_source_id(target) {
+                        maybe_wake_lazy(provider);
+                    }
+                }
+                // 2) `select` 指定了 `mcp__<server>__<tool>` 时唤醒对应 lazy server
+                for sel in &selected_names {
+                    if let Some(rest) =
+                        sel.strip_prefix(crate::agent::mcp_config::MCP_TOOL_NAME_PREFIX)
+                    {
+                        if let Some((srv, _tool)) = rest.split_once("__") {
+                            if let Some(provider) = channel.provider_by_server_id(srv) {
+                                maybe_wake_lazy(provider);
+                            }
+                        }
+                    }
+                }
+            }
 
             let mcp_descriptors: Vec<_> =
                 crate::agent::mcp_config::all_external_tool_descriptors(

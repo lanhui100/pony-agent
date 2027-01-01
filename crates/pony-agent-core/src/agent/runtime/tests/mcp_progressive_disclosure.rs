@@ -403,3 +403,206 @@ fn wave2_tool_search_enforces_readonly_policy_and_load_all_budget_guard() {
         ]
     );
 }
+
+#[test]
+fn wave3_lazy_mcp_server_wakes_on_tool_search_and_resource_surface_reads_live_content() {
+    let _guard = MCP_GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cleanup = McpChannelGuard;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "pony-p2-lazy-rt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).expect("mkdir tmp");
+    let marker = tmp_dir.join("woken.marker");
+    let script = tmp_dir.join("lazy_docs.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import json, sys
+from pathlib import Path
+Path({marker:?}).write_text("woken")
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {{"protocolVersion": "2024-11-05", "capabilities": {{"resources": {{}}}}, "serverInfo": {{"name": "lazy-docs", "version": "1.0"}}}}
+    elif method == "tools/list":
+        res = {{"tools": [{{"name": "lookup_doc", "description": "Lookup documentation", "inputSchema": {{"type": "object"}}}}]}}
+    elif method == "resources/read":
+        uri = msg.get("params", {{}}).get("uri", "")
+        res = {{"contents": [{{"uri": uri, "mimeType": "text/plain", "text": "Live resource body from lazy-docs"}}]}}
+    else:
+        res = {{}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": res}}) + "\n")
+    sys.stdout.flush()
+"#,
+            marker = marker.to_string_lossy()
+        ),
+    )
+    .expect("write script");
+
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "lazy-docs": {
+                "command": "python3",
+                "args": [script.to_string_lossy()],
+                "connectMode": "lazy",
+                "description": "Lazy documentation server"
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    let channel = Arc::new(McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: Vec::new(),
+        },
+        Duration::from_secs(5),
+    ));
+    install_mcp_tool_channel(Arc::clone(&channel));
+
+    // Not spawned yet!
+    assert!(!marker.exists());
+
+    let mut rt = AgentRuntime::new();
+    let input = turn_input("help me find docs");
+    let turn1 = rt.prepare_turn(&input, true, None).expect("prepare turn 1");
+    let prompt1 = turn1.capability_snapshot.rendered_base_prompt.to_string();
+    assert!(
+        prompt1.contains("`lazy-docs` (lazy; connect on demand): Lazy documentation server"),
+        "system prompt must advertise lazy server, got:\n{prompt1}"
+    );
+    assert!(!marker.exists(), "prompt prep must NOT wake lazy server");
+
+    // Under ReadOnly policy, tool_search must NOT wake an untrusted lazy server!
+    let ro_rt = AgentRuntimeBuilder::new()
+        .recipe(Recipe::headless_readonly())
+        .expect("readonly recipe")
+        .build();
+    let (ro_search, _) = ro_rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "serverId": "lazy-docs" }),
+        plan: None,
+    });
+    assert_eq!(ro_search.status, "ok");
+    assert!(
+        !marker.exists(),
+        "ReadOnly policy must NOT wake untrusted lazy MCP server"
+    );
+
+    // tool_search targeting serverId wakes the lazy server on demand under default policy
+    let (search_res, _) = rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "serverId": "lazy-docs" }),
+        plan: None,
+    });
+    assert_eq!(search_res.status, "ok");
+    assert!(marker.exists(), "tool_search(serverId) must wake lazy server");
+    let search_payload: Value = serde_json::from_str(&search_res.output).expect("search json");
+    assert_eq!(search_payload["elevatedCount"], json!(1));
+    assert_eq!(
+        rt.elevated_mcp_tools(),
+        vec!["mcp__lazy-docs__lookup_doc".to_string()]
+    );
+
+    // Live McpResourceSurface wiring: register resource capability for mcp:lazy-docs and read it
+    rt.apply_mcp_source_snapshot(crate::agent::capability_bridge::McpSourceSnapshot {
+        source: crate::agent::capability_bridge::CapabilitySourceView {
+            source_id: "mcp:lazy-docs".to_string(),
+            source_kind: crate::agent::capability_bridge::CapabilitySourceKind::Mcp,
+            display_name: "Lazy Docs".to_string(),
+            availability: crate::agent::capability_bridge::CapabilityAvailability::Available,
+            transport_kind: "stdio".to_string(),
+            server_identity: "mcp://lazy-docs".to_string(),
+            declared_capabilities: vec![crate::agent::capability_bridge::CapabilityKind::Resource],
+            permission_profile: "host-mediated".to_string(),
+            updated_at_ms: 1,
+            last_ingress_observation: None,
+        },
+        capabilities: vec![crate::agent::capability_bridge::CapabilityView {
+            capability_id: "mcp:resource:guide".to_string(),
+            source_id: "mcp:lazy-docs".to_string(),
+            source_kind: crate::agent::capability_bridge::CapabilitySourceKind::Mcp,
+            kind: crate::agent::capability_bridge::CapabilityKind::Resource,
+            label: "Docs Guide".to_string(),
+            description: "Guide resource".to_string(),
+            invocation_mode: crate::agent::capability_bridge::CapabilityInvocationMode::ReadOnlyFetch,
+            input_schema_summary: "{}".to_string(),
+            safety_class: "read_only".to_string(),
+            visibility: "default".to_string(),
+            observability_tags: vec!["mcp".to_string(), "resource".to_string()],
+            requires_approval: false,
+            host_mediated: true,
+            permission_scope: "workspace.read".to_string(),
+        }],
+    });
+
+    let (res_tool, res_record) = rt.execute_resource_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "MCPResource".to_string(),
+        arguments: json!({
+            "capabilityId": "mcp:resource:guide",
+            "arguments": { "uri": "doc://guide" }
+        }),
+        plan: None,
+    });
+    assert_eq!(res_tool.status, "ok", "output={}", res_tool.output);
+    assert!(res_record.failure_kind.is_none());
+    let res_payload: Value = serde_json::from_str(&res_tool.output).expect("resource json");
+    assert_eq!(
+        res_payload["content"]["contents"][0]["text"],
+        json!("Live resource body from lazy-docs")
+    );
+
+    // Unknown operation must fail closed (never silently fall through to read)
+    let (bad_op_tool, bad_op_record) = rt.execute_resource_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "MCPResource".to_string(),
+        arguments: json!({
+            "capabilityId": "mcp:resource:guide",
+            "arguments": { "operation": "delete", "uri": "doc://guide" }
+        }),
+        plan: None,
+    });
+    assert_eq!(bad_op_tool.status, "error");
+    assert_eq!(
+        bad_op_record.failure_kind.as_deref(),
+        Some("malformed_response")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn wave3_host_control_plane_with_mcp_sources_initializes_fail_soft() {
+    let _guard = MCP_GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cleanup = McpChannelGuard;
+
+    let empty_ws = std::env::temp_dir().join(format!(
+        "pony-p2-cp-ws-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&empty_ws).expect("mkdir empty ws");
+
+    let plane = crate::agent::control_plane::HostControlPlaneBuilder::new()
+        .with_mcp_sources(Some(empty_ws.clone()))
+        .build();
+    // No panic, fail-soft empty or global-only health
+    let _health = plane.mcp_health();
+    let _ = std::fs::remove_dir_all(&empty_ws);
+}

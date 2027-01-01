@@ -245,10 +245,17 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
             return 1;
         }
     };
+    let mcp_workspace = parsed.workspace.clone();
     if let Some(ws) = parsed.workspace {
         builder = builder.workspace_root(ws);
     }
-    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(builder.build()).with_local_plugins().build());
+    let plane = Arc::new(
+        HostControlPlaneBuilder::new()
+            .runtime(builder.build())
+            .with_local_plugins()
+            .with_mcp_sources(mcp_workspace)
+            .build(),
+    );
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

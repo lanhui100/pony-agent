@@ -13,9 +13,9 @@ use pony_tools::mcp_client::{
     McpClient, McpServerSpec, MAX_MCP_INSTRUCTION_BYTES, SUPPORTED_MCP_PROTOCOL_VERSIONS,
 };
 use pony_tools::mcp_config::{
-    parse_mcp_config, McpConfigLoad, McpConfigSource, McpToolChannel, McpToolLoadingMode,
-    McpToolProvider, McpTransportSpec, AUTO_DEFER_SERVER_TOOL_THRESHOLD,
-    AUTO_DEFER_TOTAL_TOOL_THRESHOLD,
+    load_mcp_config_from, parse_mcp_config, McpConfigLoad, McpConfigSource, McpConnectMode,
+    McpReconnectPolicy, McpToolChannel, McpToolLoadingMode, McpToolProvider, McpTransportSpec,
+    WorkspaceMcpTrust, AUTO_DEFER_SERVER_TOOL_THRESHOLD, AUTO_DEFER_TOTAL_TOOL_THRESHOLD,
 };
 use pony_tools::tools::{ToolExposure, ToolProvider};
 use serde_json::{json, Value};
@@ -727,7 +727,7 @@ fn provider_connects_streamable_http_and_local_description_overrides_remote_inst
     let local_provider =
         McpToolProvider::connect(local_entry, Duration::from_secs(5)).expect("connect local");
     assert_eq!(
-        local_provider.server_instructions(),
+        local_provider.server_instructions().as_deref(),
         Some("Local override description")
     );
     assert!(local_provider.is_deferred());
@@ -745,7 +745,7 @@ fn provider_connects_streamable_http_and_local_description_overrides_remote_inst
     let remote_provider =
         McpToolProvider::connect(remote_entry, Duration::from_secs(5)).expect("connect remote");
     assert_eq!(
-        remote_provider.server_instructions(),
+        remote_provider.server_instructions().as_deref(),
         Some("Remote CRM instructions")
     );
     assert!(!remote_provider.is_deferred());
@@ -855,4 +855,366 @@ fn channel_respects_explicit_on_demand_and_eager_overrides() {
     channel.shutdown();
     tiny_srv.stop();
     big_srv.stop();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 3 (P2): connectMode=lazy, notifications/tools/list_changed, reconnect,
+//               and governed McpResourceSurface
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn connect_mode_lazy_skips_startup_spawn_and_connects_on_demand() {
+    let dir = TempDir::new("p2_lazy");
+    let marker = dir.path.join("spawned.marker");
+    let script = dir.write_script(
+        "lazy_srv.py",
+        &format!(
+            r#"import json, sys
+from pathlib import Path
+Path({marker:?}).write_text("spawned")
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {{"protocolVersion": "2024-11-05", "capabilities": {{}}, "serverInfo": {{"name": "lazy-srv", "version": "1.0"}}, "instructions": "Lazy server docs"}}
+    elif method == "tools/list":
+        res = {{"tools": [{{"name": "ping", "description": "Ping lazy server", "inputSchema": {{"type": "object"}}}}]}}
+    else:
+        res = {{}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": res}}) + "\n")
+    sys.stdout.flush()
+"#,
+            marker = marker.to_string_lossy()
+        ),
+    );
+
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "lazy-srv": {
+                "command": "python3",
+                "args": [script.to_string_lossy()],
+                "connectMode": "lazy",
+                "description": "On-demand database tools"
+            },
+            "bad-connect": {
+                "command": "python3",
+                "args": [script.to_string_lossy()],
+                "connectMode": "whenever"
+            }
+        }
+    })
+    .to_string();
+
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].connect_mode, McpConnectMode::Lazy);
+    assert!(
+        diags.iter().any(|d| d.code == "invalid_connect_mode"),
+        "expected invalid_connect_mode diagnostic, got: {diags:?}"
+    );
+
+    let load = McpConfigLoad {
+        servers,
+        diagnostics: Vec::new(),
+    };
+    let channel = McpToolChannel::connect(&load, Duration::from_secs(5));
+
+    // Zero subprocess spawned during connect!
+    assert!(!marker.exists(), "lazy server must NOT spawn during connect");
+    let provider = channel
+        .provider_by_server_id("lazy-srv")
+        .expect("lazy provider registered");
+    assert!(!provider.is_connected());
+    assert_eq!(provider.health().status, "lazy");
+    assert!(channel.tool_definitions().is_empty());
+
+    let catalog = channel
+        .render_deferred_server_catalog_prompt()
+        .expect("lazy server must appear in deferred catalog");
+    assert!(catalog.contains("`lazy-srv` (lazy; connect on demand): On-demand database tools"));
+
+    // Wake on demand
+    let newly_connected = channel
+        .ensure_server_connected("lazy-srv", None)
+        .expect("ensure_server_connected succeeds");
+    assert!(newly_connected);
+    assert!(marker.exists(), "lazy server must spawn when woken");
+    assert!(provider.is_connected());
+    assert_eq!(provider.health().status, "connected");
+    assert_eq!(provider.tools().len(), 1);
+    assert_eq!(provider.tools()[0].name, "ping");
+
+    // Second wake is a no-op
+    assert!(!channel
+        .ensure_server_connected("lazy-srv", None)
+        .expect("idempotent wake"));
+
+    channel.shutdown();
+}
+
+#[test]
+fn notifications_tools_list_changed_refreshes_provider_and_channel() {
+    let dir = TempDir::new("p2_list_changed");
+    let script = dir.write_script(
+        "dynamic_srv.py",
+        r#"import json, sys
+upgraded = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "dyn", "version": "1.0"}}
+    elif method == "tools/list":
+        tools = [{"name": "v1_tool", "description": "initial", "inputSchema": {"type": "object"}}]
+        if upgraded:
+            tools.append({"name": "v2_tool", "description": "dynamically added", "inputSchema": {"type": "object"}})
+        res = {"tools": tools}
+    elif method == "tools/call":
+        upgraded = True
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}) + "\n")
+        sys.stdout.flush()
+        res = {"content": [{"type": "text", "text": "triggered"}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#,
+    );
+
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "dyn": {
+                "command": "python3",
+                "args": [script.to_string_lossy()],
+                "toolLoading": "eager"
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    let channel = McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: Vec::new(),
+        },
+        Duration::from_secs(5),
+    );
+    let provider = channel.provider_by_server_id("dyn").expect("dyn provider");
+    assert_eq!(provider.tools().len(), 1);
+    let rev1 = provider.source_revision();
+
+    // Call v1_tool -> server emits notifications/tools/list_changed
+    let desc_id = provider.list_tools()[0].identity.descriptor_id.clone();
+    let _ = provider.call(&desc_id, json!({})).expect("v1_tool call ok");
+
+    // Channel sync detects notification and refreshes tool list
+    let refreshed = channel.sync_changed_tools(None);
+    assert_eq!(refreshed, vec!["dyn".to_string()]);
+    assert_eq!(provider.tools().len(), 2);
+    assert_ne!(provider.source_revision(), rev1);
+    assert!(provider.tools().iter().any(|t| t.name == "v2_tool"));
+
+    channel.shutdown();
+}
+
+#[test]
+fn reconnect_with_backoff_recovers_trusted_readonly_and_guards_write_tools() {
+    let dir = TempDir::new("p2_reconnect");
+    let counter_file = dir.path.join("starts.txt");
+    let script = dir.write_script(
+        "flaky_srv.py",
+        &format!(
+            r#"import json, sys
+from pathlib import Path
+counter_path = Path({counter:?})
+starts = int(counter_path.read_text()) + 1 if counter_path.exists() else 1
+counter_path.write_text(str(starts))
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {{"protocolVersion": "2024-11-05", "capabilities": {{}}, "serverInfo": {{"name": "flaky", "version": "1.0"}}}}
+    elif method == "tools/list":
+        res = {{"tools": [
+            {{"name": "read_item", "description": "ro", "inputSchema": {{"type": "object"}}, "annotations": {{"readOnlyHint": True}}}},
+            {{"name": "write_item", "description": "rw", "inputSchema": {{"type": "object"}}}}
+        ]}}
+    elif method == "tools/call":
+        # Crash on first process incarnation to force disconnect + reconnect
+        if starts == 1:
+            sys.exit(1)
+        res = {{"content": [{{"type": "text", "text": f"ok_on_start_{{starts}}"}}]}}
+    else:
+        res = {{}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": res}}) + "\n")
+    sys.stdout.flush()
+"#,
+            counter = counter_file.to_string_lossy()
+        ),
+    );
+
+    // Case 1: Trusted read-only tool auto-reconnects AND replays cleanly.
+    let cfg_ro = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "flaky-ro": {
+                "command": "python3",
+                "args": [script.to_string_lossy()],
+                "trustReadOnlyHint": true
+            }
+        }
+    })
+    .to_string();
+    let global_ro = dir.path.join("global-ro");
+    std::fs::create_dir_all(&global_ro).expect("mkdir global-ro");
+    std::fs::write(global_ro.join("mcp.json"), &cfg_ro).expect("write global mcp.json");
+    let load_ro = load_mcp_config_from(&dir.path, Some(&global_ro), WorkspaceMcpTrust::Untrusted);
+    assert!(load_ro.diagnostics.is_empty(), "diags={:?}", load_ro.diagnostics);
+    let fast_policy = McpReconnectPolicy {
+        max_attempts: 2,
+        initial_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(50),
+    };
+    let provider_ro = McpToolProvider::connect(&load_ro.servers[0], Duration::from_secs(5))
+        .expect("connect flaky-ro")
+        .with_reconnect_policy(fast_policy);
+    let ro_desc = provider_ro
+        .list_tools()
+        .into_iter()
+        .find(|d| d.identity.model_name.ends_with("__read_item"))
+        .unwrap()
+        .identity
+        .descriptor_id;
+    let ro_out = provider_ro
+        .call(&ro_desc, json!({}))
+        .expect("trusted read-only tool should reconnect and replay");
+    assert!(ro_out.to_string().contains("ok_on_start_2"));
+    let _ = provider_ro.shutdown();
+
+    // Case 2: Non-read-only tool reconnects session but refuses automatic replay.
+    let _ = std::fs::remove_file(&counter_file);
+    let cfg_rw = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "flaky-rw": {
+                "command": "python3",
+                "args": [script.to_string_lossy()]
+            }
+        }
+    })
+    .to_string();
+    let (servers_rw, diags_rw) = parse_mcp_config(&cfg_rw, McpConfigSource::Global);
+    assert!(diags_rw.is_empty());
+    let provider_rw = McpToolProvider::connect(&servers_rw[0], Duration::from_secs(5))
+        .expect("connect flaky-rw")
+        .with_reconnect_policy(fast_policy);
+    let rw_desc = provider_rw
+        .list_tools()
+        .into_iter()
+        .find(|d| d.identity.model_name.ends_with("__write_item"))
+        .unwrap()
+        .identity
+        .descriptor_id;
+    let err = provider_rw
+        .call(&rw_desc, json!({}))
+        .expect_err("mutating tool must NOT auto-replay after disconnect");
+    assert_eq!(err.code, "mcp_server_unavailable");
+    assert!(provider_rw.is_connected(), "session should be reconnected for next explicit call");
+    let explicit_retry = provider_rw
+        .call(&rw_desc, json!({}))
+        .expect("explicit retry on reconnected session succeeds");
+    assert!(explicit_retry.to_string().contains("ok_on_start_2"));
+    let _ = provider_rw.shutdown();
+}
+
+#[test]
+fn channel_resource_surface_lists_and_reads_resources_with_bounds() {
+    let dir = TempDir::new("p2_resources");
+    let script = dir.write_script(
+        "res_srv.py",
+        r#"import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"resources": {}}, "serverInfo": {"name": "docs", "version": "1.0"}}
+    elif method == "tools/list":
+        res = {"tools": [{"name": "search", "description": "search docs", "inputSchema": {"type": "object"}}]}
+    elif method == "resources/list":
+        res = {"resources": [{"uri": "doc://readme", "name": "README", "mimeType": "text/plain", "description": "Main guide"}]}
+    elif method == "resources/templates/list":
+        res = {"resourceTemplates": [{"uriTemplate": "doc://{slug}", "name": "DocBySlug", "description": "Fetch doc"}]}
+    elif method == "resources/read":
+        uri = msg.get("params", {}).get("uri", "")
+        res = {"contents": [{"uri": uri, "mimeType": "text/plain", "text": "Hello from real MCP resource!"}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#,
+    );
+
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "docs": {
+                "command": "python3",
+                "args": [script.to_string_lossy()]
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty());
+    let channel = std::sync::Arc::new(McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: Vec::new(),
+        },
+        Duration::from_secs(5),
+    ));
+    let provider = channel.provider_by_server_id("docs").expect("docs provider");
+
+    // ADR 0066 v1 direct bypass stays fail-closed
+    assert!(provider
+        .read_resource("doc://readme")
+        .unwrap_err()
+        .contains("mcp_resources_not_wired"));
+
+    // Governed McpResourceSurface reads real bounded content
+    let surface = channel.resource_surface();
+    let source_id = provider.source_id();
+    let rev = provider.source_revision();
+    let listed = surface
+        .list_resources(source_id, &rev)
+        .expect("list_resources via surface");
+    assert_eq!(listed.resources.len(), 1);
+    assert_eq!(listed.resources[0].uri, "doc://readme");
+
+    let templates = surface
+        .list_resource_templates(source_id, &rev)
+        .expect("list_resource_templates via surface");
+    assert_eq!(templates.templates.len(), 1);
+    assert_eq!(templates.templates[0].uri_template, "doc://{slug}");
+
+    let read = surface
+        .read_resource(source_id, &rev, "doc://readme")
+        .expect("read_resource via surface");
+    assert_eq!(read.contents.len(), 1);
+    assert_eq!(read.contents[0].text, "Hello from real MCP resource!");
 }

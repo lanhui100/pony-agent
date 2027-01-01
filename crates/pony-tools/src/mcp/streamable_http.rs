@@ -8,7 +8,8 @@
 //! - 禁止覆盖 `Host`/`Content-Length`/`Transfer-Encoding`，`Debug` 输出脱敏请求头值，禁用自动重定向防凭证泄漏。
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -147,6 +148,7 @@ pub struct StreamableHttpMcpClient {
     session_id: RwLock<Option<String>>,
     next_id: AtomicU64,
     server_info: RwLock<Option<Value>>,
+    tools_list_changed: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for StreamableHttpMcpClient {
@@ -178,7 +180,17 @@ impl StreamableHttpMcpClient {
             session_id: RwLock::new(None),
             next_id: AtomicU64::new(1),
             server_info: RwLock::new(None),
+            tools_list_changed: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// 返回并清除最近收到的 `notifications/tools/list_changed` 标记。
+    pub fn take_tools_list_changed(&self) -> bool {
+        self.tools_list_changed.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn tools_list_changed_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.tools_list_changed)
     }
 
     pub async fn session_id(&self) -> Option<String> {
@@ -475,7 +487,13 @@ impl StreamableHttpMcpClient {
             .to_ascii_lowercase();
 
         let rpc_msg = if content_type.starts_with("text/event-stream") {
-            read_bounded_sse_jsonrpc(resp, self.config.max_response_bytes, id).await?
+            read_bounded_sse_jsonrpc(
+                resp,
+                self.config.max_response_bytes,
+                id,
+                &self.tools_list_changed,
+            )
+            .await?
         } else if content_type.starts_with("application/json") || content_type.is_empty() {
             let bytes = read_bounded_bytes(resp, self.config.max_response_bytes).await?;
             serde_json::from_slice::<Value>(&bytes).map_err(|err| {
@@ -554,6 +572,7 @@ async fn read_bounded_sse_jsonrpc(
     resp: reqwest::Response,
     max_bytes: usize,
     expected_id: u64,
+    tools_list_changed: &AtomicBool,
 ) -> Result<Value, McpClientError> {
     let mut stream = resp.bytes_stream();
     let mut total_bytes: usize = 0;
@@ -575,7 +594,9 @@ async fn read_bounded_sse_jsonrpc(
             let line = String::from_utf8_lossy(&line_bytes);
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if trimmed.is_empty() {
-                if let Some(found) = flush_sse_event(&mut data_lines, expected_id)? {
+                if let Some(found) =
+                    flush_sse_event(&mut data_lines, expected_id, tools_list_changed)?
+                {
                     return Ok(found);
                 }
             } else if let Some(rest) = trimmed.strip_prefix("data:") {
@@ -591,7 +612,7 @@ async fn read_bounded_sse_jsonrpc(
             data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
         }
     }
-    if let Some(found) = flush_sse_event(&mut data_lines, expected_id)? {
+    if let Some(found) = flush_sse_event(&mut data_lines, expected_id, tools_list_changed)? {
         return Ok(found);
     }
     Err(McpClientError::Protocol(format!(
@@ -602,6 +623,7 @@ async fn read_bounded_sse_jsonrpc(
 fn flush_sse_event(
     data_lines: &mut Vec<String>,
     expected_id: u64,
+    tools_list_changed: &AtomicBool,
 ) -> Result<Option<Value>, McpClientError> {
     if data_lines.is_empty() {
         return Ok(None);
@@ -615,6 +637,12 @@ fn flush_sse_event(
     let parsed: Value = serde_json::from_str(trimmed).map_err(|err| {
         McpClientError::Protocol(format!("invalid JSON in MCP SSE data frame: {err}"))
     })?;
+    if parsed.get("id").is_none()
+        && parsed.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed")
+    {
+        tools_list_changed.store(true, Ordering::Release);
+        return Ok(None);
+    }
     if parsed.get("id").and_then(Value::as_u64) == Some(expected_id) {
         return Ok(Some(parsed));
     }
@@ -652,6 +680,7 @@ enum BlockingHttpCommand {
         reply: std::sync::mpsc::Sender<Result<Value, McpClientError>>,
     },
     ListResources(std::sync::mpsc::Sender<Result<Vec<Value>, McpClientError>>),
+    ListResourceTemplates(std::sync::mpsc::Sender<Result<Vec<Value>, McpClientError>>),
     ReadResource {
         uri: String,
         reply: std::sync::mpsc::Sender<Result<Value, McpClientError>>,
@@ -667,6 +696,7 @@ pub struct BlockingStreamableHttpMcpClient {
     timeout_ms: u64,
     server_name: String,
     server_instructions: Option<String>,
+    tools_list_changed: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for BlockingStreamableHttpMcpClient {
@@ -689,8 +719,9 @@ impl BlockingStreamableHttpMcpClient {
         let client_name = client_name.to_string();
         let client_version = client_version.to_string();
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<BlockingHttpCommand>();
-        let (init_tx, init_rx) =
-            std::sync::mpsc::channel::<Result<(String, Option<String>), McpClientError>>();
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<
+            Result<(String, Option<String>, Arc<AtomicBool>), McpClientError>,
+        >();
 
         let worker = std::thread::Builder::new()
             .name("mcp-http-worker".to_string())
@@ -718,7 +749,8 @@ impl BlockingStreamableHttpMcpClient {
                     client.initialize(&client_name, &client_version).await?;
                     let name = client.server_name().await;
                     let instructions = client.server_instructions().await;
-                    Ok((name, instructions))
+                    let changed_handle = client.tools_list_changed_handle();
+                    Ok((name, instructions, changed_handle))
                 });
                 let init_ok = init_outcome.is_ok();
                 let _ = init_tx.send(init_outcome);
@@ -741,6 +773,9 @@ impl BlockingStreamableHttpMcpClient {
                         }
                         BlockingHttpCommand::ListResources(reply) => {
                             let _ = reply.send(rt.block_on(client.list_resources()));
+                        }
+                        BlockingHttpCommand::ListResourceTemplates(reply) => {
+                            let _ = reply.send(rt.block_on(client.list_resource_templates()));
                         }
                         BlockingHttpCommand::ReadResource { uri, reply } => {
                             let _ = reply.send(rt.block_on(client.read_resource(&uri)));
@@ -770,8 +805,8 @@ impl BlockingStreamableHttpMcpClient {
             )),
         };
 
-        let (server_name, server_instructions) = match init_result {
-            Ok(pair) => pair,
+        let (server_name, server_instructions, tools_list_changed) = match init_result {
+            Ok(triple) => triple,
             Err(err) => {
                 drop(cmd_tx);
                 if !matches!(err, McpClientError::Timeout(_)) {
@@ -787,6 +822,7 @@ impl BlockingStreamableHttpMcpClient {
             timeout_ms,
             server_name,
             server_instructions,
+            tools_list_changed,
         })
     }
 
@@ -796,6 +832,10 @@ impl BlockingStreamableHttpMcpClient {
 
     pub fn server_instructions(&self) -> Option<&str> {
         self.server_instructions.as_deref()
+    }
+
+    pub fn take_tools_list_changed(&self) -> bool {
+        self.tools_list_changed.swap(false, Ordering::AcqRel)
     }
 
     fn wait_budget(&self) -> Duration {
@@ -840,6 +880,13 @@ impl BlockingStreamableHttpMcpClient {
 
     pub fn list_resources(&self) -> Result<Vec<Value>, McpClientError> {
         self.send_cmd("resources/list", BlockingHttpCommand::ListResources)
+    }
+
+    pub fn list_resource_templates(&self) -> Result<Vec<Value>, McpClientError> {
+        self.send_cmd(
+            "resources/templates/list",
+            BlockingHttpCommand::ListResourceTemplates,
+        )
     }
 
     pub fn read_resource(&self, uri: &str) -> Result<Value, McpClientError> {

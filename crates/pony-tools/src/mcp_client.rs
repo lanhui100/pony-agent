@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -399,6 +399,8 @@ pub struct McpClient {
     server_version: String,
     server_capabilities: Value,
     server_instructions: Option<String>,
+    /// 服务端通过 `notifications/tools/list_changed` 通知工具列表已变更。
+    tools_list_changed: AtomicBool,
     stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -511,6 +513,7 @@ impl McpClient {
             server_version: String::new(),
             server_capabilities: Value::Null,
             server_instructions: None,
+            tools_list_changed: AtomicBool::new(false),
             stderr_tail,
         };
 
@@ -585,6 +588,57 @@ impl McpClient {
     /// `initialize` 握手得到的 server instructions（已裁剪并按 32 KiB 截断）。
     pub fn server_instructions(&self) -> Option<&str> {
         self.server_instructions.as_deref()
+    }
+
+    /// 服务端是否在 `capabilities.tools.listChanged` 中声明支持动态工具变更通知。
+    pub fn server_supports_tools_list_changed(&self) -> bool {
+        self.server_capabilities
+            .get("tools")
+            .and_then(|tools| tools.get("listChanged"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// 非阻塞排空 stdout 通知通道并返回并清除 `notifications/tools/list_changed` 标记。
+    ///
+    /// 排空过程中遇到的带 id 响应会暂存到 `pending`，绝不丢弃或驱逐活跃调用方的响应；
+    /// 若 `pending` 已达上限则提前停止排空。
+    pub fn take_tools_list_changed(&self) -> bool {
+        if let Ok(_serial) = self.request_lock.lock() {
+            if let Ok(receiver) = self.responses.lock() {
+                for _ in 0..64 {
+                    if self
+                        .pending
+                        .lock()
+                        .map(|pending| pending.len() >= 32)
+                        .unwrap_or(true)
+                    {
+                        break;
+                    }
+                    match receiver.try_recv() {
+                        Ok(line) => {
+                            if line.trim().is_empty() {
+                                continue;
+                            }
+                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                                if let Some(response_id) = Self::response_id(&value) {
+                                    if let Ok(mut pending) = self.pending.lock() {
+                                        pending.insert(response_id, value);
+                                    }
+                                } else if value.get("id").is_none()
+                                    && value.get("method").and_then(Value::as_str)
+                                        == Some("notifications/tools/list_changed")
+                                {
+                                    self.tools_list_changed.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                        Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        }
+        self.tools_list_changed.swap(false, Ordering::AcqRel)
     }
 
     /// 本会话唯一 server id。
@@ -871,8 +925,15 @@ impl McpClient {
                     }
                 }
                 None => {
+                    if let Some(notif_method) = value.get("method").and_then(Value::as_str) {
+                        if notif_method == "notifications/tools/list_changed" {
+                            self.tools_list_changed.store(true, Ordering::Release);
+                        }
+                        // 服务端通知：无需响应，继续等待当前请求 id 的响应。
+                        continue;
+                    }
                     if value.get("method").is_some() {
-                        // 服务端通知：无需响应，直接跳过。
+                        // 服务端通知（非字符串 method 字段）：无需响应，直接跳过。
                         continue;
                     }
                     if let Some(error) = value.get("error") {
