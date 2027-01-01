@@ -1573,10 +1573,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
     let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
     let prev_external_agent = if pre_target.is_empty() { None } else { external_agent::teammate_external_agent(&pre_target) };
-    let captured_parent_policy = apply_teammate_timeout_to_policy(
-        crate::agent::subagent_runtime::current_parent_execution_policy(),
-        args.timeout.as_deref(),
-    )?;
+    let captured_parent_policy = apply_teammate_timeout_to_policy(crate::agent::subagent_runtime::current_parent_execution_policy(), args.timeout.as_deref())?;
     let declared_use_worktree = if merged.use_worktree { Some(true) } else { args.use_worktree };
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
@@ -1585,39 +1582,26 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
         set_teammate_parent_policy(&pre_target, captured_parent_policy.clone());
         external_agent::set_teammate_external_agent(&pre_target, ext_agent_id.clone());
     }
-
     let auto_drive = ext_agent_id.is_some() || crate::agent::subagent_runtime::active_subagent_engine().is_some();
     let (result, target, initial_prompt) = match register_teammate(args, caller) {
         Ok(ok) => ok,
         Err(err) => {
             if !pre_target.is_empty() {
-                set_teammate_write_scopes(&pre_target, prev_scopes);
-                set_teammate_allowed_tools(&pre_target, prev_tools);
-                set_teammate_use_worktree(&pre_target, prev_worktree);
-                set_teammate_parent_policy(&pre_target, prev_parent_policy);
+                set_teammate_write_scopes(&pre_target, prev_scopes); set_teammate_allowed_tools(&pre_target, prev_tools);
+                set_teammate_use_worktree(&pre_target, prev_worktree); set_teammate_parent_policy(&pre_target, prev_parent_policy);
                 external_agent::set_teammate_external_agent(&pre_target, prev_external_agent);
             }
             return Err(err);
         }
     };
-    external_agent::set_teammate_external_session(&target, None);
-    external_agent::set_teammate_external_last_reply(&target, None);
-
-    // 2) 登记成功后在启动后台驱动之前完成宿主会话、provider、traceparent 等元数据绑定。
-    if let Some(host) = host_session_id {
-        set_teammate_host_session(&target, host);
-    }
-    if let Some(selection) = selection {
-        set_teammate_provider(&target, selection);
-    }
-    if let Some(model_name) = resolved_model.as_deref() {
-        set_teammate_model(&target, Some(model_name));
-    }
+    external_agent::set_teammate_external_session(&target, None); external_agent::set_teammate_external_last_reply(&target, None);
+    if let Some(host) = host_session_id { set_teammate_host_session(&target, host); }
+    if let Some(selection) = selection { set_teammate_provider(&target, selection); }
+    if let Some(model_name) = resolved_model.as_deref() { set_teammate_model(&target, Some(model_name)); }
     if target != pre_target {
-        set_teammate_write_scopes(&target, normalized_write_scopes);
-        set_teammate_allowed_tools(&target, normalized_allowed_tools);
-        set_teammate_use_worktree(&target, declared_use_worktree);
-        set_teammate_parent_policy(&target, captured_parent_policy);
+        set_teammate_write_scopes(&target, normalized_write_scopes); set_teammate_allowed_tools(&target, normalized_allowed_tools);
+        set_teammate_use_worktree(&target, declared_use_worktree); set_teammate_parent_policy(&target, captured_parent_policy);
+        external_agent::set_teammate_external_agent(&target, ext_agent_id.clone());
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {
