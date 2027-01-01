@@ -303,6 +303,7 @@ fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
                     description: Some("跑单测".to_string()),
                     status: jobs_panel::JobStatus::Completed,
                     started_at: 0,
+                    ended_at: None,
                 }],
             });
         }
@@ -374,6 +375,7 @@ fn a3_status_bar_jobs_panel_and_job_detail_have_no_bare_check() {
             description: Some("跑单测".to_string()),
             status: jobs_panel::JobStatus::Completed,
             started_at: 0,
+            ended_at: None,
         }],
     });
 
@@ -1089,6 +1091,7 @@ fn build_live_drawer_badge_state() -> TuiState {
                 description: Some("运行测试".to_string()),
                 status: jobs_panel::JobStatus::Running,
                 started_at: 100,
+                ended_at: None,
             },
             jobs_panel::JobViewRow {
                 id: "job-done".to_string(),
@@ -1096,6 +1099,7 @@ fn build_live_drawer_badge_state() -> TuiState {
                 description: Some("格式化检查".to_string()),
                 status: jobs_panel::JobStatus::Completed,
                 started_at: 90,
+                ended_at: None,
             },
         ],
     });

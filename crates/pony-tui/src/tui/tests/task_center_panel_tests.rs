@@ -27,6 +27,7 @@ fn job_row(id: &str, status: jobs_panel::JobStatus) -> jobs_panel::JobViewRow {
         description: None,
         status,
         started_at: 0,
+        ended_at: None,
     }
 }
 

@@ -1024,6 +1024,7 @@ pub(super) fn tool_execution_changed_world(tool_call: &ToolCall, tool_result: &T
     use pony_protocol::tool_contract::{
         canonical_tool_name, TOOL_DRAIN_INBOX, TOOL_INTERRUPT_AGENT, TOOL_SEND_MESSAGE,
         TOOL_SPAWN_TEAMMATE, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE,
+        TOOL_UPDATE_TEAMMATE_SCOPE,
     };
 
     if matches!(
@@ -1040,6 +1041,7 @@ pub(super) fn tool_execution_changed_world(tool_call: &ToolCall, tool_result: &T
         TOOL_SPAWN_TEAMMATE
         | TOOL_SEND_MESSAGE
         | TOOL_INTERRUPT_AGENT
+        | TOOL_UPDATE_TEAMMATE_SCOPE
         | TOOL_TEAM_TASK_CREATE
         | TOOL_TEAM_TASK_UPDATE => team_mutation_result_changed_world(canonical, &tool_result.output),
         TOOL_DRAIN_INBOX => drain_inbox_result_has_messages(&tool_result.output),

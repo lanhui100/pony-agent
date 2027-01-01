@@ -75,7 +75,7 @@ const TEAM_TOOLS: [&str; 9] = [
 /// - v1.2（Lead 裁决）：`workflow` 因 handler 是桩（`orchestration.rs:286-297`）退回 `Internal`，
 ///   模型面 39 → 38 项；
 /// - B150/P1：真实实现的 `acp_delegate`（外部 ACP agent 委派）尾插模型面，38 → 39 项。总计 39 项。
-const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 40] = [
+const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 41] = [
     "Run",
     "Ask",
     "Read",
@@ -97,6 +97,7 @@ const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 40] = [
     "list_agents",
     "send_message",
     "interrupt_agent",
+    "update_teammate_scope",
     "drain_inbox",
     "team_task_create",
     "team_task_update",

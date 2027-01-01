@@ -155,6 +155,7 @@ pub const DEFAULT_SUBAGENT_DENIED_TOOLS: &[&str] = &[
     "workflow",
     "spawn_teammate",
     "interrupt_agent",
+    "update_teammate_scope",
     "acp_delegate",
 ];
 

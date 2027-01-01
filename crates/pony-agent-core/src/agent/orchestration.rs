@@ -152,7 +152,12 @@ pub struct TeammateMember {
     pub finished_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
+    /// 读时快照：当前生效的工作区写域白名单（由 `list_agents` 填充，`Some([])` = 只读）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scopes: Option<Vec<String>>,
 }
+
+pub use write_scope::{update_teammate_scope_as, update_teammate_scope_as_for_host, UpdateTeammateScopeArgs, UpdateTeammateScopeResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnTeammateArgs {
@@ -1696,6 +1701,7 @@ fn register_teammate(
         model: None,
         started_at_ms: None,
         finished_at_ms: None, preset_id: args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        write_scopes: None,
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
@@ -1714,6 +1720,7 @@ fn register_teammate(
             model: None,
             started_at_ms: None,
             finished_at_ms: None, preset_id: None,
+            write_scopes: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1793,6 +1800,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None, preset_id: None,
+                write_scopes: None,
             },
         );
         *lock = Some(map);
@@ -1807,6 +1815,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
     agents.sort_by(|left, right| left.target.cmp(&right.target));
     for member in &mut agents {
         member.is_driving = is_driving(&member.target);
+        if member.target != LEAD_TARGET { member.write_scopes = teammate_write_scopes(&member.target); }
     }
     Ok(ListAgentsResult {
         agents,

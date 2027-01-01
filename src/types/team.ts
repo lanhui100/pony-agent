@@ -18,6 +18,8 @@ export interface TeammateMember {
   is_driving?: boolean;
   /** 上一轮驱动失败的错误文本；成功收口后缺席。 */
   last_error?: string | null;
+  /** 读时快照：队友当前生效的工作区写域白名单；`[]` 为严格只读，缺席表示未限定写域。 */
+  write_scopes?: string[] | null;
 }
 
 export type SubagentRunStatus =

@@ -5,7 +5,8 @@
 use pony_protocol::tool_contract::tool_ids::{
     TOOL_ACP_DELEGATE, TOOL_DRAIN_INBOX, TOOL_INTERRUPT_AGENT, TOOL_LIST_AGENTS,
     TOOL_SEND_MESSAGE, TOOL_SPAWN_TEAMMATE, TOOL_SUBAGENT, TOOL_TEAM_TASK_CREATE,
-    TOOL_TEAM_TASK_GET, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_UPDATE, TOOL_WORKFLOW,
+    TOOL_TEAM_TASK_GET, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_UPDATE, TOOL_UPDATE_TEAMMATE_SCOPE,
+    TOOL_WORKFLOW,
 };
 use pony_tools::capabilities::{AssemblyContext, CapabilityCategory, CapabilityModule, ToolBinding};
 
@@ -32,7 +33,7 @@ impl CapabilityModule for ReadOnlySubagentModule {
     }
 }
 
-/// 完整团队编排能力（11 项内建 primitive，不含 `acp_delegate`）。
+/// 完整团队编排能力（12 项内建 primitive，不含 `acp_delegate`）。
 ///
 /// 与 `ReadOnlySubagentModule` 互斥；所有子智能体/队友/workflow 派生链强制执行 `parent_policy.narrow(&child_policy)`。
 #[derive(Debug)]
@@ -55,6 +56,7 @@ impl CapabilityModule for FullTeamOrchestrationModule {
             TOOL_LIST_AGENTS,
             TOOL_SEND_MESSAGE,
             TOOL_INTERRUPT_AGENT,
+            TOOL_UPDATE_TEAMMATE_SCOPE,
             TOOL_DRAIN_INBOX,
             TOOL_TEAM_TASK_CREATE,
             TOOL_TEAM_TASK_UPDATE,
@@ -94,7 +96,7 @@ impl CapabilityModule for AcpDelegateModule {
 /// 队友协作能力（6 项非派生团队协作 primitive：收发消息、查成员、认领/更新共享任务）。
 ///
 /// 专供 `spawn_teammate` 派生的队友回合使用：不暴露 `subagent` / `workflow` / `spawn_teammate` /
-/// `interrupt_agent` / `acp_delegate` / `team_task_create`，防止嵌套派生与越权控制。
+/// `interrupt_agent` / `update_teammate_scope` / `acp_delegate` / `team_task_create`，防止嵌套派生与越权控制。
 #[derive(Debug)]
 pub struct TeammateCollaborationModule;
 

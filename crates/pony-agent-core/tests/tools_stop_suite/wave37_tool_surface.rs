@@ -105,8 +105,8 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
 
     assert_eq!(
         names.len(),
-        40,
-        "W37-C1 × W42/PA-149 × W61-C1(v1.2) × B150 × P2-2 模型可见工具面必须为 40 项（30 + 10 项团队工具；workflow 退回 Internal）"
+        41,
+        "W37-C1 × W42/PA-149 × W61-C1(v1.2) × B150 × P2-2 × B1797337463915 模型可见工具面必须为 41 项（workflow 退回 Internal）"
     );
 
     // 契约 v1.2 反向守卫：`workflow` 是桩 handler（orchestration.rs:286-297），不得进模型面。
@@ -140,6 +140,7 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
         "list_agents",
         "send_message",
         "interrupt_agent",
+        "update_teammate_scope",
         "drain_inbox",
         "team_task_create",
         "team_task_update",
