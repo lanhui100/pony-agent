@@ -1267,11 +1267,16 @@ impl WorkspaceHotloader {
 
         // —— 阶段 3：D3 去重（键 = frontmatter name，缺省目录名）——
         let report = dedupe_skill_candidates(candidates, omitted);
+        let change_state = if any_changed {
+            SkillScanChangeState::Changed
+        } else {
+            SkillScanChangeState::Unchanged
+        };
         self.commit_skill_scan_cache(
             canonical_workspace,
             workspace_root,
             &workspace_label,
-            any_changed,
+            change_state,
             file_cache,
             report,
         )
@@ -1282,7 +1287,7 @@ impl WorkspaceHotloader {
         canonical_workspace: Option<PathBuf>,
         workspace_root: &Path,
         workspace_label: &str,
-        any_changed: bool,
+        change_state: SkillScanChangeState,
         file_cache: BTreeMap<String, HotloadedSkill>,
         report: SkillScanReport,
     ) -> (SkillScanReport, bool) {
@@ -1293,7 +1298,9 @@ impl WorkspaceHotloader {
                 .skills
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !any_changed && guard.touch(&workspace_bucket).as_ref() == Some(&report.skills) {
+            if change_state == SkillScanChangeState::Unchanged
+                && guard.touch(&workspace_bucket).as_ref() == Some(&report.skills)
+            {
                 return (report, true);
             }
         }
@@ -2489,6 +2496,12 @@ pub use self::constitution::{
     TruncatedConstitutionLayer,
 };
 use self::constitution::render_constitution_with_budget;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkillScanChangeState {
+    Unchanged,
+    Changed,
+}
 
 fn collect_trusted_skill_roots(
     workspace_root: &Path,
