@@ -606,6 +606,113 @@ fn fail_turn_for_watchdog_persists_checkpoint_user_and_progress_into_history_and
 }
 
 #[test]
+fn fail_turn_for_watchdog_without_resolved_user_does_not_duplicate_previous_turn_user_boundary() {
+    // 回归（Pony Review P1）：已有 Turn 11 历史、Turn 12 checkpoint.user_message=None
+    // 且 tool_activities 非空时，watchdog 不得拿 watchdog_user_message 的回退值（Turn 11 原话）
+    // 写入 Turn 12 的 history 或 native transcript，避免产生连续重复 user 边界。
+    let (control_plane, server, _rt_guard) = build_test_control_plane(vec![]);
+    let session_id = "watchdog-unresolved-user-session".to_string();
+    let turn_id = "watchdog-turn-12-unresolved".to_string();
+    let prev_turn_user = "排查 /oauth/authorize 400 白名单";
+
+    // Seed Turn 11 in session
+    {
+        let mut store = control_plane
+            .sessions_rwlock
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = store.append_turn_with_kind_and_trace(
+            Some(&session_id),
+            prev_turn_user,
+            "OAuth 白名单问题已排查完毕。",
+            Some(vec![
+                serde_json::json!({"role": "user", "content": prev_turn_user}),
+                serde_json::json!({"role": "assistant", "content": "OAuth 白名单问题已排查完毕。"}),
+            ]),
+            Vec::new(),
+            None,
+            Some("turn-11"),
+            None,
+        );
+    }
+
+    control_plane
+        .execution_control
+        .register_turn(&turn_id, Some(&session_id), None);
+    control_plane
+        .execution_control
+        .update(&turn_id, |checkpoint| {
+            checkpoint.phase = "running_tool".to_string();
+            checkpoint.status = "running".to_string();
+            checkpoint.user_message = None;
+            checkpoint.partial_assistant_text = Some("部分输出".to_string());
+            checkpoint.tool_activities = vec![crate::agent::telemetry::TurnToolActivity {
+                id: "wd-unresolved-act-1".to_string(),
+                name: "Run".to_string(),
+                canonical_tool_name: None,
+                display_name_zh: None,
+                status: "done".to_string(),
+                description: "执行长耗时工具".to_string(),
+                arguments_text: None,
+                result_text: Some("TOOL_STEP_DONE".to_string()),
+                duration_seconds: None,
+                parent_activity_id: None,
+                artifacts: None,
+                error: None,
+                capability_invocation: None,
+            }];
+        });
+
+    let response = control_plane.fail_turn_for_watchdog(FailTurnForWatchdogCommand {
+        turn_id: turn_id.clone(),
+        session_id: Some(session_id.clone()),
+        run_id: None,
+        error: "submission_watchdog_timeout".to_string(),
+        reason: Some("watchdog_4m".to_string()),
+    });
+    assert!(response.accepted, "{response:?}");
+
+    // failed trace 仍应记录（trace 标题允许使用回退值）
+    let traces = control_plane.load_session_traces(&session_id);
+    assert!(
+        traces.iter().any(|t| t.turn_id == turn_id && t.phase == "failed"),
+        "unresolved watchdog 仍应落盘 failed trace: {traces:?}"
+    );
+
+    // history 与 native transcript 不得被伪造的 Turn 11 user 边界污染
+    let snapshot = control_plane.load_session_snapshot(SessionSnapshotQuery {
+        session_id: Some(session_id.clone()),
+    });
+    assert_eq!(
+        snapshot.history.len(),
+        2,
+        "resolved_turn_user=None 时不得伪造 Turn 12 history 行：{:?}",
+        snapshot.history
+    );
+    let user_rows: Vec<&str> = snapshot
+        .history
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(user_rows, vec![prev_turn_user]);
+
+    let transcript_users: Vec<&str> = snapshot
+        .provider_native_transcript
+        .iter()
+        .filter(|item| item.get("role").and_then(|v| v.as_str()) == Some("user"))
+        .filter_map(|item| item.get("content").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        transcript_users,
+        vec![prev_turn_user],
+        "native transcript 不得出现重复的上一轮 user 边界: {:?}",
+        snapshot.provider_native_transcript
+    );
+    server.finish();
+}
+
+#[test]
 fn file_backed_reload_restores_persisted_capability_and_skill_source_ingress() {
     let path = temp_sessions_path();
     let sessions = SessionStore::with_backend(Box::new(

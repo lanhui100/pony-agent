@@ -1701,43 +1701,44 @@ impl AgentRuntime {
             provider_fallback: None,
             updated_at: 0,
         };
-        let has_real_user_message = resolved_turn_user.is_some();
-        let has_progress = !tool_activities.is_empty()
-            || partial_assistant_text.is_some_and(|text| !text.trim().is_empty());
         let mut store = self.sessions.write().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
             e.into_inner()
         });
         let already_persisted = store.has_turn_in_history(session_id, turn_id);
-        if !already_persisted && (has_real_user_message || has_progress) {
-            let (assistant_message, transcript) = Self::build_failed_turn_close_out(
-                user_message,
-                &tool_activities,
-                partial_assistant_text,
-                &error,
-                None,
-                Vec::new(),
-            );
-            if let Err(err) = store.append_turn_with_kind_and_trace_fallible(
-                session_id,
-                user_message,
-                &assistant_message,
-                transcript,
-                Vec::new(),
-                Some(HistoryMessageKind::Error),
-                Some(turn_id),
-                Some(trace_record.clone()),
-            ) {
-                tracing::warn!(
-                    target: "control_plane",
-                    turn_id,
-                    error = %err,
-                    "[pony-agent][watchdog] failed to persist history closeout; falling back to trace only"
+        if !already_persisted {
+            if let Some(real_user_message) = resolved_turn_user {
+                let (assistant_message, transcript) = Self::build_failed_turn_close_out(
+                    real_user_message,
+                    &tool_activities,
+                    partial_assistant_text,
+                    &error,
+                    None,
+                    Vec::new(),
                 );
+                if let Err(err) = store.append_turn_with_kind_and_trace_fallible(
+                    session_id,
+                    real_user_message,
+                    &assistant_message,
+                    transcript,
+                    Vec::new(),
+                    Some(HistoryMessageKind::Error),
+                    Some(turn_id),
+                    Some(trace_record.clone()),
+                ) {
+                    tracing::warn!(
+                        target: "control_plane",
+                        turn_id,
+                        error = %err,
+                        "[pony-agent][watchdog] failed to persist history closeout; falling back to trace only"
+                    );
+                    store.record_turn_trace(session_id, trace_record);
+                }
+            } else {
+                // 无法确认本轮真实 user 原话时，绝不拿 watchdog_user_message（可能回退自上一轮）
+                // 伪造本轮 history / transcript 的 user 边界；仅落盘 failed trace 与 checkpoint。
                 store.record_turn_trace(session_id, trace_record);
             }
-        } else if !already_persisted {
-            store.record_turn_trace(session_id, trace_record);
         }
         drop(store);
         // 必需行为 2：checkpoint phase='failed' / status='failed' / error 写入。
