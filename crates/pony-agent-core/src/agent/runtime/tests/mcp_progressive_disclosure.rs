@@ -1,0 +1,405 @@
+//! Wave 2 契约测试：MCP 渐进式披露端到端闭环
+//! - Turn 1 隐藏延迟 MCP 工具 schema，仅注入 server 级目录到固定系统提示词前缀
+//! - `tool_search` 检索并提升匹配工具（返回 inputSchema，并写入实例级 elevated_mcp_tools）
+//! - 下一轮 `prepare_turn` 仅暴露已提升工具，且系统提示词前缀逐字节不变（KV-cache 稳定）
+//! - 新 `AgentRuntime`（子代理/独立会话）不继承已提升工具
+//! - `ExecutionPolicy::ReadOnly` 阻断未信任只读的延迟 MCP 工具提升（防策略旁路）
+//! - `loadAll` 对 >10 工具的大 server 拒绝全量加载
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::agent::mcp_config::{
+    install_mcp_tool_channel, parse_mcp_config, shutdown_mcp_tool_channel, McpConfigLoad,
+    McpConfigSource, McpToolChannel,
+};
+use crate::agent::recipes::Recipe;
+use crate::agent::runtime::{AgentRuntime, AgentRuntimeBuilder, TurnInput};
+use crate::agent::tools::ToolCall;
+
+static MCP_GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+struct McpChannelGuard;
+
+impl Drop for McpChannelGuard {
+    fn drop(&mut self) {
+        shutdown_mcp_tool_channel();
+    }
+}
+
+struct MockMcpHttpServer {
+    addr: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MockMcpHttpServer {
+    fn spawn(server_name: &'static str, instructions: &'static str, tool_count: usize) -> Self {
+        let tools: Vec<Value> = (0..tool_count)
+            .map(|idx| {
+                json!({
+                    "name": format!("tool_{idx:02}"),
+                    "description": format!("Mock MCP operation #{idx}"),
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "item": { "type": "string", "description": format!("schema-secret-{idx}") }
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !stop_clone.load(Ordering::Relaxed) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                        let Some((method_http, body)) = read_request(&mut stream) else {
+                            continue;
+                        };
+                        if method_http == "DELETE" {
+                            write_empty(&mut stream, "204 No Content");
+                            continue;
+                        }
+                        let rpc_id = body.get("id").cloned().unwrap_or(json!(null));
+                        let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                        match method {
+                            "initialize" => {
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "result": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": {},
+                                        "serverInfo": { "name": server_name, "version": "1.0.0" },
+                                        "instructions": instructions
+                                    }
+                                });
+                                write_json(&mut stream, &resp, Some("sess-wave2"));
+                            }
+                            "notifications/initialized" => {
+                                write_empty(&mut stream, "202 Accepted");
+                            }
+                            "tools/list" => {
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "result": { "tools": tools }
+                                });
+                                write_json(&mut stream, &resp, None);
+                            }
+                            _ => {
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "error": { "code": -32601, "message": method }
+                                });
+                                write_json(&mut stream, &resp, None);
+                            }
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/mcp", self.addr)
+    }
+}
+
+impl Drop for MockMcpHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<(String, Value)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => return None,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            }
+            Err(_) => return None,
+        }
+    };
+    let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let http_method = headers_str
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let content_length = headers_str
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_length {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => break,
+        }
+    }
+    let body_bytes = &buf[header_end..buf.len().min(header_end + content_length)];
+    let body = if body_bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}))
+    };
+    Some((http_method, body))
+}
+
+fn write_json(stream: &mut TcpStream, body: &Value, session_id: Option<&str>) {
+    let payload = body.to_string();
+    let session_hdr = session_id
+        .map(|sid| format!("Mcp-Session-Id: {sid}\r\n"))
+        .unwrap_or_default();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{session_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn write_empty(stream: &mut TcpStream, status: &str) {
+    let resp = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn turn_input(message: &str) -> TurnInput {
+    TurnInput {
+        session_id: None,
+        node_id: None,
+        message: message.to_string(),
+        display_message: None,
+        images: Vec::new(),
+        history: Vec::new(),
+        provider_id: None,
+        model_id: None,
+        reasoning_effort: None,
+        tool_authorization_mode: None,
+        workspace_mode: None,
+        workspace_id: None,
+        harness_mode: None,
+    }
+}
+
+#[test]
+fn wave2_deferred_mcp_server_catalog_elevation_kv_stability_and_subagent_isolation() {
+    let _lock = MCP_GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = McpChannelGuard;
+
+    let server = MockMcpHttpServer::spawn("crm-srv", "CRM lead management", 18);
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "crm": {
+                "url": server.url(),
+                "toolLoading": "auto"
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    let channel = McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: diags,
+        },
+        Duration::from_secs(5),
+    );
+    install_mcp_tool_channel(Arc::new(channel));
+
+    let rt = AgentRuntime::new();
+    let input = turn_input("find CRM leads");
+
+    // Turn 1: deferred MCP tools must be hidden from tools[], while server catalog is in base prompt.
+    let turn1 = rt.prepare_turn(&input, true, None).expect("prepare turn 1");
+    let turn1_names: Vec<&str> = turn1.tools.iter().map(|t| t.name).collect();
+    assert!(
+        !turn1_names.iter().any(|n| n.starts_with("mcp__crm__")),
+        "Turn 1 must hide deferred MCP tools: {turn1_names:?}"
+    );
+    let prompt1 = turn1.capability_snapshot.rendered_base_prompt.to_string();
+    assert!(prompt1.contains("Deferred MCP Tool Servers"));
+    assert!(prompt1.contains("crm"));
+    assert!(prompt1.contains("CRM lead management"));
+    assert!(prompt1.contains("18 tools"));
+    assert!(
+        !prompt1.contains("schema-secret-"),
+        "base prompt must not leak individual tool schemas"
+    );
+
+    // Elevate one tool via tool_search
+    let (search_res, _) = rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "serverId": "crm", "query": "tool_07" }),
+        plan: None,
+    });
+    let payload: Value = serde_json::from_str(&search_res.output).expect("json output");
+    assert_eq!(payload["elevatedCount"], json!(1));
+    assert_eq!(payload["elevatedTools"], json!(["mcp__crm__tool_07"]));
+    assert!(payload["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["tool_name"] == "mcp__crm__tool_07" && c["schemaLoaded"] == true));
+
+    // Turn 2: ONLY mcp__crm__tool_07 is added to tools[], and base prompt prefix is byte-identical.
+    let turn2 = rt.prepare_turn(&input, true, None).expect("prepare turn 2");
+    let crm_tools_turn2: Vec<&str> = turn2
+        .tools
+        .iter()
+        .map(|t| t.name)
+        .filter(|n| n.starts_with("mcp__crm__"))
+        .collect();
+    assert_eq!(crm_tools_turn2, vec!["mcp__crm__tool_07"]);
+    assert_eq!(
+        turn2.capability_snapshot.rendered_base_prompt.as_ref(),
+        prompt1.as_str(),
+        "system prompt prefix must stay byte-identical after tool elevation for KV-cache stability"
+    );
+
+    // Fresh runtime (subagent / separate session) must NOT inherit elevated tools.
+    let subagent_rt = AgentRuntime::new();
+    assert!(subagent_rt.elevated_mcp_tools().is_empty());
+    let sub_turn = subagent_rt
+        .prepare_turn(&input, true, None)
+        .expect("prepare subagent turn");
+    assert!(
+        !sub_turn.tools.iter().any(|t| t.name.starts_with("mcp__crm__")),
+        "subagent runtime must not inherit parent elevated MCP tools"
+    );
+}
+
+#[test]
+fn wave2_tool_search_enforces_readonly_policy_and_load_all_budget_guard() {
+    let _lock = MCP_GLOBAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = McpChannelGuard;
+
+    let server = MockMcpHttpServer::spawn("ops-srv", "Ops automation", 12);
+    let cfg = json!({
+        "schemaVersion": "mcp-config-v1",
+        "mcpServers": {
+            "ops": {
+                "url": server.url(),
+                "toolLoading": "on-demand"
+            }
+        }
+    })
+    .to_string();
+    let (servers, diags) = parse_mcp_config(&cfg, McpConfigSource::Global);
+    assert!(diags.is_empty());
+    let channel = McpToolChannel::connect(
+        &McpConfigLoad {
+            servers,
+            diagnostics: diags,
+        },
+        Duration::from_secs(5),
+    );
+    install_mcp_tool_channel(Arc::new(channel));
+
+    // 1. ReadOnly recipe must NOT be able to elevate untrusted MCP tools OR see them in catalog prompt.
+    let ro_rt = AgentRuntimeBuilder::new()
+        .recipe(Recipe::headless_readonly())
+        .expect("readonly recipe")
+        .build();
+    let ro_turn = ro_rt
+        .prepare_turn(&turn_input("inspect ops"), true, None)
+        .expect("prepare readonly turn");
+    assert!(
+        !ro_turn
+            .capability_snapshot
+            .rendered_base_prompt
+            .contains("Deferred MCP Tool Servers"),
+        "ReadOnly runtime must not advertise write-only deferred MCP servers in system prompt"
+    );
+    let (ro_res, _) = ro_rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "serverId": "ops", "query": "tool_01" }),
+        plan: None,
+    });
+    let ro_payload: Value = serde_json::from_str(&ro_res.output).expect("ro json");
+    assert_eq!(ro_payload["elevatedCount"], json!(0));
+    assert!(ro_rt.elevated_mcp_tools().is_empty());
+
+    // 2. Unrestricted runtime: loadAll on >10 tools server is refused to protect context budget.
+    let rt = AgentRuntime::new();
+    let (bulk_res, _) = rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "serverId": "ops", "loadAll": true }),
+        plan: None,
+    });
+    let bulk_payload: Value = serde_json::from_str(&bulk_res.output).expect("bulk json");
+    assert_eq!(bulk_payload["elevatedCount"], json!(0));
+    assert!(bulk_payload["loadAllRefusedReason"].is_string());
+
+    // 3. Explicit select elevates exact requested tools.
+    let (sel_res, _) = rt.execute_tool_search_registry_tool_call(&ToolCall {
+        call_id: None,
+        name: "tool_search".to_string(),
+        arguments: json!({ "select": ["mcp__ops__tool_02", "mcp__ops__tool_05"] }),
+        plan: None,
+    });
+    let sel_payload: Value = serde_json::from_str(&sel_res.output).expect("sel json");
+    assert_eq!(sel_payload["elevatedCount"], json!(2));
+    assert_eq!(
+        rt.elevated_mcp_tools(),
+        vec![
+            "mcp__ops__tool_02".to_string(),
+            "mcp__ops__tool_05".to_string()
+        ]
+    );
+}

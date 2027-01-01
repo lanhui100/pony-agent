@@ -506,6 +506,13 @@ fn inherit_pony_mcp_servers(
 
     let mut servers = Vec::with_capacity(load.servers.len());
     for entry in &load.servers {
+        // M2 契约：inherit 只产 stdio，忽略 Streamable-HTTP 条目。
+        if !matches!(
+            entry.transport,
+            pony_tools::mcp_config::McpTransportSpec::Stdio(_)
+        ) {
+            continue;
+        }
         // 键级防御：loader 已 fail-closed 禁用违规条目；这里再挡一层（绝不透传 provider key）。
         if let Some((key, _)) = entry
             .spec

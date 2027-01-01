@@ -21,8 +21,40 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// 本客户端实现的 MCP 协议版本。
+/// 本客户端默认请求的 MCP 协议版本。
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+/// 本客户端协商可接受的 MCP 协议版本集合。
+pub const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26"];
+/// 服务端 `InitializeResult.instructions` 硬上限（32 KiB，防超长提示注入与上下文膨胀）。
+pub const MAX_MCP_INSTRUCTION_BYTES: usize = 32 * 1024;
+/// `tools/list` / `resources/list` 分页最大页数上限（防恶意或异常游标死循环）。
+pub const MAX_MCP_LIST_PAGES: usize = 32;
+/// 单 server 工具列表硬上限。
+pub const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
+
+/// UTF-8 字符边界安全截断 server instructions / description。
+pub fn truncate_instruction_bytes(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    const SUFFIX: &str = "...[truncated]";
+    if max_bytes <= SUFFIX.len() {
+        return SUFFIX[..max_bytes].to_string();
+    }
+    let budget = max_bytes - SUFFIX.len();
+    let mut end = 0;
+    for (idx, ch) in raw.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > budget {
+            break;
+        }
+        end = next;
+    }
+    let mut out = String::with_capacity(end + SUFFIX.len());
+    out.push_str(&raw[..end]);
+    out.push_str(SUFFIX);
+    out
+}
 /// 默认单请求超时。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 默认握手（initialize）超时：npx/uvx 这类冷启动较慢，必须比普通请求预算大。
@@ -366,6 +398,7 @@ pub struct McpClient {
     server_name: String,
     server_version: String,
     server_capabilities: Value,
+    server_instructions: Option<String>,
     stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -477,6 +510,7 @@ impl McpClient {
             server_name: String::new(),
             server_version: String::new(),
             server_capabilities: Value::Null,
+            server_instructions: None,
             stderr_tail,
         };
 
@@ -496,10 +530,10 @@ impl McpClient {
             .get("protocolVersion")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if negotiated != MCP_PROTOCOL_VERSION {
+        if !SUPPORTED_MCP_PROTOCOL_VERSIONS.contains(&negotiated) {
             return Err(McpClientError::Initialize(format!(
-                "MCP server `{}` 协商的 protocolVersion=`{negotiated}` 与客户端支持的 `{MCP_PROTOCOL_VERSION}` 不兼容。",
-                spec.id
+                "MCP server `{}` 协商的 protocolVersion=`{negotiated}` 不在客户端支持列表 {:?} 中。",
+                spec.id, SUPPORTED_MCP_PROTOCOL_VERSIONS
             )));
         }
 
@@ -515,6 +549,12 @@ impl McpClient {
             .unwrap_or_default()
             .to_string();
         client.server_capabilities = init.get("capabilities").cloned().unwrap_or(Value::Null);
+        client.server_instructions = init
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_instruction_bytes(s, MAX_MCP_INSTRUCTION_BYTES));
 
         if client.server_name.is_empty() {
             return Err(McpClientError::Initialize(format!(
@@ -542,6 +582,11 @@ impl McpClient {
         &self.server_capabilities
     }
 
+    /// `initialize` 握手得到的 server instructions（已裁剪并按 32 KiB 截断）。
+    pub fn server_instructions(&self) -> Option<&str> {
+        self.server_instructions.as_deref()
+    }
+
     /// 本会话唯一 server id。
     pub fn server_id(&self) -> &str {
         &self.spec_id
@@ -555,27 +600,37 @@ impl McpClient {
             .unwrap_or_default()
     }
 
-    /// `tools/list`：返回工具描述列表。
+    /// `tools/list`：返回工具描述列表（支持 `nextCursor` 分页与游标环保护）。
     pub fn list_tools(&self) -> Result<Vec<McpToolSpec>, McpClientError> {
-        const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
         const MAX_MCP_TOOL_NAME_CHARS: usize = 128;
         const MAX_MCP_TOOL_DESC_CHARS: usize = 2048;
         const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
-        let result = self.request("tools/list", json!({}))?;
-        let tools = result
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                McpClientError::Protocol("tools/list 结果缺少 tools 数组。".to_string())
-            })?;
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = std::collections::HashSet::new();
 
-        Ok(tools
-            .iter()
-            .take(MAX_MCP_TOOLS_PER_SERVER)
-            .filter_map(|tool| {
-                let raw_name = tool.get("name").and_then(Value::as_str)?.trim();
+        for _page in 0..MAX_MCP_LIST_PAGES {
+            let params = match cursor.as_deref() {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let result = self.request("tools/list", params)?;
+            let tools = result
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    McpClientError::Protocol("tools/list 结果缺少 tools 数组。".to_string())
+                })?;
+
+            for tool in tools {
+                if collected.len() >= MAX_MCP_TOOLS_PER_SERVER {
+                    break;
+                }
+                let Some(raw_name) = tool.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
                 if raw_name.is_empty() || raw_name.chars().count() > MAX_MCP_TOOL_NAME_CHARS {
-                    return None;
+                    continue;
                 }
                 let description = tool
                     .get("description")
@@ -605,7 +660,7 @@ impl McpClient {
                     }
                     None => json!({"type": "object"}),
                 };
-                Some(McpToolSpec {
+                collected.push(McpToolSpec {
                     name: raw_name.to_string(),
                     description,
                     input_schema,
@@ -613,9 +668,25 @@ impl McpClient {
                         .get("annotations")
                         .and_then(|annotations| annotations.get("readOnlyHint"))
                         .and_then(Value::as_bool),
-                })
-            })
-            .collect())
+                });
+            }
+
+            if collected.len() >= MAX_MCP_TOOLS_PER_SERVER {
+                break;
+            }
+            let next_cursor = result
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(next) if seen_cursors.insert(next.clone()) => cursor = Some(next),
+                _ => break,
+            }
+        }
+
+        Ok(collected)
     }
 
     /// 非阻塞探测子进程是否已退出（崩溃/自行退出诊断用）。
@@ -632,16 +703,45 @@ impl McpClient {
         self.request("tools/call", json!({ "name": name, "arguments": arguments }))
     }
 
-    /// `resources/list`：返回资源列表（原样 `resources` 数组元素）。
+    /// `resources/list`：返回资源列表（支持 `nextCursor` 分页与游标环保护）。
     pub fn list_resources(&self) -> Result<Vec<Value>, McpClientError> {
-        let result = self.request("resources/list", json!({}))?;
-        let resources = result
-            .get("resources")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                McpClientError::Protocol("resources/list 结果缺少 resources 数组。".to_string())
-            })?;
-        Ok(resources.clone())
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = std::collections::HashSet::new();
+
+        for _page in 0..MAX_MCP_LIST_PAGES {
+            let params = match cursor.as_deref() {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let result = self.request("resources/list", params)?;
+            let resources = result
+                .get("resources")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    McpClientError::Protocol("resources/list 结果缺少 resources 数组。".to_string())
+                })?;
+            for item in resources {
+                if collected.len() >= MAX_MCP_TOOLS_PER_SERVER {
+                    break;
+                }
+                collected.push(item.clone());
+            }
+            if collected.len() >= MAX_MCP_TOOLS_PER_SERVER {
+                break;
+            }
+            let next_cursor = result
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(String::from);
+            match next_cursor {
+                Some(next) if seen_cursors.insert(next.clone()) => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok(collected)
     }
 
     /// `resources/templates/list`：返回资源模板列表（原样 `resourceTemplates` 数组元素）。

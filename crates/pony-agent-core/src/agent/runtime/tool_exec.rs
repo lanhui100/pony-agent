@@ -745,6 +745,39 @@ impl AgentRuntime {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let server_id = tool_call
+            .arguments
+            .get("serverId")
+            .or_else(|| tool_call.arguments.get("server_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let load_all = tool_call
+            .arguments
+            .get("loadAll")
+            .or_else(|| tool_call.arguments.get("load_all"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut selected_names: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        if let Some(raw_select) = tool_call.arguments.get("select") {
+            match raw_select {
+                Value::String(name) => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        selected_names.insert(trimmed.to_string());
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        if let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            selected_names.insert(name.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let limit = tool_call
             .arguments
             .get("limit")
@@ -752,7 +785,12 @@ impl AgentRuntime {
             .map_or(8, |value| value.clamp(1, 20) as usize);
 
         let normalized_query = query.to_ascii_lowercase();
-        let candidates = self
+        let query_tokens: Vec<&str> = normalized_query
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .filter(|tok| !tok.is_empty())
+            .collect();
+
+        let mut candidates = self
             .capability_registry
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -760,6 +798,10 @@ impl AgentRuntime {
             .into_iter()
             .filter(|capability| self.capability_visible_in_tool_search(capability))
             .filter(|capability| {
+                if !selected_names.is_empty() {
+                    return selected_names.contains(&capability.label)
+                        || selected_names.contains(&capability.capability_id);
+                }
                 if normalized_query.is_empty() {
                     return true;
                 }
@@ -817,6 +859,157 @@ impl AgentRuntime {
             })
             .collect::<Vec<_>>();
 
+        // Wave 2 渐进式披露：检索已连接 MCP 通道中的延迟工具，经 ExecutionPolicy + ToolSurfacePolicy
+        // + mcp_overlay 过滤后提升至当前 runtime 实例，避免策略旁路与跨实例污染。
+        const MAX_LOAD_ALL_SERVER_TOOLS: usize = 10;
+        let mut elevated_tools: Vec<String> = Vec::new();
+        let mut load_all_refused_reason: Option<String> = None;
+        let mcp_overlay_allowed = self
+            .assembled_capabilities
+            .as_ref()
+            .is_none_or(|assembled| assembled.mounted_modules.contains("mcp_overlay"));
+
+        if mcp_overlay_allowed {
+            let mut seen_names: std::collections::BTreeSet<String> = candidates
+                .iter()
+                .filter_map(|item| item.get("tool_name").and_then(Value::as_str).map(String::from))
+                .collect();
+
+            let target_mcp_source = server_id
+                .map(crate::agent::mcp_config::source_id_for)
+                .or_else(|| {
+                    source_id.map(|s| {
+                        if s.starts_with("mcp:") {
+                            s.to_string()
+                        } else {
+                            crate::agent::mcp_config::source_id_for(s)
+                        }
+                    })
+                });
+
+            let mcp_descriptors: Vec<_> =
+                crate::agent::mcp_config::all_external_tool_descriptors(
+                    self.execution_policy.as_ref(),
+                )
+                .into_iter()
+                .filter(|desc| {
+                    self.tool_surface_policy.is_unrestricted()
+                        || self.tool_surface_policy.is_allowed(&desc.identity.model_name)
+                })
+                .filter(|desc| {
+                    if let Some(ref target) = target_mcp_source {
+                        desc.handler_provenance.source_id == *target
+                    } else if let Some(raw_source) = source_id {
+                        desc.handler_provenance.source_id == raw_source
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+
+            let mut matched_mcp: Vec<(&crate::agent::tools::ToolDescriptor, f64)> = Vec::new();
+            if load_all && target_mcp_source.is_some() {
+                if mcp_descriptors.len() > MAX_LOAD_ALL_SERVER_TOOLS {
+                    load_all_refused_reason = Some(format!(
+                        "server has {} tools (> {} limit for loadAll); refine with `query` or `select`",
+                        mcp_descriptors.len(),
+                        MAX_LOAD_ALL_SERVER_TOOLS
+                    ));
+                } else {
+                    for desc in &mcp_descriptors {
+                        matched_mcp.push((desc, 0.95));
+                    }
+                }
+            } else {
+                for desc in &mcp_descriptors {
+                    let model_name = desc.identity.model_name.as_str();
+                    if !selected_names.is_empty() {
+                        if selected_names.contains(model_name)
+                            || selected_names.contains(&desc.identity.descriptor_id)
+                        {
+                            matched_mcp.push((desc, 1.0));
+                        }
+                        continue;
+                    }
+                    if normalized_query.is_empty() {
+                        matched_mcp.push((desc, 0.5));
+                        continue;
+                    }
+                    let name_lower = model_name.to_ascii_lowercase();
+                    let desc_lower = desc.description.to_ascii_lowercase();
+                    let src_lower = desc.handler_provenance.source_id.to_ascii_lowercase();
+                    let score = if name_lower == normalized_query {
+                        0.99
+                    } else if name_lower.contains(&normalized_query) {
+                        0.88
+                    } else if desc_lower.contains(&normalized_query) {
+                        0.75
+                    } else if !query_tokens.is_empty()
+                        && query_tokens.iter().all(|tok| {
+                            name_lower.contains(tok)
+                                || desc_lower.contains(tok)
+                                || src_lower.contains(tok)
+                        })
+                    {
+                        0.72
+                    } else if src_lower.contains(&normalized_query) {
+                        0.65
+                    } else {
+                        0.0
+                    };
+                    if score > 0.0 {
+                        matched_mcp.push((desc, score));
+                    }
+                }
+                matched_mcp.sort_by(|left, right| {
+                    right
+                        .1
+                        .total_cmp(&left.1)
+                        .then_with(|| left.0.identity.model_name.cmp(&right.0.identity.model_name))
+                });
+                matched_mcp.truncate(limit);
+            }
+
+            let mut to_elevate: Vec<String> = Vec::new();
+            for (desc, confidence) in matched_mcp {
+                let is_deferred = desc.exposure == crate::agent::tools::ToolExposure::Deferred;
+                if is_deferred {
+                    to_elevate.push(desc.identity.model_name.clone());
+                }
+                if seen_names.insert(desc.identity.model_name.clone()) {
+                    let permission_scope = desc
+                        .permission_declaration
+                        .scopes
+                        .iter()
+                        .next()
+                        .map(|s| format!("{s:?}"))
+                        .unwrap_or_else(|| "WorkspaceWrite".to_string());
+                    candidates.push(json!({
+                        "capabilityId": desc.identity.descriptor_id,
+                        "tool_name": desc.identity.model_name,
+                        "label": desc.identity.model_name,
+                        "description": desc.description,
+                        "inputSchema": desc.input_schema,
+                        "schemaLoaded": is_deferred,
+                        "source": {
+                            "sourceId": desc.handler_provenance.source_id,
+                            "sourceKind": "mcp",
+                            "permissionScope": permission_scope
+                        },
+                        "confidence": confidence,
+                        "sourceId": desc.handler_provenance.source_id,
+                        "sourceKind": "mcp",
+                        "invocationMode": "direct",
+                        "permissionScope": permission_scope
+                    }));
+                }
+            }
+            if !to_elevate.is_empty() {
+                let _newly = self.elevate_mcp_tools(to_elevate.clone());
+                elevated_tools = to_elevate;
+            }
+        }
+
         let invocation_record = crate::agent::telemetry::CapabilityInvocationRecord {
             tool_name: tool_call.name.clone(),
             capability_id: None,
@@ -844,10 +1037,18 @@ impl AgentRuntime {
                 "tool": tool_call.name,
                 "query": query,
                 "sourceId": source_id,
+                "serverId": server_id,
                 "candidateCount": candidates.len(),
                 "candidates": candidates,
+                "elevatedCount": elevated_tools.len(),
+                "elevatedTools": elevated_tools,
+                "loadAllRefusedReason": load_all_refused_reason,
                 "summary": {
-                    "text": format!("已返回 {} 个工具候选。", candidates.len())
+                    "text": format!(
+                        "已返回 {} 个工具候选（已提升 {} 个延迟 MCP 工具）。",
+                        candidates.len(),
+                        elevated_tools.len()
+                    )
                 }
             }))
             .unwrap_or_else(|_| "{}".to_string()),

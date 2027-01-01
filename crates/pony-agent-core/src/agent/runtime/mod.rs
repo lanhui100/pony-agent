@@ -234,6 +234,8 @@ pub struct AgentRuntime {
     immutable_system_prompt: Option<Arc<str>>,
     /// 统一 Hook 调度器（支持 `InProcess` / `RemoteHttp` / `Subprocess` 传输）。
     unified_hooks: Arc<crate::agent::hook_executors::UnifiedHookDispatcher>,
+    /// 本 runtime 实例通过 `tool_search` 按需提升（elevated）的延迟 MCP 工具模型名集合（子代理/新实例不继承）。
+    elevated_mcp_tools: Arc<RwLock<std::collections::BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for AgentRuntime {
@@ -436,7 +438,36 @@ impl AgentRuntime {
             isolation_scope: None,
             immutable_system_prompt: None,
             unified_hooks: Arc::new(crate::agent::hook_executors::UnifiedHookDispatcher::new()),
+            elevated_mcp_tools: Arc::new(RwLock::new(std::collections::BTreeSet::new())),
         }
+    }
+
+    /// 返回当前 runtime 实例已按需提升的延迟 MCP 工具模型名（稳定排序）。
+    pub fn elevated_mcp_tools(&self) -> Vec<String> {
+        self.elevated_mcp_tools
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// 将延迟 MCP 工具模型名提升到当前 runtime 实例的模型可见集合，返回本次新增提升的名称。
+    pub(crate) fn elevate_mcp_tools(
+        &self,
+        model_names: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut guard = self
+            .elevated_mcp_tools
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut newly_elevated = Vec::new();
+        for name in model_names {
+            if guard.insert(name.clone()) {
+                newly_elevated.push(name);
+            }
+        }
+        newly_elevated
     }
 
     pub fn sessions_handle(&self) -> Arc<RwLock<SessionStore>> {
