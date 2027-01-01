@@ -367,3 +367,104 @@ jobs:
             eval-reports/audit/badcase-queue.draft.*
           retention-days: 14
           if-no-files-found: ignore
+
+  # 主干 release 编译缓存预热：
+  # GitHub Actions tag push 无法跨 tag 读取旧 tag 缓存，但可以读取默认分支 refs/heads/main 的缓存。
+  # 在 main 上定时/手动预热 v1-rust-release（Windows 桌面）与 v1-rust-release-cli（三端 CLI），
+  # 后续所有 vX.Y.Z 发版即可直接命中第三方依赖的 release 编译产物。
+  warm-release-cache:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: desktop-windows-x86_64
+            runs_on: windows-latest
+            prefix_key: v1-rust-release
+            kind: desktop
+            linux_deps: false
+          - name: cli-linux-x86_64
+            runs_on: ubuntu-latest
+            prefix_key: v1-rust-release-cli
+            kind: cli
+            linux_deps: true
+          - name: cli-linux-aarch64
+            runs_on: ubuntu-24.04-arm
+            prefix_key: v1-rust-release-cli
+            kind: cli
+            linux_deps: true
+          - name: cli-windows-x86_64
+            runs_on: windows-latest
+            prefix_key: v1-rust-release-cli
+            kind: cli
+            linux_deps: false
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Windows Defender 工作目录与 Cargo 缓存排除（best-effort）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            $cargoDir = Join-Path $env:USERPROFILE ".cargo"
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoDir -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions for workspace and .cargo"
+          } catch {
+            Write-Host "::notice::Skipped Defender exclusion (best-effort): $($_.Exception.Message)"
+          }
+
+      - uses: actions/setup-node@v4
+        if: matrix.kind == 'desktop'
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.91.1"
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ matrix.prefix_key }}
+          workspaces: . -> target
+
+      - name: Install Linux build deps
+        if: matrix.linux_deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
+
+      - name: Warm Windows desktop release cache (v1-rust-release)
+        if: matrix.kind == 'desktop'
+        shell: pwsh
+        env:
+          PONY_RELEASE_BUILD: "1"
+          RUSTFLAGS: "-D warnings"
+        run: |
+          npm ci
+          npm run build
+          cargo build --release --locked -p pony-agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Warm Linux CLI release cache (v1-rust-release-cli)
+        if: matrix.kind == 'cli' && matrix.linux_deps
+        env:
+          PONY_RELEASE_BUILD: "1"
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --locked -p pony-tui --bin pony
+
+      - name: Warm Windows CLI release cache (v1-rust-release-cli, rust-lld)
+        if: matrix.kind == 'cli' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PONY_RELEASE_BUILD: "1"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C linker=rust-lld -D warnings"
+        run: |
+          cargo build --release --locked -p pony-tui --bin pony
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
