@@ -117,6 +117,76 @@ pub fn model_panel_index_of_qualified(
     model_panel_index_of(state, id)
 }
 
+/// 判断字符串是否为桌面端/模板生成的内部模型 ID（例如 `model-<uuid>`、`model-<ts>-<hex>`、`model-<slug>-default`），
+/// 与桌面端 `WorkspaceComposer.vue` 的 `INTERNAL_MODEL_NAME_PATTERN` 保持同口径（ASCII 大小写不敏感）。
+pub(crate) fn is_internal_model_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("model-") {
+        return false;
+    }
+    let rest = &trimmed[6..];
+    let is_uuid = {
+        let mut parts = rest.split('-');
+        let expected = [8usize, 4, 4, 4, 12];
+        expected.iter().all(|&len| {
+            parts
+                .next()
+                .is_some_and(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) && parts.next().is_none()
+    };
+    if is_uuid {
+        return true;
+    }
+    if let Some((digits, hex)) = rest.split_once('-') {
+        if !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return true;
+        }
+    }
+    if rest.len() > 8
+        && rest.is_char_boundary(rest.len() - 8)
+        && rest[rest.len() - 8..].eq_ignore_ascii_case("-default")
+    {
+        let slug = &rest[..rest.len() - 8];
+        if !slug.is_empty()
+            && slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 解析单条模型的展示标签：优先用户别名，其次有效模型名称，再其次上游模型名，最后回退模型 ID。
+pub(crate) fn resolve_item_display_label(
+    id: &str,
+    name: &str,
+    model: &str,
+    alias: Option<&str>,
+) -> Option<String> {
+    if let Some(a) = alias.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(a.to_string());
+    }
+    let name = name.trim();
+    if !name.is_empty() && !is_internal_model_id(name) {
+        return Some(name.to_string());
+    }
+    let model = model.trim();
+    if !model.is_empty() && !is_internal_model_id(model) {
+        return Some(model.to_string());
+    }
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// 从 `providers.json` 视图同步默认模型、优选列表与智选池到 TUI 状态。
 pub fn sync_model_preferences_from_view(
     state: &mut TuiState,
@@ -141,44 +211,47 @@ pub fn sync_model_preferences_from_view(
         let pid = provider.id.trim();
         let pname = provider.name.trim();
         for model in &provider.models {
-            let alias = model
-                .alias
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string);
+            let label = resolve_item_display_label(
+                &model.id,
+                &model.name,
+                &model.model,
+                model.alias.as_deref(),
+            );
             let mid = model.id.trim();
             let upstream = model.model.trim();
             if !mid.is_empty() {
                 state
                     .model_aliases
                     .entry(mid.to_string())
-                    .or_insert_with(|| alias.clone());
+                    .or_insert_with(|| label.clone());
                 if !pid.is_empty() {
                     state
                         .model_aliases
-                        .insert(format!("{pid}/{mid}"), alias.clone());
+                        .insert(format!("{pid}/{mid}"), label.clone());
                 }
                 if !pname.is_empty() {
                     state
                         .model_aliases
-                        .insert(format!("{pname}/{mid}"), alias.clone());
+                        .entry(format!("{pname}/{mid}"))
+                        .or_insert_with(|| label.clone());
                 }
             }
             if !upstream.is_empty() && upstream != mid {
                 state
                     .model_aliases
                     .entry(upstream.to_string())
-                    .or_insert_with(|| alias.clone());
+                    .or_insert_with(|| label.clone());
                 if !pid.is_empty() {
                     state
                         .model_aliases
-                        .insert(format!("{pid}/{upstream}"), alias.clone());
+                        .entry(format!("{pid}/{upstream}"))
+                        .or_insert_with(|| label.clone());
                 }
                 if !pname.is_empty() {
                     state
                         .model_aliases
-                        .insert(format!("{pname}/{upstream}"), alias.clone());
+                        .entry(format!("{pname}/{upstream}"))
+                        .or_insert_with(|| label.clone());
                 }
             }
         }
@@ -198,14 +271,13 @@ pub fn sync_model_preferences_from_view(
 }
 
 impl TuiState {
-    /// 解析模型展示名：优先返回用户自定义的模型别名，未配置时回退原名称。
+    /// 解析模型展示名：优先返回用户自定义的模型别名，其次返回模型名称/上游模型名，未命中时回退原值。
     ///
     /// 纯内存查表（渲染期零读盘）：
-    /// 1. 裸模型名优先按 `{current_provider_id}/{raw}` 查表；
+    /// 1. 优先按 `{current_provider_id}/{raw}` 查表（兼容含 `/` 的模型名并防跨提供商串味）；
     /// 2. 直接按 `raw` 命中（支持 `provider/model` 或裸模型 ID/名）；
-    /// 3. 若含 `provider/model` 前缀，再查裸尾部；
-    /// 4. 兜底查 `model_list` 与 `smart_route_items`；
-    /// 5. 全部未命中则返回 `raw` 原名称。
+    /// 3. 兜底查 `model_list` 与 `smart_route_items`；
+    /// 4. 全部未命中则返回 `raw` 原值。
     #[must_use]
     pub fn resolve_model_display_label(&self, raw: &str) -> String {
         let trimmed = raw.trim();
@@ -213,7 +285,7 @@ impl TuiState {
             return String::new();
         }
         let current_pid = self.current_provider_id.trim();
-        if !trimmed.contains('/') && !current_pid.is_empty() {
+        if !current_pid.is_empty() {
             if let Some(entry) = self.model_aliases.get(&format!("{current_pid}/{trimmed}")) {
                 return entry
                     .as_deref()
@@ -230,7 +302,10 @@ impl TuiState {
                 .map_or_else(|| trimmed.to_string(), str::to_string);
         }
         let find_in_items = |items: &[ModelItem], allow_bare_cross_provider: bool| -> Option<Option<String>> {
-            items.iter().find_map(|item| {
+            let label_of = |item: &ModelItem| {
+                resolve_item_display_label(&item.id, &item.name, &item.model, item.alias.as_deref())
+            };
+            if let Some(found) = items.iter().find_map(|item| {
                 let item_pid = item.provider_id.trim();
                 let qualified_id = (!item_pid.is_empty())
                     .then(|| format!("{item_pid}/{}", item.id.trim()));
@@ -238,23 +313,18 @@ impl TuiState {
                     .then(|| format!("{item_pid}/{}", item.model.trim()));
                 let qualified_match = qualified_id.as_deref() == Some(trimmed)
                     || qualified_model.as_deref() == Some(trimmed);
-                let bare_match = !trimmed.contains('/')
-                    && (item.id.trim() == trimmed || item.model.trim() == trimmed)
+                qualified_match.then(|| label_of(item))
+            }) {
+                return Some(found);
+            }
+            items.iter().find_map(|item| {
+                let item_pid = item.provider_id.trim();
+                let direct_match = (item.id.trim() == trimmed || item.model.trim() == trimmed)
                     && (allow_bare_cross_provider
                         || current_pid.is_empty()
                         || item_pid.is_empty()
                         || item_pid == current_pid);
-                if qualified_match || bare_match {
-                    let alias = item
-                        .alias
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    Some(alias)
-                } else {
-                    None
-                }
+                direct_match.then(|| label_of(item))
             })
         };
         if let Some(found) = find_in_items(&self.model_list, true)
@@ -441,12 +511,13 @@ impl TuiState {
             if let Some(tokens) = m.context_window_tokens {
                 self.context_window_tokens = tokens;
             }
-            let display_name = m
-                .alias
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&m.name);
+            let display_name = resolve_item_display_label(
+                &m.id,
+                &m.name,
+                &m.model,
+                m.alias.as_deref(),
+            )
+            .unwrap_or_else(|| m.id.clone());
             self.status_text = format!("Switched model to {display_name}");
             // C7：落盘失败则不写会话级状态，避免「本次生效、重启回退」自相矛盾（契约 §1.2 / A1）。
             if persist_selected_model(self, &m.id) {

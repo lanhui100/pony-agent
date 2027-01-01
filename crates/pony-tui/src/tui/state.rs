@@ -659,8 +659,8 @@ pub struct TuiState {
     pub model_panel_filter: ModelPanelFilter,
     /// 跨提供商智选模型快照（打开面板或修改智选/等级时更新，渲染期零读盘）。
     pub smart_route_items: Vec<ModelItem>,
-    /// 跨提供商模型别名缓存（`sync_model_preferences_from_view` 同步，渲染期零读盘；
-    /// 值为 `None` 显式标记「该提供商下已存在但未设别名」，防止回退串用其他提供商的同名别名）。
+    /// 跨提供商模型展示名缓存（`sync_model_preferences_from_view` 同步，渲染期零读盘；
+    /// 按 `alias -> 非内部 ID 的 name -> 非内部 ID 的 model -> id` 解析，按提供商键隔离避免跨提供商串味）。
     pub model_aliases: std::collections::HashMap<String, Option<String>>,
     /// `/models` 面板 `w` 打开的上下文窗口编辑器状态（`None` = 编辑器未打开）。
     /// 缓冲与错误都放在这里（不借用 Composer），避免编辑窗口时吞掉用户草稿。
