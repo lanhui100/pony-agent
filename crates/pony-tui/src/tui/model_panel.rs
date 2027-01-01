@@ -210,50 +210,65 @@ pub fn sync_model_preferences_from_view(
     let mut insert_provider = |provider: &pony_agent_core::agent::config::ProviderConfigView| {
         let pid = provider.id.trim();
         let pname = provider.name.trim();
-        for model in &provider.models {
-            let label = resolve_item_display_label(
-                &model.id,
-                &model.name,
-                &model.model,
-                model.alias.as_deref(),
-            );
-            let mid = model.id.trim();
-            let upstream = model.model.trim();
-            if !mid.is_empty() {
+        let entries: Vec<_> = provider
+            .models
+            .iter()
+            .map(|model| {
+                (
+                    model.id.trim(),
+                    model.model.trim(),
+                    resolve_item_display_label(
+                        &model.id,
+                        &model.name,
+                        &model.model,
+                        model.alias.as_deref(),
+                    ),
+                )
+            })
+            .collect();
+        // 第一遍：先写规范 `mid` 键（全部统一先写胜出，确保规范 ID 恒优先于 `upstream` 键）。
+        for &(mid, _, ref label) in &entries {
+            if mid.is_empty() {
+                continue;
+            }
+            if !pid.is_empty() {
                 state
                     .model_aliases
-                    .entry(mid.to_string())
+                    .entry(format!("{pid}/{mid}"))
                     .or_insert_with(|| label.clone());
-                if !pid.is_empty() {
-                    state
-                        .model_aliases
-                        .insert(format!("{pid}/{mid}"), label.clone());
-                }
-                if !pname.is_empty() {
-                    state
-                        .model_aliases
-                        .entry(format!("{pname}/{mid}"))
-                        .or_insert_with(|| label.clone());
-                }
             }
-            if !upstream.is_empty() && upstream != mid {
+            if !pname.is_empty() {
                 state
                     .model_aliases
-                    .entry(upstream.to_string())
+                    .entry(format!("{pname}/{mid}"))
                     .or_insert_with(|| label.clone());
-                if !pid.is_empty() {
-                    state
-                        .model_aliases
-                        .entry(format!("{pid}/{upstream}"))
-                        .or_insert_with(|| label.clone());
-                }
-                if !pname.is_empty() {
-                    state
-                        .model_aliases
-                        .entry(format!("{pname}/{upstream}"))
-                        .or_insert_with(|| label.clone());
-                }
             }
+            state
+                .model_aliases
+                .entry(mid.to_string())
+                .or_insert_with(|| label.clone());
+        }
+        // 第二遍：再写 `upstream != mid` 的上游键（统一先写胜出，不覆盖规范 `mid` 或先序模型）。
+        for &(mid, upstream, ref label) in &entries {
+            if upstream.is_empty() || upstream == mid {
+                continue;
+            }
+            if !pid.is_empty() {
+                state
+                    .model_aliases
+                    .entry(format!("{pid}/{upstream}"))
+                    .or_insert_with(|| label.clone());
+            }
+            if !pname.is_empty() {
+                state
+                    .model_aliases
+                    .entry(format!("{pname}/{upstream}"))
+                    .or_insert_with(|| label.clone());
+            }
+            state
+                .model_aliases
+                .entry(upstream.to_string())
+                .or_insert_with(|| label.clone());
         }
     };
     // 优先写入当前/默认提供商的裸键，跨提供商冲突时以当前提供商为准。

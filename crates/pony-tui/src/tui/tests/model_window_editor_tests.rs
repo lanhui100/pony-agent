@@ -1096,3 +1096,81 @@ fn internal_model_id_detection_and_edge_cases() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn internal_model_id_matches_desktop_workspace_composer_regex() {
+    use crate::tui::model_panel::is_internal_model_id;
+
+    // 机械对账门禁：直接读取桌面端 WorkspaceComposer.vue 的 INTERNAL_MODEL_NAME_PATTERN，
+    // 若前端修改内部模型 ID 正则而未同步 Rust `is_internal_model_id`，本测试将直接失败。
+    let vue_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src/components/chat/WorkspaceComposer.vue");
+    let vue_src = std::fs::read_to_string(&vue_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", vue_path.display()));
+    let pattern_line = vue_src
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("const INTERNAL_MODEL_NAME_PATTERN ="))
+        .expect("INTERNAL_MODEL_NAME_PATTERN must exist in WorkspaceComposer.vue");
+    let expected = r"const INTERNAL_MODEL_NAME_PATTERN = /^model-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-[0-9a-f]{6}|[a-z0-9-]+-default)$/i;";
+    assert_eq!(
+        pattern_line, expected,
+        "桌面端 INTERNAL_MODEL_NAME_PATTERN 已变更，请同步更新 Rust `is_internal_model_id` 与本对账测试"
+    );
+
+    // 双向共享 upstream 先写胜出：反向场景（首个无别名 name、次个有 alias）亦保持先写胜出
+    let dir = std::env::temp_dir().join(format!(
+        "pony-shared-upstream-rev-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("providers.json");
+    let body = serde_json::json!({
+        "providers": [
+            {
+                "id": "provider-rev",
+                "name": "Rev",
+                "protocol": "openai-completions",
+                "base_url": "https://rev.invalid/v1",
+                "api_key_env_var": "REV_KEY",
+                "selected_model_id": "model-first",
+                "models": [
+                    {
+                        "id": "model-first",
+                        "name": "First Plain",
+                        "model": "workbuddy/org/shared-upstream",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            }
+        ],
+        "selected_provider_id": "provider-rev"
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
+    let mut view = ProviderRegistryStore::with_path(&path).load_view();
+    let mut second = view.providers[0].models[0].clone();
+    second.id = "model-second".into();
+    second.name = "Second Named".into();
+    second.alias = Some("后序别名".into());
+    view.providers[0].models.push(second);
+
+    let mut state = TuiState {
+        current_provider_id: "provider-rev".into(),
+        ..Default::default()
+    };
+    crate::sync_model_preferences_from_view(&mut state, &view);
+    assert_eq!(state.resolve_model_display_label("model-first"), "First Plain");
+    assert_eq!(state.resolve_model_display_label("model-second"), "后序别名");
+    assert_eq!(
+        state.resolve_model_display_label("workbuddy/org/shared-upstream"),
+        "First Plain"
+    );
+    assert!(is_internal_model_id("model-01234567-89ab-cdef-0123-456789abcdef"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
