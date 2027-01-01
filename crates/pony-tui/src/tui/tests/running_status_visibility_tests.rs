@@ -184,6 +184,7 @@ fn running_clock_drives_while_background_job_is_running() {
             description: None,
             status: jobs_panel::JobStatus::Running,
             started_at: 0,
+            ended_at: None,
         }],
     });
     assert!(
@@ -198,6 +199,7 @@ fn running_clock_drives_while_background_job_is_running() {
             description: None,
             status: jobs_panel::JobStatus::Failed,
             started_at: 0,
+            ended_at: None,
         }],
     });
     assert!(
