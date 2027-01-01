@@ -14,6 +14,7 @@ use pony_agent_core::agent::orchestration::{
     self, list_agents, send_message, teammate_session_id, MessageDeliveryMode, SendMessageArgs,
     SpawnTeammateArgs, TeammateMember,
 };
+use pony_agent_core::agent::orchestration_registry::{with_team_registry, TeamRegistry};
 use pony_agent_core::agent::subagent_runtime::{
     enter_active_subagent_scope, SubagentRunOutcome, SubagentRunRequest, SubagentRuntimeScope,
     SubagentTurnEngine,
@@ -151,214 +152,222 @@ fn path_allowed(scopes: &Option<Vec<String>>, rel_path: &str) -> bool {
 
 #[test]
 fn lead_updates_teammate_write_scopes_and_next_turn_enforces_new_scope() {
-    let engine = RecordingEngine::new();
-    let scope = Arc::new(SubagentRuntimeScope::new(None));
-    scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
-    let _scope_guard = enter_active_subagent_scope(scope);
+    with_team_registry(Arc::new(TeamRegistry::new()), || {
+        let engine = RecordingEngine::new();
+        let scope = Arc::new(SubagentRuntimeScope::new(None));
+        scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
+        let _scope_guard = enter_active_subagent_scope(scope);
 
-    let name = format!("scope-alpha-{}", std::process::id());
-    let spawned = orchestration::spawn_teammate_in_workspace(
-        spawn_args(
-            &name,
-            Some(vec!["crates/old/**".into()]),
+        let name = format!("scope-alpha-{}", std::process::id());
+        let spawned = orchestration::spawn_teammate_in_workspace(
+            spawn_args(
+                &name,
+                Some(vec!["crates/old/**".into()]),
+                Some(vec!["Read".into(), "Edit".into()]),
+            ),
+            None,
+        )
+        .expect("spawn 必须成功");
+        let target = spawned.member.target.clone();
+
+        // 首轮驱动建立基线 session_id 与旧写域。
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "initial task".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("initial send_message 必须成功");
+        let turns = engine.wait_for_turns(1, Duration::from_secs(5));
+        let initial_session_id = turns[0].session_id.clone();
+        assert!(initial_session_id.is_some(), "队友应持有固定 session_id");
+        assert_eq!(turns[0].write_scopes, Some(vec!["crates/old/**".into()]));
+
+        // Lead 动态更新 write_scopes；省略 allowed_tools（保持不变）。
+        let router = ToolRouter::new();
+        let resp = call_update_scope(
+            &router,
+            None,
+            json!({
+                "target": target.to_uppercase(),
+                "write_scopes": ["crates/new/**"],
+            }),
+        );
+        assert_eq!(resp["ok"], json!(true), "Lead 更新应成功: {resp}");
+
+        let member = find_member(&target);
+        assert_eq!(member.write_scopes, Some(vec!["crates/new/**".into()]));
+
+        // 下一轮沿用原 session_id 并切到新写域。
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "follow-up task".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("follow-up send_message 必须成功");
+        let turns = engine.wait_for_turns(2, Duration::from_secs(5));
+        let second = &turns[1];
+        assert_eq!(second.session_id, initial_session_id, "不得重建会话");
+        assert_eq!(second.write_scopes, Some(vec!["crates/new/**".into()]));
+        assert_eq!(
+            second.allowed_tools,
             Some(vec!["Read".into(), "Edit".into()]),
-        ),
-        None,
-    )
-    .expect("spawn 必须成功");
-    let target = spawned.member.target.clone();
+            "未传 allowed_tools 必须保持不变"
+        );
+        assert!(
+            path_allowed(&second.write_scopes, "crates/new/lib.rs"),
+            "新写域路径必须允许"
+        );
+        assert!(
+            !path_allowed(&second.write_scopes, "crates/old/lib.rs"),
+            "旧写域路径必须拒绝"
+        );
 
-    // 首轮驱动建立基线 session_id 与旧写域。
-    send_message(SendMessageArgs {
-        target: target.clone(),
-        message: "initial task".to_string(),
-        mode: Some(MessageDeliveryMode::Queue),
-    })
-    .expect("initial send_message 必须成功");
-    let turns = engine.wait_for_turns(1, Duration::from_secs(5));
-    let initial_session_id = turns[0].session_id.clone();
-    assert!(initial_session_id.is_some(), "队友应持有固定 session_id");
-    assert_eq!(turns[0].write_scopes, Some(vec!["crates/old/**".into()]));
+        // 显式传空数组 [] ⇒ 清空为只读。
+        let clear_resp = call_update_scope(
+            &router,
+            None,
+            json!({
+                "target": target,
+                "write_scopes": [],
+            }),
+        );
+        assert_eq!(clear_resp["ok"], json!(true), "清空为只读应成功: {clear_resp}");
+        assert_eq!(find_member(&target).write_scopes, Some(vec![]));
 
-    // Lead 动态更新 write_scopes；省略 allowed_tools（保持不变）。
-    let router = ToolRouter::new();
-    let resp = call_update_scope(
-        &router,
-        None,
-        json!({
-            "target": target.to_uppercase(),
-            "write_scopes": ["crates/new/**"],
-        }),
-    );
-    assert_eq!(resp["ok"], json!(true), "Lead 更新应成功: {resp}");
-
-    let member = find_member(&target);
-    assert_eq!(member.write_scopes, Some(vec!["crates/new/**".into()]));
-
-    // 下一轮沿用原 session_id 并切到新写域。
-    send_message(SendMessageArgs {
-        target: target.clone(),
-        message: "follow-up task".to_string(),
-        mode: Some(MessageDeliveryMode::Queue),
-    })
-    .expect("follow-up send_message 必须成功");
-    let turns = engine.wait_for_turns(2, Duration::from_secs(5));
-    let second = &turns[1];
-    assert_eq!(second.session_id, initial_session_id, "不得重建会话");
-    assert_eq!(second.write_scopes, Some(vec!["crates/new/**".into()]));
-    assert_eq!(
-        second.allowed_tools,
-        Some(vec!["Read".into(), "Edit".into()]),
-        "未传 allowed_tools 必须保持不变"
-    );
-    assert!(
-        path_allowed(&second.write_scopes, "crates/new/lib.rs"),
-        "新写域路径必须允许"
-    );
-    assert!(
-        !path_allowed(&second.write_scopes, "crates/old/lib.rs"),
-        "旧写域路径必须拒绝"
-    );
-
-    // 显式传空数组 [] ⇒ 清空为只读。
-    let clear_resp = call_update_scope(
-        &router,
-        None,
-        json!({
-            "target": target,
-            "write_scopes": [],
-        }),
-    );
-    assert_eq!(clear_resp["ok"], json!(true), "清空为只读应成功: {clear_resp}");
-    assert_eq!(find_member(&target).write_scopes, Some(vec![]));
-
-    send_message(SendMessageArgs {
-        target: target.clone(),
-        message: "read-only task".to_string(),
-        mode: Some(MessageDeliveryMode::Queue),
-    })
-    .expect("read-only send_message 必须成功");
-    let turns = engine.wait_for_turns(3, Duration::from_secs(5));
-    let third = &turns[2];
-    assert_eq!(third.session_id, initial_session_id);
-    assert_eq!(third.write_scopes, Some(vec![]));
-    assert!(!path_allowed(&third.write_scopes, "crates/new/lib.rs"));
-    assert!(!path_allowed(&third.write_scopes, "crates/old/lib.rs"));
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "read-only task".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("read-only send_message 必须成功");
+        let turns = engine.wait_for_turns(3, Duration::from_secs(5));
+        let third = &turns[2];
+        assert_eq!(third.session_id, initial_session_id);
+        assert_eq!(third.write_scopes, Some(vec![]));
+        assert!(!path_allowed(&third.write_scopes, "crates/new/lib.rs"));
+        assert!(!path_allowed(&third.write_scopes, "crates/old/lib.rs"));
+    });
 }
 
 #[test]
 fn teammate_cannot_call_update_teammate_scope() {
-    let engine = RecordingEngine::new();
-    let scope = Arc::new(SubagentRuntimeScope::new(None));
-    scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
-    let _scope_guard = enter_active_subagent_scope(scope);
+    with_team_registry(Arc::new(TeamRegistry::new()), || {
+        let engine = RecordingEngine::new();
+        let scope = Arc::new(SubagentRuntimeScope::new(None));
+        scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
+        let _scope_guard = enter_active_subagent_scope(scope);
 
-    let name = format!("scope-beta-{}", std::process::id());
-    let spawned = orchestration::spawn_teammate_in_workspace(
-        spawn_args(&name, Some(vec!["crates/safe/**".into()]), None),
-        None,
-    )
-    .expect("spawn 必须成功");
-    let target = spawned.member.target.clone();
+        let name = format!("scope-beta-{}", std::process::id());
+        let spawned = orchestration::spawn_teammate_in_workspace(
+            spawn_args(&name, Some(vec!["crates/safe/**".into()]), None),
+            None,
+        )
+        .expect("spawn 必须成功");
+        let target = spawned.member.target.clone();
 
-    send_message(SendMessageArgs {
-        target: target.clone(),
-        message: "register session".to_string(),
-        mode: Some(MessageDeliveryMode::Queue),
-    })
-    .expect("send_message 必须成功");
-    let _ = engine.wait_for_turns(1, Duration::from_secs(5));
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "register session".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("send_message 必须成功");
+        let _ = engine.wait_for_turns(1, Duration::from_secs(5));
 
-    let teammate_sid = teammate_session_id(&target).expect("队友 session_id 必须已登记");
-    let router = ToolRouter::new();
-    let resp = call_update_scope(
-        &router,
-        Some(&teammate_sid),
-        json!({
-            "target": target,
-            "write_scopes": ["crates/other/**"],
-        }),
-    );
-    assert_eq!(resp["ok"], json!(false), "队友调用必须被拒绝: {resp}");
-    assert_eq!(
-        find_member(&target).write_scopes,
-        Some(vec!["crates/safe/**".into()]),
-        "被拒后原写域不得被改动"
-    );
+        let teammate_sid = teammate_session_id(&target).expect("队友 session_id 必须已登记");
+        let router = ToolRouter::new();
+        let resp = call_update_scope(
+            &router,
+            Some(&teammate_sid),
+            json!({
+                "target": target,
+                "write_scopes": ["crates/other/**"],
+            }),
+        );
+        assert_eq!(resp["ok"], json!(false), "队友调用必须被拒绝: {resp}");
+        assert_eq!(
+            find_member(&target).write_scopes,
+            Some(vec!["crates/safe/**".into()]),
+            "被拒后原写域不得被改动"
+        );
+    });
 }
 
 #[test]
 fn invalid_write_scopes_fails_fast_without_mutating_prior_state() {
-    let engine = RecordingEngine::new();
-    let scope = Arc::new(SubagentRuntimeScope::new(None));
-    scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
-    let _scope_guard = enter_active_subagent_scope(scope);
+    with_team_registry(Arc::new(TeamRegistry::new()), || {
+        let engine = RecordingEngine::new();
+        let scope = Arc::new(SubagentRuntimeScope::new(None));
+        scope.set_engine(Arc::new(engine.clone()) as Arc<dyn SubagentTurnEngine>);
+        let _scope_guard = enter_active_subagent_scope(scope);
 
-    let name = format!("scope-gamma-{}", std::process::id());
-    let spawned = orchestration::spawn_teammate_in_workspace(
-        spawn_args(
-            &name,
-            Some(vec!["crates/safe/**".into()]),
-            Some(vec!["Read".into()]),
-        ),
-        None,
-    )
-    .expect("spawn 必须成功");
-    let target = spawned.member.target.clone();
+        let name = format!("scope-gamma-{}", std::process::id());
+        let spawned = orchestration::spawn_teammate_in_workspace(
+            spawn_args(
+                &name,
+                Some(vec!["crates/safe/**".into()]),
+                Some(vec!["Read".into()]),
+            ),
+            None,
+        )
+        .expect("spawn 必须成功");
+        let target = spawned.member.target.clone();
 
-    let router = ToolRouter::new();
-    let resp = call_update_scope(
-        &router,
-        None,
-        json!({
-            "target": target,
-            "write_scopes": ["src/**/bad.rs"],
-            "allowed_tools": ["Edit"],
-        }),
-    );
-    assert_eq!(resp["ok"], json!(false), "非法写域必须 fail-fast 拒绝: {resp}");
-    assert_eq!(
-        find_member(&target).write_scopes,
-        Some(vec!["crates/safe/**".into()])
-    );
+        let router = ToolRouter::new();
+        let resp = call_update_scope(
+            &router,
+            None,
+            json!({
+                "target": target,
+                "write_scopes": ["src/**/bad.rs"],
+                "allowed_tools": ["Edit"],
+            }),
+        );
+        assert_eq!(resp["ok"], json!(false), "非法写域必须 fail-fast 拒绝: {resp}");
+        assert_eq!(
+            find_member(&target).write_scopes,
+            Some(vec!["crates/safe/**".into()])
+        );
 
-    send_message(SendMessageArgs {
-        target: target.clone(),
-        message: "verify unchanged".to_string(),
-        mode: Some(MessageDeliveryMode::Queue),
-    })
-    .expect("send_message 必须成功");
-    let turns = engine.wait_for_turns(1, Duration::from_secs(5));
-    assert_eq!(turns[0].write_scopes, Some(vec!["crates/safe/**".into()]));
-    assert_eq!(turns[0].allowed_tools, Some(vec!["Read".into()]));
+        send_message(SendMessageArgs {
+            target: target.clone(),
+            message: "verify unchanged".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("send_message 必须成功");
+        let turns = engine.wait_for_turns(1, Duration::from_secs(5));
+        assert_eq!(turns[0].write_scopes, Some(vec!["crates/safe/**".into()]));
+        assert_eq!(turns[0].allowed_tools, Some(vec!["Read".into()]));
+    });
 }
 
 #[test]
 fn update_teammate_scope_rejects_empty_patch() {
-    let engine = RecordingEngine::new();
-    let scope = Arc::new(SubagentRuntimeScope::new(None));
-    scope.set_engine(Arc::new(engine) as Arc<dyn SubagentTurnEngine>);
-    let _scope_guard = enter_active_subagent_scope(scope);
+    with_team_registry(Arc::new(TeamRegistry::new()), || {
+        let engine = RecordingEngine::new();
+        let scope = Arc::new(SubagentRuntimeScope::new(None));
+        scope.set_engine(Arc::new(engine) as Arc<dyn SubagentTurnEngine>);
+        let _scope_guard = enter_active_subagent_scope(scope);
 
-    let name = format!("scope-delta-{}", std::process::id());
-    let spawned = orchestration::spawn_teammate_in_workspace(
-        spawn_args(&name, Some(vec!["crates/keep/**".into()]), None),
-        None,
-    )
-    .expect("spawn 必须成功");
-    let target = spawned.member.target.clone();
+        let name = format!("scope-delta-{}", std::process::id());
+        let spawned = orchestration::spawn_teammate_in_workspace(
+            spawn_args(&name, Some(vec!["crates/keep/**".into()]), None),
+            None,
+        )
+        .expect("spawn 必须成功");
+        let target = spawned.member.target.clone();
 
-    let router = ToolRouter::new();
-    let resp = call_update_scope(
-        &router,
-        None,
-        json!({
-            "target": target,
-        }),
-    );
-    assert_eq!(resp["ok"], json!(false), "空补丁必须拒绝: {resp}");
-    assert_eq!(
-        find_member(&target).write_scopes,
-        Some(vec!["crates/keep/**".into()])
-    );
+        let router = ToolRouter::new();
+        let resp = call_update_scope(
+            &router,
+            None,
+            json!({
+                "target": target,
+            }),
+        );
+        assert_eq!(resp["ok"], json!(false), "空补丁必须拒绝: {resp}");
+        assert_eq!(
+            find_member(&target).write_scopes,
+            Some(vec!["crates/keep/**".into()])
+        );
+    });
 }
