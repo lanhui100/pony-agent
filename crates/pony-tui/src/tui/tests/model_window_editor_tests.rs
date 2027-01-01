@@ -1101,23 +1101,54 @@ fn internal_model_id_detection_and_edge_cases() {
 fn internal_model_id_matches_desktop_workspace_composer_regex() {
     use crate::tui::model_panel::is_internal_model_id;
 
-    // 机械对账门禁：直接读取桌面端 WorkspaceComposer.vue 的 INTERNAL_MODEL_NAME_PATTERN，
-    // 若前端修改内部模型 ID 正则而未同步 Rust `is_internal_model_id`，本测试将直接失败。
+    // 机械对账门禁（Rust 侧）：从桌面端 WorkspaceComposer.vue 提取 INTERNAL_MODEL_NAME_PATTERN 正则字面量
+    // （对纯格式/空白调整不敏感），并与前端 `tests/internal-model-id-parity.spec.ts` 构成双端对账；
+    // 若任一端变更模式而未同步，对应 CI 面将直接失败。
     let vue_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../src/components/chat/WorkspaceComposer.vue");
     let vue_src = std::fs::read_to_string(&vue_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", vue_path.display()));
-    let pattern_line = vue_src
+    let after_decl = vue_src
+        .split_once("INTERNAL_MODEL_NAME_PATTERN")
+        .and_then(|(_, rest)| rest.split_once('='))
+        .map(|(_, rhs)| rhs.trim_start())
+        .expect("INTERNAL_MODEL_NAME_PATTERN assignment must exist in WorkspaceComposer.vue");
+    let regex_literal = after_decl
         .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("const INTERNAL_MODEL_NAME_PATTERN ="))
-        .expect("INTERNAL_MODEL_NAME_PATTERN must exist in WorkspaceComposer.vue");
-    let expected = r"const INTERNAL_MODEL_NAME_PATTERN = /^model-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-[0-9a-f]{6}|[a-z0-9-]+-default)$/i;";
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(';');
+    let expected_regex = r"/^model-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-[0-9a-f]{6}|[a-z0-9-]+-default)$/i";
     assert_eq!(
-        pattern_line, expected,
-        "桌面端 INTERNAL_MODEL_NAME_PATTERN 已变更，请同步更新 Rust `is_internal_model_id` 与本对账测试"
+        regex_literal, expected_regex,
+        "桌面端 INTERNAL_MODEL_NAME_PATTERN 正则字面量已变更，请同步更新 Rust `is_internal_model_id` 与双端对账测试"
     );
 
+    // 共享行为样本向量（与 tests/internal-model-id-parity.spec.ts 保持一致）
+    let vectors = [
+        ("model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a", true),
+        ("MODEL-B0B9DF36-C809-4D5F-A33E-6597DDF39B9A", true),
+        ("Model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a", true),
+        ("model-1700000000-a1b2c3", true),
+        ("Model-openai-Default", true),
+        ("model-custom-pro", false),
+        ("model-1234567890123", false),
+        ("model-123-12345", false),
+        ("workbuddy/deepseek-v4.1-flash", false),
+        ("模型-默认", false),
+    ];
+    for (sample, expected) in vectors {
+        assert_eq!(
+            is_internal_model_id(sample),
+            expected,
+            "is_internal_model_id vector mismatch for {sample}"
+        );
+    }
+}
+
+#[test]
+fn shared_upstream_reverse_direction_keeps_first_write_wins() {
     // 双向共享 upstream 先写胜出：反向场景（首个无别名 name、次个有 alias）亦保持先写胜出
     let dir = std::env::temp_dir().join(format!(
         "pony-shared-upstream-rev-{}-{}",
@@ -1171,6 +1202,5 @@ fn internal_model_id_matches_desktop_workspace_composer_regex() {
         state.resolve_model_display_label("workbuddy/org/shared-upstream"),
         "First Plain"
     );
-    assert!(is_internal_model_id("model-01234567-89ab-cdef-0123-456789abcdef"));
     let _ = std::fs::remove_dir_all(&dir);
 }

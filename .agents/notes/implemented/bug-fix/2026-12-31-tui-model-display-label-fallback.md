@@ -29,9 +29,11 @@ TUI 输入框底部状态栏（`crates/pony-tui/src/tui/status_bar.rs`）及欢�
    - 移除 `resolve_model_display_label` 中 `{current_pid}/{trimmed}` 查表与 `find_in_items::direct_match` 的 `!trimmed.contains('/')` 限制，以支持 `workbuddy/deepseek-v4.1-flash` 等自带 `/` 的模型名按当前提供商精确命中。
    - 当 `raw` 本身已经是 `other-provider/model` 形式时：`{current_pid}/other-provider/model` 在注册表中不会命中任何键，查询自然落入第 2 步直接查表 `self.model_aliases.get(trimmed)`；在 `find_in_items` 兜底中先扫 `qualified_match` 再扫 `direct_match`，防止跨提供商误命中。
 
-4. **与桌面端 `INTERNAL_MODEL_NAME_PATTERN` 的同口径机械门禁**：
-   - `is_internal_model_id` 按 ASCII 大小写不敏感匹配 `model-<uuid>`、`model-<digits>-<6hex>`、`model-<slug>-default`，与桌面端 `src/components/chat/WorkspaceComposer.vue` 的 `INTERNAL_MODEL_NAME_PATTERN` 保持一致。
-   - 在 `crates/pony-tui/src/tui/tests/model_window_editor_tests.rs` 新增机械对账测试 `internal_model_id_matches_desktop_workspace_composer_regex`，直接读取仓库内 `src/components/chat/WorkspaceComposer.vue` 的 `INTERNAL_MODEL_NAME_PATTERN` 正则字面量并断言与 Rust 规则完全一致，前端后续若修改该正则，CI 中的 `cargo test -p pony-tui --lib` 会立即失败提醒同步。
+4. **与桌面端 `INTERNAL_MODEL_NAME_PATTERN` 的双端机械对账门禁**：
+   - `is_internal_model_id` 按 ASCII 大小写不敏感匹配 `model-<uuid>`、`model-<digits>-<6hex>`、`model-<slug>-default`，与桌面端 `src/components/chat/WorkspaceComposer.vue` 的 `INTERNAL_MODEL_NAME_PATTERN` 保持同口径。
+   - 由于 `scripts/ci-scope.mjs` 对纯前端面 PR（`src/**` 除 `src/types/`）会跳过 Rust job，单靠 Rust 测试无法在纯前端 PR 上即时报警。因此建立**双端机械对账**：
+     - **前端侧（`verify-frontend`）**：新增 `tests/internal-model-id-parity.spec.ts`，从 `src/components/chat/WorkspaceComposer.vue` 提取 `INTERNAL_MODEL_NAME_PATTERN` 正则字面量（忽略纯格式/空白变更）并比对约定正则字面量与正反例样本向量——任何仅改前端正则的 PR 都会在 `verify-frontend` 中立即非零退出提醒同步 Rust 侧。
+     - **Rust 侧（`verify-linux` / `verify-win`）**：在 `crates/pony-tui/src/tui/tests/model_window_editor_tests.rs` 新增 `internal_model_id_matches_desktop_workspace_composer_regex`，提取同一前端正则字面量做比对，并用同一组正反例样本向量校验 `is_internal_model_id` 行为（语义一致性由共享样本向量集与正则字面量变更拦截共同看守，而非形式化等价证明）。
 
 ## Alternatives considered
 
@@ -42,4 +44,4 @@ TUI 输入框底部状态栏（`crates/pony-tui/src/tui/status_bar.rs`）及欢�
 ## Consequences
 
 - **可见行为变化**：未配置 `alias` 的模型在底栏、启动页、任务中心与 Bots 视图不再回退显示原始 `id`（包括内部 UUID），而是按 `name` → `model` → `id` 展示可读名称；已有单测 `model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallback` 与 `cross_provider_same_model_alias_does_not_leak_and_discovery_preserves_alias` 已同步更新断言以锁定新契约。
-- **维护成本**：`src/components/chat/WorkspaceComposer.vue` 中 `INTERNAL_MODEL_NAME_PATTERN` 变更时会由 Rust 单测直接拦截，保证跨端同口径不再静默漂移。
+- **维护成本**：`src/components/chat/WorkspaceComposer.vue` 中 `INTERNAL_MODEL_NAME_PATTERN` 变更时，纯前端 PR 会由 `verify-frontend`（`tests/internal-model-id-parity.spec.ts`）即时拦截，Rust 面 PR 会由 `cargo test -p pony-tui --lib`（`internal_model_id_matches_desktop_workspace_composer_regex`）同步拦截，且两处均先提取正则字面量再比对，避免纯格式改动误报。
