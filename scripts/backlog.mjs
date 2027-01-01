@@ -1048,6 +1048,7 @@ export function annotateTask(paths, { id, description, priority, dependsOn, writ
   let normalizedScopes;
   if (writeScopes !== undefined) {
     if (row.status === 'done') throw new Error(`${id} 已闭环（done 是终态，不得修改 write_scopes）`);
+    if (!Array.isArray(writeScopes)) throw new Error('write_scopes 必须是数组');
     normalizedScopes = [...new Set(writeScopes)];
     if (normalizedScopes.length) {
       const scopeErrors = validateWriteScopes(normalizedScopes);
