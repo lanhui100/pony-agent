@@ -384,6 +384,7 @@ fn apply_job_start(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolAct
         description: str_field(&args, "description").map(str::to_string),
         status: JobStatus::Completed,
         started_at: 0,
+        ended_at: None,
     };
     match snapshot.jobs.iter_mut().find(|existing| existing.id == view.id) {
         Some(existing) => *existing = view,

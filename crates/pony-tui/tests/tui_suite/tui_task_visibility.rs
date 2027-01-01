@@ -75,6 +75,7 @@ fn job(status: &str) -> JobListItem {
         status: status.to_string(),
         pid: 4242,
         started_at: 0,
+        ended_at: None,
         kind: "owned".to_string(),
         description: None,
     }
@@ -435,4 +436,117 @@ fn long_goal_objective_is_wrapped_in_real_render() {
             "宽度 {width} 下目标正文结尾必须可见（折行而非截断）：{flat}"
         );
     }
+}
+
+#[test]
+fn jobs_tab_summary_distinguishes_running_finished_and_failed() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState {
+        tab: TaskCenterTab::Jobs,
+        scroll: 0,
+        selected_index: 0,
+    });
+    state.jobs_state = Some(JobsViewState::from_items(vec![
+        job("running"),
+        job("completed"),
+        job("completed"),
+        job("killed"),
+        job("failed"),
+    ]));
+    let lines: Vec<String> = tui::task_center_lines(&state)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    let summary = lines.first().expect("summary line must exist");
+    assert!(
+        summary.contains("后台任务 5")
+            && summary.contains("运行中 1")
+            && summary.contains("已结束 3")
+            && summary.contains("失败 1"),
+        "expected total/running/finished/failed breakdown, got: {summary:?}"
+    );
+
+    state.jobs_state = Some(JobsViewState::from_items(vec![job("running")]));
+    let running_lines: Vec<String> = tui::task_center_lines(&state)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    let running_summary = running_lines.first().expect("summary line must exist");
+    assert!(
+        running_summary.contains("后台任务 1 · 运行中 1") && !running_summary.contains("已结束"),
+        "running-only summary must not include 已结束, got: {running_summary:?}"
+    );
+}
+
+#[test]
+fn jobs_tab_displays_frozen_elapsed_duration_for_finished_jobs() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState {
+        tab: TaskCenterTab::Jobs,
+        scroll: 0,
+        selected_index: 0,
+    });
+    state.jobs_state = Some(JobsViewState::from_items(vec![
+        JobListItem {
+            job_id: "job-completed-65s".to_string(),
+            command: "cargo build".to_string(),
+            status: "completed".to_string(),
+            pid: 1001,
+            started_at: 1_000,
+            ended_at: Some(1_065),
+            kind: "owned".to_string(),
+            description: Some("编译完成项".to_string()),
+        },
+        JobListItem {
+            job_id: "job-killed-12s".to_string(),
+            command: "sleep 30".to_string(),
+            status: "killed".to_string(),
+            pid: 1002,
+            started_at: 2_000,
+            ended_at: Some(2_012),
+            kind: "owned".to_string(),
+            description: Some("已终止项".to_string()),
+        },
+        JobListItem {
+            job_id: "job-no-end".to_string(),
+            command: "echo hi".to_string(),
+            status: "completed".to_string(),
+            pid: 1003,
+            started_at: 3_000,
+            ended_at: None,
+            kind: "owned".to_string(),
+            description: Some("无结束时间戳项".to_string()),
+        },
+    ]));
+
+    let lines: Vec<String> = tui::task_center_lines(&state)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    let completed_line = lines
+        .iter()
+        .find(|line| line.contains("编译完成项"))
+        .expect("missing completed job line");
+    assert!(
+        completed_line.contains("1m5s"),
+        "expected frozen duration 1m5s, got: {completed_line:?}"
+    );
+
+    let killed_line = lines
+        .iter()
+        .find(|line| line.contains("已终止项"))
+        .expect("missing killed job line");
+    assert!(
+        killed_line.contains("12s"),
+        "expected frozen duration 12s, got: {killed_line:?}"
+    );
+
+    let no_end_line = lines
+        .iter()
+        .find(|line| line.contains("无结束时间戳项"))
+        .expect("missing no-end job line");
+    assert!(
+        !no_end_line.contains(" · "),
+        "completed job with ended_at: None must not show a bogus duration suffix: {no_end_line:?}"
+    );
 }

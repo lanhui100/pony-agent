@@ -81,6 +81,8 @@ pub struct JobViewRow {
     pub status: JobStatus,
     /// 起始时刻（Unix 秒，与 `JobListItem.started_at` 同口径），用于展示运行时长。
     pub started_at: u64,
+    /// 结束时刻（Unix 秒；运行中为 `None`，终态后冻结用于展示最终耗时）。
+    pub ended_at: Option<u64>,
 }
 
 impl JobViewRow {
@@ -91,6 +93,7 @@ impl JobViewRow {
             description: item.description,
             status: JobStatus::from_wire(&item.status),
             started_at: item.started_at,
+            ended_at: item.ended_at,
         }
     }
 
@@ -252,22 +255,33 @@ pub(crate) const JOB_KILL_HINT: &str = "↑↓ 选择 · Enter 查看详情 · x
 /// 无运行中作业时的底部提示（已完成/失败作业仍可按 Enter 查看日志与退出码）。
 pub(crate) const JOB_DETAIL_HINT: &str = "↑↓ 选择 · Enter 查看详情";
 
-/// 顶部紧凑统计行：`后台任务 {total} · 运行中 {running}`（有失败时补 `· 失败 N`）。
+/// 顶部紧凑统计行：`后台任务 {total} · 运行中 {running}`（有已结束/失败项时分别补充）。
 fn summary_text(total: usize, running: usize, attention: usize) -> String {
+    let finished = total.saturating_sub(running).saturating_sub(attention);
+    let mut text = format!("后台任务 {total} · 运行中 {running}");
+    if finished > 0 {
+        text.push_str(&format!(" · 已结束 {finished}"));
+    }
     if attention > 0 {
-        format!("后台任务 {total} · 运行中 {running} · 失败 {attention}")
+        text.push_str(&format!(" · 失败 {attention}"));
+    }
+    text
+}
+
+/// 作业行运行时长：运行中实时递增；终态且有 `ended_at` 时冻结为最终耗时。
+fn job_elapsed(job: &JobViewRow) -> String {
+    if job.status.is_running() {
+        format_elapsed(job.started_at)
+    } else if let Some(ended_at) = job.ended_at {
+        format_elapsed_between(job.started_at, ended_at)
     } else {
-        format!("后台任务 {total} · 运行中 {running}")
+        String::new()
     }
 }
 
 /// 单条作业行：`{图标} {主文案}{ · 时长}`（无 pid / 无 owned|promoted / 无英文状态词）。
 fn job_line(job: &JobViewRow) -> String {
-    let elapsed = if job.status.is_running() {
-        format_elapsed(job.started_at)
-    } else {
-        String::new()
-    };
+    let elapsed = job_elapsed(job);
     let suffix = if elapsed.is_empty() {
         String::new()
     } else {
@@ -383,11 +397,7 @@ fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
         Style::default().fg(theme::INK)
     };
     spans.push(Span::styled(job.primary_text(), text_style));
-    let elapsed = if job.status.is_running() {
-        format_elapsed(job.started_at)
-    } else {
-        String::new()
-    };
+    let elapsed = job_elapsed(job);
     if !elapsed.is_empty() {
         spans.push(Span::styled(
             format!(" · {elapsed}"),

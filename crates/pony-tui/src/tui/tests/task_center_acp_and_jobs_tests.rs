@@ -277,6 +277,7 @@ fn jobs_tab_prefers_description_and_hides_internal_fields() {
             description: Some("构建前端产物".to_string()),
             status: jobs_panel::JobStatus::Running,
             started_at: 0,
+            ended_at: None,
         }],
     });
     let joined = task_center::content_lines(&state)
@@ -308,6 +309,7 @@ fn jobs_tab_falls_back_to_compact_command_and_shows_kill_hint() {
             description: None,
             status: jobs_panel::JobStatus::Running,
             started_at: 0,
+            ended_at: None,
         }],
     });
     let joined = task_center::content_lines(&state)
@@ -615,6 +617,7 @@ fn jobs_detail_overlay_blocks_cross_session_access_b012() {
             description: Some("私有作业".to_string()),
             status: jobs_panel::JobStatus::Running,
             started_at: 1,
+            ended_at: None,
         }],
     });
 
@@ -683,6 +686,7 @@ fn task_center_hit_map_maps_tabs_and_wrapped_job_rows() {
                 description: Some("第一条比较长的后台任务描述用于触发窄宽度自动折行验证".to_string()),
                 status: jobs_panel::JobStatus::Running,
                 started_at: 1,
+                ended_at: None,
             },
             jobs_panel::JobViewRow {
                 id: "job-2".to_string(),
@@ -690,6 +694,7 @@ fn task_center_hit_map_maps_tabs_and_wrapped_job_rows() {
                 description: Some("第二条后台任务".to_string()),
                 status: jobs_panel::JobStatus::Completed,
                 started_at: 2,
+                ended_at: None,
             },
         ],
     });
@@ -835,6 +840,7 @@ fn task_center_hit_map_scroll_and_lifecycle_invalidation() {
                 description: Some(format!("任务 {i}")),
                 status: jobs_panel::JobStatus::Completed,
                 started_at: 1,
+                ended_at: None,
             })
             .collect(),
     });
