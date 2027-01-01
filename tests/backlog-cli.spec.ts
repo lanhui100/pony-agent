@@ -454,8 +454,8 @@ describe('v3 按批归档与封存', () => {
     seedV3();
     const { row, batchId } = recordTask(paths, { category: 'Task', title: 'x', fingerprint: 'f', surface: 'tui' });
     resolveTask(paths, { id: row.id, evidence: 'ok' });
-    archiveBatches(paths, {});
-    const archived = path.join(paths.archivedBatchesDir, '2026', `${batchId}.jsonl`);
+    const res = archiveBatches(paths, {});
+    const archived = path.join(root, res.moved[0]);
     fs.appendFileSync(archived, JSON.stringify({ kind: 'dedup', at: '2026-01-01T00:00:05.000Z', id: row.id }) + '\n');
     expect(verifyArchive(paths).ok).toBe(false);
     expect(verifyArchive(paths).problems.join('\n')).toMatch(/sha256 不符/);
@@ -656,8 +656,8 @@ describe('批次 id / 归档清单格式', () => {
     const { row, batchId } = recordTask(paths, { category: 'Task', title: 'x', fingerprint: 'f', surface: 'tui' });
     expect(batchId).toMatch(/^\d{8}T\d{6}Z-tui-[0-9a-f]{4}$/);
     resolveTask(paths, { id: row.id, evidence: 'ok' });
-    archiveBatches(paths, {});
-    const manifest = path.join(paths.archivedBatchesDir, '2026', 'manifest.sha256');
+    const res = archiveBatches(paths, {});
+    const manifest = path.join(path.dirname(path.join(root, res.moved[0])), 'manifest.sha256');
     const line = fs.readFileSync(manifest, 'utf8').trim().split('\n')[0];
     const match = /^([0-9a-f]{64})  (.+)$/.exec(line)!;
     expect(match).toBeTruthy();
