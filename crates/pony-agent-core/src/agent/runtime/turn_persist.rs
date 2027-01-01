@@ -140,6 +140,7 @@ impl AgentRuntime {
         let (history_text, history_transcript, history_kind) = match degraded_reason {
             Some(reason) => {
                 let (text, transcript) = Self::build_degraded_turn_close_out(
+                    user_message,
                     assistant_message,
                     tool_activities,
                     reason,
@@ -719,6 +720,7 @@ impl AgentRuntime {
         // 为什么两层都要写：native 会话的 prompt 只取 transcript（历史层不进 prompt），
         // 只写历史等于没写；遗留会话反之。两层都写才是「两条 provider 路径都续得上」。
         let (assistant_message, transcript) = Self::build_failed_turn_close_out(
+            user_message,
             &tool_activities,
             partial_text.as_deref(),
             &error,
@@ -829,6 +831,7 @@ impl AgentRuntime {
 
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     fn build_failed_turn_close_out(
+        user_message: &str,
         tool_activities: &[TurnToolActivity],
         partial_text: Option<&str>,
         error: &str,
@@ -846,6 +849,7 @@ impl AgentRuntime {
             })
             .collect();
         let (assistant_message, transcript) = Self::build_interrupted_turn_close_out(
+            user_message,
             partial_text.unwrap_or_default(),
             &checkpoint_tools,
             tool_activities,
@@ -884,7 +888,7 @@ impl AgentRuntime {
         error: String,
     ) {
         let (assistant_message, transcript) =
-            Self::build_failed_turn_close_out(&[], partial_text, &error, None, Vec::new());
+            Self::build_failed_turn_close_out(user_message, &[], partial_text, &error, None, Vec::new());
         let trace_record = Self::build_turn_trace_record(
             session_id,
             turn_id,
@@ -931,6 +935,7 @@ impl AgentRuntime {
 
     /// 中断/失败轮收口的**唯一生产出口**（C1/C7 + RC1 的写侧接线）。
     pub(crate) fn build_interrupted_turn_close_out(
+        user_message: &str,
         prior_assistant_text: &str,
         header_step_lines: &[String],
         tool_activities: &[TurnToolActivity],
@@ -956,9 +961,10 @@ impl AgentRuntime {
         // transcript 取用顺序（L3-A #5）：
         // 1) 调用方已有**真实闭合 hop 片段**（协议族原生形态，含真实 call_id / arguments /
         //    完整结果）⇒ 优先保留，只用合成片段补齐它没有的"已宣告未执行"调用；
-        // 2) 没有真实片段 ⇒ 用合成闭合片段（含已闭合步骤与未开始调用）；
+        // 2) 没有真实片段 ⇒ 用合成闭合片段（含本轮 user 原话、已闭合步骤与未开始调用）；
         // 3) 两者皆无 ⇒ None（由文本承载回退）。
-        // 反例（修正前）：`closure.or(legacy)` 会让 240 字符截断的合成摘要覆盖真实结果尾部。
+        // 反例（修正前）：`closure.or(legacy)` 会让 240 字符截断的合成摘要覆盖真实结果尾部；
+        // 传入空串 `""` 会让合成片段丢失 user 边界，导致跨轮对齐/裁剪把本轮上下文丢弃。
         let transcript = match legacy_transcript {
             Some(mut legacy) => {
                 crate::agent::session::interrupted_turn::append_pending_closures_to_transcript(
@@ -969,7 +975,7 @@ impl AgentRuntime {
                 Some(legacy)
             }
             None => crate::agent::session::interrupted_turn::interrupted_turn_transcript_closure(
-                "",
+                user_message,
                 prior_assistant_text,
                 &closed_steps,
                 pending_calls,
@@ -1012,6 +1018,7 @@ impl AgentRuntime {
             })
             .collect();
         let (assistant_message, transcript) = Self::build_interrupted_turn_close_out(
+            user_message,
             prior_assistant_text,
             &header_step_lines,
             &tool_activities,
@@ -1072,6 +1079,7 @@ impl AgentRuntime {
             })
             .collect();
         let (assistant_message, transcript) = Self::build_interrupted_turn_close_out(
+            user_message,
             prior_assistant_text,
             &header_step_lines,
             &tool_activities,
@@ -1153,6 +1161,250 @@ impl AgentRuntime {
         )
     }
 
+    /// 未抢到 `running → cancelled` 终态权时的原子落盘/升级兜底：
+    /// 在单次 `sessions` 写锁内判断 `turn_id` 是否已落盘，避免读锁-写锁 TOCTOU：
+    /// - 尚未落盘 ⇒ 补写取消轮次历史、transcript 与 trace（不派发第二条终态事件）；
+    /// - 已有合成落盘且本调用携带真实 `hop_records` ⇒ 原地升级尾部轮次。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "suppressed cancelled turn closeout forwards full telemetry and trace context"
+    )]
+    pub(crate) fn persist_or_upgrade_suppressed_cancelled_turn_with_trace(
+        &self,
+        session_id: Option<&str>,
+        turn_id: &str,
+        user_message: &str,
+        provider_meta: Option<&ProviderEventMeta>,
+        prior_assistant_text: &str,
+        tool_activities: Vec<TurnToolActivity>,
+        pending_calls: &[PendingToolCall],
+        provider_native_transcript: Option<Vec<Value>>,
+        trace_steps: Vec<TurnTraceStep>,
+        build_context_observation: Option<BuildContextObservation>,
+        first_token_latency_ms: Option<u64>,
+        turn_duration_ms: Option<u64>,
+        error: String,
+    ) {
+        let has_real_transcript = provider_native_transcript.is_some();
+        let header_step_lines: Vec<String> = tool_activities
+            .iter()
+            .map(|activity| {
+                if activity.description.trim().is_empty() {
+                    activity.name.clone()
+                } else {
+                    format!("{} {}", activity.name, activity.description.trim())
+                }
+            })
+            .collect();
+        let (assistant_message, transcript) = Self::build_interrupted_turn_close_out(
+            user_message,
+            prior_assistant_text,
+            &header_step_lines,
+            &tool_activities,
+            pending_calls,
+            None,
+            provider_native_transcript,
+        );
+        let assistant_message = if assistant_message.trim().is_empty() {
+            CANCELLED_TURN_MESSAGE.to_string()
+        } else {
+            assistant_message
+        };
+        let trace_record = Self::build_turn_trace_record(
+            session_id,
+            turn_id,
+            user_message,
+            "cancelled",
+            trace_steps,
+            tool_activities,
+            &[],
+            Vec::new(),
+            Vec::new(),
+            provider_meta,
+            None,
+            None,
+            build_context_observation,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            first_token_latency_ms,
+            turn_duration_ms,
+            None,
+            Some(error),
+        );
+        let mut store = self.sessions.write().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+            e.into_inner()
+        });
+        if store.has_turn_in_history(session_id, turn_id) {
+            if has_real_transcript {
+                if let Some(real_transcript) = transcript {
+                    let upgraded = store.upgrade_trailing_interrupted_turn_with_trace(
+                        session_id,
+                        turn_id,
+                        user_message,
+                        &assistant_message,
+                        real_transcript,
+                        Some(trace_record),
+                    );
+                    if !upgraded {
+                        tracing::debug!(
+                            target: "control_plane",
+                            turn_id,
+                            "[pony-agent] skipped trailing cancelled turn upgrade (already upgraded or non-trailing)"
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        if let Err(err) = store.append_turn_with_kind_and_trace_fallible(
+            session_id,
+            user_message,
+            &assistant_message,
+            transcript,
+            Vec::new(),
+            Some(HistoryMessageKind::Cancelled),
+            Some(turn_id),
+            Some(trace_record),
+        ) {
+            tracing::warn!(
+                target: "control_plane",
+                turn_id,
+                error = %err,
+                "[pony-agent] suppressed cancelled turn closeout failed to persist"
+            );
+        }
+    }
+
+    /// 过闸门失败派发在未抢到 `running → failed` 终态权时的静默持久化兜底：
+    /// 不派发第二条 `turn:failed`、不改写终态 checkpoint；在单次 `sessions` 写锁内判断：
+    /// - 若历史尚无该 `turn_id` 痕迹，则遵循已获胜终态（`cancelled` vs `failed`）补写历史与 native transcript；
+    /// - 若已被监督者/watchdog 先行写入合成版且本调用携带真实 `hop_records`，则原地升级尾部 transcript。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "suppressed failed turn closeout forwards full telemetry and trace context"
+    )]
+    pub(crate) fn persist_suppressed_failed_turn_closeout(
+        &self,
+        control: &ExecutionControlRegistry,
+        session_id: Option<&str>,
+        turn_id: &str,
+        user_message: &str,
+        provider_meta: Option<&ProviderEventMeta>,
+        build_context_observation: Option<BuildContextObservation>,
+        trace_steps: Vec<TurnTraceStep>,
+        tool_activities: Vec<TurnToolActivity>,
+        provider_call_records: Vec<ProviderCallCacheRecord>,
+        hook_trace_records: Vec<HookTraceRecord>,
+        turn_duration_ms: Option<u64>,
+        error: String,
+        partial_text: Option<&str>,
+        failed_turn_native_transcript: Option<Vec<Value>>,
+        pending_calls: Vec<PendingToolCall>,
+        trigger: Option<&'static str>,
+    ) {
+        let has_real_transcript = failed_turn_native_transcript.is_some();
+        let winning_is_cancelled = control
+            .load_checkpoint(Some(turn_id), None)
+            .is_some_and(|cp| cp.status == "cancelled");
+        let (phase, history_kind) = if winning_is_cancelled {
+            ("cancelled", HistoryMessageKind::Cancelled)
+        } else {
+            ("failed", HistoryMessageKind::Error)
+        };
+        let attribution = match trigger {
+            Some(trigger) => FailedTurnAttribution {
+                fallback_reason: Some(trigger.to_string()),
+                ..FailedTurnAttribution::from_failure(provider_meta, &error)
+            },
+            None => FailedTurnAttribution::from_failure(provider_meta, &error),
+        };
+        let (assistant_message, transcript) = Self::build_failed_turn_close_out(
+            user_message,
+            &tool_activities,
+            partial_text,
+            &error,
+            failed_turn_native_transcript,
+            pending_calls,
+        );
+        let trace_record = Self::build_turn_trace_record(
+            session_id,
+            turn_id,
+            user_message,
+            phase,
+            trace_steps,
+            tool_activities,
+            &[],
+            provider_call_records,
+            hook_trace_records,
+            provider_meta,
+            attribution.provider_source,
+            attribution.provider_mode,
+            build_context_observation,
+            None,
+            None,
+            attribution.fallback_reason,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            turn_duration_ms,
+            None,
+            Some(error),
+        );
+        let mut store = self.sessions.write().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+            e.into_inner()
+        });
+        if store.has_turn_in_history(session_id, turn_id) {
+            if has_real_transcript {
+                if let Some(transcript) = transcript {
+                    let upgraded = store.upgrade_trailing_interrupted_turn_with_trace(
+                        session_id,
+                        turn_id,
+                        user_message,
+                        &assistant_message,
+                        transcript,
+                        Some(trace_record),
+                    );
+                    if !upgraded {
+                        tracing::debug!(
+                            target: "control_plane",
+                            turn_id,
+                            "[pony-agent] skipped trailing failed turn upgrade (already upgraded or non-trailing)"
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        if let Err(err) = store.append_turn_with_kind_and_trace_fallible(
+            session_id,
+            user_message,
+            &assistant_message,
+            transcript,
+            Vec::new(),
+            Some(history_kind),
+            Some(turn_id),
+            Some(trace_record),
+        ) {
+            tracing::warn!(
+                target: "control_plane",
+                turn_id,
+                error = %err,
+                "[pony-agent] suppressed failed turn closeout failed to persist"
+            );
+        }
+    }
+
     /// B219：**降级轮**（provider 本地兜底收尾，`fallback_reason` 非空）的历史承载文本与
     /// native transcript 片段。
     ///
@@ -1161,6 +1413,7 @@ impl AgentRuntime {
     /// `失败原因：<fallback_reason>`（由 `failed_turn_checkpoint_text` 折叠成单行）。
     /// 本函数**不新写任何文案**——降级轮的检查点与失败轮逐字同构，差别只在原因来源。
     pub(crate) fn build_degraded_turn_close_out(
+        user_message: &str,
         prior_assistant_text: &str,
         tool_activities: &[TurnToolActivity],
         failure_reason: &str,
@@ -1178,6 +1431,7 @@ impl AgentRuntime {
             .collect();
         // 降级轮的调用都已结算（无「已宣告未执行」），pending_calls 恒为空。
         Self::build_interrupted_turn_close_out(
+            user_message,
             prior_assistant_text,
             &header_step_lines,
             tool_activities,
@@ -1351,6 +1605,8 @@ impl AgentRuntime {
         session_id: Option<&str>,
         turn_id: &str,
         user_message: &str,
+        resolved_turn_user: Option<&str>,
+        partial_assistant_text: Option<&str>,
         provider_meta: Option<&ProviderEventMeta>,
         trace_steps: Vec<TurnTraceStep>,
         tool_activities: Vec<TurnToolActivity>,
@@ -1388,70 +1644,103 @@ impl AgentRuntime {
             None,
             None,
         );
-        // 必需行为 1：按 turn_id 幂等 upsert 持久化 failed trace。
+        // 必需行为 1：按 turn_id 幂等 upsert 持久化 failed trace；
+        // 若本轮已有真实用户原话或已执行进度且历史尚未落盘，同时把中断检查点与带 user 边界的
+        // native transcript 写入历史，避免后续「继续」回滚到上一轮上下文。
         // C1：watchdog 失败落盘同样带健康度字段（同源同口径）。
         let failed_turn_health = Self::session_trace_health_fields("failed");
-        self.sessions
-            .write()
-            .unwrap_or_else(|e| {
-                tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
-                e.into_inner()
-            })
-            .record_turn_trace(
-                session_id,
-                TurnTraceRecord {
-                    turn_id: turn_id.to_string(),
-                    session_id: session_id.map(str::to_string),
-                    event_id: None,
-                    // Wave-4.1 A6：导出态 trace_id（门禁关闭/未采样/本地降级时一律 None）——
-                    // 由当前 turn 的 otel 守卫在本调用栈上下文中登记，这里按同一上下文读取。
-                    trace_id: crate::agent::otel::exported_trace_id(),
-                    // Wave-5 K2：失败/取消轮无有效 usage ⇒ 成本键缺席。
-                    cost_usd: None,
-                    event_type: None,
-                    event_version: None,
-                    sequence: None,
-                    emitted_at_ms: None,
-                    title: build_turn_trace_title(user_message),
-                    phase: "failed".to_string(),
-                    trace_steps: trace_steps.clone(),
-                    trace_timeline,
-                    tool_activities: tool_activities.clone(),
-                    provider_call_records: Vec::new(),
-                    hook_trace_records: Vec::new(),
-                    provider_requested_name: provider_meta.map(|meta| meta.requested_name.clone()),
-                    provider_name: provider_meta.map(|meta| meta.provider_name.clone()),
-                    provider_protocol: provider_meta.map(|meta| meta.protocol.clone()),
-                    provider_model: provider_meta.map(|meta| meta.model.clone()),
-                    provider_source: provider_source.clone(),
-                    provider_mode: provider_mode.clone(),
-                    build_context_observation: None,
-                    build_context_observation_ref: None,
-                    session_summary: Some(error.clone()),
-                    fallback_reason: None,
-                    error: Some(error.clone()),
-                    error_class,
-                    input_tokens: None,
-                    cache_hit_input_tokens: None,
-                    reasoning_tokens: None,
-                    output_tokens: None,
-                    total_tokens: None,
-                    first_token_latency_ms: None,
-                    turn_duration_ms: None,
-                    // wave-54 C3/C4：失败轮无 per-call records ⇒ 来源未知。
-                    usage_origin: None,
-                    context_input_tokens: None,
-                    input_text: Some(user_message.to_string()),
-                    output_text: None,
-                    // C1：失败轮同样取同一 OTel 计数；`phase="failed"` ⇒ degraded 天然为 None
-                    // （与根 span 语义一致：degraded 只在「有工具失败但轮次 completed」时成立）。
-                    degraded: failed_turn_health.0,
-                    tool_failures: failed_turn_health.1,
-                    // B219：失败轮不写 provider 兜底事实（降级终态只在 completed 路径派生）。
-                    provider_fallback: None,
-                    updated_at: 0,
-                },
-            );
+        let trace_record = TurnTraceRecord {
+            turn_id: turn_id.to_string(),
+            session_id: session_id.map(str::to_string),
+            event_id: None,
+            // Wave-4.1 A6：导出态 trace_id（门禁关闭/未采样/本地降级时一律 None）——
+            // 由当前 turn 的 otel 守卫在本调用栈上下文中登记，这里按同一上下文读取。
+            trace_id: crate::agent::otel::exported_trace_id(),
+            // Wave-5 K2：失败/取消轮无有效 usage ⇒ 成本键缺席。
+            cost_usd: None,
+            event_type: None,
+            event_version: None,
+            sequence: None,
+            emitted_at_ms: None,
+            title: build_turn_trace_title(user_message),
+            phase: "failed".to_string(),
+            trace_steps: trace_steps.clone(),
+            trace_timeline,
+            tool_activities: tool_activities.clone(),
+            provider_call_records: Vec::new(),
+            hook_trace_records: Vec::new(),
+            provider_requested_name: provider_meta.map(|meta| meta.requested_name.clone()),
+            provider_name: provider_meta.map(|meta| meta.provider_name.clone()),
+            provider_protocol: provider_meta.map(|meta| meta.protocol.clone()),
+            provider_model: provider_meta.map(|meta| meta.model.clone()),
+            provider_source: provider_source.clone(),
+            provider_mode: provider_mode.clone(),
+            build_context_observation: None,
+            build_context_observation_ref: None,
+            session_summary: Some(error.clone()),
+            fallback_reason: None,
+            error: Some(error.clone()),
+            error_class,
+            input_tokens: None,
+            cache_hit_input_tokens: None,
+            reasoning_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            first_token_latency_ms: None,
+            turn_duration_ms: None,
+            // wave-54 C3/C4：失败轮无 per-call records ⇒ 来源未知。
+            usage_origin: None,
+            context_input_tokens: None,
+            input_text: Some(user_message.to_string()),
+            output_text: None,
+            // C1：失败轮同样取同一 OTel 计数；`phase="failed"` ⇒ degraded 天然为 None
+            // （与根 span 语义一致：degraded 只在「有工具失败但轮次 completed」时成立）。
+            degraded: failed_turn_health.0,
+            tool_failures: failed_turn_health.1,
+            // B219：失败轮不写 provider 兜底事实（降级终态只在 completed 路径派生）。
+            provider_fallback: None,
+            updated_at: 0,
+        };
+        let mut store = self.sessions.write().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+            e.into_inner()
+        });
+        let already_persisted = store.has_turn_in_history(session_id, turn_id);
+        if !already_persisted {
+            if let Some(real_user_message) = resolved_turn_user {
+                let (assistant_message, transcript) = Self::build_failed_turn_close_out(
+                    real_user_message,
+                    &tool_activities,
+                    partial_assistant_text,
+                    &error,
+                    None,
+                    Vec::new(),
+                );
+                if let Err(err) = store.append_turn_with_kind_and_trace_fallible(
+                    session_id,
+                    real_user_message,
+                    &assistant_message,
+                    transcript,
+                    Vec::new(),
+                    Some(HistoryMessageKind::Error),
+                    Some(turn_id),
+                    Some(trace_record.clone()),
+                ) {
+                    tracing::warn!(
+                        target: "control_plane",
+                        turn_id,
+                        error = %err,
+                        "[pony-agent][watchdog] failed to persist history closeout; falling back to trace only"
+                    );
+                    store.record_turn_trace(session_id, trace_record);
+                }
+            } else {
+                // 无法确认本轮真实 user 原话时，绝不拿 watchdog_user_message（可能回退自上一轮）
+                // 伪造本轮 history / transcript 的 user 边界；仅落盘 failed trace 与 checkpoint。
+                store.record_turn_trace(session_id, trace_record);
+            }
+        }
+        drop(store);
         // 必需行为 2：checkpoint phase='failed' / status='failed' / error 写入。
         self.update_execution_checkpoint(
             control,
@@ -1702,7 +1991,7 @@ mod degraded_turn_close_out_tests {
 
         // Act
         let (text, transcript) =
-            AgentRuntime::build_degraded_turn_close_out(prior, &activities, reason, None);
+            AgentRuntime::build_degraded_turn_close_out("排查 8080 端口", prior, &activities, reason, None);
 
         // Assert 1：检查点前缀（TUI 逐字回放 / is_interrupt_placeholder_text 的判据）。
         assert!(
@@ -1720,7 +2009,7 @@ mod degraded_turn_close_out_tests {
             "失败原因行必须保留原因事实：{text:?}"
         );
         // Assert 4：无步骤时也要有载体（transcript 允许 None，文本不许为空）。
-        let (bare, _) = AgentRuntime::build_degraded_turn_close_out("", &[], "boom", None);
+        let (bare, _) = AgentRuntime::build_degraded_turn_close_out("", "", &[], "boom", None);
         assert!(bare.starts_with("[中断轮次检查点"), "空轮次也必须产出检查点：{bare:?}");
         assert!(
             transcript.is_none() || transcript.as_ref().is_some_and(|items| !items.is_empty()),

@@ -216,37 +216,6 @@ impl AgentRuntime {
         control.is_stop_requested(turn_id)
     }
 
-    /// A1/B1（ADR 0123 补充）幂等闸门：该 turn 是否已有持久化痕迹。
-    ///
-    /// **单值真源 = 历史腿**：只看 live `session.history` 中是否已有同 `turn_id` 的消息
-    ///（PA-059 起历史消息携带 `turn_id`；写路径见 `persist_turn_outcome` → `append_turn_with_kind`，
-    /// 以及同批写 trace 的 `append_failed_turn_fallible`）。
-    ///
-    /// 为什么**不能**再用 trace 腿（本轮已删除）：先 claim 方可能是
-    /// 1. C5 宽限监督者（`stop_escalation::escalate_now` → `turn_flow::emit_supervisor_cancelled`），或
-    /// 2. watchdog 兜底（`persist_watchdog_failed_turn` → `record_turn_trace_in_memory`）；
-    ///    二者都**不写历史**，其中 watchdog 会留下 trace 行 ⇒ trace 腿会让本闸门恒真，
-    ///    0 步取消轮的用户消息便再也补不回来。
-    ///
-    /// 于是「已有终态 + 无历史消息」= 真正的持久化缺口 ⇒ 返回 `false`，
-    /// 调用方（`cancel_stream_turn` 的 claim 失败分支）据此补齐历史而不产生重复；
-    /// in-band 自己先 claim 成功并落历史后，任何第二入口都会在此返回 `true` 而静默退出。
-    fn turn_outcome_persisted(&self, session_id: Option<&str>, turn_id: &str) -> bool {
-        let session_key = session_id.unwrap_or(crate::agent::session::DEFAULT_SESSION_ID);
-        let store = self.sessions.read().unwrap_or_else(|error| {
-            tracing::warn!(target: "control_plane", error = %error, "[pony-agent] sessions rwlock poisoned");
-            error.into_inner()
-        });
-        let Some(session) = store.get_session(session_key) else {
-            return false;
-        };
-        session
-            .history
-            .iter()
-            .any(|message| message.turn_id.as_deref() == Some(turn_id))
-    }
-
-
     #[expect(
         clippy::too_many_arguments,
         clippy::needless_pass_by_value,
@@ -290,13 +259,28 @@ impl AgentRuntime {
         // 尚无痕迹 ⇒ 本调用方是唯一能补齐历史的一方，仅补历史与 trace（不派发第二条终态、
         // 不改写终态 checkpoint）；已有痕迹 ⇒ 静默退出。`turn_id` 是幂等键，绝不重复历史。
         let claimed = claim_terminal_status(control, turn_id, "cancelled");
-        let persist_allowed = if claimed {
-            true
-        } else {
+        if !claimed {
             log_terminal_dispatch_suppressed(turn_id, "cancelled", "cancel_stream_turn");
-            !self.turn_outcome_persisted(session_id, turn_id)
-        };
-        if !persist_allowed {
+            let stop_reason = control
+                .load_checkpoint(Some(turn_id), None)
+                .and_then(|checkpoint| checkpoint.stop_reason)
+                .unwrap_or_else(|| "user".to_string());
+            let error = format!("stopped_by_{stop_reason}");
+            self.persist_or_upgrade_suppressed_cancelled_turn_with_trace(
+                session_id,
+                turn_id,
+                user_message,
+                provider_meta,
+                partial_assistant_text,
+                tool_activities,
+                &pending_calls,
+                provider_native_transcript,
+                trace_steps,
+                build_context_observation,
+                first_token_latency_ms,
+                turn_duration_ms,
+                error,
+            );
             return;
         }
         // P2-6：停止原因取该轮 checkpoint 记录的**真实值**（wire：`user` / `parent` /

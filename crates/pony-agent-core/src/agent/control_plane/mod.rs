@@ -1911,7 +1911,18 @@ impl HostControlPlane {
         let completed_hops = checkpoint
             .as_ref()
             .map_or(0, |checkpoint| checkpoint.completed_hops);
-        let user_message = self.watchdog_user_message(session_id.as_deref(), &command.turn_id);
+        let partial_assistant_text = checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.partial_assistant_text.clone());
+        let resolved_turn_user = turn_closeout::resolve_watchdog_turn_user_message(
+            checkpoint.as_ref(),
+            &self.sessions_rwlock,
+            session_id.as_deref(),
+            &command.turn_id,
+        );
+        let user_message = resolved_turn_user
+            .clone()
+            .unwrap_or_else(|| self.watchdog_user_message(session_id.as_deref(), &command.turn_id));
 
         // 必需行为 3：request_stop（返回接受结果）。在 mark-failed 之前调用——
         // update_execution_checkpoint 会把 status 置 'failed'，若先置 failed 则
@@ -1941,6 +1952,8 @@ impl HostControlPlane {
                 session_id.as_deref(),
                 &command.turn_id,
                 &user_message,
+                resolved_turn_user.as_deref(),
+                partial_assistant_text.as_deref(),
                 provider_meta.as_ref(),
                 trace_steps,
                 tool_activities,

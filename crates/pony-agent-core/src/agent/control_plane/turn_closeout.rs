@@ -104,6 +104,7 @@ where
                 })
                 .collect();
             let (assistant_text, transcript) = AgentRuntime::build_interrupted_turn_close_out(
+                &user_message,
                 partial_text,
                 &header_step_lines,
                 &tool_activities,
@@ -182,4 +183,34 @@ where
             store.finalize_event_watermark(flush_key, turn_id);
         }
     }
+}
+
+/// 为 watchdog 失败收口解析当前 `turn_id` 的真实用户消息：
+/// 优先取 `checkpoint.user_message`，其次从 `load_turn_events` 读取同 `turn_id` 的 `TurnEvent::UserMessage`。
+pub(super) fn resolve_watchdog_turn_user_message(
+    checkpoint: Option<&crate::agent::execution_control::ExecutionCheckpoint>,
+    sessions: &Arc<RwLock<SessionStore>>,
+    session_id: Option<&str>,
+    turn_id: &str,
+) -> Option<String> {
+    if let Some(text) = checkpoint
+        .and_then(|cp| cp.user_message.as_ref())
+        .filter(|text| !text.trim().is_empty())
+    {
+        return Some(text.clone());
+    }
+    let sid = session_id?;
+    let store = sessions.read().ok()?;
+    store
+        .load_turn_events(sid, None)
+        .into_iter()
+        .rev()
+        .find_map(|(_, _, event)| match event {
+            pony_protocol::turn_event::TurnEvent::UserMessage {
+                turn_id: tid,
+                text,
+                ..
+            } if tid == turn_id && !text.trim().is_empty() => Some(text),
+            _ => None,
+        })
 }

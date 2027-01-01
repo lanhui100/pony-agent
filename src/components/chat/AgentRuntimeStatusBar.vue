@@ -205,14 +205,14 @@ watch(displayLabel, (nextLabel, previousLabel) => {
 
 <template>
   <div
-    class="flex w-fit max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap py-1 text-[12px] text-stone-400 select-none min-h-[24px] italic font-normal"
+    class="flex h-7 w-fit max-w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap pr-1 text-[12px] leading-5 text-stone-400 select-none italic font-normal"
     data-testid="agent-runtime-status-bar"
     role="status"
     aria-live="polite"
     aria-atomic="true"
     :data-mode="displayedStatus.mode"
   >
-    <div class="flex min-w-0 items-center">
+    <div class="flex h-full min-w-0 max-w-full items-center">
       <CheckCircle2
         v-if="isInfoMode"
         class="h-3.5 w-3.5 shrink-0 mr-1.5 text-emerald-500 dark:text-emerald-400"
@@ -265,24 +265,24 @@ watch(displayLabel, (nextLabel, previousLabel) => {
       </span>
       <div
         :class="labelToneClass"
-        class="relative inline-flex min-w-0 max-w-full items-center font-normal"
+        class="relative inline-flex h-5 min-w-0 max-w-full items-center leading-5 font-normal"
       >
         <!-- wave-pds-3 §3.4 fall：旧文案在同一位置淡出下坠，纯视觉层（不参与读屏）。 -->
         <span
           v-if="fadingLabel"
-          class="runtime-status-label-fall pointer-events-none absolute top-0 left-0 max-w-full min-w-0 truncate font-normal"
+          class="runtime-status-label-fall pointer-events-none absolute top-0 left-0 h-5 max-w-full min-w-0 truncate leading-5 font-normal"
           aria-hidden="true"
         >{{ fadingLabel }}</span>
         <span
           :class="labelToneClass"
-          class="min-w-0 truncate font-normal"
+          class="h-5 min-w-0 truncate leading-5 font-normal"
           data-testid="agent-runtime-status-label"
           :data-pds-status="labelHandoffPhase ?? undefined"
           :title="toolDetailText ? displayLabel : undefined"
         >{{ displayLabel }}</span>
         <span
           v-if="elapsedText && displayedStatus.mode !== 'error' && !isStoppedMode"
-          class="shrink-0 text-[12px] italic font-normal tabular-nums"
+          class="h-5 shrink-0 text-[12px] leading-5 italic font-normal tabular-nums"
           data-testid="agent-runtime-status-elapsed"
         >{{ elapsedText }}</span>
       </div>
@@ -290,7 +290,7 @@ watch(displayLabel, (nextLabel, previousLabel) => {
       <button
         v-if="showRetryAction"
         type="button"
-        class="ml-2 shrink-0 rounded-full border border-stone-300/70 px-2 py-0.5 text-[11px] font-normal text-stone-600 transition hover:border-stone-400 hover:text-stone-800 dark:border-stone-600/70 dark:text-stone-300 dark:hover:text-stone-100"
+        class="ml-2 inline-flex h-5 shrink-0 items-center rounded-full border border-stone-300/70 px-2 text-[11px] leading-none font-normal text-stone-600 transition hover:border-stone-400 hover:text-stone-800 dark:border-stone-600/70 dark:text-stone-300 dark:hover:text-stone-100"
         style="pointer-events: auto"
         data-testid="agent-runtime-status-retry"
         :title="props.retryHint?.title ?? '重试本轮'"
