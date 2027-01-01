@@ -856,6 +856,13 @@ fn phase_log_buffer_collects_silently_when_not_verbose() {
 fn strip_ansi_and_control_removes_escape_sequences() {
     let dirty = "\x1b[31mfeat: red\x1b[0m\r\n\x1b]0;evil-title\x07fix: clean\x00\x07";
     assert_eq!(strip_ansi_and_control(dirty), "feat: red\nfix: clean");
+    // 回归：ESC 后紧跟多字节 UTF-8（中文/emoji）不得在非字符边界切片 panic，且保留正文
+    assert_eq!(strip_ansi_and_control("\x1b中abc"), "中abc");
+    assert_eq!(strip_ansi_and_control("\x1b✨ok"), "✨ok");
+    // 标准 2 字节 / nF ESC 序列正常剥离
+    assert_eq!(strip_ansi_and_control("\x1bcReset\x1b(BText"), "ResetText");
+    // 连续 ESC 后跟合法 CSI 仍能完整剥离
+    assert_eq!(strip_ansi_and_control("\x1b\x1b[32mok\x1b[0m"), "ok");
 }
 
 #[test]

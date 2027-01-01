@@ -62,10 +62,21 @@ pub fn strip_ansi_and_control(raw: &str) -> String {
                         idx += 1;
                     }
                 }
-                // 其他 2 字节 ESC 序列
-                _ => {
+                // 其他 ESC 序列（ECMA-48 nF 中间字节 0x20..=0x2F + 终结字节 0x30..=0x7E，
+                // 或单字节 Fe/Fp/Fs 终结字节 0x30..=0x7E）；仅消费 ASCII 转义字节，
+                // 若后跟多字节 UTF-8 或控制字符则仅剥离 ESC 本身，确保 idx 始终位于 UTF-8 字符边界。
+                0x20..=0x2f => {
+                    while idx < bytes.len() && (0x20..=0x2f).contains(&bytes[idx]) {
+                        idx += 1;
+                    }
+                    if idx < bytes.len() && (0x30..=0x7e).contains(&bytes[idx]) {
+                        idx += 1;
+                    }
+                }
+                0x30..=0x7e => {
                     idx += 1;
                 }
+                _ => {}
             }
             continue;
         }
