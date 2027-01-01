@@ -356,7 +356,7 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // interrupt_agent target 描述补充支持 subagent_id ⇒ 同提交更新 golden hash。
     ("builtin:interrupt_agent", "interrupt_agent", "interactive", "model_visible", 0x28e51aec831fc0cb),
     // B1797337463915：Lead 动态更新已派生队友写域/工具白名单。
-    ("builtin:update_teammate_scope", "update_teammate_scope", "interactive", "model_visible", 0x5dc31440e9054dd4),
+    ("builtin:update_teammate_scope", "update_teammate_scope", "interactive", "model_visible", 0x5be140ebf436f331),
     ("builtin:drain_inbox", "drain_inbox", "interactive", "model_visible", 0xff4f114de2906fae),
     ("builtin:team_task_create", "team_task_create", "write", "model_visible", 0x7d98c38564e6279b),
     ("builtin:team_task_update", "team_task_update", "write", "model_visible", 0xbd3f3a3f0d64c27c),
