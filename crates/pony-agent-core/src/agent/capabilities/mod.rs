@@ -5,7 +5,8 @@
 use pony_protocol::tool_contract::tool_ids::{
     TOOL_ACP_DELEGATE, TOOL_DRAIN_INBOX, TOOL_INTERRUPT_AGENT, TOOL_LIST_AGENTS,
     TOOL_SEND_MESSAGE, TOOL_SPAWN_TEAMMATE, TOOL_SUBAGENT, TOOL_TEAM_TASK_CREATE,
-    TOOL_TEAM_TASK_GET, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_UPDATE, TOOL_WORKFLOW,
+    TOOL_TEAM_TASK_GET, TOOL_TEAM_TASK_LIST, TOOL_TEAM_TASK_UPDATE, TOOL_UPDATE_TEAMMATE_SCOPE,
+    TOOL_WORKFLOW,
 };
 use pony_tools::capabilities::{AssemblyContext, CapabilityCategory, CapabilityModule, ToolBinding};
 
@@ -55,6 +56,7 @@ impl CapabilityModule for FullTeamOrchestrationModule {
             TOOL_LIST_AGENTS,
             TOOL_SEND_MESSAGE,
             TOOL_INTERRUPT_AGENT,
+            TOOL_UPDATE_TEAMMATE_SCOPE,
             TOOL_DRAIN_INBOX,
             TOOL_TEAM_TASK_CREATE,
             TOOL_TEAM_TASK_UPDATE,
