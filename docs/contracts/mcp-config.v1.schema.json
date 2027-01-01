@@ -3,7 +3,7 @@
   "$id": "https://pony-agent.local/contracts/mcp-config.v1.schema.json",
   "version": "mcp-config-v1",
   "title": "Pony Agent MCP Configuration v1",
-  "description": "ADR 0066 决策 1/2/7 的 MCP 配置契约（版本串取 ADR 0066 决策 1 的 `mcp-config-v1`；ADR 0068 决策 1 表格把同一产物记作 `mcp-binding-v1`，两处不一致待裁决，本文件不擅自改名）。两层载体：<workspace>/.mcp.json（项目级）与 $PONY_AGENT_HOME/mcp.json（全局），键沿用 mcpServers 以兼容既有生态写法。配置层 fail-soft（单条坏配置只禁用该条，不拖垮启动），调用层 fail-closed。凭据只允许 ${env:VAR} 间接引用，禁止字面量 secret；未知字段容忍（前向兼容），未知必需字段 fail-closed 仅禁用该条。v1 只支持 stdio：出现 url 即视为远程传输声明并拒绝。",
+  "description": "MCP 配置契约（`mcp-config-v1`）。两层载体：<workspace>/.mcp.json（项目级，默认受 PONY_MCP_TRUST_WORKSPACE 信任门控）与 $PONY_AGENT_HOME/mcp.json（全局），键沿用 mcpServers 以兼容既有生态写法。配置层 fail-soft（单条坏配置只禁用该条，不拖垮启动），调用层 fail-closed。凭据只允许 ${env:PONY_MCP_*} 间接引用，禁止字面量 secret；未知字段容忍（前向兼容）。支持 stdio 与 streamable-http 两种传输、渐进式披露（toolLoading）及按需懒连接（connectMode）。",
   "type": "object",
   "required": ["mcpServers"],
   "additionalProperties": true,
@@ -17,8 +17,12 @@
   "definitions": {
     "serverSpec": {
       "type": "object",
-      "required": ["command"],
       "properties": {
+        "transport": {
+          "type": "string",
+          "enum": ["stdio", "streamable-http"],
+          "description": "传输类型；缺省时若含 url 则为 streamable-http，否则为 stdio。"
+        },
         "command": {
           "type": "string",
           "minLength": 1,
@@ -27,7 +31,7 @@
         "args": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "参数数组；解析时不使用 shell 拼接。"
+          "description": "stdio 参数数组；解析时不使用 shell 拼接。"
         },
         "env": {
           "type": "object",
@@ -35,12 +39,45 @@
             "type": "string",
             "pattern": "^\\$\\{env:[A-Za-z_][A-Za-z0-9_]*\\}$"
           },
-          "description": "只允许 ${env:VAR} 间接引用（ADR 0066 决策 2）；字面量 secret 在配置加载期即拒绝。"
+          "description": "只允许 ${env:PONY_MCP_*} 间接引用；字面量 secret 在配置加载期即拒绝。"
         },
         "cwd": {
           "type": "string",
           "minLength": 1,
-          "description": "子进程工作目录；必须可解析且不越出允许范围，否则仅禁用该条。"
+          "description": "stdio 子进程工作目录；必须可解析且不越出允许范围，否则仅禁用该条。"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "streamable-http 远端端点 URL（仅允许 http/https，禁止内嵌 userinfo 凭据）。"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^\\$\\{env:[A-Za-z_][A-Za-z0-9_]*\\}$"
+          },
+          "description": "streamable-http 自定义请求头（仅允许 ${env:PONY_MCP_*} 间接引用；禁止 host/content-length/transfer-encoding 及 CRLF）。"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 300000,
+          "description": "streamable-http 单请求超时（毫秒；同时兼容蛇形 timeout_ms）。"
+        },
+        "toolLoading": {
+          "type": "string",
+          "enum": ["auto", "eager", "on-demand"],
+          "description": "渐进式披露加载策略（默认 auto；同时兼容 tool_loading）：auto 在单 server > 15 或总工具数 > 25 时自动延迟。"
+        },
+        "connectMode": {
+          "type": "string",
+          "enum": ["eager", "lazy"],
+          "description": "建连时机（默认 eager；同时兼容 connect_mode）：lazy 启动期零建连，首次 tool_search 或调用时按策略守卫按需唤醒。"
+        },
+        "description": {
+          "type": "string",
+          "description": "可选本地 server 描述（覆盖远端 InitializeResult.instructions，用于延迟目录展示，UTF-8 安全截断至 32 KiB）。"
         },
         "disabled": {
           "type": "boolean",
@@ -48,8 +85,7 @@
         }
       },
       "additionalProperties": true,
-      "not": { "required": ["url"] },
-      "description": "未知字段容忍（前向兼容）；url 属远程传输，v1 明确非目标（另立 ADR），故在此拒绝。"
+      "description": "支持 stdio（需 command）与 streamable-http（需 url）两种传输；未知字段容忍（前向兼容）。"
     }
   }
 }

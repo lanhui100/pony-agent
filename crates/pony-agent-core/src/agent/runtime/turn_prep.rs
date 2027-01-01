@@ -1000,13 +1000,38 @@ impl AgentRuntime {
         );
         let exec_policy = self.execution_policy.as_ref();
         let policy_allows_tool = |name: &str| execution_policy_allows_tool(name, exec_policy);
+        let elevated_mcp_names: Vec<String> = self.elevated_mcp_tools();
+
+        let allow_mcp_for_runtime = self.is_mcp_overlay_allowed(harness_mode);
+
+        let collect_external_tools = || -> Vec<crate::agent::tools::ToolDefinition> {
+            let mut external =
+                crate::agent::mcp_config::projected_external_tool_definitions(exec_policy);
+            if !elevated_mcp_names.is_empty() {
+                let mut seen: std::collections::BTreeSet<&str> =
+                    external.iter().map(|tool| tool.name).collect();
+                for model_name in &elevated_mcp_names {
+                    if let Some(def) =
+                        crate::agent::mcp_config::external_tool_definition_for_model_name(
+                            model_name,
+                            exec_policy,
+                        )
+                    {
+                        if seen.insert(def.name) {
+                            external.push(def);
+                        }
+                    }
+                }
+                external.sort_by(|left, right| left.name.cmp(right.name));
+            }
+            external
+        };
 
         let (tools, active_primitives, tool_surface_is_dynamic, rendered_base_prompt, rendered_team_policy) =
             if let Some(assembled) = self.assembled_capabilities.as_ref() {
                 let mut tools = assembled.model_tools.clone();
-                let has_mcp_overlay = assembled.mounted_modules.contains("mcp_overlay");
-                let projected_external = if !harness_mode.is_minimal() && has_mcp_overlay {
-                    crate::agent::mcp_config::projected_external_tool_definitions(exec_policy)
+                let projected_external = if allow_mcp_for_runtime {
+                    collect_external_tools()
                 } else {
                     Vec::new()
                 };
@@ -1049,10 +1074,9 @@ impl AgentRuntime {
                 // 遗留未装配路径：保留既有行为（Standard = 内建 + 外部；Minimal = 极简内建白名单）。
                 let (mut tools, is_dynamic) = if harness_mode.is_minimal() {
                     (crate::agent::tools::builtin_tools(), false)
-                } else if exec_policy.is_some() {
+                } else if exec_policy.is_some() || !elevated_mcp_names.is_empty() {
                     let mut defs = crate::agent::tools::builtin_tools();
-                    let projected =
-                        crate::agent::mcp_config::projected_external_tool_definitions(exec_policy);
+                    let projected = collect_external_tools();
                     let dynamic = !projected.is_empty();
                     defs.extend(projected);
                     (defs, dynamic)
@@ -1105,6 +1129,11 @@ impl AgentRuntime {
             if let Some(immutable) = self.immutable_system_prompt.as_ref() {
                 (Arc::clone(immutable), None, None)
             } else {
+                let rendered_base_prompt = if allow_mcp_for_runtime {
+                    Self::append_deferred_mcp_catalog_prompt(rendered_base_prompt, exec_policy)
+                } else {
+                    rendered_base_prompt
+                };
                 (
                     rendered_base_prompt,
                     rendered_team_policy,
@@ -1123,16 +1152,32 @@ impl AgentRuntime {
             execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 
-        let mut planner_skills = if harness_mode.is_minimal()
-            || !snapshot.active_primitives.contains("skill_load")
-        {
-            Vec::new()
-        } else {
-            self.capability_registry
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .list_skills_for_planner()
-        };
+        let planner_skills = self.collect_planner_skills_for_snapshot(
+            harness_mode,
+            &snapshot,
+            &effective_policy,
+            exec_policy,
+            &policy_allows_tool,
+        );
+        (snapshot, planner_skills)
+    }
+
+    fn collect_planner_skills_for_snapshot<F: Fn(&str) -> bool>(
+        &self,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+        snapshot: &crate::agent::capabilities::TurnCapabilitySnapshot,
+        effective_policy: &super::ToolSurfacePolicy,
+        exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+        policy_allows_tool: &F,
+    ) -> Vec<SkillDescriptor> {
+        if harness_mode.is_minimal() || !snapshot.active_primitives.contains("skill_load") {
+            return Vec::new();
+        }
+        let mut planner_skills = self
+            .capability_registry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .list_skills_for_planner();
         if !effective_policy.is_unrestricted() {
             planner_skills.retain(|skill| {
                 effective_policy.is_allowed(&skill.skill_id)
@@ -1153,10 +1198,21 @@ impl AgentRuntime {
                     })
             });
         }
-        (snapshot, planner_skills)
+        planner_skills
     }
 
 
+
+    /// 渐进式披露：将延迟加载 MCP server 级紧凑目录注入固定系统提示词前缀（按 ExecutionPolicy 过滤，不含单工具 schema，跨轮不变保 KV-cache）。
+    fn append_deferred_mcp_catalog_prompt(
+        rendered_base_prompt: Arc<str>,
+        exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+    ) -> Arc<str> {
+        match crate::agent::mcp_config::deferred_server_catalog_prompt_for_policy(exec_policy) {
+            Some(catalog) => Arc::from(format!("{rendered_base_prompt}\n\n{catalog}")),
+            None => rendered_base_prompt,
+        }
+    }
 
     fn freeze_turn_request_header(
         retrieved: &RetrievedContextState,

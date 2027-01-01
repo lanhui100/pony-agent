@@ -185,3 +185,43 @@ impl HostControlPlane {
         Ok(normalized_snapshot.source)
     }
 }
+
+impl super::HostControlPlaneBuilder {
+    /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
+    #[must_use]
+    pub fn session_cache_config(
+        mut self,
+        config: pony_storage::session_lru::SessionLruConfig,
+    ) -> Self {
+        self.session_cache_config = Some(config);
+        self
+    }
+
+    /// P2-2（B1796122744899）：在生产宿主装配时按双重信任校验自动装载本地插件与 auto_start Sidecar。
+    #[must_use]
+    pub fn with_local_plugins(mut self) -> Self {
+        self.load_local_plugins = true;
+        self
+    }
+
+    /// 生产宿主启动时自动装载 MCP 配置（fail-soft；`lazy` 零建连，工作区级受 `PONY_MCP_TRUST_WORKSPACE` 门控）。
+    #[must_use]
+    pub fn with_mcp_sources(mut self, workspace_root: Option<std::path::PathBuf>) -> Self {
+        self.load_mcp_sources = true;
+        self.mcp_workspace_root = workspace_root;
+        self
+    }
+
+    /// P0-3：显式配置心跳租约持久化文件路径（用于进程重启后自动恢复 `Interrupted`）。
+    #[must_use]
+    pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
+        self.lease_store_path = Some(path);
+        self
+    }
+
+    /// P0-3：按单源数据目录挂载默认 `agent-leases.json` 心跳租约持久化（供桌面端与 TUI 生产入口使用）。
+    #[must_use]
+    pub fn with_default_lease_persistence(self) -> Self {
+        self.lease_store_path(super::agent_state_commands::default_agent_lease_store_path())
+    }
+}

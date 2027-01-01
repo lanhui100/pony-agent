@@ -1083,6 +1083,7 @@ fn build_control_plane(
         .runtime_builder(runtime_builder)
         .graph_run_store(graph_store)
         .with_local_plugins()
+        .with_mcp_sources(Some(args.workspace.clone()))
         .build();
 
     (control_plane, state_dir)

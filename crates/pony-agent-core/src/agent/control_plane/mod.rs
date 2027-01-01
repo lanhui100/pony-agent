@@ -200,6 +200,8 @@ pub struct HostControlPlaneBuilder {
     storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
     load_local_plugins: bool,
+    load_mcp_sources: bool,
+    mcp_workspace_root: Option<std::path::PathBuf>,
     lease_store_path: Option<std::path::PathBuf>,
 }
 
@@ -399,6 +401,8 @@ impl HostControlPlaneBuilder {
             storage_port: None,
             session_cache_config: None,
             load_local_plugins: false,
+            load_mcp_sources: false,
+            mcp_workspace_root: None,
             lease_store_path: None,
         }
     }
@@ -519,33 +523,6 @@ impl HostControlPlaneBuilder {
         self
     }
 
-    /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
-    #[must_use] pub fn session_cache_config(
-        mut self,
-        config: pony_storage::session_lru::SessionLruConfig,
-    ) -> Self {
-        self.session_cache_config = Some(config);
-        self
-    }
-
-    /// P2-2（B1796122744899）：在生产宿主装配时按双重信任校验自动装载本地插件与 auto_start Sidecar。
-    #[must_use] pub fn with_local_plugins(mut self) -> Self {
-        self.load_local_plugins = true;
-        self
-    }
-
-
-    /// P0-3：显式配置心跳租约持久化文件路径（用于进程重启后自动恢复 `Interrupted`）。
-    #[must_use] pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
-        self.lease_store_path = Some(path);
-        self
-    }
-
-    /// P0-3：按单源数据目录挂载默认 `agent-leases.json` 心跳租约持久化（供桌面端与 TUI 生产入口使用）。
-    #[must_use] pub fn with_default_lease_persistence(self) -> Self {
-        self.lease_store_path(agent_state_commands::default_agent_lease_store_path())
-    }
-
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let session_policies = Arc::new(pony_tools::governed_executor::SessionPolicyRegistry::new());
@@ -603,7 +580,7 @@ impl HostControlPlaneBuilder {
             .execution_control
             .unwrap_or_default();
         let team_registry = Arc::clone(runtime.team_registry());
-        HostControlPlane {
+        let plane = HostControlPlane {
             runtime: RwLock::new(runtime),
             sessions_rwlock,
             execution_control: execution_control.clone(),
@@ -633,7 +610,13 @@ impl HostControlPlaneBuilder {
             session_policies,
             model_selection,
             team_registry,
+        };
+        if self.load_mcp_sources {
+            let ws = self.mcp_workspace_root.map(|p| p.display().to_string());
+            let s = plane.load_mcp_sources(ws);
+            tracing::info!(target: "control_plane", workspace_root = %s.workspace_root, servers = s.servers.len(), diagnostics = s.diagnostics.len(), "[pony-agent] MCP sources initialized");
         }
+        plane
     }
 }
 
