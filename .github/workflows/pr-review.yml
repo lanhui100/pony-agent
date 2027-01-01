@@ -424,12 +424,25 @@ jobs:
           # 根目录不放 Cargo.toml（受信代码在 trusted-base/），必须显式禁用内置 Swatinem/rust-cache 避免收尾报错
           cache: false
           rustflags: ""
+      - name: Restore Rust build cache (read-only; cache miss fallback)
+        if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-review-warm
+          shared-key: pony-review-build
+          workspaces: trusted-base -> target
+          save-if: "false"
       - name: Linux system deps (dbus / openssl / pkg-config)
         if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
       - name: Build pony from trusted base (cache miss only)
         if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         working-directory: trusted-base
+        env:
+          CARGO_INCREMENTAL: "0"
+          PONY_BUILD_LANE: "0"
+          CARGO_BUILD_JOBS: "4"
         run: |
           set -euo pipefail
           case "$PWD" in
@@ -495,14 +508,36 @@ jobs:
         continue-on-error: true
         env:
           TRUSTED_SHA: ${{ github.sha }}
+          PR_NUMBER: ${{ needs.resolve-review-target.outputs.pr_number }}
           PR_BASE_SHA: ${{ needs.resolve-review-target.outputs.base_sha }}
           PR_HEAD_SHA: ${{ needs.resolve-review-target.outputs.head_sha }}
           PONYLLM_GATEWAY_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
           PONYLLM_API_KEY: ${{ secrets.PONYLLM_API_KEY }}
+          PONY_OTEL_TOKEN: ${{ secrets.PONY_OTEL_TOKEN }}
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.PONY_OTEL_ENDPOINT }}
           PONY_REVIEW_USE_GATEWAY: "1"
           PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
         run: |
           set -euo pipefail
+          # 可选 CI OTel/Langfuse trace 上报（fail-open）：仅当配置了单行有效的 secrets.PONY_OTEL_TOKEN 时启用，
+          # 绝不打印 token，未配置、含多行脏值或远端不可达时不阻断 PR 审核；保留 `Bearer <token>` 内部空格。
+          PONY_OTEL_TOKEN_TRIMMED="$(node -e 'const v = (process.env.PONY_OTEL_TOKEN || "").trim(); if (v && !/[\r\n]/.test(v)) process.stdout.write(v);')"
+          OTEL_ENDPOINT_TRIMMED="$(node -e 'const v = (process.env.OTEL_EXPORTER_OTLP_ENDPOINT || "").trim(); if (/^https?:\/\/\S+$/.test(v)) process.stdout.write(v);')"
+          if [ -n "$PONY_OTEL_TOKEN_TRIMMED" ]; then
+            export PONY_OTEL_FORCE_REPORT="1"
+            export PONY_OTEL_ENVIRONMENT="ci-pr-review"
+            export PONY_OTEL_USER_ID="pr-${PR_NUMBER:-unknown}"
+            export PONY_OTEL_TOKEN="$PONY_OTEL_TOKEN_TRIMMED"
+            if [ -n "$OTEL_ENDPOINT_TRIMMED" ]; then
+              export OTEL_EXPORTER_OTLP_ENDPOINT="$OTEL_ENDPOINT_TRIMMED"
+            else
+              unset OTEL_EXPORTER_OTLP_ENDPOINT
+            fi
+            echo "已启用 CI OTel/Langfuse trace 上报（env=ci-pr-review, user_id=pr-${PR_NUMBER:-unknown}）。"
+          else
+            unset PONY_OTEL_FORCE_REPORT PONY_OTEL_TOKEN OTEL_EXPORTER_OTLP_ENDPOINT PONY_OTEL_ENVIRONMENT PONY_OTEL_USER_ID
+            echo "未配置 secrets.PONY_OTEL_TOKEN，跳过 CI OTel/Langfuse trace 上报（fail-open）。"
+          fi
           TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
           # 校验受信工作区停在默认分支最新提交（github.sha），仅向对象库导入 PR 提交对象（不检出任何 PR 文件）
