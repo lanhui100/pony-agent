@@ -290,3 +290,36 @@ fn p1a_08_host_run_delegation_with_permission_accepts_custom_handler() {
         result.output
     );
 }
+
+#[test]
+fn p1a_09_rate_limit_429_with_limit_reached_text_not_misclassified_as_quota() {
+    let data = serde_json::json!({ "retryAfterMs": 2000 });
+    let err = classify_jsonrpc_error(
+        Some(429),
+        "Rate limit reached for requests. Limit: 500, Used: 500",
+        Some(&data),
+    );
+    assert_eq!(err.code(), "acp_rate_limited");
+    assert_eq!(err.retry_after_ms(), Some(2000));
+    assert!(
+        matches!(
+            err,
+            pony_acp::transport::AcpTransportError::RateLimited {
+                retry_after_ms: Some(2000),
+                ..
+            }
+        ),
+        "expected RateLimited with retry_after_ms=Some(2000), got: {err:?}"
+    );
+
+    let quota_err = classify_jsonrpc_error(
+        Some(-32001),
+        "You exceeded your current quota, please check your billing details",
+        None,
+    );
+    assert_eq!(quota_err.code(), "acp_quota_exceeded");
+    assert!(matches!(
+        quota_err,
+        pony_acp::transport::AcpTransportError::QuotaExceeded { .. }
+    ));
+}

@@ -892,7 +892,7 @@ fn reap_child(mut child: Child) {
 ///
 /// 顺序理由（B165 评审阻断项②）：`TerminateJobObject` 若失败，kill-on-close 兜底只在句柄
 /// 关闭后生效——先 `wait()` 会让兜底推迟到孙进程自然结束，故必须先 terminate + close。
-fn reap_child_and_tree(mut child: Child, mut tree: ProcessTree) {
+pub(crate) fn reap_child_and_tree(mut child: Child, mut tree: ProcessTree) {
     #[cfg(unix)]
     kill_process_group(child.id());
     tree.terminate();
@@ -907,7 +907,7 @@ fn reap_child_and_tree(mut child: Child, mut tree: ProcessTree) {
 /// 越界在物理上不可达，此时**宁可不发信号**也不用 `as` 静默截断——截断后的 `-pid`
 /// 可能指向别的进程组（杀错进程比少杀一个严格更糟）。
 #[cfg(unix)]
-fn kill_process_group(pid: u32) {
+pub(crate) fn kill_process_group(pid: u32) {
     let Ok(pid) = i32::try_from(pid) else {
         return;
     };
@@ -1188,13 +1188,35 @@ pub fn classify_jsonrpc_error(
 
     let retry_after_ms = extract_retry_after_ms(data);
 
+    // 限流（含 HTTP 429 / JSON-RPC -32029）必须优先于配额判定：
+    // 真实 429 文案常含 "Rate limit reached ..."，不可被误归为配额耗尽。
+    let is_rate_limited = code == Some(-32029)
+        || code == Some(429)
+        || [
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "http 429",
+            "status 429",
+            "error 429",
+            "throttl",
+            "限流",
+        ]
+        .iter()
+        .any(|marker| lowered.contains(marker));
+    if is_rate_limited {
+        return AcpTransportError::RateLimited {
+            message: format!("agent 触发限流（code={code_label}）：{message}。"),
+            retry_after_ms,
+        };
+    }
+
     let is_quota = [
         "quota",
+        "insufficient_quota",
         "credit",
         "billing",
         "usage limit",
-        "limit reached",
-        "exhausted",
         "额度",
     ]
     .iter()
@@ -1202,27 +1224,6 @@ pub fn classify_jsonrpc_error(
     if is_quota {
         return AcpTransportError::QuotaExceeded {
             message: format!("agent 配额耗尽（code={code_label}）：{message}。"),
-            retry_after_ms,
-        };
-    }
-
-    let is_rate_limited = [
-        "rate limit",
-        "rate_limit",
-        "too many requests",
-        "http 429",
-        "status 429",
-        "error 429",
-        "throttl",
-        "限流",
-    ]
-    .iter()
-    .any(|marker| lowered.contains(marker))
-        || code == Some(-32029)
-        || code == Some(429);
-    if is_rate_limited {
-        return AcpTransportError::RateLimited {
-            message: format!("agent 触发限流（code={code_label}）：{message}。"),
             retry_after_ms,
         };
     }

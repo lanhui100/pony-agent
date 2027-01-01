@@ -2,12 +2,17 @@ use std::env;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::AcpAgentSpec;
+use crate::process_tree::ProcessTree;
+#[cfg(unix)]
+use crate::transport::kill_process_group;
+use crate::transport::reap_child_and_tree;
 use pony_tools::plugin_host::capability::apply_child_env;
 
 /// `--version` 探测的默认超时预算。
@@ -142,7 +147,31 @@ fn probe_version(executable: &Path, timeout: Duration) -> Option<String> {
         .stderr(Stdio::piped());
     // 复用统一子进程 env 白名单，防止 `--version` 探测泄露宿主 API key / SSH_AUTH_SOCK 等敏感环境变量。
     apply_child_env(&mut command, &[]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+    }
+
     let mut child = command.spawn().ok()?;
+    let Ok(mut tree) = ProcessTree::contain(&child) else {
+        #[cfg(unix)]
+        kill_process_group(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+
+    // 管道在子进程退出前就由独立线程消费，避免孙进程继承写端导致主线程在 read_to_end 上无限阻塞。
+    let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
+    let stderr_rx = child.stderr.take().map(spawn_bounded_reader);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -150,30 +179,30 @@ fn probe_version(executable: &Path, timeout: Duration) -> Option<String> {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    reap_child_and_tree(child, tree);
                     return None;
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 thread::sleep(remaining.min(PROBE_POLL_INTERVAL));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                reap_child_and_tree(child, tree);
                 return None;
             }
         }
     };
 
-    let stdout = child
-        .stdout
-        .take()
-        .and_then(read_bounded_utf8)
+    // 直接子进程退出后同样收口整棵进程树，防止后台孙进程（如 `sh -c '(sleep 30)& exit 0'`）残留或占住管道写端。
+    #[cfg(unix)]
+    kill_process_group(child.id());
+    tree.terminate();
+    tree.close();
+
+    let stdout = stdout_rx
+        .and_then(|rx| recv_before_deadline(&rx, deadline))
         .unwrap_or_default();
-    let stderr = child
-        .stderr
-        .take()
-        .and_then(read_bounded_utf8)
+    let stderr = stderr_rx
+        .and_then(|rx| recv_before_deadline(&rx, deadline))
         .unwrap_or_default();
 
     let version = first_non_empty_line(&stdout).or_else(|| first_non_empty_line(&stderr));
@@ -182,6 +211,23 @@ fn probe_version(executable: &Path, timeout: Duration) -> Option<String> {
     } else {
         None
     }
+}
+
+fn spawn_bounded_reader<R: Read + Send + 'static>(stream: R) -> mpsc::Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("pony-acp-probe-pipe".to_string())
+        .spawn(move || {
+            let _ = tx.send(read_bounded_utf8(stream));
+        });
+    rx
+}
+
+fn recv_before_deadline(rx: &mpsc::Receiver<Option<String>>, deadline: Instant) -> Option<String> {
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_millis(250));
+    rx.recv_timeout(remaining).ok().flatten()
 }
 
 fn read_bounded_utf8(stream: impl Read) -> Option<String> {
@@ -280,5 +326,56 @@ mod tests {
         let truncated = first_non_empty_line(&long).expect("non-empty line");
         assert!(truncated.len() <= MAX_VERSION_LINE_BYTES);
         assert!(truncated.is_char_boundary(truncated.len()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_agent_reaps_grandchild_holding_pipe_within_budget() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pony_acp_probe_grandchild_{}_{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let pid_file = dir.join("grandchild.pid");
+        let script = dir.join("leaky_probe.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n( sleep 30 ) &\necho $! > \"{}\"\necho \"leaky-tool 1.0.0\"\nexit 0\n",
+                pid_file.display()
+            ),
+        )
+        .expect("write wrapper script");
+        let mut perms = std::fs::metadata(&script)
+            .expect("stat script")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod script");
+
+        let started = Instant::now();
+        let report = probe_agent(&test_spec("leaky", &script.to_string_lossy()));
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed <= Duration::from_millis(1500),
+            "probe_agent must finish within budget even when grandchild inherits pipe, took {elapsed:?}"
+        );
+        assert!(report.available);
+
+        if let Ok(pid_raw) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_raw.trim().parse::<i32>() {
+                thread::sleep(Duration::from_millis(50));
+                // SAFETY: kill(pid, 0) 仅探测进程是否存在，不发送实际信号。
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                assert!(
+                    !alive,
+                    "grandchild process {pid} must be reaped after probe completes"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
