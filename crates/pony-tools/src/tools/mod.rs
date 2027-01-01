@@ -343,6 +343,7 @@ static PRIMITIVE_DISPATCH_TABLE: &[(&str, PrimitiveDispatchFn)] = &[
     (TOOL_LIST_AGENTS, orchestration_bridge_handler),
     (TOOL_SEND_MESSAGE, orchestration_bridge_handler),
     (TOOL_INTERRUPT_AGENT, orchestration_bridge_handler),
+    (TOOL_UPDATE_TEAMMATE_SCOPE, orchestration_bridge_handler),
     (TOOL_DRAIN_INBOX, orchestration_bridge_handler),
     (TOOL_TEAM_TASK_CREATE, orchestration_bridge_handler),
     (TOOL_TEAM_TASK_UPDATE, orchestration_bridge_handler),

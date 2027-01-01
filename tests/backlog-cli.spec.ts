@@ -751,6 +751,63 @@ describe('PR #250 对抗审核回归（depends_on / scopesOverlap / in_flight �
     expect(state.rows.get(b.row.id)?.depends_on).toEqual([a.row.id]);
   });
 
+  it('annotateTask 与 CLI 支持 --write-scopes 覆写、去重、清空、非法拒绝与 done 拒绝，并触发 dispatch 重算', () => {
+    seedV3();
+    const a = recordTask(paths, {
+      category: 'Task', title: 'a', fingerprint: 'f-ws-a', surface: 'core', writeScopes: ['src/shared/**']
+    });
+    const b = recordTask(paths, {
+      category: 'Task', title: 'b', fingerprint: 'f-ws-b', surface: 'core', writeScopes: ['src/shared/**']
+    });
+    // 初始写域重叠 ⇒ dispatch 必须拆成两波
+    const before = planDispatch(paths, { surface: 'core', maxParallel: 2 });
+    expect(before.waves.map(w => w.tasks.map(t => t.id))).toEqual([[a.row.id], [b.row.id]]);
+
+    // 非法路径拒绝，且不污染状态
+    expect(() => annotateTask(paths, { id: b.row.id, writeScopes: ['../outside'], surface: 'core' })).toThrow(/write_scopes/);
+    expect(fold(paths).rows.get(b.row.id)?.write_scopes).toEqual(['src/shared/**']);
+
+    // 合法覆写并去重 ⇒ 与 a 写域不再重叠，dispatch 并入同一波
+    annotateTask(paths, { id: b.row.id, writeScopes: ['src/other/**', 'src/other/**'], surface: 'core' });
+    expect(fold(paths).rows.get(b.row.id)?.write_scopes).toEqual(['src/other/**']);
+    const after = planDispatch(paths, { surface: 'core', maxParallel: 2 });
+    expect(after.waves.map(w => w.tasks.map(t => t.id))).toEqual([[a.row.id, b.row.id]]);
+
+    // CLI `--write-scopes ""` 显式清空 write_scopes
+    const cliEnv = { ...process.env, PONY_BACKLOG_ROOT: root };
+    execFileSync(process.execPath, [SCRIPT, 'annotate', b.row.id, '--write-scopes', ''], {
+      cwd: path.resolve('.'), env: cliEnv, encoding: 'utf8', stdio: 'pipe'
+    });
+    expect(fold(paths).rows.get(b.row.id)?.write_scopes).toBeUndefined();
+
+    // CLI 缺值拒绝（退出码 2）
+    let missingStatus: number | undefined;
+    try {
+      execFileSync(process.execPath, [SCRIPT, 'annotate', b.row.id, '--write-scopes'], {
+        cwd: path.resolve('.'), env: cliEnv, encoding: 'utf8', stdio: 'pipe'
+      });
+    } catch (err: unknown) {
+      missingStatus = (err as { status?: number }).status;
+    }
+    expect(missingStatus).toBe(2);
+
+    // 已 done 任务拒绝修改 write_scopes
+    resolveTask(paths, { id: a.row.id, evidence: 'done', surface: 'core' });
+    expect(() => annotateTask(paths, { id: a.row.id, writeScopes: ['src/a/**'], surface: 'core' })).toThrow(/done/);
+  });
+
+  it('手写非法 write_scopes 的 annotate 事件在 fold 时报结构化 problem', () => {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'a', fingerprint: 'f-bad-ws', surface: 'core' });
+    const badLog = path.join(paths.logsDir, '99991231T235958Z-core-ws01.jsonl');
+    fs.writeFileSync(badLog, [
+      JSON.stringify({ kind: 'batch.start', model: 'backlog-v3', batch_id: '99991231T235958Z-core-ws01', surface: 'core', created_at: '9999-12-31T23:59:58Z' }),
+      JSON.stringify({ kind: 'annotate', at: '9999-12-31T23:59:58.500Z', id: a.row.id, write_scopes: 'src/a/**' })
+    ].join('\n') + '\n');
+    const plan = planDispatch(paths, { surface: 'core', maxParallel: 2 });
+    expect(plan.problems.some(msg => msg.includes('write_scopes 必须是数组'))).toBe(true);
+  });
+
   it('未初始化账本上 planDispatch 返回结构化 problem（fail-closed）', () => {
     const emptyPlan = planDispatch(paths, { surface: 'core', maxParallel: 1 });
     expect(emptyPlan.problems.some(msg => msg.includes('账本未启用'))).toBe(true);

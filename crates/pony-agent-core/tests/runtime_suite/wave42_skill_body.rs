@@ -329,8 +329,8 @@ fn c1_skill_load_is_registered_on_the_model_visible_surface() {
     let names: Vec<&str> = views.iter().map(|view| view.name.as_str()).collect();
     assert_eq!(
         names.len(),
-        40,
-        "C1-5：模型可见面必须是 40 项（39 基线 + P2-2 的 team_task_get；workflow 因桩退回 Internal），实际：{names:?}"
+        41,
+        "C1-5：模型可见面必须是 41 项（40 基线 + B1797337463915 的 update_teammate_scope；workflow 因桩退回 Internal），实际：{names:?}"
     );
     let view = views
         .iter()
@@ -351,8 +351,8 @@ fn c1_skill_load_is_registered_on_the_model_visible_surface() {
     let internal = builtin_tools();
     assert_eq!(
         internal.len(),
-        47,
-        "C1-5：内部注册表必须为 47 项（基线 44 + skill_load + B150/P1 的 acp_delegate + P2-2 的 team_task_get）"
+        48,
+        "C1-5：内部注册表必须为 48 项（基线 44 + skill_load + B150/P1 的 acp_delegate + P2-2 的 team_task_get + B1797337463915 的 update_teammate_scope）"
     );
     assert!(
         internal.iter().any(|tool| tool.name == "skill_load"),

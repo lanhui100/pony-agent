@@ -43,6 +43,7 @@ const FROZEN_BUILTIN_SURFACE_ORDER: &[&str] = &[
     "list_agents",
     "send_message",
     "interrupt_agent",
+    "update_teammate_scope",
     "drain_inbox",
     "team_task_create",
     "team_task_update",

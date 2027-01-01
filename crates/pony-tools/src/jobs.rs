@@ -159,6 +159,9 @@ pub struct JobListItem {
     pub status: String,
     pub pid: u32,
     pub started_at: u64,
+    /// 终态结束时刻（Unix 秒；运行中为 `None`，终态后冻结用于展示最终耗时）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
     /// 作业来源：`owned`（`job_start` 自建）或 `promoted`（Run 到期转后台）。
     pub kind: String,
     /// 面向用户的中文描述（`job_start` 的 `description` / promote 时继承的 Run 描述）；
@@ -313,6 +316,8 @@ struct JobSession {
     command_line: String,
     pid: u32,
     started_at: u64,
+    /// 终态冻结时刻（Unix 秒；`0` = 尚未进入终态）。
+    ended_at: std::sync::atomic::AtomicU64,
     child: Mutex<Option<Child>>,
     buffer: Arc<Mutex<RingBuffer>>,
     /// 独立保留 stderr 尾部（最大 4 KiB），供非 0 退出结算通知携带清晰 stderr 摘要。
@@ -353,6 +358,24 @@ struct JobSession {
 }
 
 impl JobSession {
+    fn mark_ended_now(&self) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let ts = now.max(self.started_at).max(1);
+        let _ = self.ended_at.compare_exchange(0, ts, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn ended_at(&self) -> Option<u64> {
+        let ts = self.ended_at.load(Ordering::Acquire);
+        if ts == 0 {
+            None
+        } else {
+            Some(ts)
+        }
+    }
+
     fn update_status(&self) -> (String, Option<i32>) {
         let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *status_guard != "running" {
@@ -380,6 +403,7 @@ impl JobSession {
                         "failed".to_string()
                     };
                     (*status_guard).clone_from(&status);
+                    self.mark_ended_now();
                     Some((status, code))
                 } else {
                     None
@@ -388,6 +412,7 @@ impl JobSession {
                 // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
                 self.is_alive.store(false, Ordering::Release);
                 *status_guard = "failed".to_string();
+                self.mark_ended_now();
                 let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 Some(("failed".to_string(), code))
             };
@@ -425,6 +450,7 @@ impl JobSession {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                 *status_guard = "failed".to_string();
+                self.mark_ended_now();
                 drop(status_guard);
                 self.wait_for_pipes_drained(Duration::from_millis(250));
                 self.emit_settlement_if_needed("timeout", code);
@@ -445,12 +471,14 @@ impl JobSession {
                         "failed".to_string()
                     };
                     (*status_guard).clone_from(&st);
+                    self.mark_ended_now();
                     (st, code, true)
                 }
                 Ok(None) => ("running".to_string(), None, false),
                 Err(_) => {
                     self.is_alive.store(false, Ordering::Release);
                     *status_guard = "failed".to_string();
+                    self.mark_ended_now();
                     ("failed".to_string(), None, true)
                 }
             }
@@ -674,6 +702,7 @@ impl JobSession {
             }
             self.is_alive.store(false, Ordering::Release);
             *status_guard = "killed".to_string();
+            self.mark_ended_now();
             let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // B008：kill 后同步回收条目（放锁后再进 ProcessManager）。
             drop(status_guard);
@@ -707,6 +736,7 @@ impl JobSession {
         *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
         if *status_guard == "killing" {
             *status_guard = "killed".to_string();
+            self.mark_ended_now();
         }
         drop(status_guard);
         self.emit_settlement_if_needed("killed", code);
@@ -1534,6 +1564,7 @@ pub fn job_start_scoped_with_env(
         command_line,
         pid,
         started_at,
+        ended_at: std::sync::atomic::AtomicU64::new(0),
         child: Mutex::new(Some(child)),
         buffer: ring_buffer,
         stderr_buffer,
@@ -1680,6 +1711,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
         // promoted 作业的进程 pid 未单独暴露（所有权仍在 ProcessManager），固定为 0。
         pid: 0,
         started_at,
+        ended_at: std::sync::atomic::AtomicU64::new(0),
         // 无 Child 所有权：promoted 分支不读该字段。
         child: Mutex::new(None),
         buffer,
@@ -1991,6 +2023,7 @@ pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobLi
                 status,
                 pid: session.pid,
                 started_at: session.started_at,
+                ended_at: session.ended_at(),
                 kind: session.kind.label().to_string(),
                 description: session.description.clone(),
             }
@@ -2028,6 +2061,7 @@ pub fn list_active_jobs_for_session(session_id: &str) -> Vec<JobListItem> {
                 status,
                 pid: session.pid,
                 started_at: session.started_at,
+                ended_at: session.ended_at(),
                 kind: session.kind.label().to_string(),
                 description: session.description.clone(),
             });
@@ -2736,6 +2770,131 @@ mod audit_issue2_tests {
         assert_eq!(clamped.timeout_clamped, Some(true));
         assert_eq!(clamped.requested_timeout_ms, Some(600_000));
         assert_eq!(clamped.effective_timeout_ms, Some(300_000));
+    }
+
+    #[test]
+    fn job_list_populates_ended_at_for_terminal_jobs_and_none_for_running() {
+        let sid = format!(
+            "test-job-ended-at-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+
+        #[cfg(unix)]
+        let (quick_cmd, quick_args) = ("echo", vec!["done".to_string()]);
+        #[cfg(windows)]
+        let (quick_cmd, quick_args) = ("cmd", vec!["/C".to_string(), "echo".to_string(), "done".to_string()]);
+
+        let quick = job_start_scoped(
+            JobStartArgs {
+                command: quick_cmd.to_string(),
+                args: Some(quick_args),
+                cwd: None,
+                timeout_ms: Some(10_000),
+                description: Some("快速结束测试".to_string()),
+            },
+            None,
+            Some(&sid),
+        )
+        .expect("quick job should start");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let quick_item = loop {
+            let list = job_list_scoped(JobListArgs {}, Some(&sid)).expect("job_list should succeed");
+            let item = list
+                .jobs
+                .into_iter()
+                .find(|j| j.job_id == quick.job_id)
+                .expect("quick job should appear in list");
+            if item.status == "completed" {
+                break item;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for quick job to complete; last status: {}",
+                item.status
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(quick_item.status, "completed");
+        let ended_at = quick_item
+            .ended_at
+            .expect("completed job must have ended_at populated");
+        assert!(
+            ended_at >= quick_item.started_at,
+            "ended_at ({ended_at}) must be >= started_at ({})",
+            quick_item.started_at
+        );
+
+        #[cfg(unix)]
+        let (long_cmd, long_args) = ("sleep", vec!["5".to_string()]);
+        #[cfg(windows)]
+        let (long_cmd, long_args) = ("ping", vec!["-n".to_string(), "6".to_string(), "127.0.0.1".to_string()]);
+
+        let long = job_start_scoped(
+            JobStartArgs {
+                command: long_cmd.to_string(),
+                args: Some(long_args),
+                cwd: None,
+                timeout_ms: Some(15_000),
+                description: Some("长驻测试任务".to_string()),
+            },
+            None,
+            Some(&sid),
+        )
+        .expect("long job should start");
+
+        let running_list =
+            job_list_scoped(JobListArgs {}, Some(&sid)).expect("job_list should succeed");
+        let running_item = running_list
+            .jobs
+            .into_iter()
+            .find(|j| j.job_id == long.job_id)
+            .expect("long job should appear in list");
+        assert_eq!(running_item.status, "running");
+        assert!(
+            running_item.ended_at.is_none(),
+            "running job must have ended_at == None"
+        );
+
+        job_kill_scoped(
+            JobKillArgs {
+                job_id: long.job_id.clone(),
+                reason: Some("test cleanup".to_string()),
+            },
+            Some(&sid),
+        )
+        .expect("job_kill should succeed");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let killed_item = loop {
+            let list = job_list_scoped(JobListArgs {}, Some(&sid)).expect("job_list should succeed");
+            let item = list
+                .jobs
+                .into_iter()
+                .find(|j| j.job_id == long.job_id)
+                .expect("killed job should appear in list");
+            if item.status == "killed" {
+                break item;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for job to report killed; last status: {}",
+                item.status
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(killed_item.status, "killed");
+        let killed_ended_at = killed_item
+            .ended_at
+            .expect("killed job must have ended_at populated");
+        assert!(
+            killed_ended_at >= killed_item.started_at,
+            "ended_at ({killed_ended_at}) must be >= started_at ({})",
+            killed_item.started_at
+        );
     }
 
 }

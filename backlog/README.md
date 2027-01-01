@@ -49,7 +49,7 @@ reviewer 看到的就是「这个发布面批次做了什么」。
 | `dedup` | `at, id, context?` | 同 `fingerprint` 去重命中（`occurred_count+1`） |
 | `start` | `at, id, owner, paths[], session_id?` | 进入 `in_progress`（取租约） |
 | `release` | `at, id, owner?` | `in_progress → todo`（释放租约） |
-| `annotate` | `at, id, description?, priority?, depends_on?` | 更新描述/优先级/依赖边（空数组 = 清空依赖） |
+| `annotate` | `at, id, description?, priority?, depends_on?, write_scopes?` | 更新描述/优先级/依赖边/计划写域（空数组 = 清空） |
 | `resolve` | `at, id, evidence` | 闭环（终态；释放租约） |
 
 ## 记录模型（任务行，与 v2 字段逐字一致）
@@ -95,7 +95,7 @@ node scripts/backlog.mjs start B123 --owner lane-1 --paths "a/b.rs,c/d.rs"
 node scripts/backlog.mjs heartbeat B123 --owner lane-1
 node scripts/backlog.mjs release B123
 node scripts/backlog.mjs resolve B123 --evidence "npm test 全绿"
-node scripts/backlog.mjs annotate B123 --priority P2 --description "..." [--depends-on B120]   # --depends-on "" 清空依赖
+node scripts/backlog.mjs annotate B123 --priority P2 --description "..." [--depends-on B120] [--write-scopes "src/a/**"]   # 传 "" 清空对应字段
 node scripts/backlog.mjs list [--surface tui]
 node scripts/backlog.mjs dispatch [--surface tui] [--max-parallel N] [--isolation shared|branch|worktree]   # 只读波次计划
 node scripts/backlog.mjs fold                  # 现算视图（JSON：活跃/批次/问题）

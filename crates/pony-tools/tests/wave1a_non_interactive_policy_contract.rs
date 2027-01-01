@@ -52,7 +52,7 @@ fn non_interactive_never_returns_approval_or_waiting_host_across_all_47_builtins
     .with_authorize_store(auth_store);
 
     let snapshot = ToolRegistrySnapshot::builtin().expect("builtin snapshot");
-    assert_eq!(snapshot.descriptors.len(), 47);
+    assert_eq!(snapshot.descriptors.len(), 48);
 
     for profile in [
         PermissionProfile::ReadOnly,

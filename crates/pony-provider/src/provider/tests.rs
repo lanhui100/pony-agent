@@ -226,6 +226,7 @@
                 "list_agents".to_string(),
                 "send_message".to_string(),
                 "interrupt_agent".to_string(),
+                "update_teammate_scope".to_string(),
                 "drain_inbox".to_string(),
                 "team_task_create".to_string(),
                 "team_task_update".to_string(),
@@ -343,6 +344,7 @@
                 "list_agents".to_string(),
                 "send_message".to_string(),
                 "interrupt_agent".to_string(),
+                "update_teammate_scope".to_string(),
                 "drain_inbox".to_string(),
                 "team_task_create".to_string(),
                 "team_task_update".to_string(),
@@ -818,8 +820,8 @@
         );
         assert_eq!(
             surface_contract_views(&builtin).len(),
-            40,
-            "模型可见产品面 40 项（Wave-61 38 项 + B150/P1 acp_delegate + PR #217 team_task_get）"
+            41,
+            "模型可见产品面 41 项（Wave-61 38 项 + B150/P1 acp_delegate + PR #217 team_task_get + B1797337463915 update_teammate_scope）"
         );
     }
 

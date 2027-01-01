@@ -25,7 +25,7 @@
  *   dedup        {at, id, context?}            同 fingerprint 去重命中
  *   start        {at, id, owner, paths[], session_id?}
  *   release      {at, id, owner?}
- *   annotate     {at, id, description?, priority?, depends_on?}
+ *   annotate     {at, id, description?, priority?, depends_on?, write_scopes?}
  *   resolve      {at, id, evidence}
  *
  * 调度面（可选字段，见 ADR 2026-12-13）：
@@ -362,6 +362,24 @@ function applyEvent(state, event, batch) {
           const deps = [...new Set(event.depends_on)];
           if (deps.length) row.depends_on = deps;
           else delete row.depends_on;
+        }
+      }
+      if (event.write_scopes !== undefined) {
+        if (row.status === 'done') {
+          problems.push(`已闭环任务不得修改 write_scopes：${event.id}`);
+        } else if (!Array.isArray(event.write_scopes)) {
+          problems.push(`annotate(${event.id}) 的 write_scopes 必须是数组`);
+        } else {
+          // 空数组 = 显式清空写域；有值时先校验再按去重写入。
+          const scopes = [...new Set(event.write_scopes)];
+          const scopeErrors = scopes.length ? validateWriteScopes(scopes) : [];
+          if (scopeErrors.length) {
+            problems.push(`annotate(${event.id}) 的 write_scopes 非法：${scopeErrors.join('；')}`);
+          } else if (scopes.length) {
+            row.write_scopes = scopes;
+          } else {
+            delete row.write_scopes;
+          }
         }
       }
       row.updated_at = at;
@@ -1003,12 +1021,17 @@ export function releaseTask(paths, { id, owner, surface }) {
   return { id, batchId, lease };
 }
 
-export function annotateTask(paths, { id, description, priority, dependsOn, surface }) {
+export function annotateTask(paths, { id, description, priority, dependsOn, writeScopes, surface }) {
   requireModel(paths, { write: true });
   const state = fold(paths);
   const row = requireActiveRow(state, id);
-  if (description === undefined && priority === undefined && dependsOn === undefined) {
-    throw new Error('annotate 至少提供 --description、--priority 或 --depends-on');
+  if (
+    description === undefined
+    && priority === undefined
+    && dependsOn === undefined
+    && writeScopes === undefined
+  ) {
+    throw new Error('annotate 至少提供 --description、--priority、--depends-on 或 --write-scopes');
   }
   if (priority !== undefined && !PRIORITIES.includes(priority)) throw new Error(`priority 必须是 ${PRIORITIES.join('|')}`);
   let normalizedDeps;
@@ -1022,6 +1045,16 @@ export function annotateTask(paths, { id, description, priority, dependsOn, surf
     const cycles = wouldCreateCycle(state.rows, id, normalizedDeps);
     if (cycles.length) throw new Error(`依赖边会成环：新增前序 ${cycles.join(', ')} 已（直接或间接）依赖 ${id}`);
   }
+  let normalizedScopes;
+  if (writeScopes !== undefined) {
+    if (row.status === 'done') throw new Error(`${id} 已闭环（done 是终态，不得修改 write_scopes）`);
+    if (!Array.isArray(writeScopes)) throw new Error('write_scopes 必须是数组');
+    normalizedScopes = [...new Set(writeScopes)];
+    if (normalizedScopes.length) {
+      const scopeErrors = validateWriteScopes(normalizedScopes);
+      if (scopeErrors.length) throw new Error(`write_scopes 非法：${scopeErrors.join('；')}`);
+    }
+  }
   const now = new Date().toISOString();
   const { batchId } = appendEvent(paths, {
     kind: 'annotate',
@@ -1029,7 +1062,8 @@ export function annotateTask(paths, { id, description, priority, dependsOn, surf
     id,
     ...(description !== undefined ? { description } : {}),
     ...(priority !== undefined ? { priority } : {}),
-    ...(normalizedDeps !== undefined ? { depends_on: normalizedDeps } : {})
+    ...(normalizedDeps !== undefined ? { depends_on: normalizedDeps } : {}),
+    ...(normalizedScopes !== undefined ? { write_scopes: normalizedScopes } : {})
   }, { surface });
   return { id, batchId };
 }
@@ -1342,8 +1376,8 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
     case 'annotate': {
-      if (missingValue('depends-on')) {
-        console.error('用法: backlog annotate <ID> [--description <s>] [--priority P0..P3] [--depends-on a,b|--depends-on ""]');
+      if (missingValue('depends-on') || missingValue('write-scopes')) {
+        console.error('用法: backlog annotate <ID> [--description <s>] [--priority P0..P3] [--depends-on a,b|--depends-on ""] [--write-scopes p,q|--write-scopes ""]');
         return 2;
       }
       const res = annotateTask(paths, {
@@ -1351,6 +1385,7 @@ export function main(argv = process.argv.slice(2)) {
         description: arg('description'),
         priority: arg('priority'),
         dependsOn: hasFlag('depends-on') ? csv('depends-on') : undefined,
+        writeScopes: hasFlag('write-scopes') ? csv('write-scopes') : undefined,
         surface
       });
       console.log(`[backlog] ${res.id} 已更新注释（批次 ${res.batchId}）`);
@@ -1480,7 +1515,7 @@ export function main(argv = process.argv.slice(2)) {
       return 1;
     }
     default:
-      console.log('用法: backlog {record [--depends-on a,b] [--write-scopes p,q]|list [--surface <s>]|dispatch [--surface <s>] [--max-parallel N] [--isolation shared|branch|worktree]|start|heartbeat|release|resolve|annotate [--depends-on a,b]|reap|fold|lint|doctor|archive [--release <v>] [--before <ISO>] [--dry-run]|verify-archive|batch {new|show}}');
+      console.log('用法: backlog {record [--depends-on a,b] [--write-scopes p,q]|list [--surface <s>]|dispatch [--surface <s>] [--max-parallel N] [--isolation shared|branch|worktree]|start|heartbeat|release|resolve|annotate [--depends-on a,b] [--write-scopes p,q]|reap|fold|lint|doctor|archive [--release <v>] [--before <ISO>] [--dry-run]|verify-archive|batch {new|show}}');
       return 1;
   }
 }

@@ -42,7 +42,7 @@ fn n2_dual_order_47_item_anchoring_gate_for_interactive_full() {
 
     // (a) 定义序：model_tools == builtin_tools() 47 项逐项含序相等（首项 time_now）
     let expected_defs = builtin_tools();
-    assert_eq!(expected_defs.len(), 47, "frozen builtin count must be 47");
+    assert_eq!(expected_defs.len(), 48, "frozen builtin count must be 48");
     let assembled_model_names: Vec<&str> = assembled.model_tools.iter().map(|d| d.name).collect();
     let expected_model_names: Vec<&str> = expected_defs.iter().map(|d| d.name).collect();
     assert_eq!(
@@ -53,8 +53,8 @@ fn n2_dual_order_47_item_anchoring_gate_for_interactive_full() {
 
     // (b) 产品槽位序：snapshot.descriptors == ToolRegistrySnapshot::builtin() 47 项逐项含序相等（首项 workspace_run_command）
     let golden_snapshot = ToolRegistrySnapshot::builtin().expect("builtin snapshot must validate");
-    assert_eq!(golden_snapshot.descriptors.len(), 47);
-    assert_eq!(assembled.snapshot.descriptors.len(), 47);
+    assert_eq!(golden_snapshot.descriptors.len(), 48);
+    assert_eq!(assembled.snapshot.descriptors.len(), 48);
     assert_eq!(
         assembled.snapshot.descriptors[0].identity.primitive_name,
         "workspace_run_command"

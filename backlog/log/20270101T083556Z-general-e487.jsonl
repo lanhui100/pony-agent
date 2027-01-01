@@ -1,0 +1,4 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20270101T083556Z-general-e487","surface":"general","created_at":"2027-01-01T08:35:56.709Z"}
+{"kind":"resolve","at":"2027-01-01T08:35:56.708Z","id":"B1797337463915","evidence":"新增 Lead 专用工具 update_teammate_scope + list_agents 回显 write_scopes；runtime_suite/tools_stop_suite/subagent_boundary_controls_test/contract_view_tests/orchestration::tests 全绿，双独立审查 PASS"}
+{"kind":"resolve","at":"2027-01-01T08:35:57.003Z","id":"B1797300821399","evidence":"Jobs tab 顶部摘要区分运行中/已结束/失败，JobListItem/JobViewRow 冻结终态 ended_at；pony-tools 15/15 + pony-tui 18/18 + 55/55 全绿，双独立审查 PASS"}
+{"kind":"resolve","at":"2027-01-01T08:35:57.309Z","id":"B1797300829187","evidence":"backlog annotate 支持 --write-scopes 覆写/清空、复用校验、done 拦截与 README 更新；vitest tests/backlog-cli.spec.ts 52/52 + lint/doctor 全绿，双独立审查 PASS"}

@@ -25,6 +25,7 @@ pub const TOOL_SPAWN_TEAMMATE: &str = "spawn_teammate";
 pub const TOOL_LIST_AGENTS: &str = "list_agents";
 pub const TOOL_SEND_MESSAGE: &str = "send_message";
 pub const TOOL_INTERRUPT_AGENT: &str = "interrupt_agent";
+pub const TOOL_UPDATE_TEAMMATE_SCOPE: &str = "update_teammate_scope";
 pub const TOOL_DRAIN_INBOX: &str = "drain_inbox";
 pub const TOOL_TEAM_TASK_CREATE: &str = "team_task_create";
 pub const TOOL_TEAM_TASK_UPDATE: &str = "team_task_update";
