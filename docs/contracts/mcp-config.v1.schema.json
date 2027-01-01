@@ -48,7 +48,7 @@
         },
         "url": {
           "type": "string",
-          "format": "uri",
+          "minLength": 1,
           "description": "streamable-http 远端端点 URL（仅允许 http/https，禁止内嵌 userinfo 凭据）。"
         },
         "headers": {
@@ -68,14 +68,12 @@
         "toolLoading": {
           "type": "string",
           "enum": ["auto", "eager", "on-demand"],
-          "default": "auto",
-          "description": "渐进式披露加载策略（同时兼容 tool_loading）：auto 在单 server > 15 或总工具数 > 25 时自动延迟。"
+          "description": "渐进式披露加载策略（默认 auto；同时兼容 tool_loading）：auto 在单 server > 15 或总工具数 > 25 时自动延迟。"
         },
         "connectMode": {
           "type": "string",
           "enum": ["eager", "lazy"],
-          "default": "eager",
-          "description": "建连时机（同时兼容 connect_mode）：lazy 启动期零建连，首次 tool_search 或调用时按策略守卫按需唤醒。"
+          "description": "建连时机（默认 eager；同时兼容 connect_mode）：lazy 启动期零建连，首次 tool_search 或调用时按策略守卫按需唤醒。"
         },
         "description": {
           "type": "string",
