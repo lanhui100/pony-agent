@@ -281,7 +281,11 @@ fn harness() -> &'static TestHarness {
         let script_str = script_path.to_string_lossy().to_string();
         let log_str = log_path.to_string_lossy().to_string();
 
-        let python_cmd = if cfg!(windows) { "python" } else { "python3" };
+        let python_cmd = if std::env::consts::OS == "windows" {
+            "python"
+        } else {
+            "python3"
+        };
         let acp_config = json!([
             {
                 "id": "fake-phase1b",
