@@ -586,6 +586,7 @@ jobs:
         if: steps.pony_cache.outputs.cache-hit != 'true'
         with:
           prefix-key: v0-rust-review-warm
+          shared-key: pony-review-build
           workspaces: trusted-base -> target
       - name: Linux system deps (dbus / openssl / pkg-config)
         if: steps.pony_cache.outputs.cache-hit != 'true'

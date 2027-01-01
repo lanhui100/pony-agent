@@ -21,16 +21,16 @@ Status: implemented
    - `scripts/pr-review.mjs`：新增并导出 `formatRunMetaParts(meta)`（清洗 `\r`/`\n`/`` ` `` 后再 `trim()`，忽略负值与非有限耗时）；在 `renderMarkdownReport`、`renderFailClosedMarkdown` 与 `finalPayload` 统一透出 `session_id` / `turn_id` / `duration_ms`；升级 `readFailureDiagFromStdout` 返回 `{ excerpt, sessionId, turnId }`，确保非零退出与总超时路径也在 Fail-Closed 报告中保留运行元数据。
    - `scripts/pr-review.spec.mjs`：新增第 15 节回归测试，覆盖 workflow OTel 接线与非打印约束、`formatRunMetaParts` 清洗边界、嵌入 JSON 兼容性及 `readFailureDiagFromStdout` 双形态失败封套解析。
 2. **缓解 `pony` 二进制缓存未命中时的冷编译惩罚（保持严格只读与受信主干隔离）**：
-   - `.github/workflows/ci.yml`：`warm-pony-review-cache` 触发条件扩展为 `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'`，使手动补跑主干 CI 时也能同步预热缓存；仍不进入 `verify.needs`。
-   - `.github/workflows/pr-review.yml`：保持 `actions/cache/restore@v4` 纯只读恢复与完全一致的 `pony-linux-x86_64-v1-${{ hashFiles(...) }}` 精确 key；在 `pony_cache` 未命中分支新增纯只读 `Swatinem/rust-cache@v2`（`prefix-key: v0-rust-review-warm`、`workspaces: trusted-base -> target`、`save-if: "false"`），并为回退构建步骤对齐 `CARGO_INCREMENTAL=0` / `PONY_BUILD_LANE=0` / `CARGO_BUILD_JOBS=4`。
-   - `scripts/pr-review.spec.mjs`：更新第 12 节契约断言，机械锁死上述只读缓存复用与 `workflow_dispatch` 预热条件。
+   - `.github/workflows/ci.yml`：`warm-pony-review-cache` 触发条件扩展为 `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'`，并在其 `Swatinem/rust-cache@v2` 步骤显式配置 `shared-key: pony-review-build`（避免默认以 `GITHUB_JOB` 作为 key 段导致跨 job 无法命中）；仍不进入 `verify.needs`。
+   - `.github/workflows/pr-review.yml`：保持 `actions/cache/restore@v4` 纯只读恢复与完全一致的 `pony-linux-x86_64-v1-${{ hashFiles(...) }}` 精确 key；在 `pony_cache` 未命中分支新增纯只读、fail-open（`continue-on-error: true`）的 `Swatinem/rust-cache@v2`（`prefix-key: v0-rust-review-warm`、`shared-key: pony-review-build`、`workspaces: trusted-base -> target`、`save-if: "false"`），并为回退构建步骤对齐 `CARGO_INCREMENTAL=0` / `PONY_BUILD_LANE=0` / `CARGO_BUILD_JOBS=4`。
+   - `scripts/pr-review.spec.mjs`：更新第 12 节静态契约断言，校验两端 `Swatinem/rust-cache@v2` 的 `prefix-key` / `shared-key` / `workspaces` 逐字对齐，以及 `pr-review.yml` 的只读与 `continue-on-error: true` 配置（真实跨 job 命中效果由合并后主干预热及首次缓存未命中 run 日志验证）。
 3. **校准 `.agents/skills/pr-review/SKILL.md` 中的 ADR 治理 P1/P2 粒度**：
    - 明确 **P1 阻断** 仅适用于：(a) 同提交 ADR/账本/文档与真实 `git diff` 矛盾或存在证据造假；(b) 变更触及对外契约（接口/协议/CLI 退出码/环境变量）、跨模块架构行为、安全边界/白名单或命中 `.github/redline-paths.txt` 红线路径却缺失同提交 ADR 或契约文档更新。
    - 明确局部单点缺陷修复、内部实现微调、测试补齐或小范围文案/样式修正（未改变对外契约、安全边界且未命中红线路径）若无 ADR 仅可作为 **P2 非阻断** 写入 `notes`，严禁仅因“缺少 ADR”阻断合并，并在 `scripts/pr-review.spec.mjs` 增设回归断言。
 
 ## Alternatives considered
 
-1. **在 `pr-review.yml` 的 `pony_cache` 增加 `restore-keys: pony-linux-x86_64-v1-` 直接复用旧主干 `pony` 二进制**。否决：当主干同时演进了 `scripts/pr-review.mjs` 调用参数与 `pony-cli` 参数面时，复用陈旧二进制可能引发未知参数导致 Fail-Closed 误阻断；改为在未命中时以只读 `Swatinem/rust-cache@v2`（`save-if: "false"`）加速编译当前 `trusted-base` 源码，既保证二进制与主干 100% 同版本，又把回退构建从全量冷编降为增量重编。
+1. **在 `pr-review.yml` 的 `pony_cache` 增加 `restore-keys: pony-linux-x86_64-v1-` 直接复用旧主干 `pony` 二进制**。否决：当主干同时演进了 `scripts/pr-review.mjs` 调用参数与 `pony-cli` 参数面时，复用陈旧二进制可能引发未知参数导致 Fail-Closed 误阻断；改为在未命中时通过同 `shared-key` 的只读 `Swatinem/rust-cache@v2`（`save-if: "false"`）加速编译当前 `trusted-base` 源码，既保证二进制与主干 100% 同版本，又把回退构建从全量冷编降为复用缓存重编。
 2. **使用 `sed`/`tr` 在 shell 中裁剪 `PONY_OTEL_TOKEN` 与 `OTEL_EXPORTER_OTLP_ENDPOINT`**。否决：`tr -d '[:space:]'` 会破坏 `Bearer <token>` 内部空格，而 `sed` 按行裁剪会残留前导换行或多行 secret；改为利用同步骤已就绪的 `node -e` 执行单行严格校验与 `^https?://\S+$` 端点校验，语义更确定且无命令注入面。
 3. **完全取消 ADR 的 P1 阻断能力，全部降级为 P2**。否决：#403 与 #406 已证明审查员对 ADR/证据矛盾的 P1 拦截极具价值；保留“矛盾造假 + 重大契约/架构/红线缺失 ADR”为 P1，仅将局部小修缺 ADR 降级为 P2，可在不削弱治理防线的前提下消除误阻断。
 

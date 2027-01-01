@@ -1055,11 +1055,10 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   );
   assert.match(ciWf, /uses:\s*actions\/cache\/restore@v4/);
   assert.match(ciWf, /uses:\s*actions\/cache\/save@v4/);
-  // 12b2. pr-review.yml 在 pony 二进制缓存未命中时，必须以纯只读方式（save-if: "false"）复用同一 prefix-key 的 Rust 编译缓存
-  assert.match(prWf, /uses:\s*Swatinem\/rust-cache@v2/);
-  assert.match(prWf, /prefix-key:\s*v0-rust-review-warm/);
-  assert.match(prWf, /workspaces:\s*trusted-base -> target/);
-  assert.match(prWf, /save-if:\s*"false"/);
+  // 12b2. pr-review.yml 与 ci.yml 必须在 Swatinem/rust-cache@v2 上对齐 prefix-key / shared-key / workspaces，
+  // 且 pr-review.yml 必须为纯只读（save-if: "false"）+ 失败不阻断（continue-on-error: true）
+  assert.match(ciWf, /prefix-key:\s*v0-rust-review-warm[\s\S]{0,120}shared-key:\s*pony-review-build[\s\S]{0,120}workspaces:\s*trusted-base -> target/);
+  assert.match(prWf, /continue-on-error:\s*true[\s\S]{0,120}uses:\s*Swatinem\/rust-cache@v2[\s\S]{0,160}prefix-key:\s*v0-rust-review-warm[\s\S]{0,120}shared-key:\s*pony-review-build[\s\S]{0,120}workspaces:\s*trusted-base -> target[\s\S]{0,120}save-if:\s*"false"/);
   const verifyNeedsMatch = ciWf.match(/^\s*verify:\s*\r?\n\s*needs:\s*\[([^\]]+)\]/m);
   assert.ok(verifyNeedsMatch, "ci.yml 必须存在 verify.needs");
   assert.ok(

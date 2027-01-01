@@ -426,9 +426,11 @@ jobs:
           rustflags: ""
       - name: Restore Rust build cache (read-only; cache miss fallback)
         if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0-rust-review-warm
+          shared-key: pony-review-build
           workspaces: trusted-base -> target
           save-if: "false"
       - name: Linux system deps (dbus / openssl / pkg-config)
