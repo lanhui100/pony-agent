@@ -501,4 +501,70 @@ describe("Wave-11 状态条契约（组件级）", () => {
     });
     expect(retryingMode?.mode).toBe("retrying");
   });
+
+  it("尾部总高度不变量：状态行挂载/卸载与状态切换期间（含 composer 缓冲补偿）内容列尾部高度恒定为 220px", async () => {
+    const { store, wrapper } = setupWorkspace();
+    const ROW = '[data-testid="workspace-runtime-status-row"]';
+    const BUFFER = '[data-testid="workspace-composer-buffer"]';
+    const EXPECTED_TOTAL_TAIL_PX = 220;
+    const FIXED_ROW_PX = 36; // h-9 = 2.25rem = 36px（pt-2 8px + h-7 28px）
+
+    const readTailLayout = () => {
+      const row = wrapper.find(ROW);
+      const slot = wrapper.find(SLOT);
+      const buffer = wrapper.get(BUFFER);
+      const bufferHeightPx = Number.parseFloat((buffer.element as HTMLElement).style.height || "0");
+      if (row.exists()) {
+        expect(row.classes()).toContain("h-9");
+        expect(row.classes()).toContain("pt-2");
+        expect(row.classes()).toContain("overflow-hidden");
+        expect(slot.classes()).toContain("h-7");
+        expect(slot.classes()).toContain("overflow-hidden");
+      }
+      return {
+        hasRow: row.exists(),
+        bufferHeightPx,
+        totalTailPx: (row.exists() ? FIXED_ROW_PX : 0) + bufferHeightPx
+      };
+    };
+
+    // 1. 空闲态（agentRuntimeStatus === null）：无状态行，buffer 占满 220px
+    patchBase(store);
+    await flush();
+    expect(readTailLayout()).toEqual({
+      hasRow: false,
+      bufferHeightPx: EXPECTED_TOTAL_TAIL_PX,
+      totalTailPx: EXPECTED_TOTAL_TAIL_PX
+    });
+
+    // 2. 进入思考态：状态行挂载（36px），buffer 自动扣减为 184px，总高度仍为 220px
+    patchThinking(store);
+    await flush();
+    expect(readTailLayout()).toEqual({
+      hasRow: true,
+      bufferHeightPx: EXPECTED_TOTAL_TAIL_PX - FIXED_ROW_PX,
+      totalTailPx: EXPECTED_TOTAL_TAIL_PX
+    });
+
+    // 3. 切换为工具执行态与错误态：高度与缓冲保持不变
+    patchToolRunning(store);
+    await flush();
+    expect(readTailLayout().totalTailPx).toBe(EXPECTED_TOTAL_TAIL_PX);
+
+    patchError(store);
+    await flush();
+    expect(readTailLayout().totalTailPx).toBe(EXPECTED_TOTAL_TAIL_PX);
+
+    // 4. 回到空闲态（turn 结束 / notice 清除）：状态行卸载，buffer 恢复 220px，总高度零变化
+    patchBase(store);
+    await flush();
+    expect(readTailLayout()).toEqual({
+      hasRow: false,
+      bufferHeightPx: EXPECTED_TOTAL_TAIL_PX,
+      totalTailPx: EXPECTED_TOTAL_TAIL_PX
+    });
+
+    // 5. CSS 隔离门禁：.runtime-status-row 必须声明 contain: layout style
+    expect(homeWorkspaceSource).toMatch(/\.runtime-status-row\s*\{[^}]*contain:\s*layout\s+style/);
+  });
 });

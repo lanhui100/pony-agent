@@ -949,6 +949,325 @@ impl SessionStore {
         self.persist_session_and_trace_change(&session_key, mutation);
         Ok(self.snapshot_for_session(&session_key))
     }
+
+    /// 检查 `turn_id` 是否已落盘到会话 `history` 中（供持写锁路径做原子去重，避免读锁-写锁 TOCTOU）。
+    pub fn has_turn_in_history(&self, session_id: Option<&str>, turn_id: &str) -> bool {
+        let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID);
+        let Some(session) = self.sessions.get(session_key) else {
+            return false;
+        };
+        session
+            .history
+            .iter()
+            .any(|message| message.turn_id.as_deref() == Some(turn_id))
+    }
+
+    /// 当 C5 监督者或 watchdog 先行落盘了合成版中断轮次，而后台 worker 随后带着真实
+    /// `hop_records` 返回时，原地升级尾部该 `turn_id` 的历史助手检查点、native transcript
+    /// 与 trace，绝不重复追加历史轮次、不新增重复历史节点、也不触发第二条终态事件。
+    pub fn upgrade_trailing_interrupted_turn_with_trace(
+        &mut self,
+        session_id: Option<&str>,
+        turn_id: &str,
+        user_message: &str,
+        assistant_message: &str,
+        provider_native_transcript: Vec<Value>,
+        trace: Option<TurnTraceRecord>,
+    ) -> bool {
+        if provider_native_transcript.is_empty() || turn_id.trim().is_empty() {
+            return false;
+        }
+        let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID).to_string();
+        let Some(existing) = self.sessions.get(&session_key) else {
+            return false;
+        };
+        if existing.history.len() < 2 {
+            return false;
+        }
+        let last_idx = existing.history.len() - 1;
+        let prev_idx = last_idx - 1;
+        let trailing_matches = existing.history[prev_idx].turn_id.as_deref() == Some(turn_id)
+            && existing.history[last_idx].turn_id.as_deref() == Some(turn_id)
+            && existing.history[last_idx].role == "assistant"
+            && matches!(
+                existing.history[last_idx].kind,
+                Some(HistoryMessageKind::Cancelled | HistoryMessageKind::Error)
+            );
+        if !trailing_matches {
+            return false;
+        }
+
+        let mut staged = existing.clone();
+        if !apply_upgraded_transcript_tail(
+            &mut staged,
+            prev_idx,
+            user_message,
+            provider_native_transcript,
+        ) {
+            return false;
+        }
+
+        let clean_assistant = pony_protocol::dsml::strip_dsml_protocol_text(assistant_message);
+        if !clean_assistant.trim().is_empty() {
+            staged.history[last_idx].content.clone_from(&clean_assistant);
+            if let Some(display_last) = staged.display_history.last_mut() {
+                if display_last.role == "assistant"
+                    && display_last.turn_id.as_deref() == Some(turn_id)
+                {
+                    display_last.content = clean_assistant;
+                }
+            }
+        }
+
+        let upserted_trace = upsert_upgraded_turn_trace(
+            &mut staged,
+            self.prepare_trace_for_commit(&session_key, trace),
+        );
+
+        refresh_session_metadata(&mut staged, true);
+        if !update_trailing_cancelled_history_node_in_place(&mut staged, turn_id) {
+            commit_history_node_from_live_state(&mut staged, HistoryNodeKind::TurnCancelled, None);
+        }
+
+        if self.backend.supports_turn_events() && session_is_persistable(&staged) {
+            if let Some(node) = staged.history_nodes.last().cloned() {
+                let mut commands = vec![
+                    PersistCommand::CompactHistory {
+                        epoch: 1,
+                        session_id: session_key.clone(),
+                        node,
+                        transcript: staged.provider_native_transcript.clone(),
+                        summary_message: String::new(),
+                    },
+                    PersistCommand::UpdateCursor {
+                        epoch: 1,
+                        session_id: session_key.clone(),
+                        cursor: staged.history_cursor.clone(),
+                    },
+                    PersistCommand::ReplaceHistory {
+                        epoch: 1,
+                        session_id: session_key.clone(),
+                        messages: staged.history.clone(),
+                    },
+                    PersistCommand::UpdateSessionMeta {
+                        epoch: 1,
+                        session_id: session_key.clone(),
+                        meta_patch: SessionMetaPatch {
+                            title: Some(staged.title.clone()),
+                            title_override: Some(staged.title_override.clone()),
+                            archived: Some(staged.archived),
+                            summary: Some(staged.summary.clone()),
+                            turn_count: Some(staged.turn_count),
+                            last_referenced_file: staged.last_referenced_file.clone(),
+                            updated_at_ms: Some(staged.updated_at_ms),
+                        },
+                    },
+                ];
+                if let Some((trace_item, trace_order)) = upserted_trace {
+                    commands.push(PersistCommand::AppendTrace {
+                        epoch: 1,
+                        session_id: session_key.clone(),
+                        trace: trace_item,
+                        trace_order,
+                    });
+                }
+                let outcome = self.backend.persist_commands_batch(commands);
+                if !matches!(outcome, PersistCommandOutcome::Succeeded) {
+                    report_index_deferred(&session_key, &outcome);
+                }
+            }
+        } else {
+            self.save_session_state_to_backend(&session_key, &staged);
+        }
+
+        self.sessions.insert(session_key, staged);
+        true
+    }
+}
+
+/// 判定并替换（或追加）尾部中断轮次的 `provider_native_transcript`。
+/// 若尾部已属于本轮且非合成中断片段（例如已升级过），返回 `false` 保持幂等。
+fn apply_upgraded_transcript_tail(
+    staged: &mut SessionState,
+    prev_idx: usize,
+    user_message: &str,
+    provider_native_transcript: Vec<Value>,
+) -> bool {
+    let history_user_count = staged.history.iter().filter(|msg| msg.role == "user").count();
+    let transcript_user_count = staged
+        .provider_native_transcript
+        .iter()
+        .filter(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+        .count();
+    let tail_belongs_to_current_turn = transcript_user_count >= history_user_count;
+    let expected_user = staged.history[prev_idx].content.trim().to_string();
+    let fallback_user = user_message.trim();
+    if let Some(last_user_idx) = staged
+        .provider_native_transcript
+        .iter()
+        .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+    {
+        if tail_belongs_to_current_turn {
+            let transcript_user =
+                extract_transcript_user_text(&staged.provider_native_transcript[last_user_idx]);
+            let matches_turn_user = !transcript_user.is_empty()
+                && (transcript_user == expected_user
+                    || (!fallback_user.is_empty() && transcript_user == fallback_user));
+            if !matches_turn_user {
+                return false;
+            }
+            if !is_synthetic_interrupted_tail(&staged.provider_native_transcript[last_user_idx..]) {
+                return false;
+            }
+            staged.provider_native_transcript.truncate(last_user_idx);
+        }
+    }
+    staged
+        .provider_native_transcript
+        .extend(provider_native_transcript);
+    true
+}
+
+fn is_synthetic_interrupted_tail(tail: &[Value]) -> bool {
+    let is_synthetic_call_id = |id: &str| {
+        id.starts_with("interrupted_closed_")
+            || id.starts_with("interrupted_pending_")
+            || id.starts_with("interrupted_step_")
+    };
+    let has_synthetic_call_id = tail.iter().any(|msg| {
+        msg.get("tool_call_id")
+            .and_then(Value::as_str)
+            .is_some_and(is_synthetic_call_id)
+            || msg
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| {
+                    calls.iter().any(|call| {
+                        call.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_synthetic_call_id)
+                    })
+                })
+    });
+    let has_real_tool_call = tail.iter().any(|msg| {
+        msg.get("tool_call_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !is_synthetic_call_id(id))
+            || msg
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| {
+                    calls.iter().any(|call| {
+                        call.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !is_synthetic_call_id(id))
+                    })
+                })
+    });
+    let has_interrupted_note = tail.iter().any(|msg| {
+        msg.get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains(crate::session::UPSTREAM_INTERRUPTED_NOTE))
+            || msg
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(crate::session::UPSTREAM_INTERRUPTED_NOTE))
+    });
+    has_synthetic_call_id || (!has_real_tool_call && has_interrupted_note)
+}
+
+fn upsert_upgraded_turn_trace(
+    staged: &mut SessionState,
+    prepared: Option<TurnTraceRecord>,
+) -> Option<(TurnTraceRecord, usize)> {
+    let mut trace_item = prepared?;
+    if let Some(pos) = staged
+        .turn_trace_history
+        .iter()
+        .position(|item| item.turn_id == trace_item.turn_id)
+    {
+        let prev = &staged.turn_trace_history[pos];
+        if trace_item.event_id.is_none() {
+            trace_item.event_id.clone_from(&prev.event_id);
+        }
+        if trace_item.event_type.is_none() {
+            trace_item.event_type.clone_from(&prev.event_type);
+        }
+        if trace_item.event_version.is_none() {
+            trace_item.event_version.clone_from(&prev.event_version);
+        }
+        if trace_item.sequence.is_none() {
+            trace_item.sequence = prev.sequence;
+        }
+        if trace_item.emitted_at_ms.is_none() {
+            trace_item.emitted_at_ms = prev.emitted_at_ms;
+        }
+        staged.turn_trace_history[pos] = trace_item.clone();
+        Some((trace_item, pos))
+    } else {
+        staged.turn_trace_history.push(trace_item.clone());
+        let pos = staged.turn_trace_history.len().saturating_sub(1);
+        Some((trace_item, pos))
+    }
+}
+
+fn update_trailing_cancelled_history_node_in_place(
+    staged: &mut SessionState,
+    turn_id: &str,
+) -> bool {
+    let Some(last_node) = staged.history_nodes.last_mut() else {
+        return false;
+    };
+    if last_node.turn_id.as_deref() != Some(turn_id)
+        || last_node.kind != HistoryNodeKind::TurnCancelled
+    {
+        return false;
+    }
+    last_node.summary.clone_from(&staged.summary);
+    last_node.title.clone_from(&staged.title);
+    last_node.history.clone_from(&staged.history);
+    last_node
+        .provider_native_transcript
+        .clone_from(&staged.provider_native_transcript);
+    last_node
+        .turn_trace_history
+        .clone_from(&staged.turn_trace_history);
+    last_node.turn_trace_refs = Some(
+        staged
+            .turn_trace_history
+            .iter()
+            .map(|t| crate::session::TurnTraceRef {
+                turn_id: t.turn_id.clone(),
+                updated_at_ms: t.updated_at,
+                version: None,
+            })
+            .collect(),
+    );
+    last_node.turn_count = staged.turn_count;
+    last_node
+        .last_referenced_file
+        .clone_from(&staged.last_referenced_file);
+    last_node.event_seq_range = None;
+    true
+}
+
+/// 从 native transcript 的 user 消息中提取归一化文本，兼容纯字符串与多模态内容数组。
+fn extract_transcript_user_text(msg: &Value) -> String {
+    match msg.get("content") {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -1002,5 +1321,253 @@ mod phase1_materialize_tests {
         assert_eq!(materialize_turn_display_text(&events[..2], 0, Some("t1")).as_deref(), Some("old"));
         let (user, _) = materialize_turn_messages(&events, 0, Some("t1")).expect("matched");
         assert_eq!(user.as_deref(), Some("third"));
+    }
+
+    #[test]
+    fn upgrade_trailing_interrupted_turn_sqlite_reload_idempotent_and_no_dup_node() {
+        use crate::session::backend::SeparateTraceTableMode;
+        use crate::sqlite_session::SqliteSessionBackend;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pony-storage-upgrade-sqlite-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("sessions.db");
+        let sid = "sess-upgrade-sqlite";
+
+        let real_transcript = vec![
+            serde_json::json!({"role": "user", "content": "继续"}),
+            serde_json::json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_real_sqlite_1",
+                    "type": "function",
+                    "function": {"name": "Run", "arguments": "{\"cmd\":\"pytest\"}"}
+                }]
+            }),
+            serde_json::json!({
+                "role": "tool",
+                "tool_call_id": "call_real_sqlite_1",
+                "content": "SQLITE_REAL_HOP_OUTPUT"
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": crate::session::UPSTREAM_INTERRUPTED_NOTE
+            }),
+        ];
+
+        {
+            let backend = Box::new(SqliteSessionBackend::new_with_trace_mode(
+                db_path.clone(),
+                SeparateTraceTableMode::WriteSeparate,
+            ));
+            let mut store = SessionStore::with_backend(backend);
+            // Turn 11
+            let _ = store.append_turn_with_kind_and_trace_fallible(
+                Some(sid),
+                "继续",
+                "Turn 11 完成",
+                Some(vec![
+                    serde_json::json!({"role": "user", "content": "继续"}),
+                    serde_json::json!({"role": "assistant", "content": "Turn 11 完成"}),
+                ]),
+                Vec::new(),
+                None,
+                Some("turn-11"),
+                None,
+            );
+            // Turn 12 synthetic interrupted closeout
+            let _ = store.append_turn_with_kind_and_trace_fallible(
+                Some(sid),
+                "继续",
+                "[中断轮次检查点] 合成摘要",
+                Some(vec![
+                    serde_json::json!({"role": "user", "content": "继续"}),
+                    serde_json::json!({
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "interrupted_step_0",
+                            "type": "function",
+                            "function": {"name": "Run", "arguments": "{}"}
+                        }]
+                    }),
+                    serde_json::json!({
+                        "role": "tool",
+                        "tool_call_id": "interrupted_step_0",
+                        "content": "SYNTHETIC_SUMMARY"
+                    }),
+                    serde_json::json!({
+                        "role": "assistant",
+                        "content": crate::session::UPSTREAM_INTERRUPTED_NOTE
+                    }),
+                ]),
+                Vec::new(),
+                Some(HistoryMessageKind::Cancelled),
+                Some("turn-12"),
+                None,
+            );
+
+            // First upgrade succeeds and updates the existing Turn 12 HistoryNode in place
+            let upgraded = store.upgrade_trailing_interrupted_turn_with_trace(
+                Some(sid),
+                "turn-12",
+                "继续",
+                "真实 worker 检查点文本",
+                real_transcript.clone(),
+                None,
+            );
+            assert!(upgraded, "首次原地升级应成功");
+            let turn12_nodes = store
+                .sessions
+                .get(sid)
+                .expect("session exists")
+                .history_nodes
+                .iter()
+                .filter(|n| n.turn_id.as_deref() == Some("turn-12"))
+                .count();
+            assert_eq!(turn12_nodes, 1, "原地升级不得为同一 turn_id 新增第二个 HistoryNode");
+
+            // Second upgrade is idempotent no-op (must NOT duplicate real_transcript)
+            let upgraded_again = store.upgrade_trailing_interrupted_turn_with_trace(
+                Some(sid),
+                "turn-12",
+                "继续",
+                "真实 worker 检查点文本",
+                real_transcript.clone(),
+                None,
+            );
+            assert!(!upgraded_again, "重复升级必须幂等返回 false，禁止重复追加 transcript");
+        }
+
+        // Reload from SQLite and verify persistence parity
+        {
+            let backend = Box::new(SqliteSessionBackend::new_with_trace_mode(
+                db_path,
+                SeparateTraceTableMode::WriteSeparate,
+            ));
+            let store = SessionStore::with_backend(backend);
+            let session = store.sessions.get(sid).expect("reloaded session exists");
+            assert_eq!(session.history.len(), 4);
+            assert_eq!(session.history[3].content, "真实 worker 检查点文本");
+            let serialized = serde_json::to_string(&session.provider_native_transcript)
+                .expect("serialize reloaded transcript");
+            assert!(serialized.contains("Turn 11 完成"), "不得丢失 Turn 11: {serialized}");
+            assert!(serialized.contains("SQLITE_REAL_HOP_OUTPUT"), "重启后应保留升级后的真实 hop: {serialized}");
+            assert!(!serialized.contains("interrupted_step_"), "旧合成片段应已被替换: {serialized}");
+            assert_eq!(
+                serialized.matches("call_real_sqlite_1").count(),
+                2,
+                "call_id 只应在 tool_calls 与 tool 结果各出现 1 次（不得重复追加）: {serialized}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrade_trailing_interrupted_turn_preserves_prior_synthetic_same_text_and_handles_multimodal() {
+        // Case A: Turn 11 is synthetic cancelled "继续"; Turn 12 is 0-step cancelled "继续" (transcript=None).
+        // Upgrading Turn 12 must NOT truncate Turn 11.
+        let mut store = SessionStore::new();
+        let sid_a = "sess-same-text-prior-synthetic";
+        let _ = store.append_turn_with_kind_and_trace_fallible(
+            Some(sid_a),
+            "继续",
+            "Turn 11 合成检查点",
+            Some(vec![
+                serde_json::json!({"role": "user", "content": "继续"}),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": crate::session::UPSTREAM_INTERRUPTED_NOTE
+                }),
+            ]),
+            Vec::new(),
+            Some(HistoryMessageKind::Cancelled),
+            Some("turn-11"),
+            None,
+        );
+        let _ = store.append_turn_with_kind_and_trace_fallible(
+            Some(sid_a),
+            "继续",
+            "Turn 12 0-step 检查点",
+            None,
+            Vec::new(),
+            Some(HistoryMessageKind::Cancelled),
+            Some("turn-12"),
+            None,
+        );
+        let upgraded_a = store.upgrade_trailing_interrupted_turn_with_trace(
+            Some(sid_a),
+            "turn-12",
+            "继续",
+            "Turn 12 真实文本",
+            vec![
+                serde_json::json!({"role": "user", "content": "继续"}),
+                serde_json::json!({"role": "assistant", "content": "Turn 12 真实结果"}),
+            ],
+            None,
+        );
+        assert!(upgraded_a);
+        let user_count_a = store.sessions[sid_a]
+            .provider_native_transcript
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .count();
+        assert_eq!(user_count_a, 2, "不得误截 Turn 11 的同名合成中断 transcript");
+
+        // Case B: Multimodal user content array in synthetic Turn 12 is matched and replaced cleanly.
+        let sid_b = "sess-multimodal-upgrade";
+        let _ = store.append_turn_with_kind_and_trace_fallible(
+            Some(sid_b),
+            "继续",
+            "合成检查点",
+            Some(vec![
+                serde_json::json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "继续"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+                    ]
+                }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "interrupted_step_0",
+                        "type": "function",
+                        "function": {"name": "Run", "arguments": "{}"}
+                    }]
+                }),
+                serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": "interrupted_step_0",
+                    "content": "SYNTH_MM"
+                }),
+            ]),
+            Vec::new(),
+            Some(HistoryMessageKind::Cancelled),
+            Some("turn-mm"),
+            None,
+        );
+        let upgraded_b = store.upgrade_trailing_interrupted_turn_with_trace(
+            Some(sid_b),
+            "turn-mm",
+            "继续",
+            "真实多模态升级",
+            vec![
+                serde_json::json!({"role": "user", "content": "继续"}),
+                serde_json::json!({"role": "assistant", "content": "REAL_MM_OK"}),
+            ],
+            None,
+        );
+        assert!(upgraded_b);
+        let serialized_b = serde_json::to_string(&store.sessions[sid_b].provider_native_transcript)
+            .expect("serialize multimodal");
+        assert!(serialized_b.contains("REAL_MM_OK"));
+        assert!(!serialized_b.contains("interrupted_step_"), "多模态旧合成片段应被替换: {serialized_b}");
     }
 }

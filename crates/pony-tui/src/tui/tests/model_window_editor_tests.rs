@@ -718,9 +718,9 @@ fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallbac
     let raw = registry_json(&state);
     assert_eq!(raw["providers"][0]["models"][0]["alias"], serde_json::json!("主力小马"));
 
-    // 1. 状态栏（输入框右下方）：优先显示别名，未设别名的模型兜底显示原名称
+    // 1. 状态栏（输入框右下方）：优先显示别名，未设别名的模型兜底显示模型名称
     assert_eq!(state.resolve_model_display_label("model-declared"), "主力小马");
-    assert_eq!(state.resolve_model_display_label("model-undeclared"), "model-undeclared");
+    assert_eq!(state.resolve_model_display_label("model-undeclared"), "Undeclared");
     let status = crate::tui::status_bar::status_line(&state, 100).to_string();
     assert!(status.contains("主力小马"), "输入框右下方状态栏应优先显示别名：{status}");
 
@@ -778,8 +778,8 @@ fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallbac
         "子智能体后方应优先显示模型别名：{drawer_text}"
     );
     assert!(
-        drawer_text.contains("日志检索 model-undeclared"),
-        "未配置别名的子智能体应以原名称兜底：{drawer_text}"
+        drawer_text.contains("日志检索 Undeclared"),
+        "未配置别名的子智能体应以模型名称兜底：{drawer_text}"
     );
 
     // 4. 启动页（Splash）应优先展示别名
@@ -823,9 +823,9 @@ fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallbac
     });
     let hist_text = all_text(&screen(&mut state, 100, 30));
     assert!(hist_text.contains("历史审查 主力小马"), "历史子智能体应显示别名：{hist_text}");
-    assert!(hist_text.contains("历史检索 model-undeclared"), "历史子智能体未设别名应兜底原名：{hist_text}");
+    assert!(hist_text.contains("历史检索 Undeclared"), "历史子智能体未设别名应兜底模型名称：{hist_text}");
 
-    // 6. 在 TUI 编辑器中清空别名并保存后，缓存立即清理并回退原名称
+    // 6. 在 TUI 编辑器中清空别名并保存后，缓存立即清理并回退模型名称
     state.task_center = None;
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("reopen editor");
@@ -833,9 +833,9 @@ fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallbac
     assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
     let raw_after_clear = registry_json(&state);
     assert!(raw_after_clear["providers"][0]["models"][0].get("alias").is_none());
-    assert_eq!(state.resolve_model_display_label("model-declared"), "model-declared");
+    assert_eq!(state.resolve_model_display_label("model-declared"), "Declared 200K");
     let status_after_clear = crate::tui::status_bar::status_line(&state, 100).to_string();
-    assert!(status_after_clear.contains("model-declared"), "清空别名后状态栏应回退原名称：{status_after_clear}");
+    assert!(status_after_clear.contains("Declared 200K"), "清空别名后状态栏应回退模型名称：{status_after_clear}");
 }
 
 #[test]
@@ -904,9 +904,9 @@ fn cross_provider_same_model_alias_does_not_leak_and_discovery_preserves_alias()
     };
     crate::sync_model_preferences_from_view(&mut state, &view);
 
-    // 当前提供商 provider-b 下的 gpt-4 未设别名：不得串用 provider-a 的「A主力」
-    assert_eq!(state.resolve_model_display_label("gpt-4"), "gpt-4");
-    assert_eq!(state.resolve_model_display_label("provider-b/gpt-4"), "provider-b/gpt-4");
+    // 当前提供商 provider-b 下的 gpt-4 未设别名：不得串用 provider-a 的「A主力」，显示自身模型名称
+    assert_eq!(state.resolve_model_display_label("gpt-4"), "GPT-4 B");
+    assert_eq!(state.resolve_model_display_label("provider-b/gpt-4"), "GPT-4 B");
     assert_eq!(state.resolve_model_display_label("provider-a/gpt-4"), "A主力");
 
     // 模型发现刷新：已有模型保留 alias，新发现模型不得继承模板 alias
@@ -919,4 +919,288 @@ fn cross_provider_same_model_alias_does_not_leak_and_discovery_preserves_alias()
     let prov_a = view.providers.iter().find(|p| p.id == "provider-a").unwrap();
     assert_eq!(prov_a.models[0].alias.as_deref(), Some("A主力"));
     assert_eq!(prov_a.models[1].alias, None);
+}
+
+#[test]
+fn uuid_model_id_displays_model_name_or_alias_in_status_bar() {
+    let dir = std::env::temp_dir().join(format!(
+        "pony-uuid-model-label-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("providers.json");
+    let uuid_id = "model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a";
+    let uuid_id_internal_name = "model-11111111-2222-3333-4444-555555555555";
+    let body = serde_json::json!({
+        "providers": [
+            {
+                "id": "provider-win",
+                "name": "WinGateway",
+                "protocol": "openai-completions",
+                "base_url": "https://win.invalid/v1",
+                "api_key_env_var": "WIN_KEY",
+                "selected_model_id": uuid_id,
+                "models": [
+                    {
+                        "id": uuid_id,
+                        "name": "workbuddy/deepseek-v4.1-flash",
+                        "model": "workbuddy/deepseek-v4.1-flash",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    },
+                    {
+                        "id": uuid_id_internal_name,
+                        "name": uuid_id_internal_name,
+                        "model": "workbuddy/glm-5.3-flash",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            }
+        ],
+        "selected_provider_id": "provider-win"
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
+
+    let store = ProviderRegistryStore::with_path(&path);
+    let view = store.load_view();
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        current_provider_id: "provider-win".to_string(),
+        model: uuid_id.to_string(),
+        ..Default::default()
+    };
+    crate::sync_model_preferences_from_view(&mut state, &view);
+
+    // 1. 无别名时，UUID 模型 ID 必须解析为模型名称，不得在输入框底栏裸露 UUID
+    assert_eq!(
+        state.resolve_model_display_label(uuid_id),
+        "workbuddy/deepseek-v4.1-flash"
+    );
+    let status = crate::tui::status_bar::status_line(&state, 120).to_string();
+    assert!(
+        status.contains("workbuddy/deepseek-v4.1-flash") && !status.contains(uuid_id),
+        "输入框底部状态栏应显示模型名称而非内部 UUID：{status}"
+    );
+
+    // 2. name 字段本身也是内部 UUID 时，继续回退到上游 model 名
+    assert_eq!(
+        state.resolve_model_display_label(uuid_id_internal_name),
+        "workbuddy/glm-5.3-flash"
+    );
+
+    // 3. 设置别名后，优先显示别名；清空别名后回到模型名称（而非 UUID）
+    open_panel(&mut state, "provider-win", uuid_id);
+    state.open_model_window_editor().expect("open editor");
+    for ch in "主力Flash".chars() {
+        state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
+    }
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+    assert_eq!(state.resolve_model_display_label(uuid_id), "主力Flash");
+    let status_alias = crate::tui::status_bar::status_line(&state, 120).to_string();
+    assert!(
+        status_alias.contains("主力Flash") && !status_alias.contains(uuid_id),
+        "设置别名后输入框底栏应优先显示别名：{status_alias}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn internal_model_id_detection_and_edge_cases() {
+    use crate::tui::model_panel::{is_internal_model_id, resolve_item_display_label};
+
+    // 正例：小写/大写/混合大小写 UUID、时间戳+6位hex、slug-default
+    assert!(is_internal_model_id("model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a"));
+    assert!(is_internal_model_id("MODEL-B0B9DF36-C809-4D5F-A33E-6597DDF39B9A"));
+    assert!(is_internal_model_id("Model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a"));
+    assert!(is_internal_model_id("model-1700000000-a1b2c3"));
+    assert!(is_internal_model_id("Model-openai-Default"));
+
+    // 反例：普通模型名、不完整 hex、多字节 UTF-8
+    assert!(!is_internal_model_id("model-custom-pro"));
+    assert!(!is_internal_model_id("model-1234567890123"));
+    assert!(!is_internal_model_id("model-123-12345"));
+    assert!(!is_internal_model_id("workbuddy/deepseek-v4.1-flash"));
+    assert!(!is_internal_model_id("模型-默认"));
+
+    // 多级斜杠模型名与内部 name 回退
+    assert_eq!(
+        resolve_item_display_label(
+            "Model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a",
+            "Model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a",
+            "workbuddy/org/deepseek-v4.1-flash",
+            None
+        )
+        .as_deref(),
+        Some("workbuddy/org/deepseek-v4.1-flash")
+    );
+
+    // 同提供商下共享 upstream 时，后者不得覆盖前者已有别名/展示名
+    let dir = std::env::temp_dir().join(format!(
+        "pony-shared-upstream-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("providers.json");
+    let body = serde_json::json!({
+        "providers": [
+            {
+                "id": "provider-shared",
+                "name": "Shared",
+                "protocol": "openai-completions",
+                "base_url": "https://shared.invalid/v1",
+                "api_key_env_var": "SHARED_KEY",
+                "selected_model_id": "model-a",
+                "models": [
+                    {
+                        "id": "model-a",
+                        "name": "Primary Flash",
+                        "model": "workbuddy/org/deepseek-v4.1-flash",
+                        "alias": "主力",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            }
+        ],
+        "selected_provider_id": "provider-shared"
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
+    let mut view = ProviderRegistryStore::with_path(&path).load_view();
+    let mut model_b = view.providers[0].models[0].clone();
+    model_b.id = "model-b".into();
+    model_b.name = "Backup Flash".into();
+    model_b.alias = None;
+    view.providers[0].models.push(model_b);
+    let mut state = TuiState {
+        current_provider_id: "provider-shared".into(),
+        ..Default::default()
+    };
+    crate::sync_model_preferences_from_view(&mut state, &view);
+    assert_eq!(state.resolve_model_display_label("model-a"), "主力");
+    assert_eq!(state.resolve_model_display_label("model-b"), "Backup Flash");
+    assert_eq!(
+        state.resolve_model_display_label("workbuddy/org/deepseek-v4.1-flash"),
+        "主力"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn internal_model_id_matches_desktop_workspace_composer_regex() {
+    use crate::tui::model_panel::is_internal_model_id;
+
+    // 机械对账门禁（Rust 侧）：从桌面端 WorkspaceComposer.vue 提取 INTERNAL_MODEL_NAME_PATTERN 正则字面量
+    // （对纯格式/空白调整不敏感），并与前端 `tests/internal-model-id-parity.spec.ts` 构成双端对账；
+    // 若任一端变更模式而未同步，对应 CI 面将直接失败。
+    let vue_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src/components/chat/WorkspaceComposer.vue");
+    let vue_src = std::fs::read_to_string(&vue_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", vue_path.display()));
+    let after_decl = vue_src
+        .split_once("INTERNAL_MODEL_NAME_PATTERN")
+        .and_then(|(_, rest)| rest.split_once('='))
+        .map(|(_, rhs)| rhs.trim_start())
+        .expect("INTERNAL_MODEL_NAME_PATTERN assignment must exist in WorkspaceComposer.vue");
+    let regex_literal = after_decl
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(';');
+    let expected_regex = r"/^model-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+-[0-9a-f]{6}|[a-z0-9-]+-default)$/i";
+    assert_eq!(
+        regex_literal, expected_regex,
+        "桌面端 INTERNAL_MODEL_NAME_PATTERN 正则字面量已变更，请同步更新 Rust `is_internal_model_id` 与双端对账测试"
+    );
+
+    // 共享行为样本向量（与 tests/internal-model-id-parity.spec.ts 保持一致）
+    let vectors = [
+        ("model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a", true),
+        ("MODEL-B0B9DF36-C809-4D5F-A33E-6597DDF39B9A", true),
+        ("Model-b0b9df36-c809-4d5f-a33e-6597ddf39b9a", true),
+        ("model-1700000000-a1b2c3", true),
+        ("Model-openai-Default", true),
+        ("model-custom-pro", false),
+        ("model-1234567890123", false),
+        ("model-123-12345", false),
+        ("workbuddy/deepseek-v4.1-flash", false),
+        ("模型-默认", false),
+    ];
+    for (sample, expected) in vectors {
+        assert_eq!(
+            is_internal_model_id(sample),
+            expected,
+            "is_internal_model_id vector mismatch for {sample}"
+        );
+    }
+}
+
+#[test]
+fn shared_upstream_reverse_direction_keeps_first_write_wins() {
+    // 双向共享 upstream 先写胜出：反向场景（首个无别名 name、次个有 alias）亦保持先写胜出
+    let dir = std::env::temp_dir().join(format!(
+        "pony-shared-upstream-rev-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("providers.json");
+    let body = serde_json::json!({
+        "providers": [
+            {
+                "id": "provider-rev",
+                "name": "Rev",
+                "protocol": "openai-completions",
+                "base_url": "https://rev.invalid/v1",
+                "api_key_env_var": "REV_KEY",
+                "selected_model_id": "model-first",
+                "models": [
+                    {
+                        "id": "model-first",
+                        "name": "First Plain",
+                        "model": "workbuddy/org/shared-upstream",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            }
+        ],
+        "selected_provider_id": "provider-rev"
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
+    let mut view = ProviderRegistryStore::with_path(&path).load_view();
+    let mut second = view.providers[0].models[0].clone();
+    second.id = "model-second".into();
+    second.name = "Second Named".into();
+    second.alias = Some("后序别名".into());
+    view.providers[0].models.push(second);
+
+    let mut state = TuiState {
+        current_provider_id: "provider-rev".into(),
+        ..Default::default()
+    };
+    crate::sync_model_preferences_from_view(&mut state, &view);
+    assert_eq!(state.resolve_model_display_label("model-first"), "First Plain");
+    assert_eq!(state.resolve_model_display_label("model-second"), "后序别名");
+    assert_eq!(
+        state.resolve_model_display_label("workbuddy/org/shared-upstream"),
+        "First Plain"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

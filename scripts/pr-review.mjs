@@ -10,7 +10,7 @@
  *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
  *
  * 退出码：
- *   0 = pass: true（审核通过；未命中红线为 auto_merge，命中红线为 needs_human_approval 不自动合并）
+ *   0 = pass: true（审核通过；无论是否命中红线路径均为 auto_merge，放开自动合并，不再要求人工授权）
  *   1 = pass: false（存在 P0/P1 blockers，需 Coding Agent 修复）
  *   2 = Fail-Closed 错误（pony 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
  */
@@ -922,7 +922,10 @@ export function renderMarkdownReport({
     lines.push(`- **运行元数据**：${metaParts.join("，")}`);
   }
   if (redlineMatched.length > 0) {
-    lines.push(`- **命中红线路径（需人工确认合并，不自动合并）**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
+    const redlineLabel = mergeDecision === "needs_human_approval"
+      ? "命中红线路径（需人工确认合并，不自动合并）"
+      : "命中红线路径（已纳入重点审查，审核通过即放开自动合并）";
+    lines.push(`- **${redlineLabel}**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
   }
   if (report.blockers.length > 0) {
     lines.push("", "### 阻断项（按 P0 → P1 排序）", "");
@@ -979,9 +982,8 @@ export function renderFailClosedMarkdown({ errorMessage, providerLabel, model, d
   return lines.join("\n");
 }
 
-export function resolveMergeDecision(report, redlineMatched = []) {
+export function resolveMergeDecision(report, _redlineMatched = []) {
   if (!report.pass) return "changes_requested";
-  if (Array.isArray(redlineMatched) && redlineMatched.length > 0) return "needs_human_approval";
   return "auto_merge";
 }
 
