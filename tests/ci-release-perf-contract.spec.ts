@@ -249,7 +249,7 @@ describe("CI / Release 性能优化冻结契约（P0 + P1）", () => {
       }
 
       const publishRelease = extractJob(releaseWorkflow, "publish-release");
-      expect(extractNeeds(publishRelease)).toEqual(["build-and-release", "publish-cli"]);
+      expect(extractNeeds(publishRelease)).toEqual(["build-and-release", "publish-cli", "frontend-check"]);
     });
 
     it("publish-release 不再重传 pony-tui_* 至 MinIO，桌面上传/校验并行，且保留 CLI 资产公网回验与 manifest 回滚", () => {

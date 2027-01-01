@@ -246,6 +246,8 @@ jobs:
           SCCACHE_BUCKET_VAL: ${{ vars.SCCACHE_BUCKET }}
           SCCACHE_ENDPOINT_VAL: ${{ vars.SCCACHE_ENDPOINT || 'https://s3.ponyjob.top' }}
           SCCACHE_KEY_SET: ${{ secrets.SCCACHE_S3_ACCESS_KEY != '' && secrets.SCCACHE_S3_SECRET_KEY != '' }}
+          SCCACHE_ACCESS_KEY_VAL: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_SECRET_KEY_VAL: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: |
           if ($env:SCCACHE_KEY_SET -ne 'true') {
             Write-Host "::warning::SCCACHE_BUCKET is set but SCCACHE_S3_ACCESS_KEY / SCCACHE_S3_SECRET_KEY are missing; skipping sccache (least-privilege isolation from MINIO_S3_*)"
@@ -260,6 +262,11 @@ jobs:
           "SCCACHE_REGION=us-east-1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SCCACHE_S3_KEY_PREFIX=pony-agent/release-desktop" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SCCACHE_S3_USE_SSL=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # sccache 的 S3 后端走 AWS 凭据链：先打 mask 再导出，避免日志泄露
+          Write-Host "::add-mask::$($env:SCCACHE_ACCESS_KEY_VAL)"
+          Write-Host "::add-mask::$($env:SCCACHE_SECRET_KEY_VAL)"
+          "AWS_ACCESS_KEY_ID=$($env:SCCACHE_ACCESS_KEY_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AWS_SECRET_ACCESS_KEY=$($env:SCCACHE_SECRET_KEY_VAL)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install frontend dependencies
         run: npm ci
@@ -505,6 +512,8 @@ jobs:
           SCCACHE_ENDPOINT_VAL: ${{ vars.SCCACHE_ENDPOINT || 'https://s3.ponyjob.top' }}
           TARGET_PLATFORM: ${{ matrix.platform }}
           SCCACHE_KEY_SET: ${{ secrets.SCCACHE_S3_ACCESS_KEY != '' && secrets.SCCACHE_S3_SECRET_KEY != '' }}
+          SCCACHE_ACCESS_KEY_VAL: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_SECRET_KEY_VAL: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: |
           set -euo pipefail
           if [ "$SCCACHE_KEY_SET" != "true" ]; then
@@ -517,6 +526,8 @@ jobs:
               exit 1
               ;;
           esac
+          echo "::add-mask::$SCCACHE_ACCESS_KEY_VAL"
+          echo "::add-mask::$SCCACHE_SECRET_KEY_VAL"
           {
             printf 'RUSTC_WRAPPER=sccache\n'
             printf 'SCCACHE_BUCKET=%s\n' "$SCCACHE_BUCKET_VAL"
@@ -524,6 +535,9 @@ jobs:
             printf 'SCCACHE_REGION=us-east-1\n'
             printf 'SCCACHE_S3_KEY_PREFIX=pony-agent/release-cli-%s\n' "$TARGET_PLATFORM"
             printf 'SCCACHE_S3_USE_SSL=true\n'
+            # sccache 的 S3 后端走 AWS 凭据链：先打 mask 再导出，避免日志泄露
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_ACCESS_KEY_VAL"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_SECRET_KEY_VAL"
           } >> "$GITHUB_ENV"
 
       - name: Install Linux build deps
@@ -900,10 +914,10 @@ jobs:
             }
           done <<< "$manifest_platforms"
 
-  # 原子公开门：仅当桌面端（build-and-release）与 CLI（publish-cli）全部上传校验通过后，
+  # 原子公开门：仅当桌面端（build-and-release）、CLI（publish-cli）与前端单测（frontend-check）全部通过后，
   # 先将全部产物与清单镜像同步到 MinIO 首选存储，校验公网可读后再将 draft release 转为正式发布并设为 latest。
   publish-release:
-    needs: [build-and-release, publish-cli]
+    needs: [build-and-release, publish-cli, frontend-check]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
