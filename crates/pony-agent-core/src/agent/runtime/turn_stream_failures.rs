@@ -39,6 +39,24 @@ impl AgentRuntime {
         failed_turn_native_transcript: Option<Vec<serde_json::Value>>,
     ) {
         if !claim_failed_terminal(control, turn_id) {
+            self.persist_suppressed_failed_turn_closeout(
+                control,
+                session_id,
+                turn_id,
+                user_message,
+                provider_meta,
+                build_context_observation,
+                trace_steps,
+                tool_activities,
+                provider_call_records,
+                hook_trace_records,
+                turn_duration_ms,
+                error,
+                partial_text,
+                failed_turn_native_transcript,
+                Vec::new(),
+                None,
+            );
             return;
         }
         self.fail_stream_turn_with_hook_dispatch(
@@ -89,6 +107,24 @@ impl AgentRuntime {
         pending_calls: Vec<crate::agent::session::interrupted_turn::PendingToolCall>,
     ) {
         if !claim_failed_terminal(control, turn_id) {
+            self.persist_suppressed_failed_turn_closeout(
+                control,
+                session_id,
+                turn_id,
+                user_message,
+                provider_meta,
+                build_context_observation,
+                trace_steps,
+                tool_activities,
+                provider_call_records,
+                hook_trace_records,
+                turn_duration_ms,
+                error,
+                partial_text,
+                failed_turn_native_transcript,
+                pending_calls,
+                None,
+            );
             return;
         }
         self.fail_stream_turn_with_hook_dispatch_pending(
@@ -141,6 +177,24 @@ impl AgentRuntime {
         trigger: &'static str,
     ) {
         if !claim_failed_terminal(control, turn_id) {
+            self.persist_suppressed_failed_turn_closeout(
+                control,
+                session_id,
+                turn_id,
+                user_message,
+                provider_meta,
+                build_context_observation,
+                trace_steps,
+                tool_activities,
+                provider_call_records,
+                hook_trace_records,
+                turn_duration_ms,
+                error,
+                partial_text,
+                failed_turn_native_transcript,
+                Vec::new(),
+                Some(trigger),
+            );
             return;
         }
         self.fail_stream_turn_with_hook_dispatch_tagged(

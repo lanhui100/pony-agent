@@ -500,6 +500,112 @@ fn fail_turn_for_watchdog_does_not_overwrite_completed_trace() {
 }
 
 #[test]
+fn fail_turn_for_watchdog_persists_checkpoint_user_and_progress_into_history_and_transcript() {
+    // 回归：Turn 12 在长工具执行触发 4m watchdog 时，必须优先取 checkpoint.user_message
+    // （不得错拿 Turn 11 的旧用户消息），并把本轮原话与已执行工具进度写入 history 与
+    // provider_native_transcript，防止 Turn 13「继续」上下文回滚到 Turn 11。
+    let (control_plane, server, _rt_guard) = build_test_control_plane(vec![]);
+    let session_id = "watchdog-turn12-rollback-session".to_string();
+    let turn_id = "watchdog-turn-12".to_string();
+
+    // Seed Turn 11 in session
+    {
+        let mut store = control_plane
+            .sessions_rwlock
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = store.append_turn_with_kind_and_trace(
+            Some(&session_id),
+            "排查 /oauth/authorize 400 白名单",
+            "OAuth 白名单问题已排查完毕。",
+            Some(vec![
+                serde_json::json!({"role": "user", "content": "排查 /oauth/authorize 400 白名单"}),
+                serde_json::json!({"role": "assistant", "content": "OAuth 白名单问题已排查完毕。"}),
+            ]),
+            Vec::new(),
+            None,
+            Some("turn-11"),
+            None,
+        );
+    }
+
+    control_plane
+        .execution_control
+        .register_turn(&turn_id, Some(&session_id), None);
+    control_plane
+        .execution_control
+        .update(&turn_id, |checkpoint| {
+            checkpoint.phase = "running_tool".to_string();
+            checkpoint.status = "running".to_string();
+            checkpoint.user_message = Some("安装并验证 Windows-MCP 本地补丁".to_string());
+            checkpoint.partial_assistant_text = Some("已开始应用 Windows-MCP 补丁。".to_string());
+            checkpoint.tool_activities = vec![crate::agent::telemetry::TurnToolActivity {
+                id: "wd-act-1".to_string(),
+                name: "Run".to_string(),
+                canonical_tool_name: None,
+                display_name_zh: None,
+                status: "done".to_string(),
+                description: "写入补丁文件".to_string(),
+                arguments_text: None,
+                result_text: Some("WIN_MCP_PATCH_WRITTEN".to_string()),
+                duration_seconds: None,
+                parent_activity_id: None,
+                artifacts: None,
+                error: None,
+                capability_invocation: None,
+            }];
+        });
+
+    let response = control_plane.fail_turn_for_watchdog(FailTurnForWatchdogCommand {
+        turn_id: turn_id.clone(),
+        session_id: Some(session_id.clone()),
+        run_id: None,
+        error: "submission_watchdog_timeout".to_string(),
+        reason: Some("watchdog_4m".to_string()),
+    });
+    assert!(response.accepted, "{response:?}");
+
+    let traces = control_plane.load_session_traces(&session_id);
+    let trace = traces
+        .iter()
+        .find(|t| t.turn_id == turn_id)
+        .expect("Turn 12 watchdog trace exists");
+    assert_eq!(
+        trace.input_text.as_deref(),
+        Some("安装并验证 Windows-MCP 本地补丁"),
+        "watchdog trace 不得错拿上一轮用户消息"
+    );
+
+    let snapshot = control_plane.load_session_snapshot(SessionSnapshotQuery {
+        session_id: Some(session_id.clone()),
+    });
+    assert_eq!(
+        snapshot.history.len(),
+        4,
+        "Turn 12 必须写入 history（Turn 11 + Turn 12）：{:?}",
+        snapshot.history
+    );
+    assert_eq!(snapshot.history[2].content, "安装并验证 Windows-MCP 本地补丁");
+    assert_eq!(
+        snapshot.history[3].kind,
+        Some(crate::agent::session::HistoryMessageKind::Error)
+    );
+    assert!(
+        snapshot.history[3].content.contains("WIN_MCP_PATCH_WRITTEN"),
+        "Turn 12 助手检查点应保留工具结果: {:?}",
+        snapshot.history[3].content
+    );
+    let transcript_json = serde_json::to_string(&snapshot.provider_native_transcript)
+        .expect("serialize transcript");
+    assert!(
+        transcript_json.contains("安装并验证 Windows-MCP 本地补丁")
+            && transcript_json.contains("WIN_MCP_PATCH_WRITTEN"),
+        "watchdog 落盘后的 native transcript 必须包含 Turn 12 user 边界与工具结果: {transcript_json}"
+    );
+    server.finish();
+}
+
+#[test]
 fn file_backed_reload_restores_persisted_capability_and_skill_source_ingress() {
     let path = temp_sessions_path();
     let sessions = SessionStore::with_backend(Box::new(
