@@ -86,13 +86,10 @@ pub(crate) fn draw_panel(f: &mut Frame<'_>, area: Rect, title: &str, hint: &str)
 
 
 
-/// 家目录绝对路径快照（`$HOME` 优先，Windows 退回 `$USERPROFILE`），已去掉尾部路径分隔符。
+/// 返回模型的有效原始名称（跳过内部 ID，按 `name -> model -> id` 回退）。
 fn model_original_name(item: &ModelItem) -> String {
-    if item.name.trim().is_empty() || item.name == item.id {
-        item.id.clone()
-    } else {
-        item.name.clone()
-    }
+    crate::tui::model_panel::resolve_item_display_label(&item.id, &item.name, &item.model, None)
+        .unwrap_or_else(|| item.id.trim().to_string())
 }
 
 pub(crate) fn model_display_name(item: &ModelItem) -> String {
