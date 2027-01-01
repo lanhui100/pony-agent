@@ -12,7 +12,8 @@
 //! 9. `GET  /v1/nodes/{node_id}/events`
 
 use crate::http_server::{
-    error_response, json_response, query_param, read_json_body, ServerBody,
+    error_response, json_response, method_not_allowed_response, query_param, read_json_body,
+    ServerBody,
 };
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
@@ -141,6 +142,11 @@ pub(crate) async fn handle_node_request(
                 Err(err) => map_star_node_error(err),
             }
         }
+        (_, ["v1", "nodes"] | ["v1", "nodes", _, "commands" | "events"]) => {
+            method_not_allowed_response("GET, POST")
+        }
+        (_, ["v1", "nodes", _, "heartbeat" | "results"]) => method_not_allowed_response("POST"),
+        (_, ["v1", "nodes", _, "results", _]) => method_not_allowed_response("GET"),
         _ => error_response(StatusCode::NOT_FOUND, "not_found", "node route not found"),
     }
 }

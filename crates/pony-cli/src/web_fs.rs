@@ -65,8 +65,14 @@ pub(crate) async fn handle_fs_list(
     let raw_path = query_param(query, "path")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let show_hidden = parse_bool_param(query, "show_hidden", false);
-    let dirs_only = parse_bool_param(query, "dirs_only", true);
+    let show_hidden = match parse_bool_param(query, "show_hidden", false) {
+        Ok(v) => v,
+        Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
+    };
+    let dirs_only = match parse_bool_param(query, "dirs_only", true) {
+        Ok(v) => v,
+        Err(msg) => return error_response(StatusCode::BAD_REQUEST, "invalid_query_param", msg),
+    };
 
     let outcome = run_blocking(state, move || {
         list_directory_blocking(raw_path, show_hidden, dirs_only)
@@ -107,11 +113,14 @@ fn resolve_home_dir() -> PathBuf {
     clippy::fn_params_excessive_bools,
     reason = "explicit boolean fallback for query flag"
 )]
-fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> bool {
+fn parse_bool_param(query: Option<&str>, key: &str, default: bool) -> Result<bool, String> {
     match query_param(query, key).as_deref() {
-        Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => true,
-        Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => false,
-        _ => default,
+        None | Some("") => Ok(default),
+        Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => Ok(true),
+        Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => Ok(false),
+        Some(other) => Err(format!(
+            "invalid boolean value `{other}` for `{key}`; expected true|false|1|0"
+        )),
     }
 }
 
@@ -189,6 +198,12 @@ fn list_directory_blocking(
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
+        if SENSITIVE_DIR_SEGMENTS
+            .iter()
+            .any(|bad| name.eq_ignore_ascii_case(bad))
+        {
+            continue;
+        }
         if !show_hidden && name.starts_with('.') {
             continue;
         }
@@ -196,6 +211,12 @@ fn list_directory_blocking(
         let is_symlink = std::fs::symlink_metadata(&entry_path)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
+        if is_symlink
+            && std::fs::canonicalize(&entry_path)
+                .is_ok_and(|resolved| has_sensitive_segment(&resolved))
+        {
+            continue;
+        }
         let is_dir = std::fs::metadata(&entry_path)
             .map(|m| m.is_dir())
             .unwrap_or(false);

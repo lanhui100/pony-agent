@@ -474,9 +474,24 @@ pub fn run_main() -> i32 {
     if route_args(&args) == EntryRoute::Cli {
         return pony_cli::entry::run("pony", &args);
     }
+    let action = parse_cli_action(&args);
+    match action {
+        CliAction::Version => {
+            println!("{}", cli_version_string());
+            return 0;
+        }
+        CliAction::Help => {
+            println!("{}", cli_help_string());
+            return 0;
+        }
+        CliAction::UpdateHelp => {
+            println!("{}", update_help_string());
+            return 0;
+        }
+        _ => {}
+    }
     // Wave-5 P0：可观测性引导（panic hook + OTel provider；失败只降级 warn，不阻塞启动）。
     let _observability = ObservabilityBootstrap::install();
-    let action = parse_cli_action(&args);
     // ADR 0107 §5 P1 取代 ADR 0106 的「单实例 fail-closed」：
     // 日常写不再抢 `<db>.lock`，多进程由 SQLite WAL 串行化，第二实例**正常可用**；
     // `<db>.lock` 现只服务破坏性维护（rebuild / migrate）。因此启动预检退役——若仍保留，
@@ -484,19 +499,8 @@ pub fn run_main() -> i32 {
     // 退出提示的真实性（只承诺已落库会话）仍由 `persistence_status::session_persistence_evidence`
     // 在退出路径上保证。
     match action {
-        CliAction::Version => {
-            println!("{}", cli_version_string());
-            0
-        }
-        CliAction::Help => {
-            println!("{}", cli_help_string());
-            0
-        }
+        CliAction::Version | CliAction::Help | CliAction::UpdateHelp => 0,
         CliAction::Doctor => run_doctor(),
-        CliAction::UpdateHelp => {
-            println!("{}", update_help_string());
-            0
-        }
         CliAction::Update {
             check,
             force,
