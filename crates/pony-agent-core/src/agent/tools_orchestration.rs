@@ -618,10 +618,10 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                     duration_ms: 0,
                 },
                 Err(err) => {
-                    let code = if !caller.is_lead {
-                        "update_teammate_scope_denied"
-                    } else {
+                    let code = if caller.is_lead {
                         "update_teammate_scope_failed"
+                    } else {
+                        "update_teammate_scope_denied"
                     };
                     error_result(TOOL_UPDATE_TEAMMATE_SCOPE, code, err, None)
                 }

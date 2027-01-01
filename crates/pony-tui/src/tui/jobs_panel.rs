@@ -257,13 +257,14 @@ pub(crate) const JOB_DETAIL_HINT: &str = "↑↓ 选择 · Enter 查看详情";
 
 /// 顶部紧凑统计行：`后台任务 {total} · 运行中 {running}`（有已结束/失败项时分别补充）。
 fn summary_text(total: usize, running: usize, attention: usize) -> String {
+    use std::fmt::Write;
     let finished = total.saturating_sub(running).saturating_sub(attention);
     let mut text = format!("后台任务 {total} · 运行中 {running}");
     if finished > 0 {
-        text.push_str(&format!(" · 已结束 {finished}"));
+        let _ = write!(text, " · 已结束 {finished}");
     }
     if attention > 0 {
-        text.push_str(&format!(" · 失败 {attention}"));
+        let _ = write!(text, " · 失败 {attention}");
     }
     text
 }
