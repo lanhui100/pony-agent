@@ -54,3 +54,21 @@ fn short_version_flag_is_equivalent() {
     let output = run_version_flag("-V");
     assert_version_output(&output, "-V");
 }
+
+#[test]
+fn version_flag_without_otel_token_keeps_stdout_clean() {
+    let empty_home = std::env::temp_dir().join(format!(
+        "pony-version-clean-home-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&empty_home).expect("create temp home");
+    let output = Command::new(pony_test_support::pony_bin())
+        .arg("--version")
+        .env_remove("PONY_OTEL_TOKEN")
+        .env("HOME", &empty_home)
+        .env("XDG_CONFIG_HOME", &empty_home)
+        .output()
+        .expect("spawn pony without PONY_OTEL_TOKEN");
+    let _ = std::fs::remove_dir_all(&empty_home);
+    assert_version_output(&output, "--version (without PONY_OTEL_TOKEN)");
+}

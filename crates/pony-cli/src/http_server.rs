@@ -1099,18 +1099,6 @@ async fn dispatch_request(
         }
     }
 
-    if raw_segments.first() == Some(&"v1") && raw_segments.get(1) == Some(&"nodes") {
-        return crate::node_hub_http::handle_node_request(
-            method,
-            &raw_segments,
-            query.as_deref(),
-            req,
-            &state.star_hub,
-            state.max_body_bytes,
-        )
-        .await;
-    }
-
     let mut decoded_segments = Vec::with_capacity(raw_segments.len());
     for seg in &raw_segments {
         match percent_decode_segment(seg) {
@@ -1125,6 +1113,18 @@ async fn dispatch_request(
         }
     }
     let seg_refs: Vec<&str> = decoded_segments.iter().map(String::as_str).collect();
+
+    if seg_refs.first() == Some(&"v1") && seg_refs.get(1) == Some(&"nodes") {
+        return crate::node_hub_http::handle_node_request(
+            method,
+            &seg_refs,
+            query.as_deref(),
+            req,
+            &state.star_hub,
+            state.max_body_bytes,
+        )
+        .await;
+    }
     match (method, seg_refs.as_slice()) {
         (Method::POST, ["v1", "rpc", command]) => {
             crate::web_rpc::handle_rpc(&principal, req, command, state).await
@@ -1367,16 +1367,15 @@ async fn handle_create_session(
             Err(resp) => return resp,
         };
     let sid = match body.session_id {
-        Some(explicit) if !explicit.trim().is_empty() => {
-            let trimmed = explicit.trim().to_string();
-            if !is_valid_identifier(&trimmed) {
+        Some(explicit) if !explicit.is_empty() => {
+            if !is_valid_identifier(&explicit) {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_session_id",
                     "sessionId contains invalid characters",
                 );
             }
-            trimmed
+            explicit
         }
         _ => new_session_id(),
     };
@@ -1527,7 +1526,7 @@ async fn handle_approval_decision(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let req_id = body.request_id.trim().to_string();
+    let req_id = body.request_id;
     if !is_valid_identifier(&req_id) {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1668,16 +1667,15 @@ async fn handle_start_turn(
         );
     }
     let turn_id = match body.turn_id {
-        Some(raw) if !raw.trim().is_empty() => {
-            let trimmed = raw.trim().to_string();
-            if !is_valid_identifier(&trimmed) {
+        Some(raw) if !raw.is_empty() => {
+            if !is_valid_identifier(&raw) {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_turn_id",
                     "turnId contains invalid characters",
                 );
             }
-            trimmed
+            raw
         }
         _ => format!("turn-{}", uuid::Uuid::now_v7()),
     };
@@ -1909,6 +1907,9 @@ async fn run_sse_stream(
             b"event: stream:gap\ndata: {\"reason\":\"last_event_id_evicted\"}\n\n",
         );
         if !send_sse_chunk(&tx, &mut shutdown_rx, gap).await {
+            if *shutdown_rx.borrow() {
+                send_sse_shutdown_frame(&tx).await;
+            }
             return;
         }
     }
@@ -1918,6 +1919,9 @@ async fn run_sse_stream(
     for env in subscription.replay {
         record_seen_id(&mut seen_ids, &mut seen_order, env.event_id);
         if !send_sse_chunk(&tx, &mut shutdown_rx, Bytes::from(env.frame)).await {
+            if *shutdown_rx.borrow() {
+                send_sse_shutdown_frame(&tx).await;
+            }
             return;
         }
     }
@@ -1928,6 +1932,9 @@ async fn run_sse_stream(
     )
     .await
     {
+        if *shutdown_rx.borrow() {
+            send_sse_shutdown_frame(&tx).await;
+        }
         return;
     }
 
