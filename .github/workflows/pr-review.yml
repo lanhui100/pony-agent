@@ -4,7 +4,7 @@ name: PR Review & Redline Gate
 # 1. pull_request_target：即时轻量段（0 token，<20s），负责红线路径检查与 fail-closed 撤销陈旧 auto-merge；
 # 2. workflow_run（监听 CI 成功）：高成本审核段，仅在 CI 全绿且非 Draft PR 时判定纯文案跳过（复用 ci-scope），
 #    需要审查时通过缓存复用/增量构建受信默认分支（github.sha）的 pony 二进制执行 Pony Agent Review，
-#    同时保持 PR 差异对比范围为 pr.base.sha...pr.head.sha，审核 PASS 且未命中红线时锁定 head SHA 武装自动 Squash 合并。
+#    同时保持 PR 差异对比范围为 pr.base.sha...pr.head.sha，审核 PASS 时锁定 head SHA 武装自动 Squash 合并（含命中红线路径且通过审查的 PR，不再要求人工授权）。
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -640,7 +640,7 @@ jobs:
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
     # 通过形态只有两种：
-    #   a) 审查真跑了且 PASS 且未命中红线（pony-review == 'success' && merge_decision == 'auto_merge'）；
+    #   a) 审查真跑了且 PASS（pony-review == 'success' && merge_decision == 'auto_merge'，含命中红线路径且通过审查的 PR）；
     #   b) 审查因纯文案面被正当跳过（pony-review == 'skipped' && needs_review == 'false' && redline_hit == 'false'）。
     if: >-
       !cancelled()
@@ -701,7 +701,7 @@ jobs:
             echo "::error::PR 当前 head (${current_sha}) 与目标锁定提交 (${TARGET_SHA}) 不一致，拒绝启用 auto-merge（fail-closed）。"
             exit 1
           fi
-          # 审核通过（或纯文案正当跳过）、未命中红线且 head SHA 一致即启用 GitHub auto-merge（锁定目标 head SHA）。
+          # 审核通过（含命中红线路径且通过审查的 PR）或纯文案正当跳过，且 head SHA 一致即启用 GitHub auto-merge（锁定目标 head SHA）。
           if ! gh pr merge "$PR_URL" --squash --auto --delete-branch --match-head-commit "$TARGET_SHA"; then
             echo "::error::启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
             exit 1
