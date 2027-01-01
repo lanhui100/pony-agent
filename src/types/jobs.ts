@@ -6,6 +6,8 @@ export interface BackgroundJobItem {
   status: BackgroundJobStatus;
   pid: number;
   started_at: number;
+  /** 作业进入终态（completed / failed / killed）时一次性冻结的 Unix 毫秒时间戳；运行中缺席。 */
+  ended_at?: number | null;
   kind: string;
   description?: string | null;
 }

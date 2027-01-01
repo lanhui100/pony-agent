@@ -1000,7 +1000,7 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_UPDATE_TEAMMATE_SCOPE,
-            description: "仅限 Team Lead 调用：动态更新已派生队友的 write_scopes 与/或 allowed_tools（下一次驱动该队友时立即生效，不重建会话）。省略字段表示保持不变；传空数组 [] 表示清空（write_scopes=[] 即切换为严格只读）。非法 write_scopes 会 fail-fast 拒绝且不改动既有状态。",
+            description: "仅限 Team Lead 调用：动态更新已派生队友的 write_scopes 与/或 allowed_tools（下一次驱动该队友时立即生效，不重建会话）。省略字段表示保持不变；注意两字段空数组 [] 语义不同：write_scopes=[] 表示严格只读（禁止任何文件写），allowed_tools=[] 表示清除工具白名单限制（恢复队友默认可用工具集）。非法 write_scopes 会 fail-fast 拒绝且不改动既有状态。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -1011,12 +1011,12 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "write_scopes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "新的工作区写域白名单（仓内相对路径，支持尾部 /**）；省略保持不变，[] 清空为只读"
+                        "description": "新的工作区写域白名单（仓内相对路径，支持尾部 /**）；省略保持不变，[] 清空为严格只读"
                     },
                     "allowed_tools": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "新的工具白名单；省略保持不变，[] 清空"
+                        "description": "新的工具白名单；省略保持不变，[] 表示清除工具白名单限制（恢复队友默认可用工具集，而非禁止所有工具）"
                     }
                 },
                 "required": ["target"],

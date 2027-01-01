@@ -326,7 +326,8 @@ pub fn update_teammate_scope_as_for_host(
         return Err(format!("teammate `{target}` does not exist"));
     }
 
-    // 跨会话归属门：只要调用方或目标任一方绑定了宿主会话，就必须严格一致（fail-closed）。
+    // 跨会话归属门：只要调用方或目标任一方绑定了宿主会话，就必须严格一致（fail-closed）；
+    // 仅当双方均未绑定宿主会话（单会话/无宿主单测直调 `update_teammate_scope_as`）时豁免归属校验。
     let has_caller_host = caller_host.map(str::trim).is_some_and(|id| !id.is_empty());
     let has_target_host = teammate_host_session(&target).is_some();
     if has_caller_host || has_target_host {

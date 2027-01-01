@@ -33,7 +33,7 @@ impl CapabilityModule for ReadOnlySubagentModule {
     }
 }
 
-/// 完整团队编排能力（11 项内建 primitive，不含 `acp_delegate`）。
+/// 完整团队编排能力（12 项内建 primitive，不含 `acp_delegate`）。
 ///
 /// 与 `ReadOnlySubagentModule` 互斥；所有子智能体/队友/workflow 派生链强制执行 `parent_policy.narrow(&child_policy)`。
 #[derive(Debug)]
