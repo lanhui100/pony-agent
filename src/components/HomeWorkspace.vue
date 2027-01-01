@@ -113,6 +113,9 @@ const STREAMING_MARKDOWN_FOLLOW_DISTANCE_PX = 96;
 // 尾巴遮罩浮现（§3.1）承担；`DEFAULT_REVEAL_BUDGET.charsPerTick` 保持 4 不动（契约 v3 裁定 ①）。
 const STREAMING_PRESENTATION_TICK_MS = 33;
 const COMPOSER_BUFFER_PX = 220;
+// 底部状态行固定高度（pt-2 8px + h-7 28px = 36px）：状态行挂载/卸载时从下方 composer 缓冲等量扣减，
+// 保证消息流内容列总高度零变化，避免触发 ResizeObserver 重排或贴底 scrollTop 夹紧跳动。
+const RUNTIME_STATUS_ROW_HEIGHT_PX = 36;
 const streamDebugState = shallowReactive<Record<string, unknown>>({});
 const streamingRenderOptimizationDisabled = ref(false);
 const lastTrustedTraceTimelineByTurnId = new Map<string, TraceTimelineEntry[]>();
@@ -629,6 +632,12 @@ function isAssistantStreaming(message: ChatMessage | null) {
 const shouldShowAgentRuntimeStatus = computed(() => {
   return Boolean(agentRuntimeStatus.value);
 });
+
+const composerBufferHeightPx = computed(() =>
+  shouldShowAgentRuntimeStatus.value && agentRuntimeStatus.value
+    ? Math.max(0, COMPOSER_BUFFER_PX - RUNTIME_STATUS_ROW_HEIGHT_PX)
+    : COMPOSER_BUFFER_PX
+);
 
 /**
  * 需求3优化：agent消息stream时，底部的状态消息无需显示。
@@ -1429,18 +1438,18 @@ watch(
              不再固定在输入框上方；运行期间始终可见（含最终回答 streaming）。 -->
         <div
           v-if="shouldShowAgentRuntimeStatus && agentRuntimeStatus"
-          class="runtime-status-row w-full min-w-0 pt-2"
+          class="runtime-status-row h-9 w-full min-w-0 overflow-hidden pt-2"
           data-testid="workspace-runtime-status-row"
         >
           <div
-            class="runtime-status-slot w-full min-w-0"
+            class="runtime-status-slot h-7 w-full min-w-0 overflow-hidden"
             data-testid="workspace-runtime-status-slot"
             :data-visible="isRuntimeStatusVisible ? 'true' : 'false'"
             :aria-hidden="isRuntimeStatusVisible ? undefined : 'true'"
             style="pointer-events: none;"
           >
             <div
-              class="runtime-status-slot-inner"
+              class="runtime-status-slot-inner h-full w-full min-w-0"
               :class="{ 'runtime-status-slot-inner-hidden': !isRuntimeStatusVisible }"
             >
               <AgentRuntimeStatusBar
@@ -1452,7 +1461,11 @@ watch(
             </div>
           </div>
         </div>
-        <div :style="{ height: COMPOSER_BUFFER_PX + 'px' }" aria-hidden="true"></div>
+        <div
+          :style="{ height: `${composerBufferHeightPx}px` }"
+          data-testid="workspace-composer-buffer"
+          aria-hidden="true"
+        ></div>
         <div ref="scrollAnchorRef" aria-hidden="true" class="pointer-events-none" style="height:0;width:0"></div>
       </div>
     </ScrollArea>
@@ -1614,8 +1627,10 @@ watch(
   }
 }
 
-/* Wave-11 §2.3/§2.6 + 优化1：底部状态行下移采用硬件加速的平滑过渡，并在出现时平滑淡入 */
+/* Wave-11 §2.3/§2.6 + 优化1：底部状态行下移采用硬件加速的平滑过渡，并在出现时平滑淡入；
+   contain: layout style 阻断内部文本切换与 rise/fall 动效向外扩散重排。 */
 .runtime-status-row {
+  contain: layout style;
   transition: transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
   will-change: transform;
 }
