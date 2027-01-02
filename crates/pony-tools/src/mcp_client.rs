@@ -427,6 +427,8 @@ impl McpClient {
         request_timeout: Duration,
     ) -> Result<Self, McpClientError> {
         let mut command = Command::new(&spec.command);
+        #[cfg(windows)]
+        crate::process::hide_console_window(&mut command);
         command
             .args(&spec.args)
             .stdin(Stdio::piped())

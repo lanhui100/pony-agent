@@ -32,6 +32,7 @@ pub use pony_tools::document_conversion;
 pub use pony_protocol::error_code;
 pub use pony_protocol::event_bus;
 pub use pony_tools::execution_control;
+pub use pony_observability::flight_recorder;
 pub use pony_storage::frontend_diagnostics;
 pub use pony_tools::git_search;
 pub use pony_tools::harness_mode;

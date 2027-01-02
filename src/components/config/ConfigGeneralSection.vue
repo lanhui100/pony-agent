@@ -236,6 +236,8 @@ function openExa() {
 // ── Wave43 D7：全局轨迹上报开关（UI 已精简为单行标签 + 右端 Switch，无注释与子项） ──
 // 持久化复用既有 save_app_settings 通道（不新增 Tauri 命令）；core 侧 gate 由 Rust 落地。
 const traceReportingError = ref<string | null>(null);
+const flightRecorderError = ref<string | null>(null);
+const flightRecorderEnabled = computed(() => settingsStore.effectiveFlightRecorderEnabled);
 
 async function toggleAgentTraceReporting(enabled: boolean) {
   if (settings.value.agentTraceReporting === enabled) return;
@@ -246,6 +248,30 @@ async function toggleAgentTraceReporting(enabled: boolean) {
   // store 在落盘失败时已回滚末态，这里补一条就近的可读反馈。
   if (settingsStore.error) {
     traceReportingError.value = "开关保存失败，已恢复原状态，请重试。";
+  }
+}
+
+async function toggleFlightRecorder(enabled: boolean) {
+  if (flightRecorderEnabled.value === enabled) return;
+
+  flightRecorderError.value = null;
+  await settingsStore.setFlightRecorderEnabled(enabled);
+
+  if (settingsStore.error) {
+    flightRecorderError.value = "开关保存失败，已恢复原状态，请重试。";
+  }
+}
+
+async function openDiagnosticsDirectory() {
+  flightRecorderError.value = null;
+  if (!isTauriAvailable()) {
+    flightRecorderError.value = "浏览器预览模式无法打开本地诊断目录。";
+    return;
+  }
+  try {
+    await safeInvoke<string>("open_diagnostics_dir");
+  } catch (error) {
+    flightRecorderError.value = `打开诊断目录失败：${String(error)}`;
   }
 }
 // ────────────────────────────────────────────────────────────────────
@@ -657,6 +683,36 @@ async function commitSubagentConcurrency() {
         >
           <TriangleAlert class="h-3.5 w-3.5 shrink-0" />
           {{ traceReportingError }}
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <div class="flex items-center gap-2">
+            <span class="text-[13px] font-medium text-stone-900">性能飞行记录仪</span>
+            <button
+              type="button"
+              class="rounded border border-stone-200 px-2 py-0.5 text-[11px] text-stone-600 transition hover:bg-stone-100 hover:text-stone-900"
+              data-testid="config-open-diagnostics-dir-button"
+              @click="openDiagnosticsDirectory"
+            >
+              打开诊断目录
+            </button>
+          </div>
+          <Switch
+            :model-value="flightRecorderEnabled"
+            :disabled="saving"
+            aria-label="性能飞行记录仪"
+            data-testid="config-flight-recorder-switch"
+            @update:model-value="toggleFlightRecorder($event)"
+          />
+        </div>
+
+        <div
+          v-if="flightRecorderError"
+          class="flex items-center gap-1.5 text-[12px] text-rose-600"
+          data-testid="config-flight-recorder-error"
+        >
+          <TriangleAlert class="h-3.5 w-3.5 shrink-0" />
+          {{ flightRecorderError }}
         </div>
       </div>
 

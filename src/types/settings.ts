@@ -34,4 +34,9 @@ export type AppSettings = {
    * 缺省 `null`/未设置等价于 `true`（仅隔离文件系统/PID/IPC）；设为 `false` 时附加 `--unshare-net` 断网。
    */
   sandboxAllowNetwork?: boolean | null;
+  /**
+   * 后端性能飞行记录仪开关（落盘键 `flightRecorderEnabled`）。
+   * 缺省 `null`/未设置等价于 `true`（默认开启，异常自动落盘）。
+   */
+  flightRecorderEnabled?: boolean | null;
 };

@@ -68,6 +68,16 @@ pub(crate) async fn append_frontend_trace_events(
     stall_snapshots: Vec<FrontendStallSnapshot>,
 ) -> Result<(), String> {
     BlockingHelper::spawn(move || {
+        for snap in &stall_snapshots {
+            if snap.stall_gap_ms
+                >= pony_agent_core::agent::flight_recorder::FRONTEND_STALL_TRIGGER_MS
+            {
+                pony_agent_core::agent::flight_recorder::record_frontend_stall_trigger(
+                    snap.stall_gap_ms,
+                    &snap.trigger_kind,
+                );
+            }
+        }
         let control_plane = app.state::<HostControlPlane>();
         control_plane.append_frontend_trace_events(FrontendTraceAppendCommand {
             events,
@@ -178,6 +188,73 @@ pub(crate) async fn export_frontend_trace_chrome_trace(
             limit,
             cursor: None,
         })
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) async fn get_flight_recorder_status(
+) -> Result<pony_agent_core::agent::flight_recorder::FlightRecorderStatus, String> {
+    BlockingHelper::spawn(|| {
+        let dir = pony_agent_core::agent::flight_recorder::default_diagnostics_dir();
+        pony_agent_core::agent::flight_recorder::status_in_dir(&dir)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn export_flight_recorder_snapshot(
+    app: AppHandle,
+    trigger: Option<String>,
+) -> Result<String, String> {
+    BlockingHelper::spawn(move || {
+        let control_plane = app.state::<HostControlPlane>();
+        let stalls = control_plane
+            .query_frontend_stall_snapshots(FrontendTraceQuery {
+                session_id: None,
+                turn_id: None,
+                from_wall_ms: None,
+                to_wall_ms: None,
+                limit: Some(20),
+                cursor: None,
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| serde_json::to_value(s).ok())
+            .collect::<Vec<_>>();
+        let dir = pony_agent_core::agent::flight_recorder::default_diagnostics_dir();
+        let path = pony_agent_core::agent::flight_recorder::dump_snapshot_to_dir(
+            &dir,
+            trigger.as_deref().unwrap_or("manual_export"),
+            stalls,
+            false,
+        )?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) async fn open_diagnostics_dir() -> Result<String, String> {
+    BlockingHelper::spawn(|| {
+        let dir = pony_agent_core::agent::flight_recorder::default_diagnostics_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create diagnostics dir {}: {e}", dir.display()))?;
+        let dir_str = dir.to_string_lossy().to_string();
+        #[cfg(target_os = "windows")]
+        let status = std::process::Command::new("explorer")
+            .arg(&dir_str)
+            .spawn();
+        #[cfg(target_os = "macos")]
+        let status = std::process::Command::new("open").arg(&dir_str).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = std::process::Command::new("xdg-open")
+            .arg(&dir_str)
+            .spawn();
+        if let Err(err) = status {
+            return Err(format!("failed to open diagnostics dir {dir_str}: {err}"));
+        }
+        Ok(dir_str)
     })
     .await?
 }

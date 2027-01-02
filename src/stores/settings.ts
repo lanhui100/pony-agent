@@ -57,6 +57,9 @@ export const useSettingsStore = defineStore("settings", {
     /** B125：未配置时回落默认值，模板/展示统一从这里读。 */
     effectiveSubagentMaxConcurrent: (state): number =>
       state.settings.subagentMaxConcurrent ?? SUBAGENT_MAX_CONCURRENT_DEFAULT,
+    /** 后端性能飞行记录仪默认开启（仅显式 false 时关闭）。 */
+    effectiveFlightRecorderEnabled: (state): boolean =>
+      state.settings.flightRecorderEnabled !== false,
   },
   actions: {
     async loadSettings() {
@@ -147,6 +150,19 @@ export const useSettingsStore = defineStore("settings", {
         this.settings.agentTraceReporting = previous;
       }
     },
+    async setFlightRecorderEnabled(enabled: boolean) {
+      if ((this.settings.flightRecorderEnabled !== false) === enabled) {
+        return;
+      }
+
+      const previous = this.settings.flightRecorderEnabled;
+      this.settings.flightRecorderEnabled = enabled;
+      await this.saveSettings();
+
+      if (this.error) {
+        this.settings.flightRecorderEnabled = previous;
+      }
+    },
     /**
      * B125：保存子代理并发上限（越界值 clamp 到 1..=8，与后端同一口径）。
      * 失败回滚到保存前值，避免界面显示未真正生效的上限。
@@ -188,6 +204,10 @@ function normalizeAppSettings(settings?: Partial<AppSettings> | null): AppSettin
     costBudgetUsd: typeof settings?.costBudgetUsd === "number" ? settings.costBudgetUsd : undefined,
     usageGovernancePolicy: settings?.usageGovernancePolicy ? { ...settings.usageGovernancePolicy } : undefined,
     subagentMaxConcurrent: normalizeSubagentMaxConcurrent(settings?.subagentMaxConcurrent),
+    flightRecorderEnabled:
+      typeof settings?.flightRecorderEnabled === "boolean"
+        ? settings.flightRecorderEnabled
+        : undefined,
   } as AppSettings;
 }
 

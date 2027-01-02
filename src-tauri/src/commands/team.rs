@@ -5,11 +5,23 @@
 use serde_json::Value;
 
 #[tauri::command]
-pub(crate) fn team_get_roster(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_get_roster(
+    app: tauri::AppHandle,
     session_id: Option<String>,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| team_get_roster_scoped(session_id))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_get_roster_scoped(session_id));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_get_roster",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 fn team_get_roster_scoped(session_id: Option<String>) -> Result<Value, String> {
@@ -34,11 +46,23 @@ fn team_get_roster_scoped(session_id: Option<String>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub(crate) fn team_get_subagent_runs(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_get_subagent_runs(
+    app: tauri::AppHandle,
     session_id: String,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| team_get_subagent_runs_scoped(session_id))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_get_subagent_runs_scoped(session_id));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_get_subagent_runs",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 fn team_get_subagent_runs_scoped(session_id: String) -> Result<Value, String> {
@@ -51,11 +75,23 @@ fn team_get_subagent_runs_scoped(session_id: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub(crate) fn team_get_tasks(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_get_tasks(
+    app: tauri::AppHandle,
     session_id: Option<String>,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| team_get_tasks_scoped(session_id))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_get_tasks_scoped(session_id));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_get_tasks",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 fn team_get_tasks_scoped(session_id: Option<String>) -> Result<Value, String> {
@@ -106,16 +142,28 @@ pub(crate) async fn team_get_history_agents(
 }
 
 #[tauri::command]
-pub(crate) fn team_claim_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_claim_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
     owner: String,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| {
-        team_claim_task_scoped(session_id, task_id, expected_revision, owner)
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| {
+                team_claim_task_scoped(session_id, task_id, expected_revision, owner)
+            });
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_claim_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
     })
+    .await?
 }
 
 fn team_claim_task_scoped(
@@ -138,15 +186,27 @@ fn team_claim_task_scoped(
 }
 
 #[tauri::command]
-pub(crate) fn team_complete_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_complete_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| {
-        team_complete_task_scoped(session_id, task_id, expected_revision)
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| {
+                team_complete_task_scoped(session_id, task_id, expected_revision)
+            });
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_complete_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
     })
+    .await?
 }
 
 fn team_complete_task_scoped(
@@ -169,8 +229,8 @@ fn team_complete_task_scoped(
 
 /// 释放任务（`in_progress → pending`，清空 owner）。
 #[tauri::command]
-pub(crate) fn team_release_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_release_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -185,13 +245,25 @@ pub(crate) fn team_release_task(
         write_scopes: None,
         blocked_by: None,
     };
-    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_release_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 /// 删除任务（软删除；仍被其它任务依赖时按契约拒绝）。
 #[tauri::command]
-pub(crate) fn team_delete_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_delete_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -206,7 +278,19 @@ pub(crate) fn team_delete_task(
         write_scopes: None,
         blocked_by: None,
     };
-    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_delete_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 /// 编辑任务文本/写域/依赖（至少要给一个字段）。
@@ -215,8 +299,8 @@ pub(crate) fn team_delete_task(
     clippy::too_many_arguments,
     reason = "Tauri IPC 命令扁平参数签名，与既有前端 invoke 参数契约保持兼容"
 )]
-pub(crate) fn team_edit_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_edit_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -235,13 +319,25 @@ pub(crate) fn team_edit_task(
         write_scopes,
         blocked_by,
     };
-    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_edit_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 /// 重开已完成任务（`completed → pending`，清空 owner）。
 #[tauri::command]
-pub(crate) fn team_reopen_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_reopen_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -256,13 +352,25 @@ pub(crate) fn team_reopen_task(
         write_scopes: None,
         blocked_by: None,
     };
-    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_reopen_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 /// 改派进行中任务（目标必须是已登记成员）。
 #[tauri::command]
-pub(crate) fn team_reassign_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_reassign_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
@@ -278,22 +386,46 @@ pub(crate) fn team_reassign_task(
         write_scopes: None,
         blocked_by: None,
     };
-    control_plane.with_team_registry(|| update_task_for_session(session_id.as_deref(), args))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_reassign_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 /// 创建任务（写域为 advisory：重叠只告警、不拦写）。
 #[tauri::command]
-pub(crate) fn team_create_task(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_create_task(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     subject: String,
     description: String,
     write_scopes: Option<Vec<String>>,
     blocked_by: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| {
-        team_create_task_scoped(session_id, subject, description, write_scopes, blocked_by)
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| {
+                team_create_task_scoped(session_id, subject, description, write_scopes, blocked_by)
+            });
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_create_task",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
     })
+    .await?
 }
 
 fn team_create_task_scoped(
@@ -341,8 +473,8 @@ fn team_create_task_scoped(
     clippy::too_many_arguments,
     reason = "Tauri IPC 命令扁平参数签名，与既有前端 invoke 参数契约保持兼容"
 )]
-pub(crate) fn team_spawn_teammate(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_spawn_teammate(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     name: String,
     description: String,
@@ -353,31 +485,43 @@ pub(crate) fn team_spawn_teammate(
     allowed_tools: Option<Vec<String>>,
     use_worktree: Option<bool>,
 ) -> Result<Value, String> {
-    let raw_root = control_plane.get_workspace_root();
-    let trimmed_root = raw_root.trim();
-    let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
-    let args = pony_agent_core::agent::orchestration::SpawnTeammateArgs {
-        name,
-        role,
-        description,
-        prompt,
-        context,
-        timeout: None,
-        provider_id: None,
-        model_id: None,
-        model: None,
-        tier: None,
-        required_capabilities: None,
-        reasoning_effort: None,
-        write_scopes,
-        allowed_tools,
-        use_worktree,
-        preset: None,
-        external_agent: None,
-    };
-    control_plane.with_team_registry(|| {
-        spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let control_plane = app.state::<crate::agent::control_plane::HostControlPlane>();
+        let raw_root = control_plane.get_workspace_root();
+        let trimmed_root = raw_root.trim();
+        let workspace_root =
+            (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
+        let args = pony_agent_core::agent::orchestration::SpawnTeammateArgs {
+            name,
+            role,
+            description,
+            prompt,
+            context,
+            timeout: None,
+            provider_id: None,
+            model_id: None,
+            model: None,
+            tier: None,
+            required_capabilities: None,
+            reasoning_effort: None,
+            write_scopes,
+            allowed_tools,
+            use_worktree,
+            preset: None,
+            external_agent: None,
+        };
+        let res = control_plane.with_team_registry(|| {
+            spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
+        });
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_spawn_teammate",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
     })
+    .await?
 }
 
 fn spawn_teammate_for_session(
@@ -407,47 +551,68 @@ fn spawn_teammate_for_session(
 /// [`pony_agent_core::agent::orchestration::send_message_in_workspace_for_host`]（同一条
 /// 真源，模型可见路径也走它），本命令只做参数透传，不造第二套口径。
 #[tauri::command]
-pub(crate) fn team_send_message(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_send_message(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     target: String,
     message: String,
 ) -> Result<Value, String> {
-    let Some(host) = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Err("team_send_message requires a host session id".to_string());
-    };
-    // 与 `team_spawn_teammate` 同口径取工作区根：队友被驱动时会以它作 cwd，
-    // 传 `None` 会让自定义工作区下的续轮落到回落根目录。
-    let raw_root = control_plane.get_workspace_root();
-    let trimmed_root = raw_root.trim();
-    let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
-    let res = control_plane.with_team_registry(|| {
-        pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
-            pony_agent_core::agent::orchestration::SendMessageArgs {
-                target,
-                message,
-                mode: None,
-            },
-            workspace_root,
-            Some(host),
-        )
-    })?;
-    serde_json::to_value(res).map_err(|e| e.to_string())
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let Some(host) = session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Err("team_send_message requires a host session id".to_string());
+        };
+        let control_plane = app.state::<crate::agent::control_plane::HostControlPlane>();
+        let raw_root = control_plane.get_workspace_root();
+        let trimmed_root = raw_root.trim();
+        let workspace_root =
+            (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
+        let res = control_plane.with_team_registry(|| {
+            pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
+                pony_agent_core::agent::orchestration::SendMessageArgs {
+                    target,
+                    message,
+                    mode: None,
+                },
+                workspace_root,
+                Some(host),
+            )
+        })?;
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_send_message",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    })
+    .await?
 }
 
 /// 中断队友（保留收件箱；下一次 drain 边界前停止）。仅 Team Lead 可用。
 #[tauri::command]
-pub(crate) fn team_interrupt_agent(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_interrupt_agent(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     target: String,
     reason: Option<String>,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| team_interrupt_agent_scoped(session_id, target, reason))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_interrupt_agent_scoped(session_id, target, reason));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_interrupt_agent",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 fn team_interrupt_agent_scoped(
@@ -531,11 +696,23 @@ pub(crate) fn install_settlement_signal_bridge(app: tauri::AppHandle) {
 /// Fail-closed：未提供宿主会话 id 时返回空结果对象，绝不跨会话取走他人通知；
 /// 返回形状始终为 `{"notices": [...], "message": "...", "displayText": "...", "needsWakeup": bool}`，前端无需做数组/对象异构分支。
 #[tauri::command]
-pub(crate) fn team_drain_settlements(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_drain_settlements(
+    app: tauri::AppHandle,
     session_id: Option<String>,
 ) -> Result<Value, String> {
-    control_plane.with_team_registry(|| team_drain_settlements_scoped(session_id))
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_drain_settlements_scoped(session_id));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_drain_settlements",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await?
 }
 
 fn team_drain_settlements_scoped(session_id: Option<String>) -> Result<Value, String> {
@@ -572,12 +749,24 @@ fn team_drain_settlements_scoped(session_id: Option<String>) -> Result<Value, St
 /// 将尚未消费的结算通知按原宿主会话安全回放，避免通知与结果摘要丢失。
 /// Fail-closed：仅接受 `parent_session_id == session_id` 的条目。
 #[tauri::command]
-pub(crate) fn team_requeue_settlements(
-    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+pub(crate) async fn team_requeue_settlements(
+    app: tauri::AppHandle,
     session_id: Option<String>,
     notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
-) -> Value {
-    control_plane.with_team_registry(|| team_requeue_settlements_scoped(session_id, notices))
+) -> Result<Value, String> {
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let start = std::time::Instant::now();
+        let res = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .with_team_registry(|| team_requeue_settlements_scoped(session_id, notices));
+        pony_agent_core::agent::flight_recorder::record_sync_cmd(
+            "team_requeue_settlements",
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+        res
+    })
+    .await
 }
 
 fn team_requeue_settlements_scoped(

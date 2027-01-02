@@ -36,6 +36,15 @@ fn flush_otel_on_exit(stage: &str) {
 fn handle_run_event(_app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::Exit => {
+            let diag_dir = pony_agent_core::agent::flight_recorder::default_diagnostics_dir();
+            if pony_agent_core::agent::flight_recorder::is_flight_recorder_enabled() {
+                let _ = pony_agent_core::agent::flight_recorder::dump_snapshot_to_dir(
+                    &diag_dir,
+                    "exit",
+                    Vec::new(),
+                    false,
+                );
+            }
             flush_otel_on_exit("exit");
             // NFR resource_release：flush 后释放 OTel provider 及其导出 runtime（幂等）。
             pony_agent_core::agent::otel::shutdown();
@@ -193,6 +202,9 @@ pub fn run() {
             diagnostics::clear_frontend_trace_before,
             diagnostics::export_frontend_trace_json,
             diagnostics::export_frontend_trace_chrome_trace,
+            diagnostics::get_flight_recorder_status,
+            diagnostics::export_flight_recorder_snapshot,
+            diagnostics::open_diagnostics_dir,
             system::open_url,
             system::ponysentry_capture,
             system::usage_governance_summary,
@@ -257,6 +269,17 @@ fn setup_desktop_app(app: &mut tauri::App) {
 
     // Wave-4 C1：配置来源优先级 settings > env > 内置默认（公网端点 https://otel.ponyjob.top）。
     let app_settings = load_app_settings(app.handle().clone());
+    // 后端性能飞行记录仪：默认开启（None ⇒ true），后台每 2s 采样并仅在异常时无感落盘。
+    pony_agent_core::agent::flight_recorder::set_flight_recorder_enabled(
+        app_settings.flight_recorder_enabled.unwrap_or(true),
+    );
+    pony_agent_core::agent::flight_recorder::start_background_sampler(
+        pony_agent_core::agent::flight_recorder::default_diagnostics_dir(),
+        || {
+            // 当前会话/子代理计数由各路径实时上报，此处保持零锁采样。
+            (0u64, 0u64, 0u64, 0u64, 0u64)
+        },
+    );
     let otel_settings = app_settings.otel_settings_snapshot();
     // wave-51 C1（审计 §4 P0-1）：resource `service.version` 取安装包版本（单一来源：
     // 宿主注入 > env `PONY_OTEL_SERVICE_VERSION` > core crate 版本）。

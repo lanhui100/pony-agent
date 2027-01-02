@@ -175,6 +175,8 @@ impl PluginTransport {
     ) -> Result<Self, PluginHostError> {
         let (program, resolved_args) = resolve_script_command(command, args);
         let mut process = Command::new(&program);
+        #[cfg(windows)]
+        crate::process::hide_console_window(&mut process);
         process
             .args(&resolved_args)
             .current_dir(workspace_root)

@@ -1022,6 +1022,7 @@ mod tests {
             1_000,
             Some(500),
         );
+        plane1.agent_state_tracker().flush_persistence();
         drop(plane1);
 
         let plane2 = crate::agent::control_plane::HostControlPlaneBuilder::new()

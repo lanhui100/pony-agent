@@ -1923,3 +1923,22 @@ note: >-
       `crates/pony-cli/tests/p0_spec2_failure_semantics_test.rs`、
       `crates/pony-agent-core/tests/runtime_suite/headless_contract.rs`。
   (6) 声明变更批准：本段随实现同提交落定（提交信息携带 `[decl-change-approved]`）。
+
+  【flight-recorder 归属登记（2027-01-02）｜Windows 卡顿 P0 修复与后端飞行记录仪（ADR：.agents/notes/implemented/feature/2027-01-02-win-stall-p0-flight-recorder.md）】
+  一行结论：**新增本地只写后端飞行记录仪（默认开启、可开关、无新网络出口）与 `AgentStateTracker` 500ms 防抖异步落盘，四维归属不变，metrics / logs 维持结构性 N-A**。
+  (1) 四维归属：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 仍结构性 N-A（桌面端无常驻
+      监听地址、无 `/metrics`、无容器日志路径；飞行记录仪仅写本机诊断目录滚动保留 10 份 JSON 快照，
+      不构成 Prometheus metrics 或远端 logs 出口）。
+  (2) 变更事实：① 新增 `crates/pony-observability/src/flight_recorder.rs` 与 `src-tauri/src/lib.rs` 2s
+      后台采样线程，记录锁持有/fsync/IPC 耗时原子计数与异常快照（禁用 `sync_all()`）；② 新增仅桌面端
+      Tauri 命令 `get_flight_recorder_status`、`export_flight_recorder_snapshot`、`open_diagnostics_dir`
+      （均登记于 `crates/pony-cli/src/web_rpc.rs` `DESKTOP_ONLY_COMMANDS`）及持久化开关 `flightRecorderEnabled`；
+      ③ `crates/pony-storage/src/session/log_store.rs` 仅增加 `sync_all()` 前后 `Instant::now()` 计时与
+      `record_log_fsync` 累加，不改 fsync/写入/错误契约；④ `AgentStateTracker` 改为释放 `entries` 锁后
+      500ms 防抖异步写盘（`persist_generation` 锁内铸造防乱序覆盖，`Drop` / `flush_persistence` 同步刷盘）。
+  (3) 收口点：无新网络出口、不新增放宽既有 enforcement_point；行为门落在
+      `crates/pony-observability/src/flight_recorder.rs` 单测、
+      `crates/pony-agent-core/src/agent/agent_state_tracker.rs` 单测、
+      `crates/pony-cli/tests/p4_f_web_desktop_parity.rs` 与前端通用设置开关 UI。
+  (4) 声明变更批准：本段随 ADR 同提交落定（提交信息携带 `[decl-change-approved]`）。
