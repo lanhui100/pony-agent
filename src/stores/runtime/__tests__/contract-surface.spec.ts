@@ -86,7 +86,7 @@ const ACTION_NAMES = [
   "initializeTurnEvents", "disposeTurnEvents", "enterStoppingPhase", "applyMessageStateSnapshot",
   "resolveDerivedSessionRun", "applyTurnTokenStats", "ensureAssistantMessage", "syncToolMessages",
   "setDraftMessage", "setPendingAttachments", "clearPendingAttachments", "removePendingAttachment",
-  "addPendingAttachments", "retryLastTurn", "recallLastUserMessage", "getAttachmentAssets",
+  "addPendingAttachments", "addPendingAttachmentPaths", "retryLastTurn", "recallLastUserMessage", "getAttachmentAssets",
   "loadRetrievedContextState", "upsertTurnTrace", "publishTraceTimeline",
   "scheduleThrottledTraceTimeline", "flushPendingTraceTimeline", "clearPendingTraceTimeline",
   "applyActiveProviderCallRecords", "applyMetricsSnapshot", "resolveTurnTraceTimeline",
@@ -193,9 +193,9 @@ describe("契约门禁 · store 表面完整性（84 state / 19 getters / 99 act
       extraFunctionKeys,
       `store 上多出未登记的函数型成员（漏登记 / 重名 action）：${JSON.stringify(extraFunctionKeys)}`
     ).toEqual([]);
-    expect(ACTION_NAMES).toHaveLength(101);
-    expect(new Set(ACTION_NAMES).size, "ACTION_NAMES 清单内部有重名").toBe(101);
-    // 双向集合相等（不只是「各方向无差」的重复表述）：函数型自有键 == 101 actions ∪ 2 函数式 getter。
-    expect(functionKeys).toHaveLength(103);
+    expect(ACTION_NAMES).toHaveLength(102);
+    expect(new Set(ACTION_NAMES).size, "ACTION_NAMES 清单内部有重名").toBe(102);
+    // 双向集合相等（不只是「各方向无差」的重复表述）：函数型自有键 == 102 actions ∪ 2 函数式 getter。
+    expect(functionKeys).toHaveLength(104);
   });
 });

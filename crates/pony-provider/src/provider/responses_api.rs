@@ -720,29 +720,7 @@ fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
                     }));
                 }
                 Some(Value::Array(blocks)) if role == "user" => {
-                    let mut content = Vec::new();
-                    for block in blocks {
-                        match block.get("type").and_then(Value::as_str) {
-                            Some("text") => {
-                                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                    content.push(json!({ "type": "input_text", "text": text }));
-                                }
-                            }
-                            Some("image_url") => {
-                                if let Some(url) = block
-                                    .get("image_url")
-                                    .and_then(|v| v.get("url"))
-                                    .and_then(Value::as_str)
-                                {
-                                    content.push(json!({
-                                        "type": "input_image",
-                                        "image_url": url
-                                    }));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    let content = convert_user_content_blocks(blocks);
                     if !content.is_empty() {
                         items.push(json!({
                             "role": role,
@@ -757,6 +735,33 @@ fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
     }
 
     Some(items)
+}
+
+fn convert_user_content_blocks(blocks: &[Value]) -> Vec<Value> {
+    let mut content = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    content.push(json!({ "type": "input_text", "text": text }));
+                }
+            }
+            Some("image_url") => {
+                if let Some(url) = block
+                    .get("image_url")
+                    .and_then(|v| v.get("url"))
+                    .and_then(Value::as_str)
+                {
+                    content.push(json!({
+                        "type": "input_image",
+                        "image_url": url
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    content
 }
 
 /// 从 ProviderRequest 构造 Responses input：

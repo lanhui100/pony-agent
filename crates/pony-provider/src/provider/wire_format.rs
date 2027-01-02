@@ -1581,6 +1581,7 @@ pub fn provider_native_tool_results_messages_for_protocol(
     provider_native_tool_results_messages_for_protocol_with_vision(protocol, pairs, true)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
 pub fn provider_native_tool_results_messages_for_protocol_with_vision(
     protocol: &ProviderProtocol,
     pairs: &[(&ToolCall, &ToolResult)],
@@ -1645,6 +1646,7 @@ pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
     anthropic_tool_result_content_with_vision(tool_result, true)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
 pub(super) fn anthropic_tool_result_content_with_vision(
     tool_result: &ToolResult,
     supports_image_input: bool,
@@ -1678,6 +1680,7 @@ pub(super) fn anthropic_tool_result_content_with_vision(
 
 /// Companion `user` multimodal message carrying OpenAI tool result images.
 /// Never attach images to `assistant` messages.
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
 pub(super) fn openai_tool_result_images_user_message(
     tool_results: &[&ToolResult],
     supports_image_input: bool,
@@ -1691,11 +1694,10 @@ pub(super) fn openai_tool_result_images_user_message(
             if image.data_url.is_empty() {
                 continue;
             }
-            let label = image
-                .path
-                .as_deref()
-                .map(|p| format!("Tool `{}` image ({p}):", result.tool_name))
-                .unwrap_or_else(|| format!("Tool `{}` image:", result.tool_name));
+            let label = image.path.as_deref().map_or_else(
+                || format!("Tool `{}` image:", result.tool_name),
+                |p| format!("Tool `{}` image ({p}):", result.tool_name),
+            );
             content.push(json!({ "type": "text", "text": label }));
             content.push(json!({
                 "type": "image_url",

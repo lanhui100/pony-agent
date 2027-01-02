@@ -11,6 +11,49 @@ use pony_protocol::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use serde_json::Value;
 
 impl ProviderManager {
+    pub(super) fn sanitize_tool_result<'a>(
+        &self,
+        tool_result: &'a ToolResult,
+    ) -> std::borrow::Cow<'a, ToolResult> {
+        if !self.supports_image_input() && !tool_result.images.is_empty() {
+            provider_log(format!(
+                "warn: non-vision model {} received {} tool_result images; stripping for safety",
+                self.model(),
+                tool_result.images.len()
+            ));
+            let mut stripped = tool_result.clone();
+            stripped.images.clear();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(tool_result)
+        }
+    }
+
+    pub(super) fn sanitize_tool_results<'a>(
+        &self,
+        results: &'a [ToolResult],
+    ) -> std::borrow::Cow<'a, [ToolResult]> {
+        if !self.supports_image_input() && results.iter().any(|r| !r.images.is_empty()) {
+            let count: usize = results.iter().map(|r| r.images.len()).sum();
+            provider_log(format!(
+                "warn: non-vision model {} received {} batch tool_result images; stripping for safety",
+                self.model(),
+                count
+            ));
+            let stripped: Vec<ToolResult> = results
+                .iter()
+                .map(|r| {
+                    let mut c = r.clone();
+                    c.images.clear();
+                    c
+                })
+                .collect();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(results)
+        }
+    }
+
     /// D2/2026-11-27 修订：批量工具结果 followup（流式入口）。
     ///
     /// 分派顺序：

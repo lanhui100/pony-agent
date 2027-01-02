@@ -1823,7 +1823,7 @@ impl AgentRuntime {
 
 /// Locate an available vision-capable helper model from the configured delegation pool
 /// without switching the active main model.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "helper for vision bridge fallback wiring")]
 pub(crate) fn resolve_vision_bridge_candidate(
     registry: &pony_provider::config::ProviderRegistryView,
     is_selection_available: impl Fn(&pony_provider::config::ResolvedProviderSelection) -> bool,
@@ -1844,7 +1844,7 @@ pub(crate) fn resolve_vision_bridge_candidate(
 
 /// Actionable diagnostic note when the active model lacks `supportsImageInput`
 /// and no vision-capable bridge helper is available.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "helper for vision bridge fallback wiring")]
 pub(crate) fn build_non_vision_image_fallback_note(
     image_paths: &[String],
     bridge_model: Option<&str>,
