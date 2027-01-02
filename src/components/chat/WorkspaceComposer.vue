@@ -1635,6 +1635,7 @@ onBeforeUnmount(() => {
       </div>
       </template>
     </div>
+    <slot name="footer" />
   </div>
 </template>
 
