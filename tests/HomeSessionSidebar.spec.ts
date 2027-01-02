@@ -12,6 +12,10 @@ import { useRuntimeStore } from "@/stores/runtime";
 import { useUpdateStore } from "@/stores/update";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/runtime/workspace-constants";
 import { SIDEBAR_COPY } from "@/lib/runtime/sidebar-copy";
+import {
+  __resetWebTransportForTests,
+  exchangeLaunchToken,
+} from "@/lib/webTransport";
 import type { SessionOverview } from "@/types/runtime";
 
 const tauriMocks = vi.hoisted(() => ({
@@ -786,5 +790,40 @@ describe("HomeSessionSidebar（管理操作·Tauri 模式）", () => {
     await collapseBtn.trigger("click");
     expect(window.localStorage.getItem("pony-agent.session-sidebar.collapsed")).toBeNull();
     wrapper.unmount();
+  });
+
+  it("Web 认证就绪后响应式启用工作区控件并强制重载工作区列表", async () => {
+    __resetWebTransportForTests();
+    tauriMocks.mockIsTauriAvailable.mockReturnValue(false);
+    const runtimeStore = seedStandard();
+    const loadSpy = vi.spyOn(runtimeStore, "loadWorkspaces").mockResolvedValue(undefined);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          mode: "memory_token",
+          sessionToken: "sess-tok-sidebar",
+          expiresInSecs: 3600
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        }
+      )
+    );
+    const wrapper = mountSidebar();
+    await flushUI();
+
+    expect(wrapper.find('button[aria-label="添加工作区"]').exists()).toBe(false);
+
+    tauriMocks.mockIsTauriAvailable.mockReturnValue(true);
+    await exchangeLaunchToken("test-token");
+    await flushPromises();
+    await flushUI();
+
+    expect(wrapper.find('button[aria-label="添加工作区"]').exists()).toBe(true);
+    expect(loadSpy).toHaveBeenCalledWith(true);
+    wrapper.unmount();
+    fetchSpy.mockRestore();
+    __resetWebTransportForTests();
   });
 });

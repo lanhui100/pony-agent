@@ -4,6 +4,11 @@
  */
 
 import { isTauriAvailable, safeInvoke } from "./tauri";
+import { isWebBackendAvailable } from "./webTransport";
+
+function isNativeDesktopRuntime(): boolean {
+  return isTauriAvailable() && !isWebBackendAvailable();
+}
 
 import packageJson from "../../package.json";
 
@@ -378,7 +383,9 @@ export function buildIngestPayload(options: ReportErrorOptions): IngestPayload {
   };
 
   return {
-    platform: options.platform || (isTauriAvailable() ? "tauri" : "vue"),
+    platform:
+      options.platform ||
+      (isNativeDesktopRuntime() ? "tauri" : isWebBackendAvailable() ? "web" : "vue"),
     release: APP_RELEASE,
     environment: APP_ENV,
     event_id: generateEventId(),
@@ -456,7 +463,7 @@ export async function reportError(options: ReportErrorOptions): Promise<void> {
     }
 
     // 1. 若处于桌面端环境，优先通过 Tauri IPC 委托给 core 客户端上报
-    if (isTauriAvailable()) {
+    if (isNativeDesktopRuntime()) {
       try {
         await safeInvoke("ponysentry_capture", { payload });
         return;
