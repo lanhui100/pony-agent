@@ -426,8 +426,8 @@ impl HostControlPlaneBuilder {
     }
 
     #[must_use]
-    pub fn host_approval_resume(mut self, enabled: bool) -> Self {
-        self.host_approval_resume = enabled;
+    pub fn with_host_approval_resume(mut self) -> Self {
+        self.host_approval_resume = true;
         self
     }
 

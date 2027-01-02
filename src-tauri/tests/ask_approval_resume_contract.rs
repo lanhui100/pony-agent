@@ -38,7 +38,7 @@ fn extract_fn_block<'a>(source: &'a str, fn_marker: &str) -> &'a str {
 #[test]
 fn host_control_plane_builder_supports_host_approval_resume_flag() {
     let _plane = HostControlPlaneBuilder::desktop()
-        .host_approval_resume(true)
+        .with_host_approval_resume()
         .build();
 }
 
@@ -48,8 +48,8 @@ fn lib_rs_enables_host_approval_resume_and_registers_approval_commands() {
 
     assert!(
         lib_rs.contains("HostControlPlaneBuilder::desktop()")
-            && lib_rs.contains(".host_approval_resume(true)"),
-        "src-tauri/src/lib.rs must configure HostControlPlaneBuilder::desktop().host_approval_resume(true)"
+            && lib_rs.contains(".with_host_approval_resume()"),
+        "src-tauri/src/lib.rs must configure HostControlPlaneBuilder::desktop().with_host_approval_resume()"
     );
 
     let handler_start = lib_rs

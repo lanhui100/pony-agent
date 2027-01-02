@@ -65,7 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(
             agent::control_plane::HostControlPlaneBuilder::desktop()
-                .host_approval_resume(true)
+                .with_host_approval_resume()
                 .with_default_lease_persistence()
                 .with_local_plugins()
                 .build(),

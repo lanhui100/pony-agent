@@ -1,6 +1,5 @@
 import { defineStore } from "pinia";
 import { usePlanStore } from "@/stores/plan";
-import { useRuntimeStore } from "@/stores/runtime";
 import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
 import type { ApprovalDecision, GraphAskWait, PendingApproval, PendingAsk } from "@/types/ask-plan";
 
@@ -8,11 +7,19 @@ export const ASK_POLL_INTERVAL_MS = 2500;
 
 let refreshSeq = 0;
 
-function isSameActiveRuntimeSession(targetSessionId: string | null): boolean {
+async function getRuntimeStore() {
+  const { useRuntimeStore } = await import("@/stores/runtime");
+  return useRuntimeStore();
+}
+
+function isSameActiveRuntimeSession(
+  runtimeStore: { sessionId: string | null },
+  targetSessionId: string | null
+): boolean {
   if (!targetSessionId) {
     return true;
   }
-  const current = useRuntimeStore().sessionId?.trim() || null;
+  const current = runtimeStore.sessionId?.trim() || null;
   return !current || current === targetSessionId;
 }
 
@@ -386,8 +393,9 @@ export const useAskStore = defineStore("ask", {
       this.error = null;
       this.statusNotice = null;
       const scope = askSessionScope(this.sessionId);
+      const runtimeStore = await getRuntimeStore();
       const targetSessionId =
-        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
+        runtimeStore.sessionId?.trim() || scope || request.sessionId?.trim() || null;
       try {
         const result = await safeInvoke<unknown>("ask_answer", {
           requestId: request.requestId,
@@ -403,8 +411,8 @@ export const useAskStore = defineStore("ask", {
             this.answeredByCallId[request.callId] = answerText;
           }
         }
-        if (isSameActiveRuntimeSession(targetSessionId)) {
-          useRuntimeStore().recordAskAnswerMessage(
+        if (isSameActiveRuntimeSession(runtimeStore, targetSessionId)) {
+          runtimeStore.recordAskAnswerMessage(
             request.requestId,
             answerText,
             request.turnId
@@ -424,11 +432,11 @@ export const useAskStore = defineStore("ask", {
             this.statusNotice = ASK_INJECTION_RUNNING_NOTICE;
           }
           if (
-            isSameActiveRuntimeSession(targetSessionId) &&
+            isSameActiveRuntimeSession(runtimeStore, targetSessionId) &&
             typeof landingRecord.resumeTurnId === "string" &&
             landingRecord.resumeTurnId.trim()
           ) {
-            useRuntimeStore().adoptHostTurn(
+            runtimeStore.adoptHostTurn(
               landingRecord.resumeTurnId,
               request.runId ?? null
             );
@@ -483,8 +491,9 @@ export const useAskStore = defineStore("ask", {
       if (!runId || !request.requestKind || request.requestKind !== "interaction") {
         return;
       }
+      const runtimeStore = await getRuntimeStore();
       const targetSessionId =
-        useRuntimeStore().sessionId?.trim() ||
+        runtimeStore.sessionId?.trim() ||
         askSessionScope(this.sessionId) ||
         request.sessionId?.trim() ||
         null;
@@ -507,12 +516,12 @@ export const useAskStore = defineStore("ask", {
           }
         );
         if (
-          isSameActiveRuntimeSession(targetSessionId) &&
+          isSameActiveRuntimeSession(runtimeStore, targetSessionId) &&
           resumeResult &&
           typeof resumeResult.resumeTurnId === "string" &&
           resumeResult.resumeTurnId.trim()
         ) {
-          useRuntimeStore().adoptHostTurn(
+          runtimeStore.adoptHostTurn(
             resumeResult.resumeTurnId,
             request.runId ?? null
           );
@@ -703,8 +712,9 @@ export const useAskStore = defineStore("ask", {
       const scope =
         askSessionScope(this.sessionId) ??
         askSessionScope(request.sessionId ?? null);
+      const runtimeStore = await getRuntimeStore();
       const targetSessionId =
-        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
+        runtimeStore.sessionId?.trim() || scope || request.sessionId?.trim() || null;
 
       refreshSeq += 1;
       this.pendingApprovals = this.pendingApprovals.filter(
@@ -725,12 +735,12 @@ export const useAskStore = defineStore("ask", {
           }
         );
         if (
-          isSameActiveRuntimeSession(targetSessionId) &&
+          isSameActiveRuntimeSession(runtimeStore, targetSessionId) &&
           result &&
           typeof result.resumeTurnId === "string" &&
           result.resumeTurnId.trim()
         ) {
-          useRuntimeStore().adoptHostTurn(
+          runtimeStore.adoptHostTurn(
             result.resumeTurnId,
             request.runId ?? null
           );
@@ -767,8 +777,9 @@ export const useAskStore = defineStore("ask", {
       const scope =
         askSessionScope(this.sessionId) ??
         askSessionScope(request.sessionId ?? null);
+      const runtimeStore = await getRuntimeStore();
       const targetSessionId =
-        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
+        runtimeStore.sessionId?.trim() || scope || request.sessionId?.trim() || null;
 
       refreshSeq += 1;
       this.pendingApprovals = this.pendingApprovals.filter(
@@ -788,12 +799,12 @@ export const useAskStore = defineStore("ask", {
           }
         );
         if (
-          isSameActiveRuntimeSession(targetSessionId) &&
+          isSameActiveRuntimeSession(runtimeStore, targetSessionId) &&
           result &&
           typeof result.resumeTurnId === "string" &&
           result.resumeTurnId.trim()
         ) {
-          useRuntimeStore().adoptHostTurn(
+          runtimeStore.adoptHostTurn(
             result.resumeTurnId,
             request.runId ?? null
           );
