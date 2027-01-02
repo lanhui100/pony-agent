@@ -1523,7 +1523,7 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
         }
         if let Some(sid) = live_session_id.as_deref() {
             let last_msg_opt = live_last_completed_message.as_deref().map(Some);
-            let status_opt = live_status_text.as_ref().map(|o| o.as_deref());
+            let status_opt = live_status_text.as_option_ref();
             let preview_opt = live_output_preview.as_ref().map(|o| o.as_deref());
             if last_msg_opt.is_some() || status_opt.is_some() || preview_opt.is_some() {
                 crate::agent::orchestration::update_agent_live_activity(

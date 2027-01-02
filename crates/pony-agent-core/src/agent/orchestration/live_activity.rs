@@ -78,7 +78,6 @@ fn normalize_single_line_activity(text: &str, max_chars: usize) -> Option<String
 /// 按 `session_id` 同步更新 `SubagentRunRecord` 与 `TeammateMember` 的实时活动快照字段。
 ///
 /// 语义：`Some(Some(s))` 写入截断后的非空单行摘要，`Some(None)` 清空，`None` 保持原值。
-#[expect(clippy::option_option, reason = "三态字段更新语义：None=保持、Some(None)=清空、Some(Some(v))=写入")]
 pub fn update_agent_live_activity(
     session_id: &str,
     last_completed_message: Option<Option<&str>>,
@@ -166,11 +165,28 @@ pub fn update_agent_live_activity(
     }
 }
 
+/// 实时运行态文案的三态更新指令。
+pub(crate) enum LiveStatusUpdate {
+    Unchanged,
+    Clear,
+    Set(String),
+}
+
+impl LiveStatusUpdate {
+    pub(crate) fn as_option_ref(&self) -> Option<Option<&str>> {
+        match self {
+            Self::Unchanged => None,
+            Self::Clear => Some(None),
+            Self::Set(text) => Some(Some(text.as_str())),
+        }
+    }
+}
+
 /// 从子会话流事件中提取实时进度摘要（严禁把 `reasoning_content` 写入消息摘要）。
 pub(crate) fn extract_live_event_activity(
     name: &str,
     payload: &crate::agent::runtime::TurnStreamEvent,
-) -> (Option<String>, Option<String>, Option<Option<String>>) {
+) -> (Option<String>, Option<String>, LiveStatusUpdate) {
     let is_suspended = payload.phase.as_deref()
         == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
         || name == "turn:suspended";
@@ -200,11 +216,11 @@ pub(crate) fn extract_live_event_activity(
                 }
             })
     });
-    let status_text: Option<Option<String>> = if is_suspended {
-        Some(Some("等待确认授权...".to_string()))
+    let status_text = if is_suspended {
+        LiveStatusUpdate::Set("等待确认授权...".to_string())
     } else {
         match name {
-            "turn:completed" | "turn:failed" | "turn:cancelled" => Some(None),
+            "turn:completed" | "turn:failed" | "turn:cancelled" => LiveStatusUpdate::Clear,
             _ => {
                 let running_tool = payload.tool_activities.as_ref().and_then(|activities| {
                     activities
@@ -221,22 +237,22 @@ pub(crate) fn extract_live_event_activity(
                         .map(|act| format!("准备调用工具: {}...", act.name.trim()))
                 });
                 if let Some(status) = running_tool.or(planned_tool) {
-                    Some(Some(status))
+                    LiveStatusUpdate::Set(status)
                 } else if name == "turn:delta"
                     && payload.text.as_deref().is_some_and(|t| !t.trim().is_empty())
                 {
-                    Some(Some("正在回复...".to_string()))
+                    LiveStatusUpdate::Set("正在回复...".to_string())
                 } else if name == "turn:delta"
                     && payload
                         .reasoning_content
                         .as_deref()
                         .is_some_and(|t| !t.trim().is_empty())
                 {
-                    Some(Some("思考中...".to_string()))
+                    LiveStatusUpdate::Set("思考中...".to_string())
                 } else if name == "turn:started" {
-                    Some(Some("正在处理...".to_string()))
+                    LiveStatusUpdate::Set("正在处理...".to_string())
                 } else {
-                    None
+                    LiveStatusUpdate::Unchanged
                 }
             }
         }
