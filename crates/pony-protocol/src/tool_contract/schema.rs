@@ -913,7 +913,7 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "队友名称（唯一标识）：使用简短、小写、不重名的英文人名（自由选取，勿固定照搬；不得为保留名 lead）"
+                        "description": "队友名称（唯一标识）：使用简短、首字母大写、不重名的英文人名（自由选取，勿固定照搬；不得为保留名 lead）"
                     },
                     "role": {
                         "type": "string",
