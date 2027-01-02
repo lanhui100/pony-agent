@@ -282,10 +282,10 @@ describe("HomeSessionSidebar（三级树结构契约）", () => {
     wrapper.unmount();
   });
 
-  it("瞬态新对话按显式目标钉顶：顶层入口落平铺区顶；组内入口落该组顶", async () => {
+  it("未发起的新空白会话不提前建侧边栏标签；组内＋仍按显式目标调用 createSession 且不激活工作区", async () => {
     seedTree({
       currentId: "fresh",
-      messages: [{ content: "seed" }],
+      messages: [],
       sessions: [
         createSession({ conversationId: "old-flat", title: "旧平铺", updatedAtMs: 9000 }),
         createSession({ conversationId: "old-b", title: "旧B", workspaceId: "ws-b", updatedAtMs: 9000 })
@@ -295,19 +295,23 @@ describe("HomeSessionSidebar（三级树结构契约）", () => {
     const runtimeStore = useRuntimeStore();
     const spy = vi.spyOn(runtimeStore, "createSession").mockResolvedValue(undefined);
 
-    // 当前瞬态 target=default（初始）
+    // 未发起的空白会话（target=default）：侧边栏平铺区不渲染 "新对话" 标签
     let wrapper = mountSidebar();
     void wrapper;
-    const flatFirst = document.body.querySelectorAll('[data-testid="flat-zone-session-row"]')[0];
-    expect(flatFirst?.textContent).toContain("新对话");
+    const flatRows = document.body.querySelectorAll('[data-testid="flat-zone-session-row"]');
+    expect(flatRows.length).toBe(1);
+    expect(flatRows[0]?.textContent).toContain("旧平铺");
+    expect(flatRows[0]?.textContent).not.toContain("新对话");
     wrapper.unmount();
 
-    // target=ws-b
+    // 未发起的空白会话（target=ws-b）：侧边栏该组同样不渲染 "新对话" 标签
     runtimeStore.$patch({ sessionWorkspaceId: "ws-b" });
     wrapper = mountSidebar();
     const groupB = document.body.querySelector('[data-testid="workspace-group-ws-b"]');
-    const firstInB = groupB?.querySelector("[data-testid^='workspace-session-row-ws-b-']");
-    expect(firstInB?.textContent).toContain("新对话");
+    const rowsInB = groupB?.querySelectorAll("[data-testid^='workspace-session-row-ws-b-']");
+    expect(rowsInB?.length).toBe(1);
+    expect(rowsInB?.[0]?.textContent).toContain("旧B");
+    expect(rowsInB?.[0]?.textContent).not.toContain("新对话");
 
     // 组内 ＋ → createSession(ws-b)，且不触发激活
     const activateSpy = vi.spyOn(runtimeStore, "activateWorkspace");
@@ -602,7 +606,23 @@ describe("HomeSessionSidebar（管理操作·Tauri 模式）", () => {
       expect(item.disabled, `${item.id} 应禁用`).toBe(true);
       expect(item.disabledTitle ?? "").toContain("运行中");
     }
-    // 瞬态（当前空白）条目不渲染三点按钮
+    // 已发起但尚未落盘（updatedAtMs=0, turnCount=0, 运行中）的瞬态条目不渲染三点按钮
+    const runtimeStore = useRuntimeStore();
+    runtimeStore.$patch({
+      sessionId: "s-transient",
+      isSubmitting: true,
+      sessionList: [
+        ...runtimeStore.sessionList,
+        createSession({
+          conversationId: "s-transient",
+          title: "新对话",
+          turnCount: 0,
+          updatedAtMs: 0,
+          workspaceId: null
+        })
+      ]
+    });
+    await flushUI();
     const transientName = "新对话";
     const transientRow = wrapper
       .findAllComponents({ name: "SessionRow" })
@@ -701,8 +721,8 @@ describe("HomeSessionSidebar（管理操作·Tauri 模式）", () => {
     expect(wrapper.findAll('[data-testid^="workspace-session-row-ws-a-"]').length).toBe(5);
     await wrapper.get('[data-testid="session-sidebar-show-more-conversations"]').trigger("click");
     await flushUI();
-    // 7 条种子 + 瞬态"新对话"（钉顶）
-    expect(wrapper.findAll('[data-testid="flat-zone-session-row"]').length).toBe(8);
+    // 7 条种子（未发起的空白会话不提前建侧边栏标签）
+    expect(wrapper.findAll('[data-testid="flat-zone-session-row"]').length).toBe(7);
     expect(wrapper.findAll('[data-testid^="workspace-session-row-ws-a-"]').length).toBe(6);
     wrapper.unmount();
   });

@@ -127,12 +127,10 @@ function expectFreshBlankSession(
   expect(store.sessionOperation).toBeNull();
   expect(store.sessionError).toBeNull();
   expect(store.sessionWorkspaceId).toBe(DEFAULT_WORKSPACE_ID);
-  expect(store.sessionList[0]).toMatchObject({
-    conversationId: newId,
-    title: "新对话",
-    turnCount: 0,
-    updatedAtMs: 0
-  });
+  expect(
+    store.sessionList.some((session) => session.conversationId === newId),
+    "未发起的新空白会话不得在侧边栏 sessionList 提前建标签"
+  ).toBe(false);
   return newId;
 }
 

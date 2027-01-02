@@ -1445,12 +1445,7 @@ describe("runtime session resilience", () => {
     expect(store.sessionOperation).toBeNull();
     expect(store.sessionError).toBeNull();
     expect(store.messages).toEqual([]);
-    expect(store.sessionList[0]).toMatchObject({
-      conversationId: store.sessionId,
-      title: "新对话",
-      turnCount: 0,
-      updatedAtMs: 0
-    });
+    expect(store.sessionList.some((session) => session.conversationId === store.sessionId)).toBe(false);
     expect(store.sessionList.some((session) => session.conversationId === "session-current")).toBe(false);
     // 不得切换到历史 fallback 会话
     expect(invokedCommands).not.toContain("load_session_runtime_view");
@@ -2260,12 +2255,7 @@ describe("runtime session resilience", () => {
     expect(store.sessionError).toBeNull();
     expect(store.messages).toEqual([]);
     expect(store.turnTraceHistory).toEqual([]);
-    expect(store.sessionList[0]).toMatchObject({
-      conversationId: store.sessionId,
-      title: "新对话",
-      turnCount: 0,
-      updatedAtMs: 0
-    });
+    expect(store.sessionList.some((session) => session.conversationId === store.sessionId)).toBe(false);
     expect(invokedCommands).not.toContain("load_session_runtime_view");
   });
 
@@ -3121,16 +3111,6 @@ describe("runtime session resilience", () => {
     expect(store.messages).toEqual([]);
     expect(store.sessionList).toEqual([
       {
-        conversationId: store.sessionId,
-        title: "新对话",
-        summary: "发送第一条消息后保存到历史",
-        turnCount: 0,
-        lastReferencedFile: null,
-        updatedAtMs: 0,
-        // 三级树：显式目标=default 时投影 null（未盖章语义；分组按缺省⇒default）。
-        workspaceId: null
-      },
-      {
         conversationId: "browser-current",
         title: "browser message",
         summary: "Browser summary",
@@ -3189,7 +3169,6 @@ describe("runtime session resilience", () => {
     expect(store.messages).toEqual([]);
     expect(store.sessionOperation).toBeNull();
     expect(store.sessionList.map((session) => session.conversationId)).toEqual([
-      store.sessionId,
       "session-existing"
     ]);
     expect(tauriMocks.mockSafeInvoke).not.toHaveBeenCalled();
@@ -3253,12 +3232,7 @@ describe("runtime session resilience", () => {
     expect(store.sessionOperation).toBeNull();
     expect(store.sessionError).toBeNull();
     expect(store.messages).toEqual([]);
-    expect(store.sessionList[0]).toMatchObject({
-      conversationId: store.sessionId,
-      title: "新对话",
-      turnCount: 0,
-      updatedAtMs: 0
-    });
+    expect(store.sessionList.some((session) => session.conversationId === store.sessionId)).toBe(false);
     // 历史会话仍在列表中（未被删除），只是不得被切入
     expect(store.sessionList.some((session) => session.conversationId === "browser-current")).toBe(true);
   });

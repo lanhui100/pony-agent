@@ -1,7 +1,18 @@
 {
   "d1_session": {
     "sessionId": "rt-session-main",
-    "sessionList": [],
+    "sessionList": [
+      {
+        "conversationId": "rt-session-main",
+        "title": "异常路径提问",
+        "summary": "",
+        "turnCount": 1,
+        "lastReferencedFile": null,
+        "updatedAtMs": 1760000000000,
+        "workspaceId": null,
+        "archived": false
+      }
+    ],
     "sessionOperation": null,
     "sessionHydrating": false,
     "deletingSessionSet": {},
