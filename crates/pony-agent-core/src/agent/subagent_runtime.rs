@@ -1447,6 +1447,7 @@ impl SubagentStreamCollectorSink {
 
 impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
     fn emit(&self, name: &str, payload: crate::agent::runtime::TurnStreamEvent) {
+        use crate::agent::orchestration::LiveStatusUpdate as Status;
         // 契约 C2：先**原样**镜像给宿主观察者（桌面端据此实时渲染子会话），再做本地收集。
         // 顺序不能反：收集分支会 `unwrap_or_default` / `mem::take` 消费 payload 里的文本，
         // 放在后面转发就只能送出被掏空的事件。转发本身不改任何收集状态。
@@ -1523,7 +1524,6 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
         }
         if let Some(sid) = live_session_id.as_deref() {
             let last_msg_opt = live_last_completed_message.as_deref().map(Some);
-            use crate::agent::orchestration::LiveStatusUpdate as Status;
             let status_opt = match &live_status_text { Status::Unchanged => None, Status::Clear => Some(None), Status::Set(t) => Some(Some(t.as_str())) };
             let preview_opt = live_output_preview.as_ref().map(|o| o.as_deref());
             if last_msg_opt.is_some() || status_opt.is_some() || preview_opt.is_some() {
