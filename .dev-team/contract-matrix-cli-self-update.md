@@ -16,7 +16,7 @@
 pub const CLI_MANIFEST_ASSET: &str = "pony-cli-latest.json";
 pub const DEFAULT_UPDATE_REPO: &str = "lanhui100/pony-agent";
 pub const DEFAULT_UPDATE_API_BASE: &str = "https://api.github.com";
-pub const DEFAULT_DOWNLOAD_BUDGET_SECS: u64 = 300;
+pub const DEFAULT_DOWNLOAD_BUDGET_SECS: u64 = 600;
 pub const MAX_ALLOWED_DOWNLOAD_BUDGET_SECS: u64 = 1800;
 pub const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -52,7 +52,7 @@ impl UpdateError { pub fn user_message(&self) -> String; pub fn exit_code(&self)
 | `PONY_UPDATE_API_BASE` | `https://api.github.com` | 必须以 `https://` 开头 |
 | `PONY_UPDATE_REPO` | `lanhui100/pony-agent` | 必须匹配 `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` |
 | `PONY_UPDATE_MANIFEST_URL` | 空（=走发现流程） | 必须 `https://`；**测试/镜像用**，设置后跳过发现并使用其 API 基址做资产下载 |
-| `PONY_UPDATE_DOWNLOAD_BUDGET_SECS` | 300 | 1..=1800 |
+| `PONY_UPDATE_DOWNLOAD_BUDGET_SECS` | 600 | 1..=1800 |
 | `PONY_UPDATE_INSTALL_PATH` | 空（=current_exe） | **仅测试/CI 用**，设置后替换目标改此路径 |
 | `PONY_UPDATE_ALLOW_INSECURE` | 空 | 仅当 == `1` **且** 设置了 `PONY_UPDATE_MANIFEST_URL` 时生效：放开 http/localhost（见 C4 逃生舱） |
 
@@ -105,7 +105,7 @@ impl UpdateError { pub fn user_message(&self) -> String; pub fn exit_code(&self)
 | 维度 | 契约 |
 |---|---|
 | 控制面超时 | connect 5s / **空闲读 10s** / 总预算 30s（2026-11-08 由 [ADR 0095](../docs/decisions/0095-cli-update-control-plane-timeout.md) 修订；旧口径 connect 5s / total 5s 会把代理链路上 175KB 的 releases 列表判成故障） |
-| 下载预算 | connect 10s、总预算 300s（`PONY_UPDATE_DOWNLOAD_BUDGET_SECS` 1..=1800，非法回退 300）；**这是对 `external_call_timeout_ms=3000` 的显式例外**，理由：28MB 级二进制不可能 3s 内下完；例外只作用于「制品下载」这一条路径，控制面仍受 30s 总预算约束 |
+| 下载预算 | connect 10s、总预算 600s（`PONY_UPDATE_DOWNLOAD_BUDGET_SECS` 1..=1800，非法回退 600）；**这是对 `external_call_timeout_ms=3000` 的显式例外**，理由：28MB 级二进制不可能 3s 内下完；例外只作用于「制品下载」这一条路径，控制面仍受 30s 总预算约束 |
 | 体积上限 | `MAX_ARTIFACT_BYTES = 128MiB`；超限即 `TooLarge` 并删临时文件 |
 | 重试 | 清单/列表请求最多 2 次尝试（1 次重试，退避 500ms），**覆盖网络错误、body 读取失败与 5xx**（4xx 直接判 HTTP 状态，不重试）；**制品下载不重试**（避免半包累积），失败即整轮失败 |
 | 并发 | 同目录 lock 文件 `<exe>.update.lock`（`OpenOptions::create_new`）；已存在 ⇒ `NotWritable("另一个 pony update 正在运行")`；无论成败都删除（含 panic 场景用 `Drop` 守卫） |
@@ -140,7 +140,7 @@ impl UpdateError { pub fn user_message(&self) -> String; pub fn exit_code(&self)
 - ADR：新增 `docs/decisions/0087-cli-self-update.md`（决策 + 备选 + 不可逆面 + 回滚口径），并追加 `docs/decisions/README.md` 索引。
 - Note：`.agents/notes/implemented/feature/2026-11-07-cli-self-update.md`（`Status: implemented` 骨架，正文现在时）。
 - `docs/observability.yaml`：追加本变更四维归属（新增网络 IO + 新增 CLI 子命令接口面；metrics 结构性 N-A 理由；tracing/logs 落点），并跑 `audit-diff.sh` / `check-declaration.sh`。
-- `.dev-team/nfr-baseline.json`：增补 `download_budget`（300s/1800s 上限/128MiB/无重试）与例外理由，过 `dev-nfr-lint.py` Exit 0。
+- `.dev-team/nfr-baseline.json`：增补 `download_budget`（600s/1800s 上限/128MiB/无重试）与例外理由，过 `dev-nfr-lint.py` Exit 0。
 
 ## 门禁
 
