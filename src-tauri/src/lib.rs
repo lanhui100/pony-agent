@@ -277,7 +277,7 @@ fn setup_desktop_app(app: &mut tauri::App) {
         pony_agent_core::agent::flight_recorder::default_diagnostics_dir(),
         || {
             // 当前会话/子代理计数由各路径实时上报，此处保持零锁采样。
-            (0usize, 0usize, 0usize)
+            (0u64, 0u64, 0u64, 0u64, 0u64)
         },
     );
     let otel_settings = app_settings.otel_settings_snapshot();
