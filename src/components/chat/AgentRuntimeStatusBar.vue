@@ -11,8 +11,8 @@ import type { TurnRetryHint } from "@/lib/runtime/turn-retry";
 interface Props {
   status: AgentRuntimeStatus;
   /**
-   * 极简过程模式（Ctrl+O / hideProcess）：消息流不渲染工具调用行，
-   * 底部状态栏需同时展示工具的 description（对齐 TUI 折叠态状态行口径）。
+   * 极简过程模式（Ctrl+O / hideProcess）兼容透传字段。
+   * 状态栏现已统一直接展示工具 description（不再按 hideProcess 分支切换文案）。
    */
   hideProcess?: boolean;
   /**
@@ -139,7 +139,7 @@ const labelToneClass = computed(() => {
   return "runtime-status-shimmer text-stone-500 dark:text-stone-300 italic";
 });
 
-// ─── wave-pds-3 §3.4：状态行交接（原位替换 + rise/fall） ───────────────────
+// ─── wave-pds-3 §3.4（v12）：状态行交接（原位替换 + rise，无 fall 幽灵退场） ───
 // 约束（契约 v5 R-B1）：
 // - label 节点**不得重建**（既有 wave-11.2 F3 语义，本波继续锁住）。
 // - rise 必须**真正生效**：`.runtime-status-shimmer` 与交接动效不能各写一条 `animation` 抢同一个简写
@@ -361,7 +361,7 @@ watch(displayLabel, (nextLabel, previousLabel) => {
    （scoped `(0,2,0)` 恒定压过 primitives `(0,1,0)` ⇒ rise 静默失效）。做法：
    把 `shimmer-sweep` 与 `runtime-status-label-rise` **并列在同一条 `animation` 声明**里；
    两个相位（`enter` / `enter-b`）交替下发，声明因此真的变化一次 ⇒ 动画重播（无需定时器）。
-   fall 由本组件自带（180ms），只作用于「旧文案幽灵节点」，label 本体始终原位、不重建。 */
+   已废弃旧文案 fall 幽灵退场节点（v12，消除轮换残影叠字），label 本体始终原位、不重建。 */
 .runtime-status-shimmer[data-pds-status="enter"] {
   animation:
     shimmer-sweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite,

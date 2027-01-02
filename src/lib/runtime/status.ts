@@ -236,7 +236,7 @@ function normalizeRuntimeToolDescription(detail?: string | null): string | null 
  * 仅用于 `executing_tool` / `tool_drafting` 两种工具运行态。
  */
 export function formatRuntimeToolDetail(
-  status: Pick<AgentRuntimeStatus, "mode" | "label" | "detail" | "toolName" | "canonicalToolName">
+  status: Pick<AgentRuntimeStatus, "mode" | "detail">
 ): string | null {
   if (status.mode !== "executing_tool" && status.mode !== "tool_drafting") {
     return null;

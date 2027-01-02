@@ -5,7 +5,7 @@
  *   §3.1 尾巴遮罩 = 静态 mask-image 渐变（不是 animation）；
  *   §3.2 reasoning 尾巴：350ms opacity ⇒ 140ms + translateY(2px)→0，ease-out；
  *   §3.3 工具行/面板入场：`item-smooth-appear` 加 `filter: blur(2px)`、时长 220ms；工具行需补同类；
- *   §3.4 状态行：原位替换加 rise（240ms）/ fall（180ms），label 不重建；
+ *   §3.4 状态行（v12）：原位替换仅保留 rise（180ms / translateY 3px），已废弃 fall 幽灵退场（消除轮换残影叠字），label 不重建；
  *   §4 节奏（**v2**）：`STREAMING_PRESENTATION_TICK_MS` 60 → 33；`charsPerTick` **保持 4 不动**；
  *   §5 NFR：新增定时器/监听器泄漏 = 0（卸载后归零）。
  *
