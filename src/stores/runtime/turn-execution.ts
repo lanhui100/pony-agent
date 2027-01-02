@@ -269,7 +269,13 @@ export const turnExecutionActions = {
 
     this.streamBufferTurnId = turnId;
     const bufferedLength = this.streamBufferText.length + this.streamBufferReasoning.length;
-    if (bufferedLength >= STREAM_FLUSH_EAGER_CHARS) {
+    const existingAssistant = this.messages.find(
+      (message) => message.turnId === turnId && message.role === "assistant"
+    );
+    const hasBufferedVisibleReasoning = this.streamBufferReasoning.trim().length > 0;
+    const hasExistingVisibleReasoning = Boolean(existingAssistant?.reasoningContent?.trim());
+    const isFirstReasoningChunk = hasBufferedVisibleReasoning && !hasExistingVisibleReasoning;
+    if (bufferedLength >= STREAM_FLUSH_EAGER_CHARS || isFirstReasoningChunk) {
       this.flushBufferedStreamText(turnId);
       return;
     }

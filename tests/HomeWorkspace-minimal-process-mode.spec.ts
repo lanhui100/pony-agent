@@ -141,20 +141,24 @@ describe("HomeWorkspace 极简过程模式（hideProcess）集成与覆盖", () 
     const wrapper = mountHomeWorkspace();
     await nextTick();
 
-    // 非极简模式：消息流已有工具行，底部状态栏保持简洁映射名
-    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+    // 非极简模式：底部状态栏直接显示工具 description（去除映射名与前缀）
+    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe(
+      "执行前端状态栏单元测试"
+    );
 
-    // 按 Ctrl+O 切入极简过程模式：底部状态栏立即补齐工具 description
+    // 按 Ctrl+O 切入极简过程模式：底部状态栏仍直接显示工具 description
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
     await nextTick();
     expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe(
-      "执行工具: 运行 · 执行前端状态栏单元测试"
+      "执行前端状态栏单元测试"
     );
 
-    // 再次 Ctrl+O 退出极简过程模式：恢复简洁映射名
+    // 再次 Ctrl+O 退出极简过程模式：继续直接显示工具 description
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
     await nextTick();
-    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+    expect(wrapper.get('[data-testid="agent-runtime-status-label"]').text()).toBe(
+      "执行前端状态栏单元测试"
+    );
 
     wrapper.unmount();
   });

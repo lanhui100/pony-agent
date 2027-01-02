@@ -110,9 +110,8 @@ export function resolveAgentRuntimeStatus(
   // 2. 检查是否有正在执行的工具（并行工具调用时取最新启动的活跃工具，对齐 TUI 口径）
   const runningTool = findLastToolByStatus(toolActivities, "running");
   if (runningTool) {
-    const name = runningTool.canonicalToolName || runningTool.name;
-    const displayName = runningTool.displayNameZh || name;
-    const label = displayName ? `执行工具: ${displayName}...` : "正在执行工具...";
+    const description = normalizeRuntimeToolDescription(runningTool.description);
+    const label = description ?? "正在执行工具...";
     return {
       mode: "executing_tool",
       label,
@@ -126,9 +125,8 @@ export function resolveAgentRuntimeStatus(
   // 3. 检查是否有计划中/生成中的工具调用（模型下发 tool_calls 参数中，或 planned 状态）
   const plannedTool = findLastToolByStatus(toolActivities, "planned");
   if (plannedTool) {
-    const name = plannedTool.canonicalToolName || plannedTool.name;
-    const displayName = plannedTool.displayNameZh || name;
-    const label = displayName ? `准备调用工具: ${displayName}...` : "准备调用工具...";
+    const description = normalizeRuntimeToolDescription(plannedTool.description);
+    const label = description ?? "准备调用工具...";
     return {
       mode: "tool_drafting",
       label,
@@ -218,8 +216,23 @@ export function isPlaceholderToolDescription(detail: string): boolean {
   );
 }
 
+function normalizeRuntimeToolDescription(detail?: string | null): string | null {
+  if (!detail) {
+    return null;
+  }
+  const normalized = detail
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const normalizedWithoutTrailingDots = normalized.replace(/[….\s]+$/, "");
+  if (!normalizedWithoutTrailingDots || isPlaceholderToolDescription(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
 /**
- * 规范化工具状态栏描述文本（折叠换行与多余空白，过滤协议占位句与重复工具名）。
+ * 规范化工具状态栏描述文本（折叠换行与多余空白，过滤协议占位句）。
  * 仅用于 `executing_tool` / `tool_drafting` 两种工具运行态。
  */
 export function formatRuntimeToolDetail(
@@ -228,24 +241,5 @@ export function formatRuntimeToolDetail(
   if (status.mode !== "executing_tool" && status.mode !== "tool_drafting") {
     return null;
   }
-  const normalized = (status.detail ?? "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const normalizedWithoutTrailingDots = normalized.replace(/[….\s]+$/, "");
-  if (!normalizedWithoutTrailingDots || isPlaceholderToolDescription(normalized)) {
-    return null;
-  }
-  const lower = normalizedWithoutTrailingDots.toLowerCase();
-  const candidates: Array<string | null | undefined> = [status.toolName, status.canonicalToolName];
-  const labelNameMatch = status.label
-    .replace(/[….\s]+$/, "")
-    .match(/^(?:执行工具|准备调用工具):\s*(.+)$/);
-  if (labelNameMatch?.[1]) {
-    candidates.push(labelNameMatch[1].trim());
-  }
-  if (candidates.some((name) => name && name.trim().toLowerCase() === lower)) {
-    return null;
-  }
-  return normalized;
+  return normalizeRuntimeToolDescription(status.detail);
 }

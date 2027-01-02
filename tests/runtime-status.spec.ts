@@ -98,8 +98,8 @@ describe("resolveAgentRuntimeStatus", () => {
     expect(status).not.toBeNull();
     expect(status?.mode).toBe("executing_tool");
     expect(status?.toolName).toBe("bash");
-    expect(status?.label).toContain("执行工具");
-    expect(status?.label).toContain("bash");
+    expect(status?.label).toBe("执行命令: cargo test");
+    expect(status?.label).not.toContain("执行工具:");
   });
 
   it("identifies waiting user approval phase", () => {
@@ -152,7 +152,7 @@ describe("resolveAgentRuntimeStatus", () => {
     });
     expect(status).not.toBeNull();
     expect(status?.mode).toBe("tool_drafting");
-    expect(status?.label).toBe("准备调用工具: 读取文件...");
+    expect(status?.label).toBe("读取 Cargo.toml");
     expect(status?.canonicalToolName).toBe("Read");
   });
 
@@ -198,7 +198,7 @@ describe("resolveAgentRuntimeStatus", () => {
       turnStartedAt: Date.now() - 2000,
     });
     expect(status?.mode).toBe("executing_tool");
-    expect(status?.label).toBe("执行工具: 运行...");
+    expect(status?.label).toBe("执行全量测试");
     expect(status?.detail).toBe("执行全量测试");
   });
 });

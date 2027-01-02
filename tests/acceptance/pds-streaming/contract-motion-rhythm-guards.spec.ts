@@ -260,7 +260,7 @@ describe("wave-pds-3 附加护栏 · §3.4 状态行交接", () => {
     vi.useRealTimers();
   });
 
-  it("R6: 状态行 label 原位替换且带 rise/fall 动画（240ms / 180ms）", async () => {
+  it("R6: 状态行 label 原位替换且带 rise 动画（无旧文案 fall 残影叠字）", async () => {
     // Arrange
     const wrapper = mount(AgentRuntimeStatusBar, {
       props: { status: { mode: "thinking", label: "思考中", startTime: Date.now() } }
@@ -308,11 +308,11 @@ describe("wave-pds-3 附加护栏 · §3.4 状态行交接", () => {
       ).not.toEqual({ riseRules: [], animatedOnLabel: [] });
     }
 
-    // Assert ③：降级/退场也必须被组件自身覆盖（fall，180ms）
+    // Assert ③：已移除旧文案 fall 幽灵退场节点与动画（避免轮换残影叠字）
     expect(
       fallRules,
-      `R6：${COMPONENT} 内必须存在 fall（退场，180ms）动画规则（契约 §3.4）；实际：${JSON.stringify(fallRules)}`
-    ).not.toHaveLength(0);
+      `R6：${COMPONENT} 内不得残留 fall 幽灵叠字动画规则；实际：${JSON.stringify(fallRules)}`
+    ).toHaveLength(0);
 
     // Assert ④（契约 v7 R-B5）：`data-pds-status` 分支必须有**真** rise 断言。
     //   上一轮的问题：rise 只写了注释/单独规则，被 `.runtime-status-shimmer` 的 `animation` 简写按特异度压掉，

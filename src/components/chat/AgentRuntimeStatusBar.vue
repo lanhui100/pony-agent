@@ -94,7 +94,6 @@ onUnmounted(() => {
     clearTimeout(statusHoldTimer);
     statusHoldTimer = null;
   }
-  clearLabelMotionTimers();
 });
 
 const elapsedText = computed(() => {
@@ -104,26 +103,12 @@ const elapsedText = computed(() => {
   return `，用时 ${formatElapsedSeconds(elapsed)} ···`;
 });
 
-const toolDetailText = computed(() => {
-  if (!props.hideProcess) {
-    return null;
-  }
-  return formatRuntimeToolDetail(displayedStatus.value);
-});
+const toolDetailText = computed(() => formatRuntimeToolDetail(displayedStatus.value));
 
 const displayLabel = computed(() => {
-  const raw = displayedStatus.value.label || "";
-  const baseWithoutEllipsis = raw.replace(/[….\s]+$/, "");
-  const detail = toolDetailText.value;
-  if (detail) {
-    const combined = `${baseWithoutEllipsis} · ${detail}`;
-    if (elapsedText.value) {
-      return combined.replace(/[….\s]+$/, "");
-    }
-    return /[….]$/.test(combined) ? combined : `${combined}...`;
-  }
+  const raw = toolDetailText.value ?? displayedStatus.value.label ?? "";
   // 当有耗时显示时，剥离末尾的省略号避免“思考中...，用时 5秒 ···”重复省略号
-  return elapsedText.value ? baseWithoutEllipsis : raw;
+  return elapsedText.value ? raw.replace(/[….\s]+$/, "") : raw;
 });
 
 // C-9：info 为中性/成功反馈（斜杠命令提示），需与 error 区分语义色，且不做 shimmer 动效。
@@ -163,23 +148,11 @@ const labelToneClass = computed(() => {
 // - 两个相位（`enter` / `enter-b`）交替出现，让这条声明真的变化一次，动画才会重播（免定时器）。
 //   ⚠️ `enter-b` 是**刻意的第三枚举值**（不是笔误、不是非法值）：它存在的唯一目的就是让
 //   `animation` 声明真的变化一次以触发重播。删掉它 = rise 只在首次交接时播放（R-B1 回归）。
-// - 退场 fall：旧文案以绝对定位的幽灵节点在同一位置淡出下坠 180ms，纯视觉层，`aria-hidden`。
-const LABEL_FALL_MS = 180;
 /** 交接相位：`enter` / `enter-b` 交替，驱动「shimmer + rise」并列声明重播。
  *  `enter-b` 是**刻意的第三枚举值**（非笔误）：两相位交替才能让 `animation` 简写真正变化一次，
  *  从而重播 rise。若被当成非法值清理掉，rise 会退化为"只在首次交接时播放"。 */
 const labelHandoffPhase = ref<"enter" | "enter-b" | null>(null);
-/** 正在退场的旧文案（空 ⇒ 无幽灵节点）。 */
-const fadingLabel = ref("");
 let labelHandoffTick = 0;
-let labelFadeTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearLabelMotionTimers() {
-  if (labelFadeTimer) {
-    clearTimeout(labelFadeTimer);
-    labelFadeTimer = null;
-  }
-}
 
 watch(displayLabel, (nextLabel, previousLabel) => {
   if (nextLabel === previousLabel) {
@@ -188,18 +161,6 @@ watch(displayLabel, (nextLabel, previousLabel) => {
 
   labelHandoffTick += 1;
   labelHandoffPhase.value = labelHandoffTick % 2 === 1 ? "enter" : "enter-b";
-
-  // fall：旧文案下坠淡出。
-  if (previousLabel) {
-    fadingLabel.value = previousLabel;
-    if (labelFadeTimer) {
-      clearTimeout(labelFadeTimer);
-    }
-    labelFadeTimer = setTimeout(() => {
-      fadingLabel.value = "";
-      labelFadeTimer = null;
-    }, LABEL_FALL_MS);
-  }
 });
 </script>
 
@@ -263,16 +224,7 @@ watch(displayLabel, (nextLabel, previousLabel) => {
           <circle class="runtime-status-braille-dot runtime-status-braille-dot-7" cx="9.25" cy="2.5" r="1.15" data-testid="agent-runtime-status-braille-dot" />
         </svg>
       </span>
-      <div
-        :class="labelToneClass"
-        class="relative inline-flex h-5 min-w-0 max-w-full items-center leading-5 font-normal"
-      >
-        <!-- wave-pds-3 §3.4 fall：旧文案在同一位置淡出下坠，纯视觉层（不参与读屏）。 -->
-        <span
-          v-if="fadingLabel"
-          class="runtime-status-label-fall pointer-events-none absolute top-0 left-0 h-5 max-w-full min-w-0 truncate leading-5 font-normal"
-          aria-hidden="true"
-        >{{ fadingLabel }}</span>
+      <div class="relative inline-flex h-5 min-w-0 max-w-full items-center leading-5 font-normal">
         <span
           :class="labelToneClass"
           class="h-5 min-w-0 truncate leading-5 font-normal"
@@ -282,7 +234,8 @@ watch(displayLabel, (nextLabel, previousLabel) => {
         >{{ displayLabel }}</span>
         <span
           v-if="elapsedText && displayedStatus.mode !== 'error' && !isStoppedMode"
-          class="h-5 shrink-0 text-[12px] leading-5 italic font-normal tabular-nums"
+          :class="isInfoMode ? 'text-emerald-700 dark:text-emerald-400 not-italic' : 'text-stone-500 dark:text-stone-300 italic'"
+          class="h-5 shrink-0 text-[12px] leading-5 font-normal tabular-nums"
           data-testid="agent-runtime-status-elapsed"
         >{{ elapsedText }}</span>
       </div>
@@ -412,30 +365,30 @@ watch(displayLabel, (nextLabel, previousLabel) => {
 .runtime-status-shimmer[data-pds-status="enter"] {
   animation:
     shimmer-sweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite,
-    runtime-status-label-rise 240ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+    runtime-status-label-rise 180ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
 }
 
 .runtime-status-shimmer[data-pds-status="enter-b"] {
   animation:
     shimmer-sweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite,
-    runtime-status-label-rise-b 240ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+    runtime-status-label-rise-b 180ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
 }
 
 /* error / info 语义下 label 不挂 shimmer（没有扫光），交接只用 rise 单动画。
    注：`enter-b` 是双相位重播用的**刻意第三枚举值**（与 `enter` 同构、只是名字不同），
    不得按"非法值"删除；两个相位交替下发才能让 `animation` 简写变化并触发重播。 */
 [data-pds-status="enter"]:not(.runtime-status-shimmer) {
-  animation: runtime-status-label-rise 240ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+  animation: runtime-status-label-rise 180ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
 }
 
 [data-pds-status="enter-b"]:not(.runtime-status-shimmer) {
-  animation: runtime-status-label-rise-b 240ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+  animation: runtime-status-label-rise-b 180ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
 }
 
 @keyframes runtime-status-label-rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
 
   to {
@@ -447,38 +400,16 @@ watch(displayLabel, (nextLabel, previousLabel) => {
 @keyframes runtime-status-label-rise-b {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
 
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-.runtime-status-label-fall {
-  animation: runtime-status-label-fall 180ms cubic-bezier(0, 0, 0.2, 1) both;
-}
-
-@keyframes runtime-status-label-fall {
-  from {
-    opacity: 1;
-    transform: translateY(0);
-  }
-
-  to {
-    opacity: 0;
-    transform: translateY(-4px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* 降级：退场幽灵直接不渲染（动画被关掉后它会与 label 叠字）。 */
-  .runtime-status-label-fall {
-    display: none !important;
-    animation: none !important;
-  }
-
   .runtime-status-braille,
   .runtime-status-braille * {
     animation: none !important;
