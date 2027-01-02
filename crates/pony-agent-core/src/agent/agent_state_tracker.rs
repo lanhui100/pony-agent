@@ -133,10 +133,6 @@ impl LeasePersistWorker {
     }
 
     fn enqueue(&self, generation: u64, entries: HashMap<String, AgentRuntimeStateSnapshot>) {
-        if self.handle.is_none() {
-            AgentStateTracker::persist_entries(&self.path, &entries);
-            return;
-        }
         let (lock, cv) = &*self.shared;
         let mut state = lock
             .lock()
@@ -146,6 +142,11 @@ impl LeasePersistWorker {
             return;
         }
         state.last_scheduled_gen = generation;
+        if self.handle.is_none() {
+            drop(state);
+            AgentStateTracker::persist_entries(&self.path, &entries);
+            return;
+        }
         state.pending = Some(entries);
         cv.notify_all();
     }
