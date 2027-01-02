@@ -14,7 +14,9 @@ import {
   archivePersistedSessionState,
   buildRuntimeViewFromPersistedState,
   buildSessionOverviewFromPersistedState,
+  buildSessionOverviewFromRuntimeState,
   createSessionRuntimeSnapshot,
+  ensureUniqueSessionList,
   filterDeletingSessions,
   hasPersistableMessages,
   loadPersistedRuntimeCache,
@@ -24,6 +26,88 @@ import {
   restoreSessionRuntimeSnapshot,
   unarchivePersistedSessionState
 } from "@/lib/runtime/sessions";
+
+const catalogLoadEpochByStore = new WeakMap<object, number>();
+
+function nextCatalogLoadEpoch(store: object): number {
+  const next = (catalogLoadEpochByStore.get(store) ?? 0) + 1;
+  catalogLoadEpochByStore.set(store, next);
+  return next;
+}
+
+function isLatestCatalogLoadEpoch(store: object, epoch: number): boolean {
+  return catalogLoadEpochByStore.get(store) === epoch;
+}
+
+function mergeCatalogWithActiveAndRunningSessions(
+  store: RuntimeStoreThis,
+  incomingCatalog: SessionOverview[]
+): SessionOverview[] {
+  const filteredCatalog = filterDeletingSessions(
+    incomingCatalog,
+    store.deletingSessionSet
+  );
+  const localById = new Map<string, SessionOverview>();
+  for (const session of store.sessionList) {
+    if (!localById.has(session.conversationId)) {
+      localById.set(session.conversationId, session);
+    }
+  }
+
+  const protectedIds = new Set<string>();
+  if (
+    store.sessionId &&
+    (store.isSubmitting || hasPersistableMessages(store.messages)) &&
+    !store.deletingSessionSet[store.sessionId]
+  ) {
+    protectedIds.add(store.sessionId);
+  }
+  for (const sid of Object.keys(store.runningSessionMap)) {
+    if (store.runningSessionMap[sid] && !store.deletingSessionSet[sid]) {
+      protectedIds.add(sid);
+    }
+  }
+
+  const seenInCatalog = new Set<string>();
+  const mergedCatalog = filteredCatalog.map((item) => {
+    seenInCatalog.add(item.conversationId);
+    const local = localById.get(item.conversationId);
+    if (protectedIds.has(item.conversationId) && local) {
+      if (local.updatedAtMs > item.updatedAtMs) {
+        return {
+          ...item,
+          title: local.title?.trim() && local.title.trim() !== "新对话" ? local.title : item.title,
+          turnCount: Math.max(item.turnCount, local.turnCount),
+          workspaceId: local.workspaceId ?? item.workspaceId,
+          updatedAtMs: local.updatedAtMs
+        };
+      }
+      return {
+        ...item,
+        updatedAtMs: Math.max(item.updatedAtMs, local.updatedAtMs)
+      };
+    }
+    return item;
+  });
+
+  const preservedMissing: SessionOverview[] = [];
+  for (const sid of protectedIds) {
+    if (seenInCatalog.has(sid)) {
+      continue;
+    }
+    const local = localById.get(sid);
+    if (local) {
+      preservedMissing.push(local);
+    } else if (sid === store.sessionId && store.isSubmitting) {
+      const built = buildSessionOverviewFromRuntimeState(store);
+      if (built) {
+        preservedMissing.push(built);
+      }
+    }
+  }
+
+  return ensureUniqueSessionList([...preservedMissing, ...mergedCatalog]);
+}
 import {
   normalizeHistoryBranchSwitchResult,
   normalizeHistoryForkResult,
@@ -57,35 +141,25 @@ export const sessionCatalogGetters = {
 /** D1 会话目录与生命周期 actions（键清单见 `types.ts` 的 `SessionCatalogActions` 与事实图 §3）。 */
 export const sessionCatalogActions = {
     async loadSessionCatalog(this: RuntimeStoreThis) {
+      const epoch = nextCatalogLoadEpoch(this);
       if (isTauriAvailable()) {
         const catalog = await measureHostRead("list_sessions", {
             deletingCount: Object.keys(this.deletingSessionSet).length
           }, () => safeInvoke<SessionOverview[]>("list_sessions"));
+        if (!isLatestCatalogLoadEpoch(this, epoch)) {
+          return;
+        }
         // 后端 list_sessions 返回所有会话（含 archived: bool）；
         // sessionList 保留后端全量列表，由前端派生单一树（deriveSidebarTree）根据 showArchived 进行过滤与展示。
-        const filteredCatalog = filterDeletingSessions(
-          catalog,
-          this.deletingSessionSet
-        );
-        // 如果当前活跃会话是正在进行中或未落盘的瞬态会话，且未在后端返回列表中，则必须保留在前端列表中，防止消失
-        const currentActiveSession = this.sessionList.find(
-          (session) => session.conversationId === this.sessionId
-        );
-        if (currentActiveSession && !filteredCatalog.some((s) => s.conversationId === this.sessionId)) {
-          this.sessionList = [currentActiveSession, ...filteredCatalog];
-        } else {
-          this.sessionList = filteredCatalog;
-        }
+        this.sessionList = mergeCatalogWithActiveAndRunningSessions(this, catalog);
         return;
       }
 
       const cache = loadPersistedRuntimeCache();
-      this.sessionList = filterDeletingSessions(
-        Object.entries(cache.sessions)
-          .map(([conversationId, state]) => buildSessionOverviewFromPersistedState(conversationId, state))
-          .sort((left, right) => right.updatedAtMs - left.updatedAtMs),
-        this.deletingSessionSet
-      );
+      const localCatalog = Object.entries(cache.sessions)
+        .map(([conversationId, state]) => buildSessionOverviewFromPersistedState(conversationId, state))
+        .sort((left, right) => right.updatedAtMs - left.updatedAtMs);
+      this.sessionList = mergeCatalogWithActiveAndRunningSessions(this, localCatalog);
     },
     async loadSessionRuntimeViewState(this: RuntimeStoreThis, sessionId: string, nodeId?: string | null) {
       if (isTauriAvailable()) {
@@ -261,25 +335,32 @@ export const sessionCatalogActions = {
         delete this.completedSessionSet[targetSessionId];
         delete this.failedSessionSet[targetSessionId];
 
+        const hadCurrentInCatalogBeforeDelete = this.sessionList.some(
+          (session) => session.conversationId === this.sessionId
+        );
         if (isTauriAvailable() && !deletingActiveEmptySession) {
-          this.sessionList = filterDeletingSessions(
-            await safeInvoke<SessionOverview[]>("delete_session", {
-              sessionId: targetSessionId
-            }),
-            this.deletingSessionSet
-          );
+          const deleteEpoch = nextCatalogLoadEpoch(this);
+          const returnedCatalog = await safeInvoke<SessionOverview[]>("delete_session", {
+            sessionId: targetSessionId
+          });
+          if (isLatestCatalogLoadEpoch(this, deleteEpoch)) {
+            this.sessionList = mergeCatalogWithActiveAndRunningSessions(
+              this,
+              returnedCatalog
+            );
+          }
         } else {
           await this.loadSessionCatalog();
         }
 
         const shouldLoadFallbackSession =
           deletingActiveEmptySession ||
-          this.sessionId === targetSessionId ||
-          !this.sessionList.some((session) => session.conversationId === this.sessionId);
+          this.sessionId === targetSessionId;
 
         if (!shouldLoadFallbackSession) {
           debugLog("session:delete", {
-            targetSessionId
+            targetSessionId,
+            hadCurrentInCatalogBeforeDelete
           });
           return { ok: true };
         }

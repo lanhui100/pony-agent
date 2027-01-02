@@ -851,6 +851,7 @@ export const turnEventsActions = {
           });
           this.completedSessionSet[payload.sessionId] = true;
           delete this.runningSessionMap[payload.sessionId];
+          void this.loadSessionCatalog().catch(() => {});
           return;
         }
       }
@@ -1271,6 +1272,7 @@ export const turnEventsActions = {
           });
           this.failedSessionSet[payload.sessionId] = true;
           delete this.runningSessionMap[payload.sessionId];
+          void this.loadSessionCatalog().catch(() => {});
           return;
         }
       }
@@ -1436,6 +1438,7 @@ export const turnEventsActions = {
         }
         runLowPriorityTurnWork(() => {
           this.persistHistory();
+          void this.loadSessionCatalog().catch(() => {});
           void this.loadRetrievedContextState(failedSessionId, {
             runId: failedRunId,
             nodeId: failedNodeId
@@ -1508,6 +1511,7 @@ export const turnEventsActions = {
         const bg = this.runningSessionMap[payload.sessionId];
         if (bg && bg.turnId === payload.turnId) {
           delete this.runningSessionMap[payload.sessionId];
+          void this.loadSessionCatalog().catch(() => {});
           return;
         }
       }
@@ -1661,6 +1665,7 @@ export const turnEventsActions = {
         // ===== STAGE 2 (setTimeout 0): Non-urgent async work =====
         runLowPriorityTurnWork(() => {
           this.persistHistory();
+          void this.loadSessionCatalog().catch(() => {});
           void this.loadRetrievedContextState(cancelledSessionId, {
             runId: cancelledRunId,
             nodeId: cancelledNodeId
@@ -1712,6 +1717,7 @@ export const turnEventsActions = {
         const bg = this.runningSessionMap[payload.sessionId];
         if (bg && bg.turnId === payload.turnId) {
           delete this.runningSessionMap[payload.sessionId];
+          void this.loadSessionCatalog().catch(() => {});
           return;
         }
       }
@@ -1863,6 +1869,7 @@ export const turnEventsActions = {
         // ===== STAGE 2 (setTimeout 0): Non-urgent async work =====
         runLowPriorityTurnWork(() => {
           this.persistHistory();
+          void this.loadSessionCatalog().catch(() => {});
           void this.loadRetrievedContextState(suspendedSessionId, {
             runId: suspendedRunId,
             nodeId: suspendedNodeId

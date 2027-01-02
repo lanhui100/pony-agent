@@ -231,12 +231,9 @@ const hasVisibleCurrentSession = computed(() =>
 );
 
 const transientEntry = computed<SessionOverview | null>(() => {
-  // 主路径：createSession 会把瞬态条目注入 sessionList（updatedAtMs=0）——
-  // 识别为"未落盘的当前行"，从 sessions 输入中摘出、改走钉顶参数，
-  // 否则排序会把它沉底（P1-2 回归）。
-  const provisional = provisionalRow.value;
-  if (provisional) return provisional;
-  return hasVisibleCurrentSession.value ? null : synthesizedTransient();
+  // C1/C2：不再为未发起的空白会话合成 "新对话" 瞬态行；
+  // 仅在当前会话已开始/运行中且 updatedAtMs 仍为 0 的兜底情况下走钉顶参数。
+  return provisionalRow.value;
 });
 
 const provisionalRow = computed<SessionOverview | null>(() => {
@@ -244,32 +241,25 @@ const provisionalRow = computed<SessionOverview | null>(() => {
     (session) => session.conversationId === sessionId.value
   );
   if (!row) return null;
-  // 无论是初始双 0 瞬态，还是正在进行中/未生成更多轮次的当前活跃会话，只要 updatedAtMs 为 0 或处于运行/提交中，均视为 provisional 保持钉顶
-  if (row.updatedAtMs === 0 || isRunning(row)) {
+  // C2：仅当会话已开始或正在运行且 updatedAtMs === 0 时作为 provisional 钉顶兜底；
+  // 正常已发起/运行中的会话由 submitTurn 写入 updatedAtMs = Date.now()，按 updatedAtMs desc 自然置顶。
+  const isStartedOrRunning =
+    isRunning(row) || hasPersistableCurrentSession.value || row.turnCount > 0;
+  if (isStartedOrRunning && row.updatedAtMs === 0) {
     return row;
   }
   return null;
 });
-
-function synthesizedTransient(): SessionOverview | null {
-  if (hasVisibleCurrentSession.value) return null;
-  return {
-    conversationId: sessionId.value,
-    title: "新对话",
-    summary: "发送第一条消息后保存到历史",
-    turnCount: 0,
-    lastReferencedFile: null,
-    updatedAtMs: 0,
-    workspaceId: sessionWorkspaceId.value === DEFAULT_WORKSPACE_ID ? null : sessionWorkspaceId.value
-  };
-}
 
 const showArchivedSessions = ref(false);
 
 const tree = computed(() =>
   deriveSidebarTree(
     sessionList.value.filter(
-      (session) => isVisibleSession(session, showArchivedSessions.value) && session !== provisionalRow.value
+      (session) =>
+        isVisibleSession(session, showArchivedSessions.value)
+        && session !== provisionalRow.value
+        && !(session.updatedAtMs === 0 && session.turnCount === 0 && !isRunning(session))
     ),
     workspaceList.value,
     transientEntry.value
@@ -286,7 +276,10 @@ const hasHiddenSessions = computed(
     || tree.value.workspaces.some((g) => g.sessions.length > PARTITION_PREVIEW_LIMIT)
 );
 function partitionPreview(sessions: readonly SessionOverview[]): readonly SessionOverview[] {
-  return showAllPartitions.value ? sessions : sessions.slice(0, PARTITION_PREVIEW_LIMIT);
+  if (showAllPartitions.value) return sessions;
+  const head = sessions.slice(0, PARTITION_PREVIEW_LIMIT);
+  const tailRunning = sessions.slice(PARTITION_PREVIEW_LIMIT).filter(isRunning);
+  return tailRunning.length > 0 ? [...head, ...tailRunning] : head;
 }
 
 function sessionHeadline(session: SessionOverview) {
@@ -311,7 +304,10 @@ function createSessionInWorkspace(workspaceId: string) {
 
 // ── 会话守卫与菜单 ────────────────────────────────────────────────────────
 function isTransientSession(session: SessionOverview) {
-  return session.conversationId === sessionId.value && !hasVisibleCurrentSession.value;
+  return (
+    (session.updatedAtMs === 0 && session.turnCount === 0)
+    || (!hasVisibleCurrentSession.value && session.conversationId === sessionId.value)
+  );
 }
 function isRunning(session: SessionOverview) {
   return runtimeStore.isSessionRunning(session.conversationId)

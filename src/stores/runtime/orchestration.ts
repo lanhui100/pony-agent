@@ -67,11 +67,53 @@ import {
   buildAttachmentMetas,
   buildDisplayedUserMessageWithAttachments,
   buildProviderUserMessageWithAttachments,
+  buildSessionTitleFromMessages,
   buildTurnHistory,
   hydrateMessagesFromHistory,
   previewMessageStateDeltaMessages,
   reuseStableChatMessages,
 } from "@/lib/runtime/messages";
+
+function upsertStartedSessionOverview(
+  store: RuntimeStoreThis,
+  options?: { fallbackTitle?: string | null }
+): void {
+  const now = Date.now();
+  const existing = store.sessionList.find(
+    (s) => s.conversationId === store.sessionId
+  );
+  const workspaceId =
+    existing?.workspaceId ??
+    (store.sessionWorkspaceId && store.sessionWorkspaceId !== DEFAULT_WORKSPACE_ID
+      ? store.sessionWorkspaceId
+      : null);
+  const existingTitle = existing?.title?.trim() ?? "";
+  const title =
+    existingTitle && existingTitle !== "新对话"
+      ? existing!.title
+      : buildSessionTitleFromMessages(store.messages) ||
+        options?.fallbackTitle?.trim() ||
+        "新对话";
+  const turnCount = Math.max(
+    existing?.turnCount ?? 0,
+    store.messages.filter((m) => m.role === "user").length,
+    1
+  );
+  const nextOverview: SessionOverview = {
+    conversationId: store.sessionId,
+    title,
+    summary: existing?.summary ?? store.sessionSummary ?? "",
+    turnCount,
+    lastReferencedFile: existing?.lastReferencedFile ?? null,
+    updatedAtMs: Math.max(now, (existing?.updatedAtMs ?? 0) + 1),
+    workspaceId,
+    archived: existing?.archived ?? false
+  };
+  store.sessionList = ensureUniqueSessionList([
+    nextOverview,
+    ...store.sessionList.filter((s) => s.conversationId !== store.sessionId)
+  ]);
+}
 import {
   cloneHistoryStateAuditSummary,
   cloneRunControlAuditSummary,
@@ -97,7 +139,6 @@ import {
   createBlankSessionRuntimeFields,
   createNextSessionId,
   createSessionRuntimeSnapshot,
-  createTransientSessionOverview,
   deriveInitStrategy,
   deriveRetrievedContextFromSnapshot,
   ensureUniqueSessionList,
@@ -285,6 +326,7 @@ export async function startGoalRound(
     selectedProviderTracePatch
   ));
   store.toolActivities = [];
+  upsertStartedSessionOverview(store, { fallbackTitle: goalDisplay });
   store.commitTurnTraceTimeline(requestId, store.traceTimeline, {
     phase: "calling_model",
     traceSteps: store.traceSteps,
@@ -771,6 +813,7 @@ export const orchestrationActions = {
       selectedProviderTracePatch
     ));
     this.toolActivities = [];
+    upsertStartedSessionOverview(this);
     this.commitTurnTraceTimeline(requestId, this.traceTimeline, {
       phase: "calling_model",
       traceSteps: this.traceSteps,
@@ -1140,16 +1183,16 @@ export const orchestrationActions = {
       reconnectWebEvents(nextSessionId);
     }
 
-    const transientOverview: SessionOverview = {
-      ...createTransientSessionOverview(nextSessionId),
-      workspaceId: targetWorkspace === DEFAULT_WORKSPACE_ID ? null : targetWorkspace
-    };
-    this.sessionList = ensureUniqueSessionList([
-      transientOverview,
-      ...filterDeletingSessions(this.sessionList, this.deletingSessionSet).filter(
-        (session) => session.conversationId !== nextSessionId
+    this.sessionList = ensureUniqueSessionList(
+      filterDeletingSessions(this.sessionList, this.deletingSessionSet).filter(
+        (session) =>
+          !(
+            session.updatedAtMs === 0 &&
+            session.turnCount === 0 &&
+            !this.runningSessionMap[session.conversationId]
+          )
       )
-    ]);
+    );
 
     debugLog("session:enter-fresh", {
       from: previousSessionId,
@@ -1168,13 +1211,6 @@ export const orchestrationActions = {
       // 当前已是空白新会话：若指定的目标工作区与当前不同，允许无缝重定向归属
       if (this.sessionWorkspaceId !== targetWorkspace) {
         this.sessionWorkspaceId = targetWorkspace;
-        const currentProvisional = this.sessionList.find(
-          (session) => session.conversationId === this.sessionId
-        );
-        if (currentProvisional) {
-          currentProvisional.workspaceId =
-            targetWorkspace === DEFAULT_WORKSPACE_ID ? null : targetWorkspace;
-        }
       }
       return;
     }
@@ -1212,12 +1248,7 @@ export const orchestrationActions = {
     // 三级树（裁决①）：创建目标显式化——顶层入口落默认工作区，组内＋传该组 id；
     // 不再读取激活态。目标冻结到会话（submitTurn 以会话归属优先）。
     this.sessionWorkspaceId = targetWorkspace;
-    const transientOverview = {
-      ...createTransientSessionOverview(nextSessionId),
-      workspaceId: targetWorkspace === DEFAULT_WORKSPACE_ID ? null : targetWorkspace
-    };
     this.sessionList = ensureUniqueSessionList([
-      transientOverview,
       ...(currentOverview && !this.deletingSessionSet[currentOverview.conversationId] ? [currentOverview] : []),
       ...dedupedCurrentSessionList.filter(
         (session) => session.conversationId !== currentOverview?.conversationId
@@ -1225,7 +1256,7 @@ export const orchestrationActions = {
       )
     ]);
     debugLog("session:create:transient", {
-      from: this.sessionList[1]?.conversationId ?? null,
+      from: currentOverview?.conversationId ?? previousSessionId,
       to: nextSessionId
     });
   },
@@ -1271,6 +1302,12 @@ export const orchestrationActions = {
 
       const preferredSessionId = pickPreferredSessionId(this.sessionList, this.sessionId);
       const persisted = loadPersistedRuntimeState(preferredSessionId);
+      this.sessionWorkspaceId =
+        this.sessionList
+          .find((s) => s.conversationId === preferredSessionId)
+          ?.workspaceId?.trim() ||
+        persisted?.sessionWorkspaceId?.trim() ||
+        DEFAULT_WORKSPACE_ID;
       const strategy = deriveInitStrategy(preferredSessionId, persisted, this.sessionList);
 
       debugLog("session:init:strategy", { strategy: strategy.kind, preferredSessionId });
