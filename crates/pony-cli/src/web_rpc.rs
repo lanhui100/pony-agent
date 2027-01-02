@@ -481,30 +481,15 @@ async fn dispatch_turn_and_ask_rpc(
             let now_ms = opt_u64(args, "nowMs", "now_ms");
             Some(blocking_json(state, move || Ok(plane.expire_asks(now_ms))).await)
         }
-        "control_approve_request" => {
-            let req_id = match req_str(args, "requestId", "request_id") {
-                Ok(v) => v,
-                Err(r) => return Some(*r),
-            };
+        "control_list_pending_approvals" => {
             let sid = match req_str(args, "sessionId", "session_id") {
                 Ok(v) => v,
                 Err(r) => return Some(*r),
             };
-            let Some(version) = opt_u64(args, "expectedVersion", "expected_version")
-                .or_else(|| opt_u64(args, "version", "version"))
-            else {
-                return Some(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "missing_version",
-                    "missing required key `expected_version` or `version`",
-                ));
-            };
-            Some(
-                blocking_json(state, move || {
-                    plane.approve_control_request_in_session(&sid, &req_id, version)
-                })
-                .await,
-            )
+            Some(blocking_json(state, move || Ok(plane.list_pending_approvals(&sid))).await)
+        }
+        "control_approve_request" | "control_cancel_approval_request" => {
+            Some(handle_approval_mutation(command, args, state, plane).await)
         }
         "graph_list_ask_waits" => {
             let run_id = match req_str(args, "runId", "run_id") {
@@ -515,6 +500,56 @@ async fn dispatch_turn_and_ask_rpc(
         }
         _ => None,
     }
+}
+
+async fn handle_approval_mutation(
+    command: &str,
+    args: &Map<String, Value>,
+    state: &Arc<ServerState>,
+    plane: Arc<HostControlPlane>,
+) -> Response<ServerBody> {
+    let req_id = match req_str(args, "requestId", "request_id") {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let sid = match req_str(args, "sessionId", "session_id") {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(version) = opt_u64(args, "expectedVersion", "expected_version")
+        .or_else(|| opt_u64(args, "version", "version"))
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "missing_version",
+            "missing required key `expected_version` or `version`",
+        );
+    };
+    if command == "control_cancel_approval_request" {
+        return blocking_json(state, move || {
+            let pending = plane.list_pending_approvals(&sid);
+            let exists_in_session = pending
+                .as_array()
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item.get("requestId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id == req_id)
+                    })
+                });
+            if !exists_in_session {
+                return Err(format!(
+                    "approval_not_found_in_session: approval `{req_id}` is not pending in session `{sid}`"
+                ));
+            }
+            plane.cancel_approval_request(&req_id, version)
+        })
+        .await;
+    }
+    blocking_json(state, move || {
+        plane.approve_control_request_in_session(&sid, &req_id, version)
+    })
+    .await
 }
 
 async fn handle_ask_mutation(
