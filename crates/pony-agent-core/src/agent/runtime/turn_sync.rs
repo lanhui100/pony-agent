@@ -542,6 +542,12 @@ impl AgentRuntime {
                 }
             }
 
+            if let Some(reason) = accumulated_fallback_reason
+                .as_deref()
+                .filter(|reason| !reason.trim().is_empty())
+            {
+                crate::agent::otel::mark_active_turn_fallback(reason);
+            }
             return Ok(SyncToolTurnOutcome {
                 assistant_message: response.output_text.clone(),
                 assistant_reasoning_content: response.reasoning_content.clone(),
@@ -1337,6 +1343,12 @@ impl AgentRuntime {
             Some(persisted.session_summary.clone()),
             None,
         );
+        if let Some(reason) = fallback_reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
+        {
+            crate::agent::otel::mark_active_turn_fallback(reason);
+        }
         // PA-095：同步入口成功终态——发射 turn:completed（携带 token 结算与
         // per-call records → 触发 assistant/message + provider/usage×N + turn/end
         // 三连事件，与 streaming 入口等价）；终态信封取自发射本身（同源序列号）。

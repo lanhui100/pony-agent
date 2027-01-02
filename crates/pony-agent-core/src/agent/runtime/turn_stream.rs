@@ -1082,6 +1082,12 @@ impl AgentRuntime {
                 accumulated_fallback_reason,
                 response.fallback_reason.clone(),
             );
+            if let Some(reason) = accumulated_fallback_reason
+                .as_deref()
+                .filter(|reason| !reason.trim().is_empty())
+            {
+                crate::agent::otel::mark_active_turn_fallback(reason);
+            }
             emit_stream_hop_complete(
                 sink,
                 turn_id,
@@ -1256,6 +1262,12 @@ impl AgentRuntime {
                     accumulated_token_usage = merge_token_usage(accumulated_token_usage, recovery.response.token_usage.as_ref());
                     accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, extra_fallback.map(str::to_string));
                     accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone());
+                    if let Some(reason) = accumulated_fallback_reason
+                        .as_deref()
+                        .filter(|reason| !reason.trim().is_empty())
+                    {
+                        crate::agent::otel::mark_active_turn_fallback(reason);
+                    }
                     response = recovery.response;
                 } else {
                     prior_batches.push((current_assistant_message.clone(), executed_calls.clone(), executed_results.clone()));
@@ -1584,6 +1596,12 @@ impl AgentRuntime {
                 self.ack_pending_ask_injection(lease, "completed");
             }
             crate::agent::otel::record_active_turn_output(&response.output_text);
+            if let Some(reason) = accumulated_fallback_reason
+                .as_deref()
+                .filter(|reason| !reason.trim().is_empty())
+            {
+                crate::agent::otel::mark_active_turn_fallback(reason);
+            }
             crate::agent::skill_invocation::emit_invocation_miss_for_tools(
                 input.session_id.as_deref(),
                 turn_id,
@@ -3376,6 +3394,13 @@ impl AgentRuntime {
             self.ack_pending_ask_injection(lease, "completed");
         }
         skill_inv::emit_miss_no_tools(input.session_id.as_deref(), turn_id.as_str(), skill_miss.as_ref());
+        if let Some(reason) = first_decision
+            .fallback_reason
+            .as_deref()
+            .filter(|reason| !reason.trim().is_empty())
+        {
+            crate::agent::otel::mark_active_turn_fallback(reason);
+        }
         emit_stream_event(
             sink,
             "turn:completed",

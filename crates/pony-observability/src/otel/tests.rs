@@ -2148,3 +2148,165 @@ fn m6_llm_cache_prefix_attributes_export_stable_prefix_hash_only_when_non_empty(
         "stable_prefix_hash 为空串时不应导出 {ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH}"
     );
 }
+
+fn spec2_span_attr_str(span: &SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.as_str().into_owned())
+}
+
+fn spec2_span_attr_bool(span: &SpanData, key: &str) -> Option<bool> {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .and_then(|kv| match kv.value {
+            opentelemetry::Value::Bool(b) => Some(b),
+            _ => None,
+        })
+}
+
+#[test]
+fn spec2_2b1a_fallback_completed_marks_degraded_and_redacts_first_reason() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+
+    {
+        let mut trace = make_test_turn_guard(&provider, "turn-2b1a", "sess-2b1a");
+        mark_active_turn_fallback("provider_followup_failed: Bearer sk_test_secret999");
+        mark_active_turn_fallback("second_should_not_override");
+        trace.set_phase("completed");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    let span = spans.last().expect("expected exported root span");
+    assert_eq!(
+        spec2_span_attr_str(span, ATTR_AGENT_TURN_OUTCOME).as_deref(),
+        Some(TURN_OUTCOME_DEGRADED)
+    );
+    assert_eq!(spec2_span_attr_bool(span, ATTR_AGENT_TURN_DEGRADED), Some(true));
+    let reason = spec2_span_attr_str(span, ATTR_AGENT_TURN_FALLBACK_REASON)
+        .expect("fallback turn must export agent.turn.fallback_reason");
+    assert!(reason.contains("provider_followup_failed:"), "got: {reason}");
+    assert!(reason.contains("[REDACTED_SECRET]"), "got: {reason}");
+    assert!(!reason.contains("sk_test_secret999"), "got: {reason}");
+    assert!(!reason.contains("second_should_not_override"), "got: {reason}");
+}
+
+#[test]
+fn spec2_2b1b_fallback_failed_keeps_error_outcome_without_degraded() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+
+    {
+        let mut trace = make_test_turn_guard(&provider, "turn-2b1b", "sess-2b1b");
+        mark_active_turn_fallback("provider_followup_failed: timeout");
+        trace.set_phase("failed");
+        trace.set_failed_reason("provider_timeout");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    let span = spans.last().expect("expected exported root span");
+    assert_eq!(
+        spec2_span_attr_str(span, ATTR_AGENT_TURN_OUTCOME).as_deref(),
+        Some(TURN_OUTCOME_ERROR)
+    );
+    assert!(spec2_span_attr_bool(span, ATTR_AGENT_TURN_DEGRADED).is_none());
+}
+
+#[test]
+fn spec2_2b1c_clean_completed_turn_omits_degraded_and_fallback_attrs() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+
+    {
+        let mut trace = make_test_turn_guard(&provider, "turn-2b1c", "sess-2b1c");
+        trace.set_phase("completed");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    let span = spans.last().expect("expected exported root span");
+    assert!(spec2_span_attr_str(span, ATTR_AGENT_TURN_OUTCOME).is_none());
+    assert!(spec2_span_attr_bool(span, ATTR_AGENT_TURN_DEGRADED).is_none());
+    assert!(spec2_span_attr_str(span, ATTR_AGENT_TURN_FALLBACK_REASON).is_none());
+}
+
+#[test]
+fn spec2_2b2_completed_with_aggregated_error_and_zero_tool_failures_is_degraded() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+
+    {
+        let mut trace = make_test_turn_guard(&provider, "turn-2b2", "sess-2b2");
+        mark_active_turn_error("llm_failed: transient 502");
+        trace.set_phase("completed");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    let span = spans.last().expect("expected exported root span");
+    assert_eq!(
+        spec2_span_attr_str(span, ATTR_AGENT_TURN_PHASE).as_deref(),
+        Some("completed")
+    );
+    let outcome = spec2_span_attr_str(span, ATTR_AGENT_TURN_OUTCOME);
+    assert_ne!(outcome.as_deref(), Some(TURN_OUTCOME_ERROR));
+    assert_eq!(outcome.as_deref(), Some(TURN_OUTCOME_DEGRADED));
+    assert_eq!(spec2_span_attr_bool(span, ATTR_AGENT_TURN_DEGRADED), Some(true));
+}
+
+#[test]
+fn spec2_2m1_record_host_timeout_anchors_to_root_span_and_refuses_orphan() {
+    let _guard = test_lock();
+    assert!(!record_host_timeout("turn-unknown-xyz", "sess-1"));
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+    let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "p0-2m1-test");
+    let root_sc = span_context(0x4242);
+    OtelRuntimeHandle::global()
+        .register_turn_exported_span_context("turn-timeout-1", root_sc.clone());
+
+    assert!(record_host_timeout_with_tracer(
+        &tracer,
+        "turn-timeout-1",
+        "sess-timeout"
+    ));
+
+    let spans = captured.lock().expect("lock captured spans");
+    let timeout_span = spans
+        .iter()
+        .find(|s| s.name == SPAN_HEADLESS_TIMEOUT)
+        .expect("expected exported headless.timeout span");
+    assert_eq!(timeout_span.parent_span_id, root_sc.span_id());
+    assert_eq!(timeout_span.span_context.trace_id(), root_sc.trace_id());
+    assert_eq!(
+        spec2_span_attr_str(timeout_span, ATTR_AGENT_TURN_PHASE).as_deref(),
+        Some("timeout")
+    );
+    assert_eq!(
+        spec2_span_attr_str(timeout_span, ATTR_AGENT_TURN_OUTCOME).as_deref(),
+        Some(TURN_OUTCOME_TIMEOUT)
+    );
+    assert_eq!(
+        spec2_span_attr_str(timeout_span, ATTR_AGENT_TURN_FAILED_REASON).as_deref(),
+        Some("timeout")
+    );
+    assert_eq!(
+        spec2_span_attr_str(timeout_span, ATTR_LANGFUSE_SESSION_ID).as_deref(),
+        Some("sess-timeout")
+    );
+}

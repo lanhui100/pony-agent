@@ -24,6 +24,10 @@ mod constants;
 pub use self::constants::*;
 mod export_replay;
 mod gzip_client;
+mod runtime_handle;
+pub use self::runtime_handle::{record_host_timeout, OtelRuntimeHandle};
+#[cfg(test)]
+pub(crate) use self::runtime_handle::record_host_timeout_with_tracer;
 mod span_attrs;
 pub use self::span_attrs::*;
 mod span_guards;
@@ -1244,8 +1248,11 @@ pub fn begin_turn_trace_with_parent(
                 // 只有真实建立且被采样的 root span 才算「导出态」（B1/B1b）。
                 let exported = trace_id.is_some();
                 if let Some(trace_id) = trace_id.as_deref() {
-                    // Wave-6：登记 turn 级导出态 trace_id，供跨上下文失败上报精确回查。
+                    // Wave-6：登记 turn 级导出态 trace_id，供跨上下文失败上报精确回查；
+                    // r3-dim3 F2：同步登记根 SpanContext，供 headless 超时锚定父 span。
                     register_turn_exported_trace_id(turn_id, trace_id);
+                    OtelRuntimeHandle::global()
+                        .register_turn_exported_span_context(turn_id, span_context.clone());
                 }
                 let slot = register_active_turn(turn_id, session_id, sequence, trace_scope.is_root(), span_context, exported);
                 return build_turn_trace_guard(
@@ -1433,16 +1440,18 @@ impl Drop for TurnTraceGuard {
     fn drop(&mut self) {
         // PA-154：先取走本轮错误聚合（取走即清零 ⇒ 跨 turn 不污染）；无活动 turn 时无副作用。
         let aggregated_error = take_active_turn_error();
+        let fallback_reason = take_active_turn_fallback();
         // wave-53 C4：degraded 判定必须在 `self.phase.take()` **之前**快照相位，
-        // 否则「completed + 工具失败」永远判不出来。
+        // 否则「completed + 工具失败/provider 回退」永远判不出来。
         let phase_snapshot = self.phase.clone();
         let phase_failed = self.phase.as_deref() == Some("failed");
-        // r1-dim6 F3：outcome 判定需要与 `degraded` 同源的失败计数（只读不清零 ⇒
-        // 下方 2416 行的读取仍取到同一值）。判定必须在 `self.phase.take()` 之前完成，
-        // 否则「completed + 工具失败」判不出来。
+        let phase_completed = phase_snapshot.as_deref() == Some("completed");
+        // r1-dim6 F3 / r3-dim3 F1：outcome 与 `degraded` 同源（工具失败 / provider 回退 / 完成态聚合错误）。
         let tool_failures_snapshot = take_active_turn_tool_failures();
-        let completed_with_failures =
-            phase_snapshot.as_deref() == Some("completed") && tool_failures_snapshot > 0;
+        let completed_degraded = phase_completed
+            && (tool_failures_snapshot > 0
+                || fallback_reason.is_some()
+                || aggregated_error.is_some());
         if let Some(phase) = self.phase.take() {
             if let Some(span) = self.span.as_mut() {
                 if phase == "failed" {
@@ -1451,10 +1460,14 @@ impl Drop for TurnTraceGuard {
                 span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_PHASE, phase));
             }
         }
-        // PA-154：phase 语义零变更——phase == "failed" 保持既有 `Status::error(phase)`，
-        // **不写** `turn_error` 文案但仍在根 span 标出终态聚合键；
-        // 其余相位由聚合到的子 span 错误承接 `turn_error: <reason>`。
+        // PA-154 / r3-dim3 F1 & D3：phase == "failed" 优先写 `outcome=error`；
+        // `phase == "completed"` 绝不同时出现 `outcome=error`，存在回退/工具失败/子 span 聚合错误时统一写 `degraded`。
         if let Some(span) = self.span.as_mut() {
+            if !phase_failed {
+                if let Some(value) = turn_failed_reason_value(fallback_reason.as_deref()) {
+                    span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_FALLBACK_REASON, value));
+                }
+            }
             match (phase_failed, aggregated_error) {
                 (true, reason) => {
                     span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_OUTCOME, TURN_OUTCOME_ERROR));
@@ -1467,20 +1480,14 @@ impl Drop for TurnTraceGuard {
                     span.set_status(opentelemetry::trace::Status::error(
                         turn_error_status_message(&reason),
                     ));
-                    // r1-dim6 F3：`phase=completed` 且有工具失败 ⇒ outcome 写「降级完成」，
-                    // 不再与 `degraded=true` 并存地写 `error`（同一轮一个结局单值）。
-                    // `Status` 仍置 error，Tempo 侧按根状态告警的能力不变。
-                    let outcome = if completed_with_failures {
+                    let outcome = if phase_completed {
                         TURN_OUTCOME_DEGRADED
                     } else {
                         TURN_OUTCOME_ERROR
                     };
                     span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_OUTCOME, outcome));
                 }
-                (false, None) if completed_with_failures => {
-                    // Issue #5：ADR 0055 下非致命工具失败（如 `non_zero_exit`）不设根 span Error，
-                    // 但仍须与 `agent.turn.degraded=true` / `tool_failures>0` 保持 outcome 一致，
-                    // 并向 Langfuse 上报 `WARNING` 级别便于运维筛查。
+                (false, None) if completed_degraded => {
                     span.set_attribute(KeyValue::new(
                         ATTR_AGENT_TURN_OUTCOME,
                         TURN_OUTCOME_DEGRADED,
@@ -1587,8 +1594,8 @@ impl Drop for TurnTraceGuard {
         // wave-53 C4：工具失败语义拆键 —— 计数 > 0 才输出 `agent.turn.tool_failures`；
         // 且**仅**在 `phase == "completed"` 时追加 `agent.turn.degraded=true`（部分失败）；
         // `phase != "completed"`（error/aborted/…）⇒ 不输出 degraded（错误语义仍由 outcome/status 表达）。
-        let tool_failures = take_active_turn_tool_failures();
-        let degraded = tool_failures > 0 && phase_snapshot.as_deref() == Some("completed");
+        let tool_failures = tool_failures_snapshot;
+        let degraded = completed_degraded;
         if let Some(span) = self.span.as_mut() {
             if tool_failures > 0 {
                 span.set_attribute(KeyValue::new(
@@ -1930,6 +1937,8 @@ struct ActiveTurn {
     /// PA-154：本轮内子 span 错误聚合（`<prefix>: <detail>`，**先记录者胜**）；
     /// `None` ⇒ 本轮无错误，根 span 不输出 [`ATTR_AGENT_TURN_OUTCOME`]。
     accumulated_error: Option<String>,
+    /// r3-dim3 F1：本轮 provider 本地回退原因（首条优先）。
+    accumulated_fallback_reason: Option<String>,
     /// wave-53 C4：本轮 `status != "success"` 的工具调用次数（根 span Drop 时回填
     /// [`ATTR_AGENT_TURN_TOOL_FAILURES`]；`0` ⇒ 不输出该键，禁止 0 占位）。
     tool_failures: u64,
@@ -2037,6 +2046,7 @@ fn register_active_turn(
         accumulated_reasoning_tokens: None,
         accumulated_cached_input_tokens: None,
         accumulated_error: None,
+        accumulated_fallback_reason: None,
         tool_failures: 0,
         valid_output_tokens: 0,
         valid_duration_ms: 0,
@@ -2520,6 +2530,66 @@ fn take_active_turn_error() -> Option<String> {
     })
 }
 
+/// r3-dim3 F1：脱敏截断降级/回退原因并过滤非回退哨兵（OTel 与 CLI `ResultEnvelope` 同源口径）。
+pub fn sanitize_degraded_reason(reason: &str) -> Option<String> {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() || trimmed == "turn_failed_no_fallback" {
+        return None;
+    }
+    turn_failed_reason_value(Some(trimmed))
+}
+
+/// r3-dim3 F1：将 provider 本地回退原因记录到当前活跃 turn（首条优先，空白/哨兵/无活跃 turn 时 no-op）。
+pub fn mark_active_turn_fallback(reason: &str) {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() || trimmed == "turn_failed_no_fallback" {
+        return;
+    }
+    let message = trimmed.to_string();
+    let record = |entry: &mut ActiveTurn| {
+        if entry.accumulated_fallback_reason.is_none() {
+            entry.accumulated_fallback_reason = Some(message);
+        }
+    };
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get_mut(&task_id) {
+            record(entry);
+        }
+        return;
+    }
+    THREAD_TURNS.with(|stack| {
+        if let Some(entry) = stack.borrow_mut().last_mut() {
+            record(entry);
+        }
+    });
+}
+
+/// 取走并清空当前活跃 turn 的 provider 回退原因（Turn 守卫 Drop 调用）。
+fn take_active_turn_fallback() -> Option<String> {
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return guard
+            .get_mut(&task_id)
+            .and_then(|entry| entry.accumulated_fallback_reason.take());
+    }
+    THREAD_TURNS.with(|stack| {
+        stack
+            .borrow_mut()
+            .last_mut()
+            .and_then(|entry| entry.accumulated_fallback_reason.take())
+    })
+}
+
+/// 只读快照当前活跃 turn 的 provider 回退原因（不清零）。
+pub fn active_turn_fallback_reason() -> Option<String> {
+    current_active_turn().and_then(|entry| entry.accumulated_fallback_reason)
+}
+
 /// 把当前活跃 turn 的会话 id 作为 `langfuse.session.id` 属性压入子 span 属性表。
 ///
 /// 语义（K4.1）：无活跃 turn / session_id 为空或纯空白 ⇒ **不输出该键**（禁止空串/伪造值）。
@@ -2906,94 +2976,7 @@ fn degraded_warn(message: &str, trace_id: Option<&str>) {
 // ==================================================================== 实现级单测
 //
 // 测试代码独立成 `tests.rs`：`mod.rs` 受文件规模门禁棘轮约束，测试增长不应推高生产文件。
-
-/// 显式 OTel 运行时状态句柄（B1795916673642）：收口上报开关与已导出 trace_id 映射，
-/// 支持显式实例隔离与并发单测；进程级函数保留为薄默认入口。
-#[derive(Debug, Clone, Default)]
-pub struct OtelRuntimeHandle {
-    reporting_enabled: Arc<AtomicBool>,
-    exported_trace_ids: Arc<Mutex<HashMap<String, String>>>,
-}
-
-impl OtelRuntimeHandle {
-    /// 创建独立隔离的 OTel 运行时状态实例。
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 进程级默认薄入口。
-    pub fn global() -> &'static Self {
-        static GLOBAL: std::sync::OnceLock<OtelRuntimeHandle> = std::sync::OnceLock::new();
-        GLOBAL.get_or_init(Self::new)
-    }
-
-    /// 设置上报开关状态。
-    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean switch")]
-    pub fn set_reporting_enabled(&self, enabled: bool) {
-        self.reporting_enabled.store(enabled, Ordering::SeqCst);
-    }
-
-    /// 查询上报开关状态。
-    pub fn is_reporting_enabled(&self) -> bool {
-        self.reporting_enabled.load(Ordering::SeqCst)
-    }
-
-    /// 记录 turn 对应的已导出 trace_id（超过 `TURN_TRACE_ID_CAPACITY` 时清空重来，poison 时 fail-open 恢复）。
-    pub fn register_turn_exported_trace_id(&self, turn_id: &str, trace_id: String) {
-        let mut map = self
-            .exported_trace_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= TURN_TRACE_ID_CAPACITY {
-            map.clear();
-        }
-        map.insert(turn_id.to_string(), trace_id);
-    }
-
-    /// 查询指定 turn 的已导出 trace_id（poison 时 fail-open 恢复）。
-    pub fn exported_trace_id_for_turn(&self, turn_id: &str) -> Option<String> {
-        let map = self
-            .exported_trace_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(turn_id).cloned()
-    }
-}
-
-#[cfg(test)]
-mod runtime_handle_isolation_tests {
-    use super::OtelRuntimeHandle;
-
-    #[test]
-    fn isolated_otel_runtime_handles_do_not_interfere() {
-        let a = OtelRuntimeHandle::new();
-        let b = OtelRuntimeHandle::new();
-        a.set_reporting_enabled(true);
-        a.register_turn_exported_trace_id("turn-1", "trace-abc".to_string());
-        assert!(a.is_reporting_enabled());
-        assert!(!b.is_reporting_enabled());
-        assert_eq!(
-            a.exported_trace_id_for_turn("turn-1").as_deref(),
-            Some("trace-abc")
-        );
-        assert!(b.exported_trace_id_for_turn("turn-1").is_none());
-    }
-
-    #[test]
-    fn global_handle_and_module_entrypoints_share_single_state() {
-        let global = OtelRuntimeHandle::global();
-        global.register_turn_exported_trace_id("turn-sync-check", "trace-sync-123".to_string());
-        assert_eq!(
-            super::exported_trace_id_for_turn("turn-sync-check").as_deref(),
-            Some("trace-sync-123")
-        );
-        let prev = super::is_reporting_enabled();
-        global.set_reporting_enabled(!prev);
-        assert_eq!(super::is_reporting_enabled(), !prev);
-        global.set_reporting_enabled(prev);
-        assert_eq!(super::is_reporting_enabled(), prev);
-    }
-}
+// `OtelRuntimeHandle` 已拆入独立子模块 `runtime_handle.rs`。
 
 #[cfg(test)]
 mod tests;

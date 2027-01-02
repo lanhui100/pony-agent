@@ -122,6 +122,7 @@ fn envelope_with_reason(
         duration_ms: 1234,
         failure_reason: failure_reason.map(str::to_string),
         harness_mode: None,
+        degraded_reason: None,
     }
 }
 
@@ -1037,5 +1038,29 @@ fn c3_result_envelope_harness_mode_optional_wire_compat() {
         val_min.get("harness_mode").and_then(Value::as_str),
         Some("minimal"),
         "harness_mode=Some 应按字符串透传：{val_min}"
+    );
+}
+
+#[test]
+fn spec2_2b1_result_envelope_degraded_reason_wire_contract() {
+    let mut clean = envelope(TurnStatus::Completed, 0);
+    clean.degraded_reason = None;
+    let clean_json = serde_json::to_value(&clean).expect("serialize clean ResultEnvelope");
+    let clean_obj = clean_json
+        .as_object()
+        .expect("ResultEnvelope must serialize as JSON object");
+    assert!(
+        !clean_obj.contains_key("degraded_reason"),
+        "degraded_reason=None must be omitted from wire JSON to preserve D4: {clean_json}"
+    );
+
+    let mut degraded = envelope(TurnStatus::Completed, 0);
+    degraded.degraded_reason = Some("provider_followup_failed: connect refused".to_string());
+    let degraded_json =
+        serde_json::to_value(&degraded).expect("serialize degraded ResultEnvelope");
+    assert_eq!(
+        degraded_json.get("degraded_reason").and_then(Value::as_str),
+        Some("provider_followup_failed: connect refused"),
+        "degraded_reason=Some(..) must be serialized verbatim (D1): {degraded_json}"
     );
 }
