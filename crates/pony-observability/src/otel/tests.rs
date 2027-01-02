@@ -1981,7 +1981,8 @@ fn make_test_turn_guard(
 ) -> TurnTraceGuard {
     let tracer = opentelemetry::trace::TracerProvider::tracer(provider, "p0-m1-test");
     let span = opentelemetry::trace::Tracer::start(&tracer, "agent.turn");
-    let slot = register_active_turn(turn_id, session_id, 0, true, span_context(0x3001), true);
+    let sc = span.span_context().clone();
+    let slot = register_active_turn(turn_id, session_id, 0, true, sc, true);
     TurnTraceGuard {
         span: Some(span),
         slot,
@@ -2309,4 +2310,127 @@ fn spec2_2m1_record_host_timeout_anchors_to_root_span_and_refuses_orphan() {
         spec2_span_attr_str(timeout_span, ATTR_LANGFUSE_SESSION_ID).as_deref(),
         Some("sess-timeout")
     );
+}
+
+#[test]
+fn spec3_3m2_session_compact_root_span_sets_parent_none_and_sanitizes_reason() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+    let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "spec3-3m2-root-test");
+
+    {
+        let mut guard = begin_session_compact_span_with_tracer(&tracer, "sess-compact-root-fail");
+        guard.record_outcome("failed", Some("Bearer sk_secret_123"));
+    }
+    {
+        let mut guard = begin_session_compact_span_with_tracer(&tracer, "sess-compact-root-ok");
+        guard.record_outcome("compacted", Some("compacted"));
+    }
+    {
+        let mut guard = begin_session_compact_span_with_tracer(&tracer, "sess-compact-root-skip");
+        guard.record_outcome("skipped", Some("below_threshold"));
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    assert_eq!(spans.len(), 3);
+
+    let failed = spans
+        .iter()
+        .find(|s| spec2_span_attr_str(s, ATTR_LANGFUSE_SESSION_ID).as_deref() == Some("sess-compact-root-fail"))
+        .expect("missing failed compact span");
+    assert_eq!(failed.name.as_ref(), SPAN_SESSION_COMPACT);
+    assert_eq!(failed.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    assert_eq!(spec2_span_attr_str(failed, ATTR_COMPACT_PARENT).as_deref(), Some("none"));
+    assert_eq!(spec2_span_attr_str(failed, ATTR_COMPACT_OUTCOME).as_deref(), Some("failed"));
+    let reason = spec2_span_attr_str(failed, ATTR_COMPACT_REASON).expect("reason");
+    assert!(reason.contains("[REDACTED_SECRET]"), "got: {reason}");
+    assert!(!reason.contains("sk_secret_123"), "got: {reason}");
+    assert!(matches!(failed.status, opentelemetry::trace::Status::Error { .. }));
+
+    let compacted = spans
+        .iter()
+        .find(|s| spec2_span_attr_str(s, ATTR_LANGFUSE_SESSION_ID).as_deref() == Some("sess-compact-root-ok"))
+        .expect("missing compacted span");
+    assert_eq!(spec2_span_attr_str(compacted, ATTR_COMPACT_OUTCOME).as_deref(), Some("compacted"));
+    assert_eq!(spec2_span_attr_str(compacted, ATTR_COMPACT_REASON).as_deref(), Some("compacted"));
+    assert!(!matches!(compacted.status, opentelemetry::trace::Status::Error { .. }));
+
+    let skipped = spans
+        .iter()
+        .find(|s| spec2_span_attr_str(s, ATTR_LANGFUSE_SESSION_ID).as_deref() == Some("sess-compact-root-skip"))
+        .expect("missing skipped span");
+    assert_eq!(spec2_span_attr_str(skipped, ATTR_COMPACT_OUTCOME).as_deref(), Some("skipped"));
+    assert_eq!(spec2_span_attr_str(skipped, ATTR_COMPACT_REASON).as_deref(), Some("below_threshold"));
+    assert!(!matches!(skipped.status, opentelemetry::trace::Status::Error { .. }));
+}
+
+#[test]
+fn spec3_3m2_session_compact_span_provides_parent_context_for_nested_llm_span() {
+    use opentelemetry::trace::{Span as _, TraceContextExt as _, Tracer as _, TracerProvider as _};
+
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+    let tracer = provider.tracer("spec3-3m2-nested-test");
+
+    {
+        let mut compact_guard = begin_session_compact_span_with_tracer(&tracer, "sess-compact-nested");
+        let parent_sc = current_compact_parent_context()
+            .expect("compact span scope must expose parent SpanContext");
+        assert!(parent_sc.is_valid());
+        let parent_cx = opentelemetry::Context::new().with_remote_span_context(parent_sc);
+        let mut child = tracer.start_with_context(SPAN_LLM_CHAT, &parent_cx);
+        child.end();
+        compact_guard.record_outcome("compacted", Some("compacted"));
+    }
+
+    assert!(current_compact_parent_context().is_none());
+    let spans = captured.lock().expect("lock captured spans");
+    let compact_span = spans
+        .iter()
+        .find(|s| s.name.as_ref() == SPAN_SESSION_COMPACT)
+        .expect("missing compact span");
+    let child_span = spans
+        .iter()
+        .find(|s| s.name.as_ref() == SPAN_LLM_CHAT)
+        .expect("missing nested llm.chat span");
+    assert_eq!(child_span.span_context.trace_id(), compact_span.span_context.trace_id());
+    assert_eq!(child_span.parent_span_id, compact_span.span_context.span_id());
+}
+
+#[test]
+fn spec3_3m2_session_compact_span_under_active_turn_marks_parent_turn() {
+    use opentelemetry::trace::TracerProvider as _;
+
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+    let tracer = provider.tracer("spec3-3m2-under-turn-test");
+
+    {
+        let mut _turn_guard = make_test_turn_guard(&provider, "turn-compact-in-turn", "sess-compact-in-turn");
+        let mut compact_guard = begin_session_compact_span_with_tracer(&tracer, "sess-compact-in-turn");
+        compact_guard.record_outcome("compacted", Some("compacted"));
+        _turn_guard.set_phase("completed");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    let turn_span = spans
+        .iter()
+        .find(|s| s.name.as_ref() == SPAN_AGENT_TURN)
+        .expect("missing active turn span");
+    let compact_span = spans
+        .iter()
+        .find(|s| s.name.as_ref() == SPAN_SESSION_COMPACT)
+        .expect("missing compact span under turn");
+    assert_eq!(spec2_span_attr_str(compact_span, ATTR_COMPACT_PARENT).as_deref(), Some("turn"));
+    assert_eq!(compact_span.span_context.trace_id(), turn_span.span_context.trace_id());
+    assert_eq!(compact_span.parent_span_id, turn_span.span_context.span_id());
 }

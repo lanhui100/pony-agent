@@ -10,6 +10,8 @@ pub const SPAN_LLM_CHAT: &str = "llm.chat";
 pub const SPAN_TOOL_CALL: &str = "tool.call";
 /// r3-dim3 F2：无头宿主超时锚点 span（挂在根 turn SpanContext 下，绝不造孤儿 trace）。
 pub const SPAN_HEADLESS_TIMEOUT: &str = "headless.timeout";
+/// P0 专项 3 (3-M2, OBS-DEBT-COMPACT-SPAN-1)：会话压缩显式容器 span 名。
+pub const SPAN_SESSION_COMPACT: &str = "agent.session.compact";
 
 // ------------------------------------------------------------ 属性键（OTel GenAI 惯例）
 
@@ -207,6 +209,12 @@ pub const ATTR_GEN_AI_OPERATION_NAME: &str = "gen_ai.operation.name";
 pub const ATTR_LANGFUSE_SESSION_ID: &str = "langfuse.session.id";
 /// 子 turn（teammate/subagent）所属会话 id；避免覆写父 trace 的 `langfuse.session.id`。
 pub const ATTR_PONY_CHILD_SESSION_ID: &str = "pony.child_session.id";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的父上下文归属（`"turn"` | `"none"`）。
+pub const ATTR_COMPACT_PARENT: &str = "pony.compact.parent";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的终态结果（`"compacted"` | `"skipped"` | `"failed"`）。
+pub const ATTR_COMPACT_OUTCOME: &str = "pony.compact.outcome";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的脱敏/截断原因摘要。
+pub const ATTR_COMPACT_REASON: &str = "pony.compact.reason";
 
 /// Langfuse 用户 id：有则带，无则**不输出该键**。
 pub const ATTR_LANGFUSE_USER_ID: &str = "langfuse.user.id";
