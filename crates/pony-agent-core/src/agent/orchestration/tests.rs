@@ -2916,4 +2916,77 @@ mod adversarial_lifecycle_regression_tests {
         );
         let _ = drain_subagent_settlements_for_session(&target_session);
     }
+
+    #[test]
+    fn format_teammate_display_name_capitalizes_english_names_and_preserves_non_english() {
+        assert_eq!(format_teammate_display_name("alice"), "Alice");
+        assert_eq!(format_teammate_display_name("  bob  "), "Bob");
+        assert_eq!(format_teammate_display_name("john doe"), "John Doe");
+        assert_eq!(format_teammate_display_name("mary-jane"), "Mary-Jane");
+        assert_eq!(format_teammate_display_name("o'connor"), "O'Connor");
+        assert_eq!(format_teammate_display_name("o\u{2019}connor"), "O\u{2019}Connor");
+        assert_eq!(format_teammate_display_name("McDonald"), "McDonald");
+        assert_eq!(format_teammate_display_name("Alice"), "Alice");
+        assert_eq!(format_teammate_display_name("ALICE"), "ALICE");
+        assert_eq!(format_teammate_display_name("QA"), "QA");
+        assert_eq!(format_teammate_display_name("小明"), "小明");
+        assert_eq!(format_teammate_display_name("订单专家"), "订单专家");
+        assert_eq!(format_teammate_display_name("   "), "");
+    }
+
+    #[test]
+    fn register_teammate_capitalizes_english_display_name_while_keeping_lowercase_target() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let raw_name = format!("  claire-{} ", &suffix[..6]);
+        let expected_name = format!("Claire-{}", {
+            let mut chars = suffix[..6].chars();
+            match chars.next() {
+                Some(first) if first.is_ascii_lowercase() => {
+                    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                }
+                _ => suffix[..6].to_string(),
+            }
+        });
+        let expected_target = normalize_target(&raw_name);
+        let caller = TeamCaller::lead();
+
+        let (result, target, _) = register_teammate(
+            SpawnTeammateArgs {
+                name: raw_name,
+                role: Some("调研".to_string()),
+                description: "测试英文名首字母大写".to_string(),
+                prompt: String::new(),
+                context: Some("fresh".to_string()),
+                timeout: None,
+                provider_id: None,
+                model_id: None,
+                model: None,
+                tier: None,
+                required_capabilities: None,
+                reasoning_effort: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+                preset: None,
+                external_agent: None,
+            },
+            &caller,
+        )
+        .expect("register_teammate must succeed");
+
+        assert_eq!(target, expected_target);
+        assert_eq!(result.member.target, expected_target);
+        assert_eq!(result.member.name, expected_name);
+
+        // 清理测试成员，不污染进程内名册
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove(&expected_target);
+        }
+        if let Some(map) = TEAM_STATE.inboxes().as_mut() {
+            map.remove(&expected_target);
+        }
+        if let Some(map) = TEAM_STATE.teammate_sessions().as_mut() {
+            map.remove(&expected_target);
+        }
+    }
 }

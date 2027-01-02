@@ -377,13 +377,21 @@ fn team_registry_isolates_real_orchestration_functions() {
             blocked_by: None,
         })
         .expect("create task in rt_a");
-        assert!(list_agents().expect("list_agents").agents.iter().any(|a| a.name == "iso-worker-a"));
+        assert!(list_agents()
+            .expect("list_agents")
+            .agents
+            .iter()
+            .any(|a| a.target == "iso-worker-a" && a.name == "Iso-Worker-A"));
         assert_eq!(team_task_list().expect("task list").tasks.len(), 1);
     });
 
     rt_b.with_team_registry(|| {
         assert!(
-            !list_agents().expect("list_agents b").agents.iter().any(|a| a.name == "iso-worker-a"),
+            !list_agents()
+                .expect("list_agents b")
+                .agents
+                .iter()
+                .any(|a| a.target == "iso-worker-a"),
             "rt_b must not see teammates from rt_a"
         );
         assert!(

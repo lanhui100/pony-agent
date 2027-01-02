@@ -348,10 +348,10 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // + B1798594296751 新增可选人类可读 `timeout` 字段 ⇒ 同提交更新 golden hash。
     // + Phase 1B（external-agent-integration-v2）新增可选 `external_agent` 字段 ⇒ 同提交更新 golden hash。
     ("builtin:subagent", "subagent", "composite", "model_visible", 0x16d89153b458f5fe),
-    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 + 队友命名与简短 role 引导文案更新
+    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 + 队友命名（英文名首字母大写）与简短 role 引导文案更新
     // + B1798594296751 新增可选人类可读 `timeout` 字段 ⇒ 同提交更新 golden hash。
     // + Phase 1B（external-agent-integration-v2）新增可选 `external_agent` 字段 ⇒ 同提交更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x37306ef072bdda55),
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x05808f84e7e81c27),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),

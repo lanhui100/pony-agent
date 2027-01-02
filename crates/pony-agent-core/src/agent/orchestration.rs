@@ -1649,6 +1649,8 @@ pub fn normalize_target(raw: &str) -> String {
     raw.trim().to_lowercase().replace(' ', "-")
 }
 
+pub use naming::format_teammate_display_name;
+
 /// 成员上限：防止递归派生把进程拖死。
 const MAX_TEAM_MEMBERS: usize = 16;
 
@@ -1676,7 +1678,7 @@ fn register_teammate(
     }
     let member = TeammateMember {
         target: target.clone(),
-        name: args.name,
+        name: format_teammate_display_name(&args.name),
         role: args.role.unwrap_or_else(|| "teammate".to_string()),
         status: TeammateStatus::Active,
         description: args.description,
@@ -2969,6 +2971,7 @@ use tasks::{
 mod tests;
 
 mod external_agent;
+mod naming;
 mod write_scope;
 
 #[cfg(test)]
