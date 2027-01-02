@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { TooltipProvider } from "reka-ui";
-import { ChevronLeft, ChevronRight } from "lucide-vue-next";
+import { Folder, PanelRight } from "lucide-vue-next";
 import HomeSidebar from "@/components/HomeSidebar.vue";
 import HomeSessionSidebar from "@/components/HomeSessionSidebar.vue";
 import HomeWorkspace from "@/components/HomeWorkspace.vue";
@@ -14,6 +14,7 @@ import { isNativeDesktop } from "@/lib/tauri";
 import {
   bootstrapWebAuth,
   getWebAuthState,
+  isWebBackendAvailable,
   subscribeWebAuthState,
   type WebAuthState,
 } from "@/lib/webTransport";
@@ -27,6 +28,7 @@ import { useRuntimeStore } from "@/stores/runtime";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamStore } from "@/stores/team";
 import { useUpdateStore } from "@/stores/update";
+import { DEFAULT_WORKSPACE_ID } from "@/lib/runtime/workspace-constants";
 import type { ConfigTab, SidebarNavigationPage } from "@/types/config";
 
 type AppPage = "home" | "config";
@@ -87,6 +89,33 @@ const sessionSidebarActivePage = computed<SidebarNavigationPage | null>(() => {
   }
   return currentPage.value === "home" ? "home" : null;
 });
+
+const activeHeaderWorkspaceName = computed(() => {
+  const wsId = runtimeStore.sessionWorkspaceId;
+  if (!wsId || wsId === DEFAULT_WORKSPACE_ID) return null;
+  const matched = runtimeStore.workspaceList.find((w) => w.id === wsId);
+  return matched?.name?.trim() || null;
+});
+
+const activeHeaderSessionTitle = computed(() => {
+  const current = runtimeStore.sessionList.find((s) => s.conversationId === runtimeStore.sessionId);
+  const rawTitle = current?.title?.trim() || current?.summary?.trim() || "";
+  const isTransientEmpty =
+    runtimeStore.messages.length === 0 &&
+    (!current ||
+      (current.title === "新对话" && current.turnCount === 0 && current.updatedAtMs === 0));
+  if (isTransientEmpty) return null;
+  return rawTitle || null;
+});
+
+const isActiveSessionRunning = computed(() => {
+  const sid = runtimeStore.sessionId;
+  return Boolean(runtimeStore.isSubmitting || (sid && runtimeStore.isSessionRunning(sid)));
+});
+
+const showDesktopWindowControlsDivider = computed(
+  () => isNativeDesktop() && !isWebBackendAvailable()
+);
 
 // 左栏一级菜单请求映射：settings 打开配置页通用 tab；模型 tab 由配置页内 tabs 直达。
 function handleSessionNavigate(page: SidebarNavigationPage) {
@@ -257,21 +286,99 @@ watch(rightSidebarPreferredOpen, (value) => {
       class="relative flex flex-col h-screen overflow-hidden bg-transparent text-stone-900 select-none"
       :class="{ resizing: isResizing }"
     >
-      <!-- 全平台无边框：顶部原生拖拽区域贯穿全宽，窗口控制按钮轻量浮动于右上角 -->
-      <div
-        class="absolute top-0 left-0 right-0 z-40 flex h-9 items-center justify-end pr-3"
-        data-tauri-drag-region
-      >
-        <WindowControls class="z-50" />
-      </div>
-
       <section
-        class="flex min-h-0 flex-1 w-full min-w-0 gap-4 bg-[radial-gradient(circle_at_top,rgba(248,226,184,0.10),transparent_26%),linear-gradient(180deg,#fdfbf9_0%,#faf7f2_48%,#f6f1ea_100%)] pb-3 pt-9"
+        class="flex min-h-0 flex-1 w-full min-w-0 bg-[radial-gradient(circle_at_top,rgba(248,226,184,0.10),transparent_26%),linear-gradient(180deg,#fdfbf9_0%,#faf7f2_48%,#f6f1ea_100%)]"
         data-testid="app-layout-shell"
       >
         <HomeSessionSidebar :current-page="sessionSidebarActivePage" :force-collapsed="forceCollapseLeftSidebar" @navigate="handleSessionNavigate" />
 
         <section class="flex flex-col min-h-0 min-w-0 flex-1">
+          <!-- 方案 A：极简沉浸融合顶栏，原生拖拽热区贯穿工作区顶缘 -->
+          <header
+            class="flex h-11 shrink-0 items-center justify-between gap-3 bg-gradient-to-b from-[#fdfbf9]/95 via-[#fdfbf9]/72 to-transparent px-4 backdrop-blur-[6px]"
+            data-tauri-drag-region
+            data-testid="app-top-header"
+          >
+            <div class="pointer-events-none flex min-w-0 items-center gap-2">
+              <template v-if="currentPage === 'home'">
+                <span
+                  v-if="activeHeaderWorkspaceName"
+                  class="inline-flex max-w-[10rem] shrink-0 items-center gap-1 rounded-md bg-stone-900/[0.045] px-1.5 py-0.5 text-[11px] font-medium text-stone-500"
+                  data-testid="app-header-workspace"
+                >
+                  <Folder class="h-3 w-3 shrink-0 text-amber-700/75" />
+                  <span class="truncate">{{ activeHeaderWorkspaceName }}</span>
+                </span>
+                <span
+                  v-if="activeHeaderWorkspaceName && activeHeaderSessionTitle"
+                  class="text-xs text-stone-300"
+                  aria-hidden="true"
+                >/</span>
+                <span
+                  v-if="activeHeaderSessionTitle"
+                  class="truncate text-[12.5px] font-medium text-stone-800"
+                  data-testid="app-header-session-title"
+                >
+                  {{ activeHeaderSessionTitle }}
+                </span>
+                <span
+                  v-else-if="!activeHeaderWorkspaceName"
+                  class="text-[11.5px] text-stone-400"
+                  data-testid="app-header-empty-hint"
+                >
+                  新对话
+                </span>
+                <span
+                  v-if="isActiveSessionRunning"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700"
+                  data-testid="app-header-running-badge"
+                >
+                  <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+                  <span>运行中</span>
+                </span>
+              </template>
+              <span
+                v-else
+                class="text-[12.5px] font-medium text-stone-600"
+                data-testid="app-header-config-title"
+              >
+                设置
+              </span>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5" @mousedown.stop>
+              <button
+                v-if="currentPage === 'home' && !forceCloseRightSidebar"
+                type="button"
+                class="relative inline-flex h-7 w-7 items-center justify-center rounded-md transition-[background-color,color] duration-200 ease-out hover:cursor-pointer"
+                :class="
+                  rightSidebarOpen
+                    ? 'bg-[#f7e3bf]/70 text-stone-900 hover:bg-[#f7e3bf]'
+                    : 'bg-transparent text-stone-500 hover:bg-stone-900/[0.05] hover:text-stone-900'
+                "
+                :aria-label="rightSidebarOpen ? '隐藏右侧边栏' : '显示右侧边栏'"
+                :title="rightSidebarOpen ? '隐藏右侧边栏' : '显示右侧边栏'"
+                :data-open="rightSidebarOpen ? 'true' : 'false'"
+                data-testid="workspace-right-sidebar-toggle"
+                @click="rightSidebarPreferredOpen = !rightSidebarPreferredOpen"
+              >
+                <PanelRight class="h-3.5 w-3.5" />
+                <span
+                  v-if="!rightSidebarOpen && hasActiveRightSidebarContent"
+                  class="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-[#fdfbf9]"
+                  data-testid="right-sidebar-active-dot"
+                />
+              </button>
+              <span
+                v-if="currentPage === 'home' && !forceCloseRightSidebar && showDesktopWindowControlsDivider"
+                class="mx-1 h-3.5 w-px bg-stone-300/75"
+                data-testid="app-header-window-divider"
+                aria-hidden="true"
+              />
+              <WindowControls class="z-50" />
+            </div>
+          </header>
+
           <ErrorBoundary component-tag="AppMainSection" class="h-full flex-1 min-h-0 min-w-0">
             <Transition
               mode="out-in"
@@ -285,8 +392,7 @@ watch(rightSidebarPreferredOpen, (value) => {
               <div
                 v-if="currentPage === 'home'"
                 key="page-home"
-                :class="rightSidebarOpen ? 'gap-4' : 'gap-0'"
-                class="relative flex min-h-0 min-w-0 flex-1 flex-col transition-[gap] duration-300 ease-out lg:flex-row"
+                class="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row"
                 data-testid="home-layout-shell"
               >
                 <div class="flex flex-col min-h-0 min-w-0 flex-1">
@@ -310,24 +416,6 @@ watch(rightSidebarPreferredOpen, (value) => {
                     </ErrorBoundary>
                   </div>
                 </div>
-                <button
-                    v-if="!forceCloseRightSidebar"
-                    type="button"
-                    class="absolute right-3 top-2 z-20 inline-flex h-6 w-6 items-center justify-center rounded-[0.5rem] bg-[#fbf4e8] text-stone-500 transition-[background-color,color] duration-300 ease-out hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900"
-                    :aria-label="rightSidebarOpen ? '隐藏右侧边栏' : '显示右侧边栏'"
-                    :title="rightSidebarOpen ? '隐藏右侧边栏' : '显示右侧边栏'"
-                    :data-open="rightSidebarOpen ? 'true' : 'false'"
-                    data-testid="workspace-right-sidebar-toggle"
-                    @click="rightSidebarPreferredOpen = !rightSidebarPreferredOpen"
-                  >
-                  <ChevronRight v-if="rightSidebarOpen" class="h-4 w-4" />
-                  <ChevronLeft v-else class="h-4 w-4" />
-                  <span
-                    v-if="!rightSidebarOpen && hasActiveRightSidebarContent"
-                    class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[#fdfbf9]"
-                    data-testid="right-sidebar-active-dot"
-                  />
-                </button>
               </div>
 
               <ConfigPage

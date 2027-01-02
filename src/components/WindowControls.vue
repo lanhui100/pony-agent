@@ -83,38 +83,38 @@ async function closeWindow() {
 <template>
   <div
     v-if="isTauriAvailable() && !isWebBackendAvailable()"
-    class="flex items-center gap-1.5 select-none"
+    class="flex items-center gap-0.5 select-none"
     data-testid="window-controls"
     @mousedown.stop
   >
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+      class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-transparent text-stone-500 transition-colors hover:bg-stone-900/[0.06] hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
       title="最小化"
       aria-label="最小化"
       @click="minimize"
     >
-      <Minus class="h-3 w-3" />
+      <Minus class="h-3.5 w-3.5" />
     </button>
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-stone-500/20 hover:text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+      class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-transparent text-stone-500 transition-colors hover:bg-stone-900/[0.06] hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
       data-testid="window-control-maximize"
       :title="isMaximized ? '还原' : '最大化'"
       :aria-label="isMaximized ? '还原' : '最大化'"
       @click="toggleMaximize"
     >
-      <Copy v-if="isMaximized" class="h-2.5 w-2.5" />
-      <Square v-else class="h-2.5 w-2.5" />
+      <Copy v-if="isMaximized" class="h-3 w-3" />
+      <Square v-else class="h-3 w-3" />
     </button>
     <button
       type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-transparent text-stone-500 transition-all hover:bg-red-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+      class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-transparent text-stone-500 transition-colors hover:bg-rose-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
       title="关闭"
       aria-label="关闭"
       @click="closeWindow"
     >
-      <X class="h-3 w-3" />
+      <X class="h-3.5 w-3.5" />
     </button>
   </div>
 </template>
