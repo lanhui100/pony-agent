@@ -1451,81 +1451,11 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
         // 顺序不能反：收集分支会 `unwrap_or_default` / `mem::take` 消费 payload 里的文本，
         // 放在后面转发就只能送出被掏空的事件。转发本身不改任何收集状态。
         crate::agent::subagent_runtime::forward_subagent_event_to_observer(name, &payload);
-        let live_session_id = payload
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string);
         let is_suspended = payload.phase.as_deref()
             == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
             || name == "turn:suspended";
-        let live_last_completed_message = payload.tool_activities.as_ref().and_then(|activities| {
-            activities
-                .iter()
-                .rev()
-                .find(|act| {
-                    matches!(
-                        act.status.as_str(),
-                        "completed" | "failed" | "done" | "error" | "ok"
-                    )
-                })
-                .map(|act| {
-                    let tool_name = act.name.trim();
-                    let desc = act.description.trim();
-                    if desc.is_empty() {
-                        tool_name.to_string()
-                    } else {
-                        format!("{tool_name}: {desc}")
-                    }
-                })
-        });
-        let live_status_text: Option<Option<String>> = if is_suspended {
-            Some(Some("等待确认授权...".to_string()))
-        } else {
-            match name {
-                "turn:completed" | "turn:failed" | "turn:cancelled" => Some(None),
-                _ => {
-                    let running_tool = payload.tool_activities.as_ref().and_then(|activities| {
-                        activities
-                            .iter()
-                            .rev()
-                            .find(|act| act.status == "running")
-                            .map(|act| format!("执行工具: {}...", act.name.trim()))
-                    });
-                    let planned_tool = payload.tool_activities.as_ref().and_then(|activities| {
-                        activities
-                            .iter()
-                            .rev()
-                            .find(|act| act.status == "planned")
-                            .map(|act| format!("准备调用工具: {}...", act.name.trim()))
-                    });
-                    if let Some(status) = running_tool {
-                        Some(Some(status))
-                    } else if let Some(status) = planned_tool {
-                        Some(Some(status))
-                    } else if name == "turn:delta"
-                        && payload
-                            .text
-                            .as_deref()
-                            .is_some_and(|t| !t.trim().is_empty())
-                    {
-                        Some(Some("正在回复...".to_string()))
-                    } else if name == "turn:delta"
-                        && payload
-                            .reasoning_content
-                            .as_deref()
-                            .is_some_and(|t| !t.trim().is_empty())
-                    {
-                        Some(Some("思考中...".to_string()))
-                    } else if name == "turn:started" {
-                        Some(Some("正在处理...".to_string()))
-                    } else {
-                        None
-                    }
-                }
-            }
-        };
+        let (live_session_id, live_last_completed_message, live_status_text) =
+            crate::agent::orchestration::extract_live_event_activity(name, &payload, is_suspended);
         let mut live_output_preview: Option<Option<String>> = None;
         {
             let mut state = self

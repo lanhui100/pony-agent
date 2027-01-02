@@ -64,12 +64,10 @@ pub struct SubagentArgs {
     pub preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<String>,
-    /// 可选子智能体简短名称（如英文人名或角色名，用于界面显示；勿填 UUID）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// 可选极短任务说明标签（中文 2-4 字 / 英文 1-2 词，用于界面卡片标签展示）。
+    pub name: Option<String>, // 简短显示名称
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
+    pub role: Option<String>, // 极短任务标签
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,13 +159,10 @@ pub struct TeammateMember {
     /// 读时快照：当前生效的工作区写域白名单（由 `list_agents` 填充，`Some([])` = 只读）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_scopes: Option<Vec<String>>,
-    /// 最近一条已完成/失败工具的单行摘要（用于实时进度展示；严禁写入 reasoning）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_message: Option<String>,
-    /// 当前运行态文案（终态时清空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status_text: Option<String>,
-    /// 最近一轮完成输出的单行摘要（严禁写入 reasoning）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_preview: Option<String>,
 }
@@ -803,16 +798,12 @@ pub struct SubagentRunRecord {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
-    /// 可选子智能体简短显示名称（来自 `SubagentArgs::name`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// 可选极短任务说明标签（来自 `SubagentArgs::role`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// 最近一条已完成/失败工具的单行摘要（用于实时进度展示；严禁写入 reasoning）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_completed_message: Option<String>,
-    /// 当前运行态文案（进入非运行终态时清空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status_text: Option<String>,
 }
@@ -840,12 +831,8 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         error: None,
         finished_at_ms: None,
         output_preview: None,
-        model: None,
-        preset_id: None,
-        name: None,
-        role: None,
-        last_completed_message: None,
-        runtime_status_text: None,
+        model: None, preset_id: None,
+        name: None, role: None, last_completed_message: None, runtime_status_text: None,
     };
     {
         let team_reg = crate::agent::orchestration_registry::active_team_registry();
@@ -871,169 +858,9 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
 }
 
 
-/// 为已登记的子代理运行补充实际解析出的模型名（未知 id 或空白静默忽略）。
-pub fn set_subagent_run_model(session_id: &str, model: Option<&str>) {
-    let target = session_id.trim();
-    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
-        return;
-    };
-    if target.is_empty() {
-        return;
-    }
-    let mut changed = false;
-    {
-        let team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = team_reg.subagent_runs();
-        if let Some(record) = lock
-            .as_mut()
-            .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
-        {
-            if record.model.as_deref() != Some(model) {
-                record.model = Some(model.to_string());
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        bump_team_activity();
-    }
-}
-
-/// 为已登记的 `SubagentRunRecord` 写入 `name` 与 `role`（去除首尾空白、过滤空串）。
-pub fn set_subagent_run_identity(session_id: &str, name: Option<&str>, role: Option<&str>) {
-    let target = session_id.trim();
-    if target.is_empty() {
-        return;
-    }
-    let normalized_name = name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let normalized_role = role
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if normalized_name.is_none() && normalized_role.is_none() {
-        return;
-    }
-    let mut changed = false;
-    {
-        let team_reg = crate::agent::orchestration_registry::active_team_registry();
-        let mut lock = team_reg.subagent_runs();
-        if let Some(record) = lock
-            .as_mut()
-            .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
-        {
-            if normalized_name.is_some() && record.name != normalized_name {
-                record.name = normalized_name;
-                changed = true;
-            }
-            if normalized_role.is_some() && record.role != normalized_role {
-                record.role = normalized_role;
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        bump_team_activity();
-    }
-}
-
-fn normalize_single_line_activity(text: &str, max_chars: usize) -> Option<String> {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate_preview(&collapsed, max_chars)
-}
-
-/// 按 `session_id` 同步更新 `SubagentRunRecord` 与 `TeammateMember` 的实时活动快照字段。
-///
-/// 语义：`Some(Some(s))` 写入截断后的非空单行摘要，`Some(None)` 清空，`None` 保持原值。
-pub fn update_agent_live_activity(
-    session_id: &str,
-    last_completed_message: Option<Option<&str>>,
-    runtime_status_text: Option<Option<&str>>,
-    output_preview: Option<Option<&str>>,
-) {
-    let target = session_id.trim();
-    if target.is_empty() {
-        return;
-    }
-    let next_last_completed = last_completed_message
-        .map(|opt| opt.and_then(|s| normalize_single_line_activity(s, 120)));
-    let next_status_text = runtime_status_text
-        .map(|opt| opt.and_then(|s| normalize_single_line_activity(s, 120)));
-    let next_output_preview = output_preview
-        .map(|opt| opt.and_then(|s| normalize_single_line_activity(s, 160)));
-    let mut changed = false;
-    let team_reg = crate::agent::orchestration_registry::active_team_registry();
-    // 1. 更新 SubagentRunRecord（先持有 subagent_runs 锁，独立作用域释放）
-    {
-        let mut lock = team_reg.subagent_runs();
-        if let Some(record) = lock
-            .as_mut()
-            .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
-        {
-            if let Some(ref value) = next_last_completed {
-                if record.last_completed_message != *value {
-                    record.last_completed_message.clone_from(value);
-                    changed = true;
-                }
-            }
-            if let Some(ref value) = next_status_text {
-                if record.runtime_status_text != *value {
-                    record.runtime_status_text.clone_from(value);
-                    changed = true;
-                }
-            }
-            if let Some(ref value) = next_output_preview {
-                if record.output_preview != *value {
-                    record.output_preview.clone_from(value);
-                    changed = true;
-                }
-            }
-        }
-    }
-    // 2. 先读取成员 target 列表再锁外经 teammate_session_id 匹配，避免跨锁嵌套
-    let candidate_targets: Vec<String> = {
-        let lock = team_reg.teammates();
-        lock.as_ref()
-            .map(|map| map.keys().cloned().collect())
-            .unwrap_or_default()
-    };
-    let matched_targets: Vec<String> = candidate_targets
-        .into_iter()
-        .filter(|member_target| teammate_session_id(member_target).as_deref() == Some(target))
-        .collect();
-    if !matched_targets.is_empty() {
-        let mut lock = team_reg.teammates();
-        if let Some(map) = lock.as_mut() {
-            for member_target in matched_targets {
-                if let Some(member) = map.get_mut(&member_target) {
-                    if let Some(ref value) = next_last_completed {
-                        if member.last_completed_message != *value {
-                            member.last_completed_message.clone_from(value);
-                            changed = true;
-                        }
-                    }
-                    if let Some(ref value) = next_status_text {
-                        if member.runtime_status_text != *value {
-                            member.runtime_status_text.clone_from(value);
-                            changed = true;
-                        }
-                    }
-                    if let Some(ref value) = next_output_preview {
-                        if member.output_preview != *value {
-                            member.output_preview.clone_from(value);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if changed {
-        bump_team_activity();
-    }
-}
+mod live_activity;
+pub use live_activity::{set_subagent_run_identity, set_subagent_run_model, update_agent_live_activity};
+pub(crate) use live_activity::extract_live_event_activity;
 
 /// 读取子代理运行注册表中的当前状态（未知 id 返回 `None`）。
 pub fn subagent_run_status(session_id: &str) -> Option<SubagentRunStatus> {
@@ -1863,9 +1690,7 @@ fn register_teammate(
         started_at_ms: None,
         finished_at_ms: None, preset_id: args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         write_scopes: None,
-        last_completed_message: None,
-        runtime_status_text: None,
-        output_preview: None,
+        last_completed_message: None, runtime_status_text: None, output_preview: None,
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
@@ -1885,9 +1710,7 @@ fn register_teammate(
             started_at_ms: None,
             finished_at_ms: None, preset_id: None,
             write_scopes: None,
-            last_completed_message: None,
-            runtime_status_text: None,
-            output_preview: None,
+            last_completed_message: None, runtime_status_text: None, output_preview: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1968,9 +1791,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 started_at_ms: None,
                 finished_at_ms: None, preset_id: None,
                 write_scopes: None,
-                last_completed_message: None,
-                runtime_status_text: None,
-                output_preview: None,
+                last_completed_message: None, runtime_status_text: None, output_preview: None,
             },
         );
         *lock = Some(map);

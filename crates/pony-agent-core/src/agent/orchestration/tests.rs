@@ -361,9 +361,7 @@ pub(super) mod subagent_and_host_session_tests {
             started_at_ms: None,
             finished_at_ms: None, preset_id: None,
             write_scopes: None,
-            last_completed_message: None,
-            runtime_status_text: None,
-            output_preview: None,
+            last_completed_message: None, runtime_status_text: None, output_preview: None,
         };
         {
             let mut lock = TEAM_STATE.teammates();
@@ -602,8 +600,7 @@ pub(super) mod subagent_settlement_and_control_tests {
             reasoning_effort: None, preset: None,
             timeout: None,
             external_agent: None,
-            name: None,
-            role: None,
+            name: None, role: None,
         };
         let _ = subagent_in_workspace_with_context(
             explicit_args,
@@ -1230,9 +1227,7 @@ pub(super) mod cross_session_authorization_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
@@ -1318,9 +1313,7 @@ pub(super) mod cross_session_authorization_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
@@ -1555,9 +1548,7 @@ pub(super) mod task_reopen_reassign_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
@@ -1739,9 +1730,7 @@ pub(super) mod task_reopen_reassign_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
@@ -2506,9 +2495,7 @@ mod adversarial_lifecycle_regression_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
@@ -2777,9 +2764,7 @@ mod adversarial_lifecycle_regression_tests {
                     finished_at_ms: None,
                     preset_id: None,
                     write_scopes: None,
-                    last_completed_message: None,
-                    runtime_status_text: None,
-                    output_preview: None,
+                    last_completed_message: None, runtime_status_text: None, output_preview: None,
                 },
             );
         }
