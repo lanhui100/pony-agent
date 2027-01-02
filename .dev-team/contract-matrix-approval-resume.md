@@ -19,8 +19,11 @@ store（`control_plane/ask_plan_commands.rs:27-62`），Approval 永远进不了
 
 - **INV-1 安全**：未获批准前工具**绝不执行**；批准只写入 read 作用域路径授权
   （`store_metadata.path_authorizations.v1`），不扩大写权限。
-- **INV-2 桌面/CLI 零回归**：`AgentRuntime` 默认 `host_approval_resume = false`，桌面（`src-tauri`）与
-  CLI 行为逐字不变（仍 fail-fast `approval_resume_unavailable`）；本单**不改** `src-tauri/src/**`。
+- **INV-2 默认关闭与 CLI 零回归（2027-01-02 更新）**：`AgentRuntime` 与 `HostControlPlaneBuilder` 默认
+  `host_approval_resume = false`，CLI 及未显式启用的宿主行为逐字不变（仍 fail-fast `approval_resume_unavailable`）。
+  桌面端（`src-tauri/src/lib.rs`）自 2027-01-02 起通过 `HostControlPlaneBuilder::desktop().with_host_approval_resume()`
+  显式开启路径审批续跑，并配套补齐会话作用域审批 IPC 与前端审批面板（见 ADR
+  `.agents/notes/implemented/bug-fix/2027-01-02-desktop-ask-approval-resume.md`）。
 - **INV-3 无凭据外泄**：宿主投影**不得**包含 `nonce`；CAS 四元组仍由宿主内部持有。
 - **INV-4 CAS 不放松**：`can_consume` 的重放/过期/跨会话/版本/nonce 判定逐字不变；拒绝路径走
   `cancel_control_request`（→ `Cancelled`），批准路径走 `approve_control_request`（→ `Consumed`）。

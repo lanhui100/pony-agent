@@ -79,6 +79,10 @@ fn turn_rs_graph_resume_ask_launches_continuation_turn_and_returns_metadata() {
     let fn_block = extract_fn_block(&turn_rs, "fn graph_resume_ask");
 
     assert!(
+        fn_block.contains("should_launch_ask_resume_turn"),
+        "graph_resume_ask in src-tauri/src/commands/turn.rs must guard idempotent no-op results via `should_launch_ask_resume_turn`"
+    );
+    assert!(
         fn_block.contains("launch_ask_resume_turn"),
         "graph_resume_ask in src-tauri/src/commands/turn.rs must call `launch_ask_resume_turn`"
     );
@@ -89,6 +93,10 @@ fn turn_rs_graph_resume_ask_launches_continuation_turn_and_returns_metadata() {
     assert!(
         fn_block.contains("resumeTriggered"),
         "graph_resume_ask in src-tauri/src/commands/turn.rs must include `resumeTriggered` in its JSON response"
+    );
+    assert!(
+        turn_rs.contains("fn idempotent_already_landed_and_session_injection_do_not_launch_resume_turn"),
+        "src-tauri/src/commands/turn.rs must unit-test that `resumed: false` / `landed` does not launch a duplicate resume turn"
     );
 }
 

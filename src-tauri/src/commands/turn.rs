@@ -234,6 +234,19 @@ pub(crate) fn graph_bind_ask_wait(
     control_plane.graph_bind_ask_wait(&run_id, binding)
 }
 
+/// Core `graph_resume_ask` is idempotent: when an answer already landed (`resumed: false` or a
+/// `landed` marker such as `"already_landed"` / `"session_injection"`), it is a no-op and must not
+/// launch a duplicate continuation turn.
+pub(crate) fn should_launch_ask_resume_turn(resumed: &Value) -> bool {
+    if resumed.get("resumed").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if resumed.get("landed").and_then(Value::as_str).is_some() {
+        return false;
+    }
+    true
+}
+
 /// Resolve a bound Ask wait, injecting exactly one terminal tool result for the original call id.
 /// A stale `version` is rejected.
 #[expect(
@@ -251,6 +264,12 @@ pub(crate) fn graph_resume_ask(
     answer: Value,
 ) -> Result<Value, String> {
     let mut resumed = control_plane.graph_resume_ask(&run_id, &request_id, version, answer)?;
+    if !should_launch_ask_resume_turn(&resumed) {
+        if let Some(obj) = resumed.as_object_mut() {
+            obj.insert("resumeTriggered".to_string(), Value::Bool(false));
+        }
+        return Ok(resumed);
+    }
     match goal_resume::launch_ask_resume_turn(&app, &control_plane, &run_id, &authorization_modes) {
         Ok(resume_turn_id) => {
             if let Some(obj) = resumed.as_object_mut() {
@@ -266,4 +285,29 @@ pub(crate) fn graph_resume_ask(
         }
     }
     Ok(resumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_launch_ask_resume_turn;
+    use serde_json::json;
+
+    #[test]
+    fn idempotent_already_landed_and_session_injection_do_not_launch_resume_turn() {
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false,
+            "landed": "already_landed"
+        })));
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false,
+            "landed": "session_injection"
+        })));
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false
+        })));
+        assert!(should_launch_ask_resume_turn(&json!({
+            "resumed": true,
+            "runId": "run-1"
+        })));
+    }
 }

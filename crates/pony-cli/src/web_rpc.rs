@@ -527,22 +527,7 @@ async fn handle_approval_mutation(
     };
     if command == "control_cancel_approval_request" {
         return blocking_json(state, move || {
-            let pending = plane.list_pending_approvals(&sid);
-            let exists_in_session = pending
-                .as_array()
-                .is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item.get("requestId")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| id == req_id)
-                    })
-                });
-            if !exists_in_session {
-                return Err(format!(
-                    "approval_not_found_in_session: approval `{req_id}` is not pending in session `{sid}`"
-                ));
-            }
-            plane.cancel_approval_request(&req_id, version)
+            plane.cancel_approval_request_in_session(&sid, &req_id, version)
         })
         .await;
     }

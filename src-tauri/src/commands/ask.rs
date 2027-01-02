@@ -295,7 +295,8 @@ pub(crate) fn control_cancel_approval_request(
         })?;
     let run_id = non_empty_str(pending.get("runId")).map(str::to_string);
 
-    let mut cancelled = control_plane.cancel_approval_request(&request_id, ver)?;
+    let mut cancelled =
+        control_plane.cancel_approval_request_in_session(scope, &request_id, ver)?;
 
     if let Some(run_id) = run_id {
         let result = goal_resume::launch_approval_resume_turn(
