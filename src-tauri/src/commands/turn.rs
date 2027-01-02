@@ -250,17 +250,20 @@ pub(crate) fn graph_resume_ask(
     version: u64,
     answer: Value,
 ) -> Result<Value, String> {
-    let resumed = control_plane.graph_resume_ask(&run_id, &request_id, version, answer)?;
-    // O1-B（2026-11-27）：答案落地后把 goal 自动续轮重新接上——旧实现到此为止，run 停在
-    // `Ready` 且没有任何线程再发下一轮，目标永久 `active + Armed`（审核报告 P0-1）。
-    // 续跑失败不得回滚答案（答案已持久化），只做可见留痕。
-    if let Err(error) = goal_resume::resume_goal_rounds_after_host_answer(
-        &app,
-        &control_plane,
-        &run_id,
-        &authorization_modes,
-    ) {
-        eprintln!("[pony-agent] goal continuation after ask resume failed: {error}");
+    let mut resumed = control_plane.graph_resume_ask(&run_id, &request_id, version, answer)?;
+    match goal_resume::launch_ask_resume_turn(&app, &control_plane, &run_id, &authorization_modes) {
+        Ok(resume_turn_id) => {
+            if let Some(obj) = resumed.as_object_mut() {
+                obj.insert("resumeTurnId".to_string(), Value::String(resume_turn_id));
+                obj.insert("resumeTriggered".to_string(), Value::Bool(true));
+            }
+        }
+        Err(error) => {
+            eprintln!("[pony-agent] ask resume turn launch failed: {error}");
+            if let Some(obj) = resumed.as_object_mut() {
+                obj.insert("resumeTriggered".to_string(), Value::Bool(false));
+            }
+        }
     }
     Ok(resumed)
 }

@@ -1,9 +1,20 @@
 import { defineStore } from "pinia";
 import { usePlanStore } from "@/stores/plan";
+import { useRuntimeStore } from "@/stores/runtime";
 import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
-import type { GraphAskWait, PendingAsk } from "@/types/ask-plan";
+import type { ApprovalDecision, GraphAskWait, PendingApproval, PendingAsk } from "@/types/ask-plan";
 
 export const ASK_POLL_INTERVAL_MS = 2500;
+
+let refreshSeq = 0;
+
+function isSameActiveRuntimeSession(targetSessionId: string | null): boolean {
+  if (!targetSessionId) {
+    return true;
+  }
+  const current = useRuntimeStore().sessionId?.trim() || null;
+  return !current || current === targetSessionId;
+}
 
 /**
  * User-facing compat notice for "the host no longer holds this request as pending" when the real
@@ -53,13 +64,47 @@ const ASK_REFRESH_EVENTS = [
   "turn:suspended"
 ] as const;
 
+function formatAskAnswerText(answerValue: unknown): string {
+  if (typeof answerValue === "string") {
+    return answerValue.trim();
+  }
+  if (Array.isArray(answerValue)) {
+    return answerValue
+      .map((item) => formatAskAnswerText(item))
+      .filter((part) => part.length > 0)
+      .join("、");
+  }
+  if (typeof answerValue === "number" || typeof answerValue === "boolean") {
+    return String(answerValue);
+  }
+  if (answerValue !== null && typeof answerValue === "object") {
+    if ("answer" in answerValue) {
+      const record = answerValue as { answer?: unknown; feedback?: unknown };
+      const answerText = formatAskAnswerText(record.answer);
+      const feedbackText =
+        typeof record.feedback === "string" ? record.feedback.trim() : "";
+      if (answerText && feedbackText) {
+        return `${answerText}\n${feedbackText}`;
+      }
+      return answerText || feedbackText;
+    }
+    return JSON.stringify(answerValue);
+  }
+  return "";
+}
+
 type AskState = {
   pendingAsks: PendingAsk[];
+  pendingApprovals: PendingApproval[];
   loading: boolean;
   error: string | null;
   statusNotice: string | null;
   answeringRequestId: string | null;
   cancellingRequestId: string | null;
+  approvingRequestId: string | null;
+  denyingApprovalRequestId: string | null;
+  answeredByCallId: Record<string, string>;
+  answeredByRequestId: Record<string, string>;
   lastRefreshMs: number | null;
   /** Session scope the snapshot was listed for; `null` = all sessions (host default). */
   sessionId: string | null;
@@ -171,11 +216,16 @@ async function askSettledNotice(requestId: string, sessionId?: string): Promise<
 export const useAskStore = defineStore("ask", {
   state: (): AskState => ({
     pendingAsks: [],
+    pendingApprovals: [],
     loading: false,
     error: null,
     statusNotice: null,
     answeringRequestId: null,
     cancellingRequestId: null,
+    approvingRequestId: null,
+    denyingApprovalRequestId: null,
+    answeredByCallId: {},
+    answeredByRequestId: {},
     lastRefreshMs: null,
     sessionId: null,
     polling: false,
@@ -213,6 +263,7 @@ export const useAskStore = defineStore("ask", {
     async refresh(options?: { sessionId?: string | null }): Promise<PendingAsk[]> {
       if (!isTauriAvailable()) {
         this.pendingAsks = [];
+        this.pendingApprovals = [];
         this.loading = false;
         return [];
       }
@@ -221,10 +272,38 @@ export const useAskStore = defineStore("ask", {
       this.error = null;
       const explicitSessionId = options?.sessionId?.trim();
       const sessionId = explicitSessionId || this.sessionId || undefined;
+      const seq = ++refreshSeq;
       try {
-        this.pendingAsks = await listPendingAsks(sessionId);
+        const asks = await listPendingAsks(sessionId);
+        if (seq !== refreshSeq) {
+          return this.pendingAsks;
+        }
+        this.pendingAsks = asks;
+        const scoped = sessionId?.trim();
+        if (scoped) {
+          try {
+            const approvals = await safeInvoke<PendingApproval[] | null>(
+              "control_list_pending_approvals",
+              { sessionId: scoped }
+            );
+            if (seq !== refreshSeq) {
+              return this.pendingAsks;
+            }
+            this.pendingApprovals = Array.isArray(approvals) ? approvals : [];
+          } catch {
+            if (seq === refreshSeq) {
+              this.pendingApprovals = [];
+            }
+          }
+        } else {
+          this.pendingApprovals = [];
+        }
         this.lastRefreshMs = Date.now();
-        if (this.pendingAsks.length > 0 && this.pollingDesired && !this.polling) {
+        if (
+          (this.pendingAsks.length > 0 || this.pendingApprovals.length > 0) &&
+          this.pollingDesired &&
+          !this.polling
+        ) {
           this.startPolling();
         }
         return this.pendingAsks;
@@ -234,6 +313,16 @@ export const useAskStore = defineStore("ask", {
       } finally {
         this.loading = false;
       }
+    },
+
+    getAnsweredText(callId?: string | null, requestId?: string | null): string | null {
+      if (requestId && this.answeredByRequestId[requestId]) {
+        return this.answeredByRequestId[requestId];
+      }
+      if (callId && this.answeredByCallId[callId]) {
+        return this.answeredByCallId[callId];
+      }
+      return null;
     },
 
     /**
@@ -297,6 +386,8 @@ export const useAskStore = defineStore("ask", {
       this.error = null;
       this.statusNotice = null;
       const scope = askSessionScope(this.sessionId);
+      const targetSessionId =
+        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
       try {
         const result = await safeInvoke<unknown>("ask_answer", {
           requestId: request.requestId,
@@ -305,6 +396,21 @@ export const useAskStore = defineStore("ask", {
           ...(scope ? { sessionId: scope } : {}),
           answer: answerValue ?? null
         });
+        const answerText = formatAskAnswerText(answerValue);
+        if (answerText) {
+          this.answeredByRequestId[request.requestId] = answerText;
+          if (request.callId) {
+            this.answeredByCallId[request.callId] = answerText;
+          }
+        }
+        if (isSameActiveRuntimeSession(targetSessionId)) {
+          useRuntimeStore().recordAskAnswerMessage(
+            request.requestId,
+            answerText,
+            request.turnId
+          );
+        }
+
         const landingRecord =
           result && typeof result === "object" ? (result as Record<string, unknown>) : null;
         if (landingRecord?.landed === "queue" || landingRecord?.landed === "session_injection") {
@@ -316,6 +422,16 @@ export const useAskStore = defineStore("ask", {
             // Covers both `turnActive === true` and fallback when idle turn trigger failed:
             // answer is safely queued in session injection and will apply on the next step/turn.
             this.statusNotice = ASK_INJECTION_RUNNING_NOTICE;
+          }
+          if (
+            isSameActiveRuntimeSession(targetSessionId) &&
+            typeof landingRecord.resumeTurnId === "string" &&
+            landingRecord.resumeTurnId.trim()
+          ) {
+            useRuntimeStore().adoptHostTurn(
+              landingRecord.resumeTurnId,
+              request.runId ?? null
+            );
           }
         } else {
           // PA-076 phase-4 P0: `ask_answer` CAS-consumed the dispatcher request; the graph run is
@@ -367,6 +483,11 @@ export const useAskStore = defineStore("ask", {
       if (!runId || !request.requestKind || request.requestKind !== "interaction") {
         return;
       }
+      const targetSessionId =
+        useRuntimeStore().sessionId?.trim() ||
+        askSessionScope(this.sessionId) ||
+        request.sessionId?.trim() ||
+        null;
       try {
         const waits = await safeInvoke<GraphAskWait[] | null>("graph_list_ask_waits", { runId });
         const wait = (Array.isArray(waits) ? waits : []).find(
@@ -376,12 +497,26 @@ export const useAskStore = defineStore("ask", {
           // The binding was already consumed elsewhere; nothing to resume.
           return;
         }
-        await safeInvoke("graph_resume_ask", {
-          runId,
-          requestId: request.requestId,
-          version: wait.expectedVersion,
-          answer: answerValue ?? null
-        });
+        const resumeResult = await safeInvoke<Record<string, unknown> | null>(
+          "graph_resume_ask",
+          {
+            runId,
+            requestId: request.requestId,
+            version: wait.expectedVersion,
+            answer: answerValue ?? null
+          }
+        );
+        if (
+          isSameActiveRuntimeSession(targetSessionId) &&
+          resumeResult &&
+          typeof resumeResult.resumeTurnId === "string" &&
+          resumeResult.resumeTurnId.trim()
+        ) {
+          useRuntimeStore().adoptHostTurn(
+            resumeResult.resumeTurnId,
+            request.runId ?? null
+          );
+        }
       } catch (error) {
         // The answer itself already landed; a resume failure is surfaced for observability only.
         // Same rule as everywhere else: host English stays out of the UI (contract §6.5).
@@ -554,6 +689,136 @@ export const useAskStore = defineStore("ask", {
       this.schedulePoll(intervalMs);
     },
 
+    async approveApproval(
+      request: PendingApproval,
+      decision: ApprovalDecision
+    ): Promise<unknown | null> {
+      if (
+        this.approvingRequestId === request.requestId ||
+        this.denyingApprovalRequestId === request.requestId
+      ) {
+        return null;
+      }
+
+      const scope =
+        askSessionScope(this.sessionId) ??
+        askSessionScope(request.sessionId ?? null);
+      const targetSessionId =
+        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
+
+      refreshSeq += 1;
+      this.pendingApprovals = this.pendingApprovals.filter(
+        (item) => item.requestId !== request.requestId
+      );
+      this.approvingRequestId = request.requestId;
+      this.error = null;
+
+      try {
+        const result = await safeInvoke<Record<string, unknown> | null>(
+          "control_approve_request",
+          {
+            requestId: request.requestId,
+            expectedVersion: request.version,
+            version: request.version,
+            ...(scope ? { sessionId: scope } : {}),
+            decision
+          }
+        );
+        if (
+          isSameActiveRuntimeSession(targetSessionId) &&
+          result &&
+          typeof result.resumeTurnId === "string" &&
+          result.resumeTurnId.trim()
+        ) {
+          useRuntimeStore().adoptHostTurn(
+            result.resumeTurnId,
+            request.runId ?? null
+          );
+        }
+        return result;
+      } catch (error) {
+        if (isStaleAskError(error)) {
+          await this.refresh(scope ? { sessionId: scope } : undefined);
+          this.error = "该审批已收口，已同步最新状态";
+        } else {
+          if (
+            !this.pendingApprovals.some(
+              (item) => item.requestId === request.requestId
+            )
+          ) {
+            this.pendingApprovals = [...this.pendingApprovals, request];
+          }
+          this.error = `审批操作失败：${String(error)}`;
+        }
+        return null;
+      } finally {
+        this.approvingRequestId = null;
+      }
+    },
+
+    async denyApproval(request: PendingApproval): Promise<unknown | null> {
+      if (
+        this.approvingRequestId === request.requestId ||
+        this.denyingApprovalRequestId === request.requestId
+      ) {
+        return null;
+      }
+
+      const scope =
+        askSessionScope(this.sessionId) ??
+        askSessionScope(request.sessionId ?? null);
+      const targetSessionId =
+        useRuntimeStore().sessionId?.trim() || scope || request.sessionId?.trim() || null;
+
+      refreshSeq += 1;
+      this.pendingApprovals = this.pendingApprovals.filter(
+        (item) => item.requestId !== request.requestId
+      );
+      this.denyingApprovalRequestId = request.requestId;
+      this.error = null;
+
+      try {
+        const result = await safeInvoke<Record<string, unknown> | null>(
+          "control_cancel_approval_request",
+          {
+            requestId: request.requestId,
+            expectedVersion: request.version,
+            version: request.version,
+            ...(scope ? { sessionId: scope } : {})
+          }
+        );
+        if (
+          isSameActiveRuntimeSession(targetSessionId) &&
+          result &&
+          typeof result.resumeTurnId === "string" &&
+          result.resumeTurnId.trim()
+        ) {
+          useRuntimeStore().adoptHostTurn(
+            result.resumeTurnId,
+            request.runId ?? null
+          );
+        }
+        return result;
+      } catch (error) {
+        if (isStaleAskError(error)) {
+          await this.refresh(scope ? { sessionId: scope } : undefined);
+          this.error = "该审批已收口，已同步最新状态";
+        } else {
+          if (
+            !this.pendingApprovals.some(
+              (item) => item.requestId === request.requestId
+            )
+          ) {
+            this.pendingApprovals = [...this.pendingApprovals, request];
+          }
+          this.error = `审批操作失败：${String(error)}`;
+        }
+        return null;
+      } finally {
+        this.denyingApprovalRequestId = null;
+      }
+    },
+
     schedulePoll(intervalMs: number): void {
       if (!this.polling || this.pollTimer != null) {
         return;
@@ -561,7 +826,7 @@ export const useAskStore = defineStore("ask", {
       this.pollTimer = setTimeout(async () => {
         this.pollTimer = null;
         await this.refresh();
-        if (this.pendingAsks.length === 0) {
+        if (this.pendingAsks.length === 0 && this.pendingApprovals.length === 0) {
           this.haltPolling();
           return;
         }
@@ -619,11 +884,16 @@ export const useAskStore = defineStore("ask", {
       this.pollingDesired = false;
       this.stopWatchingEvents();
       this.pendingAsks = [];
+      this.pendingApprovals = [];
       this.loading = false;
       this.error = null;
       this.statusNotice = null;
       this.answeringRequestId = null;
       this.cancellingRequestId = null;
+      this.approvingRequestId = null;
+      this.denyingApprovalRequestId = null;
+      this.answeredByCallId = {};
+      this.answeredByRequestId = {};
       this.lastRefreshMs = null;
       this.sessionId = null;
     }

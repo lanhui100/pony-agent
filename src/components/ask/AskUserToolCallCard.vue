@@ -149,6 +149,10 @@ const busy = computed(() => {
   );
 });
 
+const submittedAnswer = computed(() =>
+  askStore.getAnsweredText(props.tool.callId ?? null, matchingPending.value?.requestId ?? null)
+);
+
 /** 绑定 ask 变化（换 callId/新 pending）时清空脏输入，避免旧回答误提交（T4）。 */
 watch(
   () => matchingPending.value?.requestId ?? null,
@@ -281,7 +285,8 @@ async function cancelAsk() {
         data-testid="ask-user-done"
       >
         <Check class="h-3 w-3" />
-        <span>已回答 / 已完成</span>
+        <span v-if="submittedAnswer">已回答：{{ submittedAnswer }}</span>
+        <span v-else>已回答 / 已完成</span>
       </div>
       <div
         v-else

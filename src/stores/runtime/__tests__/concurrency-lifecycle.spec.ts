@@ -105,7 +105,7 @@ const ACTION_NAMES = [
   "fetchCapabilitySources", "fetchCapabilities", "inspectCapability", "inspectCapabilitySource",
   "initializeTurnEvents", "disposeTurnEvents", "registerTurnEventListeners", "runBrowserPreviewTurn",
   "stopTurn", "enterStoppingPhase", "setSessionNotice", "retryLastTurn", "submitTurn",
-  "openSubSessionView", "closeSubSessionView"
+  "openSubSessionView", "closeSubSessionView", "adoptHostTurn", "recordAskAnswerMessage"
 ];
 
 /** 本套件实际驱动到的 action（直接调用，或由所驱动流程/事件必然触发）。 */
@@ -151,6 +151,8 @@ const UNCOVERED_ACTIONS: Array<{ name: string; reason: string }> = [
   { name: "updatePersistedBackgroundSession", reason: "后台会话轮事件（需先切走后持续收流）" },
   { name: "openSubSessionView", reason: "子会话视图契约，由 sub-session-view.spec.ts 覆盖（本文件不覆盖）" },
   { name: "closeSubSessionView", reason: "子会话视图契约，由 sub-session-view.spec.ts 覆盖（本文件不覆盖）" },
+  { name: "adoptHostTurn", reason: "桌面端宿主续轮接管契约，由 tests/desktop-ask-approval-resume.spec.ts 覆盖" },
+  { name: "recordAskAnswerMessage", reason: "Ask 用户回答消息落盘契约，由 tests/desktop-ask-approval-resume.spec.ts 覆盖" },
 ];
 
 const EXPECTED_LISTENER_NAMES = [
@@ -194,15 +196,15 @@ describe("场景 6 · 并发与生命周期", () => {
     // getter：17 个值式 + 2 个方法式（isSessionDeleting / isSessionRunning）= 19。
     expect([...functionGetters, ...valueGetters].sort()).toEqual([...GETTER_NAMES].sort());
     expect(GETTER_NAMES).toHaveLength(19);
-    // action：99（fact-map 记 96；差集 = performHistoryOperation + 本次新增的 2 个子会话动作）。
+    // action：101（fact-map 记 96；差集 = performHistoryOperation + 2 个子会话动作 + 2 个 Ask/Approval 续轮动作）。
     expect([...actionKeys].sort()).toEqual([...ACTION_NAMES].sort());
-    expect(ACTION_NAMES).toHaveLength(99);
+    expect(ACTION_NAMES).toHaveLength(101);
     // 覆盖自评的完整性：已覆盖 ∪ 未覆盖 == 全部 action，且两侧不相交。
     const uncoveredNames = UNCOVERED_ACTIONS.map((item) => item.name);
     expect([...COVERED_ACTIONS, ...uncoveredNames].sort()).toEqual([...ACTION_NAMES].sort());
     expect(COVERED_ACTIONS.filter((name) => uncoveredNames.includes(name))).toEqual([]);
     expect(COVERED_ACTIONS).toHaveLength(90);
-    expect(uncoveredNames).toHaveLength(9);
+    expect(uncoveredNames).toHaveLength(11);
     // 每个 action 名字确实可调用（类型面契约，非行为门禁）。
     for (const name of ACTION_NAMES) {
       expect(typeof record[name], `action ${name} 应可调用`).toBe("function");

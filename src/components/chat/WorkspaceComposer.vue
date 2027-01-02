@@ -6,7 +6,7 @@ import type { ProviderModelConfig, ProviderReasoningEffort } from "@/types/provi
 import type { ToolAuthorizationMode } from "@/types/runtime";
 import PlanReviewPanel from "@/components/ask/PlanReviewPanel.vue";
 import { planReviewOf } from "@/lib/plan-review";
-import type { PendingAsk, PlanReviewIntent } from "@/types/ask-plan";
+import type { PendingApproval, PendingAsk, PlanReviewIntent } from "@/types/ask-plan";
 import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useAskStore } from "@/stores/ask";
@@ -720,6 +720,56 @@ const activeAsk = computed<PendingAsk | null>(() => {
 
 const activePlanReview = computed<PlanReviewIntent | null>(() => planReviewOf(activeAsk.value));
 
+const activeApproval = computed<PendingApproval | null>(() => {
+  const currentSessionId = runtimeStore.sessionId?.trim();
+  if (!currentSessionId) {
+    return null;
+  }
+  return (
+    askStore.pendingApprovals.find((item) => item.sessionId === currentSessionId) ?? null
+  );
+});
+
+const approvalIsBusy = computed<boolean>(() => {
+  const approval = activeApproval.value;
+  if (!approval) {
+    return false;
+  }
+  return (
+    askStore.approvingRequestId === approval.requestId ||
+    askStore.denyingApprovalRequestId === approval.requestId
+  );
+});
+
+const approvalPath = computed<string | null>(() => {
+  const path = activeApproval.value?.options?.path;
+  return typeof path === "string" && path.trim() ? path.trim() : null;
+});
+
+async function handleApproveOnce(): Promise<void> {
+  const approval = activeApproval.value;
+  if (!approval || approvalIsBusy.value) {
+    return;
+  }
+  await askStore.approveApproval(approval, "allow_once");
+}
+
+async function handleApproveSession(): Promise<void> {
+  const approval = activeApproval.value;
+  if (!approval || approvalIsBusy.value) {
+    return;
+  }
+  await askStore.approveApproval(approval, "allow_session");
+}
+
+async function handleDenyApproval(): Promise<void> {
+  const approval = activeApproval.value;
+  if (!approval || approvalIsBusy.value) {
+    return;
+  }
+  await askStore.denyApproval(approval);
+}
+
 async function handlePlanReviewApprove(label: string) {
   const ask = activeAsk.value;
   if (!ask) return;
@@ -1194,6 +1244,55 @@ onBeforeUnmount(() => {
             <ArrowUp v-else class="h-3.5 w-3.5" />
             <span class="sr-only">发送</span>
           </Button>
+        </div>
+      </div>
+
+      <div
+        v-else-if="activeApproval"
+        data-testid="composer-approval-container"
+        class="flex flex-col gap-2 p-2.5 sm:p-3"
+      >
+        <div class="text-sm font-medium text-stone-800">需要权限审批</div>
+        <div class="text-xs text-stone-600">
+          {{ activeApproval.prompt || "该工具调用需要你的权限确认" }}
+        </div>
+        <div
+          v-if="approvalPath"
+          class="rounded bg-stone-100 px-2 py-1 font-mono text-xs text-stone-700 break-all"
+        >
+          {{ approvalPath }}
+        </div>
+        <div v-if="askStore.error" class="text-xs text-rose-600">
+          {{ askStore.error }}
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="composer-approval-allow-once"
+            :disabled="approvalIsBusy"
+            class="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="handleApproveOnce"
+          >
+            允许本次
+          </button>
+          <button
+            type="button"
+            data-testid="composer-approval-allow-session"
+            :disabled="approvalIsBusy"
+            class="rounded-md border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="handleApproveSession"
+          >
+            本会话允许
+          </button>
+          <button
+            type="button"
+            data-testid="composer-approval-deny"
+            :disabled="approvalIsBusy"
+            class="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="handleDenyApproval"
+          >
+            拒绝
+          </button>
         </div>
       </div>
 
