@@ -1,0 +1,3 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20270101T074618Z-backlog-hygiene-984d","surface":"backlog-hygiene","created_at":"2027-01-01T07:46:18.180Z"}
+{"kind":"resolve","at":"2027-01-01T07:46:18.325Z","id":"B1797419400001","evidence":"已由 PR #306 (commit 586f14b5) 合并至 main 完整交付 Waves 1a–5（execution_policy/governed_executor/capabilities/recipes/invocation_mode），且 PR #316 (commit 0870d938) 已完成单二进制 pony 收敛并退役 ponycli 兼容壳"}
+{"kind":"resolve","at":"2027-01-01T07:46:18.396Z","id":"B1797385780595","evidence":"已由 PR #306 (commit 586f14b5) 与 PR #346 (commit c1dc03c1) 架构演进消除：subagent_runtime 统一为子智能体/队友装配 HostInteraction::NonInteractive + ReadOnly/WorkspaceWrite 单调收紧策略，工作区写入直接放行、其余审批项经 governed_executor::fold_non_interactive 折叠为显式 Deny，不再触发 approval_resume_unavailable"}
