@@ -298,7 +298,7 @@ watch(
 
           <div
             v-if="planBody"
-            class="mt-2 max-h-48 overflow-y-auto rounded-md border border-stone-200/70 bg-white/85 px-2.5 py-1.5 text-[11px] leading-4 text-stone-700"
+            class="scrollbar-compact mt-2 max-h-48 overflow-y-auto rounded-md border border-stone-200/70 bg-white/85 px-2.5 py-1.5 text-[11px] leading-4 text-stone-700"
             data-testid="plan-mode-body"
           >
             <MarkdownRenderer :content="planBody" />
@@ -319,7 +319,7 @@ watch(
               rows="2"
               :disabled="reviewing"
               placeholder="输入修改意见（可留空），Enter 发送…"
-              class="w-full resize-none rounded-md border border-amber-300/80 bg-white px-2 py-1.5 text-[11px] leading-4 text-stone-800 placeholder:text-stone-400 outline-none focus:border-amber-500 disabled:opacity-50"
+              class="scrollbar-compact w-full resize-none rounded-md border border-amber-300/80 bg-white px-2 py-1.5 text-[11px] leading-4 text-stone-800 placeholder:text-stone-400 outline-none focus:border-amber-500 disabled:opacity-50"
               @keydown.enter.exact="handleFeedbackEnter"
             />
           </div>

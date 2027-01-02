@@ -197,6 +197,44 @@ function rotateCollaborationMode() {
   selectAuthMode(next);
 }
 
+let isTextareaComposing = false;
+let lastCompositionEndAtMs = 0;
+let lastPasteAtMs = 0;
+const WINDOWS_IME_POST_COMPOSITION_GUARD_MS = 80;
+const PASTE_ENTER_GUARD_MS = 120;
+
+function onTextareaCompositionStart() {
+  isTextareaComposing = true;
+}
+
+function onTextareaCompositionEnd() {
+  isTextareaComposing = false;
+  lastCompositionEndAtMs = Date.now();
+}
+
+function onTextareaPaste(event: ClipboardEvent) {
+  const rawText = event.clipboardData?.getData("text/plain");
+  if (rawText && /[\r\n]/.test(rawText)) {
+    lastPasteAtMs = Date.now();
+  }
+  if (!rawText || !rawText.includes("\r")) return;
+  const target = event.target as HTMLTextAreaElement | null;
+  if (!target) return;
+  // Windows 剪贴板常含 CRLF；显式归一化为 LF 并按当前选区整段写入，避免被外部输入路径拆行发送。
+  event.preventDefault();
+  const normalized = rawText.replace(/\r\n?/g, "\n");
+  const start = target.selectionStart ?? target.value.length;
+  const end = target.selectionEnd ?? start;
+  const nextValue = target.value.slice(0, start) + normalized + target.value.slice(end);
+  runtimeStore.setDraftMessage(nextValue);
+  void nextTick(() => {
+    const caret = start + normalized.length;
+    if (document.activeElement === target && typeof target.setSelectionRange === "function") {
+      target.setSelectionRange(caret, caret);
+    }
+  });
+}
+
 function onTextareaKeydown(event: KeyboardEvent) {
   if (
     !isImeComposingEvent(event) &&
@@ -210,6 +248,19 @@ function onTextareaKeydown(event: KeyboardEvent) {
     if (fullAccessConfirmOpen.value) return;
     rotateCollaborationMode();
     return;
+  }
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    const now = Date.now();
+    // 1. Windows WebView2/Chromium 中文输入法确认候选时，compositionend 可能先于 keydown(Enter) 触发
+    //    且 isComposing=false / keyCode=13；在组合态或刚结束的保护窗内一律不触发提交。
+    if (isTextareaComposing || now - lastCompositionEndAtMs < WINDOWS_IME_POST_COMPOSITION_GUARD_MS) {
+      return;
+    }
+    // 2. 粘贴大段多行文本后紧随而来的合成 Enter 绝不当作提交键，避免按换行拆句逐条发送。
+    if (now - lastPasteAtMs < PASTE_ENTER_GUARD_MS) {
+      event.preventDefault();
+      return;
+    }
   }
   props.handleComposerKeydown(event);
 }
@@ -1107,7 +1158,7 @@ onBeforeUnmount(() => {
             rows="3"
             placeholder="输入您的回答，按 Enter 发送，Shift+Enter 换行…"
             :disabled="askIsBusy"
-            class="w-full resize-none rounded-lg bg-stone-100/50 p-2.5 text-[13px] leading-[1.6] text-stone-800 placeholder:text-stone-400 outline-none transition"
+            class="scrollbar-compact w-full resize-none rounded-lg bg-stone-100/50 p-2.5 text-[13px] leading-[1.6] text-stone-800 placeholder:text-stone-400 outline-none transition"
             @keydown.enter.exact="submitAskAnswerOnEnter($event)"
           />
         </div>
@@ -1153,9 +1204,12 @@ onBeforeUnmount(() => {
           :disabled="Boolean(sessionOperation) || readOnlySubSession"
           :readonly="readOnlySubSession"
           data-testid="workspace-composer-input"
-        class="min-h-[82px] w-full resize-none bg-transparent px-0 py-0 text-[13px] leading-[1.55] text-stone-800 outline-none placeholder:text-[12px] placeholder:font-normal placeholder:tracking-[0.01em] placeholder:text-stone-400/70"
+        class="scrollbar-compact min-h-[82px] w-full resize-none bg-transparent px-0 py-0 pr-1 text-[13px] leading-[1.55] text-stone-800 outline-none placeholder:text-[12px] placeholder:font-normal placeholder:tracking-[0.01em] placeholder:text-stone-400/70"
         :placeholder="readOnlySubSession ? '子智能体会话为只读视图，无法直接输入。' : '输入消息，按 Enter 发送，Shift+Enter 换行。'"
         @input="runtimeStore.setDraftMessage(($event.target as HTMLTextAreaElement).value)"
+        @paste="onTextareaPaste"
+        @compositionstart="onTextareaCompositionStart"
+        @compositionend="onTextareaCompositionEnd"
         @keydown="onTextareaKeydown"
       />
 

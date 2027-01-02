@@ -245,7 +245,7 @@ export const messagesActions = {
     }
   },
   setDraftMessage(this: RuntimeStoreThis, message: string) {
-    this.draftMessage = message;
+    this.draftMessage = message.replace(/\r\n?/g, "\n");
   },
   setPendingAttachments(this: RuntimeStoreThis, attachments: PendingAttachment[]) {
     this.pendingAttachments = attachments;

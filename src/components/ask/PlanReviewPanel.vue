@@ -146,7 +146,7 @@ function handleDismiss() {
     <!-- 可滚动 Markdown 方案正文 -->
     <div
       data-testid="plan-review-body"
-      class="mt-2 max-h-56 overflow-y-auto rounded-lg border border-stone-200/70 bg-white/90 px-3 py-2 text-[12px] leading-relaxed text-stone-700"
+      class="scrollbar-compact mt-2 max-h-56 overflow-y-auto rounded-lg border border-stone-200/70 bg-white/90 px-3 py-2 text-[12px] leading-relaxed text-stone-700"
     >
       <MarkdownRenderer :content="review.plan" />
     </div>
@@ -159,7 +159,7 @@ function handleDismiss() {
         rows="2"
         :disabled="busy"
         placeholder="输入修改意见（可留空直接要求继续规划），Enter 提交，Shift+Enter 换行…"
-        class="w-full resize-none rounded-lg border border-amber-300/80 bg-white px-2.5 py-2 text-[12px] leading-5 text-stone-800 placeholder:text-stone-400 outline-none focus:border-amber-500 disabled:opacity-50"
+        class="scrollbar-compact w-full resize-none rounded-lg border border-amber-300/80 bg-white px-2.5 py-2 text-[12px] leading-5 text-stone-800 placeholder:text-stone-400 outline-none focus:border-amber-500 disabled:opacity-50"
         @keydown.enter.exact="handleFeedbackEnter"
       />
     </div>

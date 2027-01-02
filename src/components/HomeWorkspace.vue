@@ -1400,7 +1400,9 @@ watch(
     <ScrollArea
       ref="timelineScrollAreaRef"
       class="min-h-0 flex-1 rounded-t-[0.6rem]"
-      viewport-class="workspace-timeline-viewport px-4 sm:px-5"
+      :viewport-class="rightSidebarOpen
+        ? 'workspace-timeline-viewport pl-4 pr-10 sm:pl-5 sm:pr-11'
+        : 'workspace-timeline-viewport px-4 sm:px-5'"
       :hide-scrollbar="true"
     >
       <div ref="workspaceContentColumnRef" class="mx-auto w-full max-w-[46.4rem] pt-4 sm:pt-5" data-testid="workspace-content-column">

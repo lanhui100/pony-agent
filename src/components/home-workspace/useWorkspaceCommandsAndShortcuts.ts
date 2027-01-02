@@ -182,7 +182,7 @@ export function useWorkspaceCommandsAndShortcuts(
 
   /** 运行中直接插队发送（mid-turn steer）：UI 乐观上屏用户消息并注入后端运行中 turn。 */
   async function steerActiveTurn(rawText: string) {
-    const trimmed = rawText.trim();
+    const trimmed = rawText.replace(/\r\n?/g, "\n").trim();
     if (!trimmed) {
       return;
     }
@@ -322,10 +322,14 @@ export function useWorkspaceCommandsAndShortcuts(
       return;
     }
 
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
       // IME 组合中（中文候选确认等）不提交，避免误发送；
       // 统一复用 isImeComposingEvent（覆盖 isComposing 与 keyCode=229）。
       if (isImeComposingEvent(event)) {
+        return;
+      }
+      if (event.repeat) {
+        event.preventDefault();
         return;
       }
       event.preventDefault();
