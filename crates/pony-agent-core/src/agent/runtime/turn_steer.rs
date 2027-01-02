@@ -300,6 +300,7 @@ mod tests {
             status: "ok".to_string(),
             output: json!({"ok": true, "promoted": true, "jobId": "job-1", "summary": {"text": "已转后台"}}).to_string(),
             duration_ms: 80,
+            images: Vec::new(),
         }];
         append_steers_to_tool_results(&mut results, &["不用跑了直接改配置".to_string()]);
         let parsed: Value = serde_json::from_str(&results[0].output).expect("output 必须保持合法 JSON");
@@ -337,6 +338,7 @@ mod tests {
             status: "ok".to_string(),
             output: r#"{"ok":true,"summary":{"text":"读取成功"}}"#.to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         }];
 
         let control = ExecutionControlRegistry::new();
@@ -414,6 +416,7 @@ mod tests {
             status: "ok".to_string(),
             output: "plain text output".to_string(),
             duration_ms: 5,
+            images: Vec::new(),
         }];
         assert_eq!(
             drain_and_apply_subagent_settlements_to_tool_results(
@@ -450,6 +453,7 @@ mod tests {
             status: "ok".to_string(),
             output: r#"{"summary":"raw-string-summary"}"#.to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }];
         append_settlement_to_tool_results(&mut results, "[子智能体结算通知]\n- sub-1");
         let parsed: Value = serde_json::from_str(&results[0].output).expect("valid json");
@@ -614,6 +618,7 @@ mod tests {
             status: "ok".to_string(),
             output: json!({"ok": true, "summary": {"text": "前序命令完成"}}).to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         }];
         let drained = drain_and_apply_subagent_settlements_to_tool_results_sync(
             Some(&sid),
@@ -664,6 +669,7 @@ mod tests {
             status: "ok".to_string(),
             output: "plain text output".to_string(),
             duration_ms: 5,
+            images: Vec::new(),
         }];
         let drained_plain = drain_and_apply_subagent_settlements_to_tool_results_sync(
             Some(&sid),

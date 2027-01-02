@@ -131,6 +131,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 
@@ -296,6 +297,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }
@@ -877,6 +879,7 @@ pub(super) fn web_fetch_denied(url: &str, decision: &WebAccessDecision) -> ToolR
             }
         })),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 

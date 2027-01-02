@@ -416,6 +416,7 @@ pub(super) fn build_tool_followup_recovery_tool_result(
         output: serde_json::to_string_pretty(&payload)
             .unwrap_or_else(|_| recovery_reason.to_string()),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -910,6 +911,7 @@ mod failed_turn_transcript_tests {
                 status: "ok".to_string(),
                 output: "file body".to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             },
         }
     }
@@ -1071,6 +1073,7 @@ mod failed_turn_transcript_tests {
                     status: "ok".to_string(),
                     output: "A".to_string(),
                     duration_ms: 1,
+                    images: Vec::new(),
                 },
             },
             ToolTurnHopRecord {
@@ -1089,6 +1092,7 @@ mod failed_turn_transcript_tests {
                     status: "ok".to_string(),
                     output: "B".to_string(),
                     duration_ms: 1,
+                    images: Vec::new(),
                 },
             },
         ];

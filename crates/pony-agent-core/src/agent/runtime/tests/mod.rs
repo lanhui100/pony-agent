@@ -195,6 +195,7 @@ impl ToolExecutor for PartialOutOfScopeToolExecutor {
             status: "ok".to_string(),
             output,
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -371,6 +372,7 @@ impl crate::agent::tools::ToolExecutor for StubToolExecutor {
             },
             output,
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -430,6 +432,7 @@ impl crate::agent::tools::ToolExecutor for RecordingToolExecutor {
             status: "ok".to_string(),
             output: call.arguments.to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -565,6 +568,7 @@ impl crate::agent::tools::ToolExecutor for ErrorToolExecutor {
             status: "error".to_string(),
             output: format!("tool {} failed in test", call.name),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -1269,6 +1273,7 @@ fn tool_result_stub(tool_name: &str, status: &str) -> crate::agent::tools::ToolR
         status: status.to_string(),
         output: json!({ "ok": status == "ok" }).to_string(),
         duration_ms: 1,
+        images: Vec::new(),
     }
 }
 
@@ -2487,6 +2492,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&tool_result),
@@ -2503,6 +2509,7 @@ mod parity {
             status: "error".to_string(),
             output: json!({ "ok": false }).to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&status_error),
@@ -2524,6 +2531,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&object_error),
@@ -2539,6 +2547,7 @@ mod parity {
             status: "ok".to_string(),
             output: json!({ "content": "hello" }).to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(tool_result_failure_kind(&tool_result), None);
     }
@@ -2560,6 +2569,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&tool_result),
@@ -2582,6 +2592,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 6,
+            images: Vec::new(),
         };
         assert_eq!(tool_result_failure_kind(&tool_result), None);
 
@@ -2594,6 +2605,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         };
         assert_eq!(tool_result_failure_kind(&code_only), None);
 
@@ -2606,6 +2618,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&ok_status_with_pending),
@@ -2629,6 +2642,7 @@ mod parity {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         assert_eq!(
             tool_result_failure_kind(&tool_result),
@@ -2743,6 +2757,7 @@ fn d2_tool_result(name: &str, output: &str) -> ToolResult {
         status: "ok".to_string(),
         output: output.to_string(),
         duration_ms: 1,
+        images: Vec::new(),
     }
 }
 
@@ -2802,6 +2817,7 @@ impl crate::agent::tools::ToolExecutor for AskPendingToolExecutor {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }

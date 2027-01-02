@@ -18,6 +18,7 @@ pub(super) fn blocked_tool_result(tool_call: &ToolCall, error: &str) -> crate::a
         }))
         .unwrap_or_else(|_| "{}".to_string()),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -132,6 +133,7 @@ pub(super) fn build_skill_tool_result(
         status: status.to_string(),
         output: lines.join("\n"),
         duration_ms,
+        images: Vec::new(),
     }
 }
 /*

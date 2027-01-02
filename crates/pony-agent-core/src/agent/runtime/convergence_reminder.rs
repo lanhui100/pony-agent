@@ -315,6 +315,7 @@ mod tests {
             status: "ok".to_string(),
             output: output.to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         }
     }
 

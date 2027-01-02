@@ -62,6 +62,7 @@ fn wave9_timeout_result() -> ToolResult {
             }
         })
         .to_string(),
+        images: Vec::new(),
     }
 }
 

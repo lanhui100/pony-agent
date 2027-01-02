@@ -1525,6 +1525,7 @@ impl ToolExecutor for TestNoopExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"file1.txt\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }

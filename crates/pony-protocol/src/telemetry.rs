@@ -1108,6 +1108,7 @@ mod tests {
             }))
             .expect("result payload"),
             duration_ms: 48,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &result);
@@ -1163,6 +1164,7 @@ mod tests {
             }))
             .expect("result payload"),
             duration_ms: 18,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &result);
@@ -1212,6 +1214,7 @@ mod tests {
             status: "ok".to_string(),
             output: serde_json::to_string(&huge_output).expect("result payload"),
             duration_ms: 18,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &result);
@@ -1302,6 +1305,7 @@ mod tests {
             }))
             .expect("result payload"),
             duration_ms: 18,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &result);
@@ -1361,6 +1365,7 @@ mod tests {
             }))
             .expect("pending payload"),
             duration_ms: 6,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &pending_result);
@@ -1387,6 +1392,7 @@ mod tests {
             }))
             .expect("error payload"),
             duration_ms: 2,
+            images: Vec::new(),
         };
         let err_activities = tool_activities_after_result(&call, &real_error_result);
         assert_eq!(err_activities[0].status, "error");
@@ -1459,6 +1465,7 @@ mod tests {
             }))
             .expect("batch pending payload"),
             duration_ms: 8,
+            images: Vec::new(),
         };
 
         let activities = tool_activities_after_result(&call, &all_pending_result);
@@ -1520,6 +1527,7 @@ mod upstream_status_tests {
             status: "ok".to_string(),
             output: "{\"ok\":true}".to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         };
         let done = tool_activities_after_result(&call, &res);
         assert_eq!(done[0].name, "GitLog", "扩展工具在 after_result 遥测中必须保留真名而非回落为 Run");

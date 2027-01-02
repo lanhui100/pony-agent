@@ -34,6 +34,7 @@ impl crate::agent::tools::ToolExecutor for PathScopedReadExecutor {
                 })
                 .to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             };
         }
         let path = call
@@ -52,6 +53,7 @@ impl crate::agent::tools::ToolExecutor for PathScopedReadExecutor {
                 })
                 .to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             };
         }
         crate::agent::tools::ToolResult {
@@ -68,6 +70,7 @@ impl crate::agent::tools::ToolExecutor for PathScopedReadExecutor {
             })
             .to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -92,6 +95,7 @@ fn failing_tool_signal(tool: &str, path: &str, code: &str) -> Option<(String, St
         })
         .to_string(),
         duration_ms: 1,
+        images: Vec::new(),
     };
     tool_failure_signal(&call, &result)
 }
@@ -219,6 +223,7 @@ fn failure_gate_and_convergence_reminders_coexist_cleanly_on_json_tool_result() 
         })
         .to_string(),
         duration_ms: 1,
+        images: Vec::new(),
     }];
     crate::agent::runtime::convergence_reminder::attach_reminder_to_last_result_with_key(
         &mut results,

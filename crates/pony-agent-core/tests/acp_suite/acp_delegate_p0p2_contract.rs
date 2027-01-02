@@ -976,6 +976,7 @@ impl ToolExecutor for RecordingExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"a.rs\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }

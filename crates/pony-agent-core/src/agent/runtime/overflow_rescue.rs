@@ -1001,6 +1001,7 @@ mod tests {
                 status: "ok".to_string(),
                 output: String::new(),
                 duration_ms: 0,
+                images: Vec::new(),
             }
         }
     }
@@ -2260,6 +2261,7 @@ mod tests {
             status: "ok".to_string(),
             output: "r".repeat(60_000),
             duration_ms: 1,
+            images: Vec::new(),
         }];
         let mut state = FollowupCompactionState::new(initial_gen);
 

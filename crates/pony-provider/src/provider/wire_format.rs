@@ -1207,6 +1207,9 @@ pub(super) fn openai_messages_with_tool_result(
     ));
 
     messages.push(openai_followup_tool_result_message(tool_call, tool_result));
+    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], true) {
+        messages.push(img_msg);
+    }
 
     (*accumulated_messages).clone_from(&messages);
 
@@ -1573,14 +1576,27 @@ pub fn provider_native_tool_results_messages_for_protocol(
     protocol: &ProviderProtocol,
     pairs: &[(&ToolCall, &ToolResult)],
 ) -> Vec<Value> {
+    provider_native_tool_results_messages_for_protocol_with_vision(protocol, pairs, true)
+}
+
+pub fn provider_native_tool_results_messages_for_protocol_with_vision(
+    protocol: &ProviderProtocol,
+    pairs: &[(&ToolCall, &ToolResult)],
+    supports_image_input: bool,
+) -> Vec<Value> {
     if pairs.is_empty() {
         return Vec::new();
     }
     if !protocol.is_anthropic() {
-        return pairs
+        let mut out: Vec<Value> = pairs
             .iter()
             .map(|(tool_call, tool_result)| provider_native_tool_result_message(tool_call, tool_result))
             .collect();
+        let results: Vec<&ToolResult> = pairs.iter().map(|(_, r)| *r).collect();
+        if let Some(img_msg) = openai_tool_result_images_user_message(&results, supports_image_input) {
+            out.push(img_msg);
+        }
+        return out;
     }
 
     let blocks: Vec<Value> = pairs
@@ -1589,7 +1605,7 @@ pub fn provider_native_tool_results_messages_for_protocol(
             json!({
                 "type": "tool_result",
                 "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(tool_result),
+                "content": anthropic_tool_result_content_with_vision(tool_result, supports_image_input),
                 "is_error": tool_result.status != "ok"
             })
         })
@@ -1624,14 +1640,74 @@ pub(super) fn anthropic_native_assistant_message_from_parts(
 }
 
 pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
+    anthropic_tool_result_content_with_vision(tool_result, true)
+}
+
+pub(super) fn anthropic_tool_result_content_with_vision(
+    tool_result: &ToolResult,
+    supports_image_input: bool,
+) -> Value {
     let content = pony_protocol::tool_pruner::prune_tool_result_with_budget(
         &tool_result.output,
         PruneBudget::PROVIDER_FOLLOWUP,
     );
-    json!([{
+    let mut blocks = vec![json!({
         "type": "text",
         "text": content
-    }])
+    })];
+    if supports_image_input {
+        for image in &tool_result.images {
+            if let Some((_, data)) = image.data_url.split_once(',') {
+                if !data.is_empty() {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": image.mime_type,
+                            "data": data
+                        }
+                    }));
+                }
+            }
+        }
+    }
+    Value::Array(blocks)
+}
+
+/// Companion `user` multimodal message carrying OpenAI tool result images.
+/// Never attach images to `assistant` messages.
+pub(super) fn openai_tool_result_images_user_message(
+    tool_results: &[&ToolResult],
+    supports_image_input: bool,
+) -> Option<Value> {
+    if !supports_image_input {
+        return None;
+    }
+    let mut content: Vec<Value> = Vec::new();
+    for result in tool_results {
+        for image in &result.images {
+            if image.data_url.is_empty() {
+                continue;
+            }
+            let label = image
+                .path
+                .as_deref()
+                .map(|p| format!("Tool `{}` image ({p}):", result.tool_name))
+                .unwrap_or_else(|| format!("Tool `{}` image:", result.tool_name));
+            content.push(json!({ "type": "text", "text": label }));
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": image.data_url }
+            }));
+        }
+    }
+    if content.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "role": "user",
+        "content": content
+    }))
 }
 
 // 工具结果修剪预算与格式单一真源在 `pony_protocol::tool_pruner`（ADR 0123）：
@@ -1851,8 +1927,12 @@ pub fn openai_messages_with_tool_results(
         Some(assistant),
         calls,
     ));
+    let result_refs: Vec<&ToolResult> = results.iter().collect();
     for (call, result) in calls.iter().zip(results.iter()) {
         out.push(openai_followup_tool_result_message(call, result));
+    }
+    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, true) {
+        out.push(img_msg);
     }
     Ok(out)
 }
@@ -2306,5 +2386,91 @@ mod phase3_wire_format_tests {
             body["max_tokens"], 128_000,
             "Anthropic Messages 协议强制要求 max_tokens，0 哨兵取兜底值"
         );
+    }
+
+    #[test]
+    fn anthropic_tool_result_includes_image_block_only_when_vision_enabled() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "Loaded screen.png".to_string(),
+            duration_ms: 10,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("screen.png".to_string()),
+            }],
+        };
+
+        let vision_content = anthropic_tool_result_content_with_vision(&result, true);
+        let blocks = vision_content.as_array().expect("content must be array");
+        assert!(blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("text")));
+        let img = blocks
+            .iter()
+            .find(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+            .expect("image block must be included when supports_image_input == true");
+        assert_eq!(img["source"]["type"], "base64");
+        assert_eq!(img["source"]["media_type"], "image/png");
+        assert_eq!(img["source"]["data"], "iVBORw0KGgo=");
+
+        let non_vision_content = anthropic_tool_result_content_with_vision(&result, false);
+        let nv_blocks = non_vision_content.as_array().expect("content must be array");
+        assert!(!nv_blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("image")));
+    }
+
+    #[test]
+    fn openai_tool_result_never_injects_images_into_assistant_and_strips_when_non_vision() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let call = ToolCall {
+            call_id: Some("call_img_1".to_string()),
+            name: "view_image".to_string(),
+            arguments: json!({ "path": "screen.png" }),
+            plan: None,
+        };
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "Loaded screen.png".to_string(),
+            duration_ms: 10,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("screen.png".to_string()),
+            }],
+        };
+
+        let vision_msgs = provider_native_tool_results_messages_for_protocol_with_vision(
+            &ProviderProtocol::OpenAiCompletions,
+            &[(&call, &result)],
+            true,
+        );
+        assert!(
+            vision_msgs
+                .iter()
+                .any(|m| m.get("role").and_then(Value::as_str) == Some("user")
+                    && m.to_string().contains("iVBORw0KGgo=")),
+            "vision-enabled OpenAI tool result should append companion user image message"
+        );
+        for msg in &vision_msgs {
+            assert_ne!(msg.get("role").and_then(Value::as_str), Some("assistant"));
+        }
+
+        let non_vision_msgs = provider_native_tool_results_messages_for_protocol_with_vision(
+            &ProviderProtocol::OpenAiCompletions,
+            &[(&call, &result)],
+            false,
+        );
+        for msg in &non_vision_msgs {
+            let serialized = msg.to_string();
+            assert!(!serialized.contains("image_url"));
+            assert!(!serialized.contains("iVBORw0KGgo="));
+        }
     }
 }

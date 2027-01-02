@@ -1821,6 +1821,57 @@ impl AgentRuntime {
     }
 }
 
+/// Locate an available vision-capable helper model from the configured delegation pool
+/// without switching the active main model.
+#[allow(dead_code)]
+pub(crate) fn resolve_vision_bridge_candidate(
+    registry: &pony_provider::config::ProviderRegistryView,
+    is_selection_available: impl Fn(&pony_provider::config::ResolvedProviderSelection) -> bool,
+    resolve_fn: impl Fn(&str, &str) -> pony_provider::config::ResolvedProviderSelection,
+) -> Option<pony_provider::delegation::DelegationResolution> {
+    use pony_provider::config::ModelCapabilityTag;
+    use pony_provider::delegation::{resolve_delegation_selection, DelegationTargetRequest};
+
+    let request = DelegationTargetRequest {
+        model: None,
+        tier: None,
+        required_capabilities: vec![ModelCapabilityTag::ImageInput],
+        reasoning_effort: None,
+        default_policy: pony_provider::delegation::DelegationDefaultPolicy::PreserveHostSelection,
+    };
+    resolve_delegation_selection(registry, None, &request, is_selection_available, resolve_fn).ok()
+}
+
+/// Actionable diagnostic note when the active model lacks `supportsImageInput`
+/// and no vision-capable bridge helper is available.
+#[allow(dead_code)]
+pub(crate) fn build_non_vision_image_fallback_note(
+    image_paths: &[String],
+    bridge_model: Option<&str>,
+) -> String {
+    let paths_summary = if image_paths.is_empty() {
+        "none recorded".to_string()
+    } else {
+        image_paths.join(", ")
+    };
+    if let Some(model) = bridge_model.map(str::trim).filter(|m| !m.is_empty()) {
+        format!(
+            "Active model has supportsImageInput=false. Do not claim to see image pixels directly. \
+             A vision-capable helper model (`{model}`) is available in the delegation pool for \
+             visual inspection via `subagent` with `required_capabilities: [\"image_input\"]`. \
+             Image path(s): {paths_summary}."
+        )
+    } else {
+        format!(
+            "Active model has supportsImageInput=false and no vision-capable helper model is \
+             currently available in the delegation pool. Image payload(s) were omitted from the \
+             provider request. Preserve and reference the workspace image path(s) ({paths_summary}), \
+             and ask the user to provide OCR/text details, switch to a vision-capable model, or \
+             configure an image-capable model in `delegation_pool`."
+        )
+    }
+}
+
 /// 出线缆前的工具名终局归一化：把「描述符 id 或任意已知形态的名字」收敛到**模型可见名**。
 ///
 /// 与 `pony_protocol::tool_contract::product_visible_tool_name` 的唯一差别是**先剥 `builtin:`
@@ -1889,6 +1940,7 @@ fn inject_ask_resume_into_planning_request(
         status: "ok".to_string(),
         output: injection.terminal_result.to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     let protocol = provider.protocol();
     let assistant_message =

@@ -24,6 +24,7 @@ impl ToolRouter {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_TODO_WRITE, "todo_write_failed", err, None),
             },
@@ -53,6 +54,7 @@ impl ToolRouter {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_TODO_LIST, "todo_list_failed", err, None),
             },
@@ -96,6 +98,7 @@ impl ToolRouter {
                             }
                         })),
                         duration_ms: 0,
+                        images: Vec::new(),
                     },
                     Err(err) => error_result(
                         TOOL_SPILL_READ,
@@ -154,6 +157,7 @@ impl ToolRouter {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_CREATE_GOAL, "create_goal_failed", err, None),
             },
@@ -183,6 +187,7 @@ impl ToolRouter {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_GET_GOAL, "get_goal_failed", err, None),
             },
@@ -286,6 +291,7 @@ impl ToolRouter {
                     status: "ok".to_string(),
                     output: json_string(payload),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(err) => {
@@ -331,6 +337,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_PRESENT, "present_failed", err, None),
         }
@@ -394,6 +401,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_FUZZY_FILE_SEARCH, "find_failed", err, None),
         }
@@ -426,6 +434,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_GIT_DIFF_REMOTE, "git_diff_failed", err, None),
         }
@@ -525,6 +534,7 @@ impl ToolRouter {
                     status: "ok".to_string(),
                     output: json_string(payload),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(err) => error_result(TOOL_JOB_START, "job_start_failed", err, None),
@@ -554,6 +564,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => job_tool_error(TOOL_JOB_OUTPUT, "job_output_failed", err),
         }
@@ -582,6 +593,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => job_tool_error(TOOL_JOB_KILL, "job_kill_failed", err),
         }
@@ -600,6 +612,7 @@ impl ToolRouter {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => job_tool_error(TOOL_JOB_LIST, "job_list_failed", err),
         }
@@ -698,6 +711,7 @@ impl ToolRouter {
                     status: "ok".to_string(),
                     output: crate::skill_body::render_skill_content(&body.name, &body.content),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(error) => error_result(TOOL_SKILL_LOAD, error.code(), error.message(), None),
@@ -723,6 +737,7 @@ impl ToolRouter {
                 "timezone": timezone,
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 
@@ -777,6 +792,7 @@ impl ToolRouter {
                     }
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             };
         }
 
@@ -785,6 +801,7 @@ impl ToolRouter {
             status: "ok".to_string(),
             output: format!("echo_input 返回：{text}"),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }

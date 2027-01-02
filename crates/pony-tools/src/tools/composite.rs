@@ -304,6 +304,7 @@ impl ToolRouter {
                             "skippedPaths": skipped_paths,
                         })),
                         duration_ms: 0,
+                        images: Vec::new(),
                     },
                 ));
             }
@@ -745,6 +746,7 @@ impl ToolRouter {
                 "results": results,
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }

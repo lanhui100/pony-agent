@@ -194,6 +194,7 @@ fn tool_probe() -> (ToolCall, ToolResult) {
             status: "ok".to_string(),
             output: "{\"ok\":true}".to_string(),
             duration_ms: 3,
+            images: Vec::new(),
         },
     )
 }

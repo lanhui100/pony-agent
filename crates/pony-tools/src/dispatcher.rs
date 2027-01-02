@@ -448,6 +448,7 @@ impl DispatchError {
             status: status.to_string(),
             output,
             duration_ms: 0,
+            images: Vec::new(),
         })
     }
 }
@@ -1650,6 +1651,7 @@ impl Inner {
                     status: "ok".to_string(),
                     output,
                     duration_ms: started.elapsed().as_millis() as u64,
+                    images: Vec::new(),
                 })
             }
             Err(mut error) => {
@@ -2254,6 +2256,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
                     status: "ok".to_string(),
                     output,
                     duration_ms: started.elapsed().as_millis() as u64,
+                    images: Vec::new(),
                 })
             }
             Err(error) => error.into_outcome(&request.descriptor_id),

@@ -400,12 +400,14 @@ use super::*;
                 status: "ok".to_string(),
                 output: "{\"matches\":1}".to_string(),
                 duration_ms: 4,
+                images: Vec::new(),
             },
             ToolResult {
                 tool_name: "Read".to_string(),
                 status: "ok".to_string(),
                 output: "{\"ok\":true}".to_string(),
                 duration_ms: 5,
+                images: Vec::new(),
             },
         ];
         (calls, results)
