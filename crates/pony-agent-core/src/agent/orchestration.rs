@@ -860,7 +860,7 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
 
 mod live_activity;
 pub use live_activity::{set_subagent_run_identity, set_subagent_run_model, update_agent_live_activity};
-pub(crate) use live_activity::extract_live_event_activity;
+pub(crate) use live_activity::{extract_live_event_activity, LiveStatusUpdate};
 
 /// 读取子代理运行注册表中的当前状态（未知 id 返回 `None`）。
 pub fn subagent_run_status(session_id: &str) -> Option<SubagentRunStatus> {

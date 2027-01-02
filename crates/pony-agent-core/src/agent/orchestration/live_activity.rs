@@ -172,16 +172,6 @@ pub(crate) enum LiveStatusUpdate {
     Set(String),
 }
 
-impl LiveStatusUpdate {
-    pub(crate) fn as_option_ref(&self) -> Option<Option<&str>> {
-        match self {
-            Self::Unchanged => None,
-            Self::Clear => Some(None),
-            Self::Set(text) => Some(Some(text.as_str())),
-        }
-    }
-}
-
 /// 从子会话流事件中提取实时进度摘要（严禁把 `reasoning_content` 写入消息摘要）。
 pub(crate) fn extract_live_event_activity(
     name: &str,
