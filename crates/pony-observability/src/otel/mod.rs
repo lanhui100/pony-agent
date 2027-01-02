@@ -1704,11 +1704,8 @@ const TRACER_NAME: &str = "pony-agent.agent.trace";
 const RUNTIME_THREAD_NAME: &str = "pony-otel-export";
 /// 单次 OTLP/HTTP 导出网络超时（1400ms）：与重试预算对齐，保证 2*1400+200=3000ms <= EXIT_FLUSH_BUDGET_MS。
 const EXPORT_TIMEOUT_MS: u64 = 1_400;
-const _: () = assert!(
-    EXPORT_MAX_ATTEMPTS as u64 * EXPORT_TIMEOUT_MS
-        + (EXPORT_MAX_ATTEMPTS as u64 - 1) * EXPORT_RETRY_DELAY_MS
-        <= EXIT_FLUSH_BUDGET_MS
-);
+#[expect(clippy::as_conversions, reason = "const budget invariant on small usize retry count")]
+const _: () = assert!((EXPORT_MAX_ATTEMPTS as u64) * EXPORT_TIMEOUT_MS + ((EXPORT_MAX_ATTEMPTS as u64) - 1) * EXPORT_RETRY_DELAY_MS <= EXIT_FLUSH_BUDGET_MS, "OTLP export retry budget must fit within EXIT_FLUSH_BUDGET_MS");
 /// 手动导出的单块 flush 等待上限（每块 ≤3000ms；总耗时随块数线性增长，属用户显式动作）。
 const FORCE_EXPORT_FLUSH_TIMEOUT_MS: u64 = 3_000;
 /// 单批导出的最大尝试次数（含首次）。

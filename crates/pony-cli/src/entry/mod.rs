@@ -1217,6 +1217,7 @@ fn resolve_cli_session_id(
 fn noise_preference_of(args: &CliArgs) -> NoisePreference {
     if args.quiet { NoisePreference::Quiet } else if args.verbose { NoisePreference::Verbose } else { NoisePreference::Default }
 }
+#[derive(Debug)]
 pub struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
@@ -1295,8 +1296,15 @@ impl ObservabilityBootstrap {
 /// 为早拦截宿主子命令（`acp` / `acp-server` / `serve` / `web`）装配可观测性（OTel + PonySentry）
 /// 并返回 RAII 守卫（Drop 时执行有界 flush + shutdown）。
 /// `stderr_only = true` 时强制静默控制台输出并改道 stderr，避免污染 JSON-RPC/JSONL/SSE 协议流。
-pub fn install_host_observability(surface: &str, stderr_only: bool) -> ObservabilityBootstrap {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLogTarget {
+    StderrOnly,
+    Standard,
+}
+
+pub fn install_host_observability(surface: &str, log_target: HostLogTarget) -> ObservabilityBootstrap {
     pony_agent_core::agent::ponysentry::install_panic_hook();
+    let stderr_only = matches!(log_target, HostLogTarget::StderrOnly);
     let noise = if stderr_only {
         NoisePreference::Quiet
     } else {

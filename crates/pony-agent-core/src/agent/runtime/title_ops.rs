@@ -196,8 +196,8 @@ fn read_session_snapshot(
 /// 带确定性墙钟上界与 OTel `llm.chat` 观测的标题生成模型调用（与 `compaction_ops::summarize_with_deadline` 同款纪律）。
 fn call_with_deadline(
     session_id: &str,
-    provider: ProviderManager,
-    request: ProviderRequest,
+    provider: &ProviderManager,
+    request: &ProviderRequest,
 ) -> Result<String, String> {
     let deadline = Duration::from_secs(TITLE_TIMEOUT_SECS);
     let streamable = provider.supports_true_streaming_decision();
@@ -207,8 +207,8 @@ fn call_with_deadline(
         crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED
     };
     let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
-        &provider,
-        &request,
+        provider,
+        request,
         crate::agent::turn_flow::LlmRequestMode::Title,
         transport,
         None,
@@ -278,8 +278,8 @@ fn call_with_deadline(
     let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     crate::agent::turn_flow_otel::finish_llm_span_decision_with_propagation(
         &mut llm_span,
-        &provider,
-        &request,
+        provider,
+        request,
         &decision_result,
         elapsed_ms,
         ttft_ms,
@@ -295,7 +295,7 @@ fn call_with_deadline(
 /// 其余 `Err` 为真实生成失败（超时 / 空输出 / 网络错误）。
 pub(crate) fn generate_session_title_with_sessions(
     sessions: &Arc<RwLock<SessionStore>>,
-    provider: ProviderManager,
+    provider: &ProviderManager,
     session_id: &str,
 ) -> Result<SessionTitleOutcome, String> {
     let snapshot = read_session_snapshot(sessions, session_id);
@@ -305,8 +305,8 @@ pub(crate) fn generate_session_title_with_sessions(
     let context = format_title_context(&snapshot.history).ok_or_else(|| {
         format!("{TITLE_NO_USER_MESSAGE_ERROR_CODE}: session {session_id} has no real user turn")
     })?;
-    let request = build_title_request(&provider, &context);
-    let raw = call_with_deadline(session_id, provider, request)?;
+    let request = build_title_request(provider, &context);
+    let raw = call_with_deadline(session_id, provider, &request)?;
     let title = normalize_title_output(&raw)
         .ok_or_else(|| format!("{TITLE_EMPTY_OUTPUT_ERROR_CODE}: model returned empty title"))?;
 

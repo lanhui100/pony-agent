@@ -339,7 +339,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         print_web_help(program);
         return 0;
     }
-    let _observability = crate::entry::install_host_observability("web", false);
+    let _observability = crate::entry::install_host_observability("web", crate::entry::HostLogTarget::Standard);
 
     let Ok(host_ip) = parsed.host.parse::<IpAddr>() else {
         eprintln!(
