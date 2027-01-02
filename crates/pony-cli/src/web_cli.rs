@@ -37,6 +37,7 @@ pub struct WebCliArgs {
     pub cors_origins: Vec<String>,
     pub trust_proxy_proto: bool,
     pub workspace_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub help_requested: bool,
@@ -54,6 +55,7 @@ impl Default for WebCliArgs {
             cors_origins: Vec::new(),
             trust_proxy_proto: false,
             workspace_dir: None,
+            data_dir: None,
             tls_cert: None,
             tls_key: None,
             help_requested: false,
@@ -128,6 +130,13 @@ pub fn parse_web_cli_args_with_program(
                     return Err(format!("{flag} requires a non-empty directory path"));
                 }
                 parsed.workspace_dir = Some(PathBuf::from(val.trim()));
+            }
+            "--data-dir" => {
+                let val = take_value(args, &mut i, inline_val, "--data-dir")?;
+                if val.trim().is_empty() {
+                    return Err("--data-dir requires a non-empty directory path".to_string());
+                }
+                parsed.data_dir = Some(PathBuf::from(val.trim()));
             }
             "--cors-origin" => {
                 let val = take_value(args, &mut i, inline_val, "--cors-origin")?;
@@ -366,18 +375,23 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     };
 
     runtime.block_on(async move {
-        if let Some(dir) = parsed.workspace_dir.as_ref() {
+        if let Some(dir) = parsed.data_dir.as_ref() {
+            if let Err(err) = validate_writable_data_dir(dir) {
+                eprintln!("[{program}-web] invalid --data-dir `{}`: {err}", dir.display());
+                return 1;
+            }
+        } else if let Some(dir) = parsed.workspace_dir.as_ref() {
             if let Err(err) = validate_writable_data_dir(dir) {
                 eprintln!("[{program}-web] invalid --workspace `{}`: {err}", dir.display());
                 return 1;
             }
         }
         let serve_shim = ServeCliArgs {
-            data_dir: parsed.workspace_dir.clone(),
+            data_dir: parsed.data_dir.clone().or_else(|| parsed.workspace_dir.clone()),
             ..ServeCliArgs::default()
         };
         let store = resolve_session_store(&serve_shim);
-        let builder = match AgentRuntimeBuilder::new()
+        let mut builder = match AgentRuntimeBuilder::new()
             .session_store(store)
             .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
         {
@@ -387,11 +401,17 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
                 return 1;
             }
         };
+        if let Some(ws) = parsed.workspace_dir.clone() {
+            builder = builder.workspace_root(ws);
+        }
         let control_plane = std::sync::Arc::new(
             HostControlPlaneBuilder::new()
                 .runtime(builder.build())
+                .with_default_lease_persistence()
+                .with_local_plugins()
                 .build(),
         );
+        install_web_goal_event_observer(std::sync::Arc::clone(&control_plane));
         let cfg = HttpServerConfig {
             bind_addr,
             ..HttpServerConfig::loopback(parsed.port)
@@ -437,6 +457,92 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     })
 }
 
+fn install_web_goal_event_observer(
+    plane: std::sync::Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+) {
+    use pony_agent_core::agent::goal::{install_goal_event_observer, GoalEvent};
+    use pony_protocol::attention::EventAttentionTier;
+    use serde_json::json;
+
+    install_goal_event_observer(std::sync::Arc::new(move |event: &GoalEvent| match event {
+        GoalEvent::Changed { goal } => {
+            let payload = json!({
+                "goalId": goal.id,
+                "sessionId": goal.session_id,
+                "phase": goal.phase,
+                "activation": goal.activation,
+                "revision": goal.revision,
+                "roundsStarted": goal.rounds_started,
+                "maxGoalRounds": goal.max_goal_rounds,
+            });
+            plane.event_bus().publish_control_event(
+                &goal.session_id,
+                "goal://changed",
+                &format!("goal:{}:r{}", goal.id, goal.revision),
+                EventAttentionTier::Milestone,
+                &payload,
+            );
+        }
+        GoalEvent::RoundStarted { goal } => {
+            let payload = json!({
+                "goalId": goal.id,
+                "round": goal.rounds_started,
+                "maxRounds": goal.max_goal_rounds,
+                "status": "started",
+            });
+            plane.event_bus().publish_control_event(
+                &goal.session_id,
+                "goal://round",
+                &format!("goal:{}:round-{}", goal.id, goal.rounds_started),
+                EventAttentionTier::Milestone,
+                &payload,
+            );
+        }
+        GoalEvent::Cleared {
+            session_id,
+            goal_id,
+        } => {
+            let payload = json!({
+                "sessionId": session_id,
+                "goalId": goal_id,
+            });
+            plane.event_bus().publish_control_event(
+                session_id,
+                "goal://cleared",
+                &format!("goal:{}:cleared", goal_id.as_deref().unwrap_or("none")),
+                EventAttentionTier::Milestone,
+                &payload,
+            );
+        }
+        GoalEvent::RoundsStopped {
+            session_id,
+            goal_id,
+            reason_code,
+            visible_line,
+            rounds_started,
+            max_rounds,
+            consecutive_failures,
+        } => {
+            let payload = json!({
+                "sessionId": session_id,
+                "goalId": goal_id,
+                "reason": reason_code,
+                "visibleLine": visible_line,
+                "roundsStarted": rounds_started,
+                "maxRounds": max_rounds,
+                "consecutiveFailures": consecutive_failures,
+            });
+            plane.event_bus().publish_control_event(
+                session_id,
+                "goal://rounds_stopped",
+                &format!("goal:{goal_id}:stopped-{rounds_started}-{consecutive_failures}"),
+                EventAttentionTier::Decision,
+                &payload,
+            );
+        }
+    }));
+}
+
 fn print_web_help(program: &str) {
     println!(
         "\
@@ -451,6 +557,7 @@ OPTIONS:
     --token <TOKEN>          Override auto-generated launch token (or set PONY_SERVE_TOKEN)
     --web-dir <DIR>          Path to built frontend dist/ directory (or set PONY_WEB_DIR)
     --workspace, -C <DIR>    Working directory for agent sessions (default: current directory)
+    --data-dir <DIR>         Override persistent data directory for session storage
     --no-open                Do not automatically open the browser on startup
     --cors-origin <ORIGIN>   Allow an explicit CORS origin (repeatable; wildcards rejected)
     --trust-proxy-proto      Trust X-Forwarded-Proto: https from loopback reverse proxy

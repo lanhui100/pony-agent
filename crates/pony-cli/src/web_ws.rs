@@ -1224,6 +1224,13 @@ async fn forward_subscription_events(
                 {
                     continue;
                 }
+                if seen_order.len() >= WS_SEEN_IDS_CAP {
+                    if let Some(old) = seen_order.pop_front() {
+                        seen_ids.remove(&old);
+                    }
+                }
+                seen_ids.insert(env.event_id.clone());
+                seen_order.push_back(env.event_id.clone());
                 if let Some(frame) = encode_server_msg(&WsServerMessage::Event {
                     session_id: sid_owned.clone(),
                     event: WsEventEnvelope::from(env),

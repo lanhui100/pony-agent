@@ -7,6 +7,7 @@ import { rememberAttachmentImagePreview } from "@/lib/runtime/image-preview";
 // `RuntimeStateW59` 改名 `RuntimeStoreState`（types.ts 的等价迁出物）。
 // 看门狗阈值 `SUBMISSION_WATCHDOG_TIMEOUT_MS` 由 `./turn-execution` 导出（原为同文件模块内常量）。
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { reconnectWebEvents } from "@/lib/webTransport";
 import type { ManualCompactionOutcome } from "@/lib/chat/slash-commands";
 import {
   bindFrontendRecorderSession,
@@ -487,12 +488,16 @@ export const orchestrationActions = {
     // B279：会话落点统一丢弃旧会话遗留的定时器与待投递节流帧。
     // 只在 sessionId 真正变化时清理，避免同会话刷新打断在飞的流式 flush。
     // 不触碰流式缓冲：目标会话的后台轮缓冲由 switchSession 的 bgTurn 恢复分支重建。
-    if (this.sessionId !== sessionId) {
+    const sessionChanged = this.sessionId !== sessionId;
+    if (sessionChanged) {
       this.cancelStreamFlush();
       this.clearPendingTraceTimeline();
     }
 
     this.sessionId = sessionId;
+    if (sessionChanged && sessionId) {
+      reconnectWebEvents(sessionId);
+    }
     this.error = null;
     this.clearSubmissionWatchdog();
     this.isSubmitting = false;
@@ -931,6 +936,9 @@ export const orchestrationActions = {
     this.clearPendingAttachments();
     bindFrontendRecorderSession(nextSessionId);
     bindFrontendRecorderTurn(null);
+    if (nextSessionId) {
+      reconnectWebEvents(nextSessionId);
+    }
 
     // 切换会话时同步刷新/过滤 pending ask，防止跨会话请求残留导致 CAS 冲突。
     // 静态导入而非 `await import()`：ask store 只依赖 lib/tauri，与 runtime 无环；
@@ -1128,6 +1136,9 @@ export const orchestrationActions = {
     // 避免归档/删除后到下一次提交之间诊断事件仍归属已删除/已归档的 sessionId。
     bindFrontendRecorderSession(nextSessionId);
     bindFrontendRecorderTurn(null);
+    if (nextSessionId) {
+      reconnectWebEvents(nextSessionId);
+    }
 
     const transientOverview: SessionOverview = {
       ...createTransientSessionOverview(nextSessionId),
@@ -1191,6 +1202,9 @@ export const orchestrationActions = {
     this.sessionId = nextSessionId;
     this.phase = "idle";
     this.sessionError = null;
+    if (nextSessionId) {
+      reconnectWebEvents(nextSessionId);
+    }
     const dedupedCurrentSessionList = filterDeletingSessions(
       this.sessionList.filter((session) => session.conversationId !== nextSessionId),
       this.deletingSessionSet
@@ -1277,6 +1291,9 @@ export const orchestrationActions = {
           const mergedRuntimeView = mergeRuntimeViews(cachedRuntimeView, hostRuntimeView);
           this.resetSessionRuntimeState();
           this.sessionId = preferredSessionId;
+          if (preferredSessionId) {
+            reconnectWebEvents(preferredSessionId);
+          }
           this.phase = "connecting";
           await this.loadSessionState(preferredSessionId, {
             refreshCatalog: false,
@@ -1292,12 +1309,18 @@ export const orchestrationActions = {
           if (!runtimeView?.checkpoint && runtimeView?.session.history.length === 0) {
             this.resetSessionRuntimeState();
             this.sessionId = preferredSessionId;
+            if (preferredSessionId) {
+              reconnectWebEvents(preferredSessionId);
+            }
             this.phase = "idle";
             debugLog("session:init:empty");
             return;
           }
           this.resetSessionRuntimeState();
           this.sessionId = preferredSessionId;
+          if (preferredSessionId) {
+            reconnectWebEvents(preferredSessionId);
+          }
           this.phase = "connecting";
           await this.loadSessionState(preferredSessionId, {
             refreshCatalog: false,
@@ -1309,6 +1332,9 @@ export const orchestrationActions = {
         case "empty-fallback": {
           this.resetSessionRuntimeState();
           this.sessionId = preferredSessionId;
+          if (preferredSessionId) {
+            reconnectWebEvents(preferredSessionId);
+          }
           this.phase = "idle";
           debugLog("session:init:empty-fallback", { sessionId: preferredSessionId });
           break;
