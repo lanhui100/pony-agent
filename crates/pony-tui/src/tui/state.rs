@@ -255,27 +255,18 @@ pub enum StreamingKeyDisposition {
     Reject,
 }
 
-
 /// 排队消息载荷口径（冻结）：**直接复用 `String`**，不另立结构体 ——
 /// 内容即提交时刻的输入正文快照，与 `TuiState::queued_user_messages` 同源。
 pub type QueuedUserMessage = String;
 
-/// 契约 C4（K4-TUI R1）：切 Auto 时被结算的 Ask / 审批对应的**延迟续轮**意图。
-///
-/// 单飞队列元素：由 `sync_collaboration_mode` / 在飞守卫入队，经
-/// `drain_deferred_resume_turns` 在空闲边界逐条派发；任何时刻同一会话最多一条续轮在飞。
+/// 契约 C4（K4-TUI R1）：切 Auto 时被结算的 Ask / 审批延迟续轮意图（单飞队列元素）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeferredResumeTurn {
     Ask { run_id: String },
     Approval { prompt: String, run_id: String },
 }
 
-
-
-
-
 // ── C19–C23：第三/四轮契约新增纯函数面（全部不依赖运行态，便于机械断言）──
-
 
 /// C20：流式期 Enter 的**前置动作**（在入队裁决之前判定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,7 +278,6 @@ pub enum StreamingEnterPre {
     /// 其余 ⇒ 交给入队/分发判定。
     Submit,
 }
-
 
 /// C22：队列反馈的语义分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

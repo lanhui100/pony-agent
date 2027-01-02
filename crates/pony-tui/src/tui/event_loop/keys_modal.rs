@@ -384,10 +384,7 @@ if ctx.state.mode == InteractionMode::AddingProvider {
 }
 
 // 1e. PermissionApproval 权限审批弹窗按键处理
-//
-// 契约 C1（K2）：模态内选项轮转只认裸 `Tab` / `Down` / `Up`；`BackTab` 与 kitty 上报的
-// `Tab+SHIFT` 交由全局协作模式轮转分支消费（`should_handle_global_permission_shortcut`），
-// 所以这里的 Tab 分支必须排除 SHIFT，模态分支也不再处理 BackTab。
+// 契约 C1（K2）：模态内只认裸 Tab/Down/Up；BackTab 与 Tab+SHIFT 交回全局协作模式轮转。
 if ctx.state.mode == InteractionMode::PermissionApproval {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n' | 'N') => {
@@ -420,12 +417,9 @@ if ctx.state.mode == InteractionMode::PermissionApproval {
                 approval_run_id,
             );
         }
-        KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-            if let Some(ref mut perm) = ctx.state.permission_state {
-                perm.next_choice();
-            }
-        }
-        KeyCode::Down => {
+        KeyCode::Down | KeyCode::Tab
+            if key.code == KeyCode::Down || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
             if let Some(ref mut perm) = ctx.state.permission_state {
                 perm.next_choice();
             }
