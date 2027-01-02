@@ -14,8 +14,7 @@ use std::sync::atomic::Ordering;
 use crate::tui::{
     CTRL_C_EXIT_CONFIRM_NOTICE, CTRL_C_EXIT_CONFIRM_WINDOW_MS, ChatMessage,
     ComposerControlAction, ComposerEnterAction, CtrlCAction, CtrlCExitArm, CtrlCExitVerdict,
-    GIT_BRANCH_REFRESH_MS, GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction,
-    InteractionMode,
+    GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction, InteractionMode,
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
@@ -528,13 +527,9 @@ pub(crate) fn tui_event_loop(
             last_poll_instant = std::time::Instant::now();
         }
 
-        // header 分支标签周期重读（ADR 2027-01-02，间隔 ≤2000ms）：git checkout/switch 后
-        // 无需重启即可跟上；值未变时不置 dirty，不引入额外重绘。
-        if last_git_branch_refresh.elapsed() >= Duration::from_millis(GIT_BRANCH_REFRESH_MS) {
-            if ctx.state.refresh_git_branch() {
-                ctx.mark_immediate();
-            }
-            last_git_branch_refresh = std::time::Instant::now();
+        // header 分支标签周期重读（ADR 2027-01-02，间隔 ≤2000ms）；值未变不触发额外重绘。
+        if ctx.state.git_branch_tick(&mut last_git_branch_refresh) {
+            ctx.mark_immediate();
         }
 
         // 存在平滑阻尼过渡（Composer 柔和收拢或平滑滚动追赶）时持续刷新下一帧

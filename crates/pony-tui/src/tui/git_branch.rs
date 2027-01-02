@@ -18,7 +18,7 @@ pub(crate) const GIT_BRANCH_REFRESH_MS: u64 = 2_000;
 /// - `HEAD` 为 `ref: refs/heads/<name>` ⇒ 返回 `<name>`（保留 `/`，trim 空白）；
 /// - detached HEAD（40/64 位 hex）⇒ 返回前 7 位短 hash；
 /// - 无 git 仓库 / `HEAD` 不可读或无有效内容 ⇒ `None`。
-pub fn detect_git_branch(workspace: &Path) -> Option<String> {
+pub(crate) fn detect_git_branch(workspace: &Path) -> Option<String> {
     let git_dir = find_git_dir(workspace)?;
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
     parse_head(&head)
@@ -77,4 +77,26 @@ fn parse_head(content: &str) -> Option<String> {
     let is_hash = (trimmed.len() == 40 || trimmed.len() == 64)
         && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit());
     is_hash.then(|| trimmed[..7].to_string())
+}
+
+impl crate::tui::TuiState {
+    /// 重新探测 `workspace` 当前 git 分支；返回相对上次是否发生变化（供事件循环按需重绘）。
+    ///
+    /// 纯文件读（`detect_git_branch`），失败 / 非 git 目录 ⇒ `None`，不 panic。
+    pub(crate) fn refresh_git_branch(&mut self) -> bool {
+        let branch = detect_git_branch(&self.workspace);
+        let changed = branch != self.git_branch;
+        self.git_branch = branch;
+        changed
+    }
+
+    /// 事件循环周期刷新：未到 `GIT_BRANCH_REFRESH_MS` 返回 `false`（且不动计时器）；
+    /// 到点先更新计时器，再返回 `refresh_git_branch()` 的变化结果（值未变 ⇒ 不触发重绘）。
+    pub(crate) fn git_branch_tick(&mut self, last: &mut std::time::Instant) -> bool {
+        if last.elapsed() < std::time::Duration::from_millis(GIT_BRANCH_REFRESH_MS) {
+            return false;
+        }
+        *last = std::time::Instant::now();
+        self.refresh_git_branch()
+    }
 }
