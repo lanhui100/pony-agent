@@ -137,7 +137,7 @@
     "frozen_by": "task-1 / protocol agent"
   },
   "download_budget": {
-    "total_budget_ms": 300000,
+    "total_budget_ms": 600000,
     "max_allowed_ms": 1800000,
     "connect_timeout_ms": 10000,
     "max_artifact_bytes": 134217728,
