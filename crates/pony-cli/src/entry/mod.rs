@@ -1332,21 +1332,14 @@ pub enum HostLogTarget {
 
 pub fn install_host_observability(surface: &str, log_target: HostLogTarget) -> ObservabilityBootstrap {
     pony_agent_core::agent::ponysentry::install_panic_hook();
-    let stderr_only = matches!(log_target, HostLogTarget::StderrOnly);
-    let noise = if stderr_only {
-        NoisePreference::Quiet
-    } else {
-        NoisePreference::Default
-    };
-    let format = if stderr_only {
-        OutputFormat::Json
-    } else {
-        OutputFormat::Text
+    let format = match log_target {
+        HostLogTarget::StderrOnly => OutputFormat::Jsonl,
+        HostLogTarget::Standard => OutputFormat::Text,
     };
     ObservabilityBootstrap::install_with_surface(
         format,
         Verbosity::Normal,
-        noise,
+        NoisePreference::Default,
         PersistenceMode::Persist,
         surface,
     )

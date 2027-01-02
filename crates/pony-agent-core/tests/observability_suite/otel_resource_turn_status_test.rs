@@ -466,8 +466,8 @@ fn pa154_t2_governance_block_marks_turn_error() {
         truncate_for_message(&wire)
     );
 
-    // Assert 3：`agent.turn.outcome` 存在且值 = error。
-    assert_turn_outcome_value(&wire, "T2", "error");
+    // Assert 3：2-B2（dim3.sh D3）收敛 phase=completed + 子 span 错误为 degraded（不得输出 outcome=error）。
+    assert_turn_outcome_value(&wire, "T2", "degraded");
 }
 
 #[test]
