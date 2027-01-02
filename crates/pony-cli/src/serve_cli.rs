@@ -4,6 +4,13 @@
 //! `pony serve [--host 127.0.0.1] [--port 7878] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]`
 
 use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
+use crate::web_auth::generate_launch_token;
+use crate::web_cli::{
+    format_startup_url_with_scheme, install_web_goal_event_observer,
+    install_web_subagent_event_observer, is_ssh_session, open_browser_best_effort,
+    resolve_web_static_dir, validate_cors_origin,
+};
+use crate::web_static::WebStaticRoot;
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
 use pony_agent_core::agent::session::SessionStore;
@@ -12,12 +19,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI flag struct mirrors independent boolean CLI flags"
+)]
 pub struct ServeCliArgs {
     pub host: IpAddr,
     pub port: u16,
     pub bearer_token: Option<String>,
     pub workspace: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    pub web_enabled: bool,
+    pub web_dir: Option<PathBuf>,
+    pub no_open: bool,
+    pub cors_origins: Vec<String>,
+    pub trust_proxy_proto: bool,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
     pub help_requested: bool,
 }
 
@@ -32,6 +50,13 @@ impl Default for ServeCliArgs {
                 .filter(|v| !v.is_empty()),
             workspace: None,
             data_dir: None,
+            web_enabled: false,
+            web_dir: None,
+            no_open: false,
+            cors_origins: Vec::new(),
+            trust_proxy_proto: false,
+            tls_cert: None,
+            tls_key: None,
             help_requested: false,
         }
     }
@@ -115,6 +140,45 @@ fn parse_serve_cli_args_with_program(
                 }
                 parsed.data_dir = Some(PathBuf::from(raw));
             }
+            "--web" if inline_val.is_none() => {
+                parsed.web_enabled = true;
+                i += 1;
+            }
+            "--web-dir" => {
+                let raw = take_flag_value(args, &mut i, "--web-dir", inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err("--web-dir cannot be empty".to_string());
+                }
+                parsed.web_enabled = true;
+                parsed.web_dir = Some(PathBuf::from(raw.trim()));
+            }
+            "--no-open" if inline_val.is_none() => {
+                parsed.no_open = true;
+                i += 1;
+            }
+            "--trust-proxy-proto" if inline_val.is_none() => {
+                parsed.trust_proxy_proto = true;
+                i += 1;
+            }
+            "--cors-origin" => {
+                let raw = take_flag_value(args, &mut i, "--cors-origin", inline_val)?;
+                let validated = validate_cors_origin(raw.trim())?;
+                parsed.cors_origins.push(validated);
+            }
+            "--tls-cert" => {
+                let raw = take_flag_value(args, &mut i, "--tls-cert", inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err("--tls-cert cannot be empty".to_string());
+                }
+                parsed.tls_cert = Some(PathBuf::from(raw.trim()));
+            }
+            "--tls-key" => {
+                let raw = take_flag_value(args, &mut i, "--tls-key", inline_val)?;
+                if raw.trim().is_empty() {
+                    return Err("--tls-key cannot be empty".to_string());
+                }
+                parsed.tls_key = Some(PathBuf::from(raw.trim()));
+            }
             other => {
                 return Err(format!(
                     "unknown flag for `{prog} serve`: `{other}`",
@@ -122,6 +186,9 @@ fn parse_serve_cli_args_with_program(
                 ));
             }
         }
+    }
+    if parsed.tls_cert.is_some() != parsed.tls_key.is_some() {
+        return Err("--tls-cert and --tls-key must be provided together".to_string());
     }
     if token_from_argv {
         eprintln!(
@@ -138,9 +205,10 @@ fn parse_serve_cli_args_with_program(
 
 fn print_serve_help(program_name: &str) {
     eprintln!(
-        "Usage: {prog} serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]\n\
+        "Usage: {prog} serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>] [--web] [--web-dir <dir>] [--no-open] [--cors-origin <origin>] [--trust-proxy-proto] [--tls-cert <path> --tls-key <path>]\n\
          \n\
          Starts the Pony Agent HTTP/SSE control plane server.\n\
+         Pass --web (or --web-dir <dir>) to also serve the desktop-equivalent Web UI.\n\
          Non-loopback bind addresses require --token or PONY_SERVE_TOKEN.",
         prog = crate::program_name::program_label(program_name)
     );
@@ -216,14 +284,50 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         print_serve_help(program_name);
         return 0;
     }
-    pony_agent_core::agent::otel::set_client_surface("http");
+    pony_agent_core::agent::otel::set_client_surface(if parsed.web_enabled {
+        "web"
+    } else {
+        "http"
+    });
+
+    let resolved_web_dir = if parsed.web_enabled {
+        let dir = match resolve_web_static_dir(parsed.web_dir.as_deref()) {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("[pony-serve] web mode error: {err}");
+                return 2;
+            }
+        };
+        if let Err(err) = WebStaticRoot::resolve(&dir) {
+            eprintln!("[pony-serve] web mode error: {err}");
+            return 2;
+        }
+        Some(dir)
+    } else {
+        None
+    };
+
+    let effective_token = if parsed.web_enabled {
+        Some(
+            parsed
+                .bearer_token
+                .clone()
+                .unwrap_or_else(generate_launch_token),
+        )
+    } else {
+        parsed.bearer_token.clone()
+    };
 
     let config = HttpServerConfig {
         bind_addr: SocketAddr::new(parsed.host, parsed.port),
-        bearer_token: parsed.bearer_token.clone(),
+        bearer_token: effective_token.clone(),
         fs_root: parsed.workspace.clone(),
         ..HttpServerConfig::loopback(parsed.port)
-    };
+    }
+    .with_web_dir(resolved_web_dir.clone())
+    .with_cors_origins(parsed.cors_origins.clone())
+    .with_trust_proxy_proto(parsed.trust_proxy_proto)
+    .with_tls_paths(parsed.tls_cert.clone(), parsed.tls_key.clone());
     if let Err(err) = config.validate() {
         eprintln!("[pony-serve] configuration rejected: {err}");
         return 2;
@@ -253,10 +357,13 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
     let plane = Arc::new(
         HostControlPlaneBuilder::new()
             .runtime(builder.build())
+            .with_default_lease_persistence()
             .with_local_plugins()
             .with_mcp_sources(mcp_workspace)
             .build(),
     );
+    install_web_goal_event_observer(Arc::clone(&plane));
+    install_web_subagent_event_observer(&plane);
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -269,6 +376,11 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         }
     };
 
+    let web_enabled = parsed.web_enabled;
+    let no_open = parsed.no_open;
+    let is_tls = parsed.tls_cert.is_some() && parsed.tls_key.is_some();
+    let prog_label = crate::program_name::program_label(program_name).to_string();
+
     rt.block_on(async move {
         let handle = match HttpControlPlaneServer::bind(plane, config).await {
             Ok(h) => h,
@@ -277,7 +389,24 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
                 return 1;
             }
         };
-        eprintln!("[pony-serve] listening on http://{}", handle.local_addr());
+        let local = handle.local_addr();
+        let scheme = if is_tls { "https" } else { "http" };
+        if web_enabled {
+            let static_display = resolved_web_dir
+                .as_ref()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            eprintln!("[pony-serve] listening on {scheme}://{local} (web static={static_display})");
+            if let Some(tok) = effective_token.as_deref() {
+                let startup_url = format_startup_url_with_scheme(local, tok, is_tls);
+                eprintln!("[pony-serve] open URL: {startup_url}");
+                if !no_open && !is_ssh_session() {
+                    open_browser_best_effort(&startup_url, &prog_label);
+                }
+            }
+        } else {
+            eprintln!("[pony-serve] listening on {scheme}://{local}");
+        }
         wait_for_shutdown_signal().await;
         eprintln!("[pony-serve] shutting down gracefully...");
         handle.shutdown().await;

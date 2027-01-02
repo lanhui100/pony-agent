@@ -188,7 +188,7 @@ pub fn parse_web_cli_args_with_program(
     Ok(parsed)
 }
 
-fn validate_cors_origin(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_cors_origin(raw: &str) -> Result<String, String> {
     if raw.is_empty() || raw.contains('*') || raw.chars().any(char::is_control) {
         return Err(format!(
             "invalid --cors-origin '{raw}': must be an explicit http(s):// origin without wildcards"
@@ -375,19 +375,15 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     };
 
     runtime.block_on(async move {
-        if let Some(dir) = parsed.data_dir.as_ref() {
+        let resolved_data_dir = resolve_web_data_dir(parsed.data_dir.as_deref());
+        if let Some(dir) = resolved_data_dir.as_ref() {
             if let Err(err) = validate_writable_data_dir(dir) {
                 eprintln!("[{program}-web] invalid --data-dir `{}`: {err}", dir.display());
                 return 1;
             }
-        } else if let Some(dir) = parsed.workspace_dir.as_ref() {
-            if let Err(err) = validate_writable_data_dir(dir) {
-                eprintln!("[{program}-web] invalid --workspace `{}`: {err}", dir.display());
-                return 1;
-            }
         }
         let serve_shim = ServeCliArgs {
-            data_dir: parsed.data_dir.clone().or_else(|| parsed.workspace_dir.clone()),
+            data_dir: resolved_data_dir,
             ..ServeCliArgs::default()
         };
         let store = resolve_session_store(&serve_shim);
@@ -401,6 +397,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
                 return 1;
             }
         };
+        let mcp_workspace = parsed.workspace_dir.clone();
         if let Some(ws) = parsed.workspace_dir.clone() {
             builder = builder.workspace_root(ws);
         }
@@ -409,9 +406,11 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
                 .runtime(builder.build())
                 .with_default_lease_persistence()
                 .with_local_plugins()
+                .with_mcp_sources(mcp_workspace)
                 .build(),
         );
         install_web_goal_event_observer(std::sync::Arc::clone(&control_plane));
+        install_web_subagent_event_observer(&control_plane);
         let cfg = HttpServerConfig {
             bind_addr,
             ..HttpServerConfig::loopback(parsed.port)
@@ -457,7 +456,26 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     })
 }
 
-fn install_web_goal_event_observer(
+/// 解析 `pony web` 的会话持久化目录：仅使用显式 `--data-dir`，不回退到 `--workspace`（避免把 `serve-sessions.db` 写入用户代码仓库）。
+#[must_use]
+pub fn resolve_web_data_dir(data_dir: Option<&Path>) -> Option<PathBuf> {
+    data_dir.map(Path::to_path_buf)
+}
+
+/// 注册子智能体流式事件观察者，使子智能体/队友会话增量通过同一条事件总线推向 Web SSE/WS（对齐桌面端 `src-tauri/src/lib.rs`）。
+pub fn install_web_subagent_event_observer(
+    plane: &std::sync::Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+) {
+    let sink = std::sync::Arc::new(crate::web_rpc_stream::WebTurnEventSink::new(
+        std::sync::Arc::clone(plane),
+        String::new(),
+    ));
+    plane.with_team_registry(|| {
+        pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(sink);
+    });
+}
+
+pub(crate) fn install_web_goal_event_observer(
     plane: std::sync::Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
 ) {
     use pony_agent_core::agent::goal::{install_goal_event_observer, GoalEvent};

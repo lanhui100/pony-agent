@@ -416,11 +416,14 @@ async fn dispatch_turn_and_ask_rpc(
                 Ok(v) => v,
                 Err(r) => return Some(*r),
             };
+            let stop_reason = opt_str(args, "stopReason", "stop_reason")
+                .as_deref()
+                .and_then(|wire| wire.parse::<pony_agent_core::agent::stop_escalation::StopReason>().ok());
             Some(
                 blocking_json(state, move || {
                     Ok(plane.stop_turn(StopTurnCommand {
                         turn_id,
-                        stop_reason: None,
+                        stop_reason,
                     }))
                 })
                 .await,
@@ -487,9 +490,15 @@ async fn dispatch_turn_and_ask_rpc(
                 Ok(v) => v,
                 Err(r) => return Some(*r),
             };
-            let version = opt_u64(args, "version", "expectedVersion")
-                .or_else(|| opt_u64(args, "expected_version", "version"))
-                .unwrap_or(1);
+            let Some(version) = opt_u64(args, "expectedVersion", "expected_version")
+                .or_else(|| opt_u64(args, "version", "version"))
+            else {
+                return Some(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing_version",
+                    "missing required key `expected_version` or `version`",
+                ));
+            };
             Some(
                 blocking_json(state, move || {
                     plane.approve_control_request_in_session(&sid, &req_id, version)
@@ -522,15 +531,37 @@ async fn handle_ask_mutation(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    let version = opt_u64(args, "version", "expectedVersion")
-        .or_else(|| opt_u64(args, "expected_version", "version"))
-        .unwrap_or(1);
+    let Some(version) = opt_u64(args, "expectedVersion", "expected_version")
+        .or_else(|| opt_u64(args, "version", "version"))
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "missing_version",
+            "missing required key `expected_version` or `version`",
+        );
+    };
     if command == "ask_answer" {
         let answer = arg_opt(args, "answer", "answer")
             .cloned()
             .unwrap_or(Value::Null);
         blocking_json(state, move || {
-            plane.answer_ask_in_session(&sid, &req_id, version, answer)
+            let mut answered = plane.answer_ask_in_session(&sid, &req_id, version, answer)?;
+            if matches!(
+                answered.get("landed").and_then(Value::as_str),
+                Some("queue")
+            ) {
+                let run_id = answered
+                    .get("request")
+                    .and_then(|req| req.get("runId"))
+                    .and_then(Value::as_str)
+                    .or_else(|| answered.get("runId").and_then(Value::as_str));
+                let turn_active = plane.is_session_turn_active(&sid, run_id);
+                if let Some(obj) = answered.as_object_mut() {
+                    obj.insert("turnActive".to_string(), Value::Bool(turn_active));
+                    obj.insert("idleTurnTriggered".to_string(), Value::Bool(false));
+                }
+            }
+            Ok(answered)
         })
         .await
     } else {
@@ -895,6 +926,22 @@ fn is_forbidden_authorize_path(raw: &str) -> bool {
 
 pub(crate) fn map_core_error(msg: &str) -> Response<ServerBody> {
     let lower = msg.to_ascii_lowercase();
+    for code in [
+        "ask_scope_required",
+        "ask_not_found",
+        "ask_version_mismatch",
+        "ask_state_conflict",
+        "ask_nonce_mismatch",
+    ] {
+        if lower.contains(code) {
+            let status = match code {
+                "ask_not_found" => StatusCode::NOT_FOUND,
+                "ask_scope_required" => StatusCode::BAD_REQUEST,
+                _ => StatusCode::CONFLICT,
+            };
+            return error_response(status, code, code);
+        }
+    }
     if lower.contains("mismatch") && lower.contains("session") {
         error_response(
             StatusCode::FORBIDDEN,

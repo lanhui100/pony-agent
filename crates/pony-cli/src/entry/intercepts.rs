@@ -64,7 +64,7 @@ fn print_usage_host_services_section(format: OutputFormat, program_name: &str) {
     human!(
         format,
         "{}",
-        pl!(program_name, "  {prog} serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]")
+        pl!(program_name, "  {prog} serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>] [--web] [--web-dir <dir>]")
     );
     human!(
         format,

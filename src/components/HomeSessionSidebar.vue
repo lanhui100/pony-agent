@@ -2,7 +2,7 @@
 // PA-三级树：侧边栏单一树（「工作区」一级标题行不可折叠 → 工作区二级（支持折叠/展开归属会话）→ 会话三级；
 // 默认/无归属会话无组头平铺置顶；瞬态"新对话"按显式创建目标钉顶归属）。
 // 规格：openspec workspace-sidebar-tree delta；裁决与文案见 design/sidebar-copy。
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { storeToRefs } from "pinia";
 import {
   Archive,
@@ -33,6 +33,7 @@ import { SIDEBAR_COPY, formatSidebarCopy } from "@/lib/runtime/sidebar-copy";
 import { isImeComposingEvent } from "@/lib/ime";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/runtime/workspace-constants";
 import { isTauriAvailable } from "@/lib/tauri";
+import { getWebAuthState, subscribeWebAuthState } from "@/lib/webTransport";
 import { pickExistingDirectory } from "@/lib/runtime/workspace-api";
 import type { SidebarNavigationPage } from "@/types/config";
 import type { ChatMessage, SessionOverview } from "@/types/runtime";
@@ -70,10 +71,30 @@ const {
 } = storeToRefs(runtimeStore);
 
 const collapsed = ref(loadStoredBoolean(SESSION_SIDEBAR_STORAGE_KEY, false));
-const isTauriRuntime = isTauriAvailable();
+const webAuthStatus = ref(getWebAuthState().status);
+const isTauriRuntime = computed(
+  () => isTauriAvailable() || webAuthStatus.value === "authenticated"
+);
+let unsubscribeWebAuth: (() => void) | null = null;
 
 onMounted(() => {
-  void runtimeStore.loadWorkspaces();
+  unsubscribeWebAuth = subscribeWebAuthState((state) => {
+    const prev = webAuthStatus.value;
+    webAuthStatus.value = state.status;
+    if (prev !== "authenticated" && state.status === "authenticated") {
+      void runtimeStore.loadWorkspaces(true);
+    }
+  });
+  const latestStatus = getWebAuthState().status;
+  const transitionedBeforeMount =
+    webAuthStatus.value !== "authenticated" && latestStatus === "authenticated";
+  webAuthStatus.value = latestStatus;
+  void runtimeStore.loadWorkspaces(transitionedBeforeMount);
+});
+
+onBeforeUnmount(() => {
+  unsubscribeWebAuth?.();
+  unsubscribeWebAuth = null;
 });
 
 // ── 受控确认（单例状态，per-target 弹层实例锚定行容器） ───────────────────
@@ -325,7 +346,7 @@ const sessionMenuItemsCache = computed(() => {
   const build = (session: SessionOverview) => {
     const guard = guardTitle(session);
     const mutable = canMutateSession(session);
-    if (!isTauriRuntime) {
+    if (!isTauriRuntime.value) {
       map.set(session.conversationId, [
         { id: "delete", label: SIDEBAR_COPY.menuDeleteConversation, icon: Trash2, danger: true }
       ]);

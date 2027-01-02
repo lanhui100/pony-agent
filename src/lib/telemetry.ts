@@ -4,8 +4,12 @@
  */
 
 import { isTauriAvailable, safeInvoke } from "./tauri";
-
+import { isWebBackendAvailable } from "./webTransport";
 import packageJson from "../../package.json";
+
+function isNativeDesktopRuntime(): boolean {
+  return isTauriAvailable() && !isWebBackendAvailable();
+}
 
 // wave-18 C5：默认零 egress —— ingest 端点与客户端凭证**仅**取自环境变量，
 // 未配置即空串（禁止任何硬编码回落）。两者任一为空时 `reportError` 早退，不发 fetch。
@@ -378,7 +382,9 @@ export function buildIngestPayload(options: ReportErrorOptions): IngestPayload {
   };
 
   return {
-    platform: options.platform || (isTauriAvailable() ? "tauri" : "vue"),
+    platform:
+      options.platform ||
+      (isNativeDesktopRuntime() ? "tauri" : isWebBackendAvailable() ? "web" : "vue"),
     release: APP_RELEASE,
     environment: APP_ENV,
     event_id: generateEventId(),
@@ -456,7 +462,7 @@ export async function reportError(options: ReportErrorOptions): Promise<void> {
     }
 
     // 1. 若处于桌面端环境，优先通过 Tauri IPC 委托给 core 客户端上报
-    if (isTauriAvailable()) {
+    if (isNativeDesktopRuntime()) {
       try {
         await safeInvoke("ponysentry_capture", { payload });
         return;

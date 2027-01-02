@@ -86,6 +86,14 @@ function nowPerfMs() {
     : Date.now();
 }
 
+function isNativeDesktopRuntime(): boolean {
+  return isTauriAvailable() && !isWebBackendAvailable();
+}
+
+function isPersistenceBackendAvailable(): boolean {
+  return isTauriAvailable() || isWebBackendAvailable();
+}
+
 function createCapabilitySnapshot(): FrontendRecorderCapabilitySnapshot {
   const performanceObserverAvailable = typeof PerformanceObserver !== "undefined";
   const longtaskAvailable =
@@ -94,8 +102,8 @@ function createCapabilitySnapshot(): FrontendRecorderCapabilitySnapshot {
     PerformanceObserver.supportedEntryTypes.includes("longtask");
 
   return {
-    tauriAvailable: isTauriAvailable(),
-    persistenceAvailable: isTauriAvailable(),
+    tauriAvailable: isNativeDesktopRuntime(),
+    persistenceAvailable: isPersistenceBackendAvailable(),
     performanceObserverAvailable,
     longtaskAvailable,
     requestIdleCallbackAvailable:
@@ -142,8 +150,8 @@ const recorderState: RecorderState = {
   lastSnapshotAtMsByKey: {},
   lastSampleAtMsByKey: {},
   capability: {
-    tauriAvailable: isTauriAvailable() || isWebBackendAvailable(),
-    persistenceAvailable: isTauriAvailable() || isWebBackendAvailable(),
+    tauriAvailable: false,
+    persistenceAvailable: false,
     performanceObserverAvailable: typeof PerformanceObserver !== "undefined",
     longtaskAvailable: false,
     requestIdleCallbackAvailable: false,
@@ -607,7 +615,11 @@ export function getFrontendRecorderStats(): FrontendRecorderStats {
 }
 
 export function getFrontendRecorderCapabilitySnapshot() {
-  return { ...recorderState.capability };
+  return {
+    ...recorderState.capability,
+    tauriAvailable: isNativeDesktopRuntime(),
+    persistenceAvailable: isPersistenceBackendAvailable(),
+  };
 }
 
 export async function flushAndStopFrontendFlightRecorder() {
