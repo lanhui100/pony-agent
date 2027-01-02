@@ -195,6 +195,8 @@ describe("场景 1 · turn 快乐路径 golden master", () => {
       text: " 3 个文件。",
       firstTokenLatencyMs: 320
     });
+    // 首个可见思考帧到达前，正文增量仍留在流式合批缓冲区
+    expect(store.streamBufferText).toBe("工作区共有 3 个文件。");
     backend.emit("turn:delta", {
       ...TURN_REF,
       kind: "delta",
@@ -209,10 +211,15 @@ describe("场景 1 · turn 快乐路径 golden master", () => {
     expect(store.streamDebugDeltaCount).toBe(3);
     expect(store.streamDebugTextCharsReceived).toBe(12);
     expect(store.activeStreamKind).toBe("content");
-    expect(store.streamBufferText).toBe("工作区共有 3 个文件。");
-    expect(store.streamBufferReasoning).toBe("先读取工作区目录。");
+    // 首帧可见 reasoning 立即释放，不再等待 120ms 合批定时器
+    expect(store.streamBufferText).toBe("");
+    expect(store.streamBufferReasoning).toBe("");
+    expect(store.streamDebugFlushCount).toBe(1);
+    expect(store.streamDebugTextCharsFlushed).toBe(12);
+    expect(store.messages[1]?.content).toBe("工作区共有 3 个文件。");
+    expect(store.messages[1]?.reasoningContent).toBe("先读取工作区目录。");
 
-    // 流式合并落定（120ms 一档）——唯一允许的「等待」是固定毫秒推进。
+    // 推进 120ms 保持幂等（无重复 flush）
     await advance(120);
     expect(store.streamBufferText).toBe("");
     expect(store.streamBufferReasoning).toBe("");
