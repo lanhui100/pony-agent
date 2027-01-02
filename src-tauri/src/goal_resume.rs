@@ -27,8 +27,15 @@ use pony_agent_core::agent::goal::{
 use pony_agent_core::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES;
 use pony_agent_core::agent::runtime::TurnInput;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::AppHandle;
+
+static RESUME_TURN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_resume_turn_seq() -> u64 {
+    RESUME_TURN_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 /// 会话 → 最近一次提交的授权模式（进程内，fail-closed 缺省 `read_only`）。
 #[derive(Default)]
@@ -164,6 +171,109 @@ pub(crate) fn resume_goal_rounds_after_host_answer(
     crate::tauri_adapter::spawn_graph_run_stream(app, prepared)
 }
 
+fn resolve_run_session_id(
+    control_plane: &HostControlPlane,
+    run_id: &str,
+) -> Result<String, String> {
+    let run = control_plane
+        .load_graph_run(GraphRunQuery {
+            run_id: Some(run_id.to_string()),
+        })
+        .ok_or_else(|| format!("graph_run_not_found: run `{run_id}` not found"))?;
+    let session_id = run
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("graph_run_missing_session: run `{run_id}` has empty sessionId"))?;
+    Ok(session_id.to_string())
+}
+
+/// Ask 作答落地后，拉起受管续跑轮（与 TUI `continue_ask_resume_turn_stream_checked` 同源）。
+pub(crate) fn launch_ask_resume_turn(
+    app: &AppHandle,
+    control_plane: &HostControlPlane,
+    run_id: &str,
+    authorization_modes: &SessionAuthorizationModes,
+) -> Result<String, String> {
+    let session_id = resolve_run_session_id(control_plane, run_id)?;
+    let input = TurnInput {
+        message: pony_agent_core::agent::session::ASK_RESUME_CONTINUATION_PROMPT.to_string(),
+        display_message: None,
+        provider_id: None,
+        model_id: None,
+        reasoning_effort: None,
+        workspace_mode: pony_agent_core::agent::context::frozen_workspace_mode_for_session(
+            &session_id,
+        )
+        .map(str::to_string),
+        tool_authorization_mode: Some(authorization_modes.mode_for(&session_id)),
+        session_id: Some(session_id.clone()),
+        node_id: None,
+        history: Vec::new(),
+        images: Vec::new(),
+        workspace_id: None,
+        harness_mode: None,
+    };
+    let turn_id = format!(
+        "turn-ask-resume-{run_id}-{}-{}",
+        now_ms(),
+        next_resume_turn_seq()
+    );
+    crate::tauri_adapter::register_turn_sink(app, &turn_id);
+    crate::tauri_adapter::spawn_ask_resume_turn_stream(
+        app,
+        turn_id.clone(),
+        session_id,
+        run_id.to_string(),
+        input,
+    )?;
+    Ok(turn_id)
+}
+
+/// Approval 审批决策（批准或拒绝）落地后，拉起受管续跑轮（与 TUI `continue_approval_resume_turn_stream_checked` 同源）。
+pub(crate) fn launch_approval_resume_turn(
+    app: &AppHandle,
+    control_plane: &HostControlPlane,
+    run_id: &str,
+    prompt: &str,
+    authorization_modes: &SessionAuthorizationModes,
+) -> Result<String, String> {
+    let session_id = resolve_run_session_id(control_plane, run_id)?;
+    let input = TurnInput {
+        message: prompt.to_string(),
+        display_message: None,
+        provider_id: None,
+        model_id: None,
+        reasoning_effort: None,
+        workspace_mode: pony_agent_core::agent::context::frozen_workspace_mode_for_session(
+            &session_id,
+        )
+        .map(str::to_string),
+        tool_authorization_mode: Some(authorization_modes.mode_for(&session_id)),
+        session_id: Some(session_id.clone()),
+        node_id: None,
+        history: Vec::new(),
+        images: Vec::new(),
+        workspace_id: None,
+        harness_mode: None,
+    };
+    let turn_id = format!(
+        "turn-approval-resume-{run_id}-{}-{}",
+        now_ms(),
+        next_resume_turn_seq()
+    );
+    crate::tauri_adapter::register_turn_sink(app, &turn_id);
+    crate::tauri_adapter::spawn_approval_resume_turn_stream(
+        app,
+        turn_id.clone(),
+        session_id,
+        run_id.to_string(),
+        input,
+    )?;
+    Ok(turn_id)
+}
+
 /// Layer 2：桌面端在 `session_injection` 落点且当前会话处于 Idle（无活跃 turn）时，
 /// 自动拉起一轮 `TurnKind::AskResume` 以消费排队中的回答注入。
 pub(crate) fn trigger_idle_ask_injection_turn(
@@ -171,7 +281,7 @@ pub(crate) fn trigger_idle_ask_injection_turn(
     control_plane: &HostControlPlane,
     session_id: &str,
     authorization_modes: &SessionAuthorizationModes,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let scoped = session_id.trim();
     if scoped.is_empty() {
         return Err("session_id is empty".to_string());
@@ -192,7 +302,7 @@ pub(crate) fn trigger_idle_ask_injection_turn(
         workspace_id: None,
         harness_mode: None,
     };
-    let turn_id = format!("turn-ask-injection-{}", now_ms());
+    let turn_id = format!("turn-ask-injection-{}-{}", now_ms(), next_resume_turn_seq());
     let (_, mut prepared) = control_plane.prepare_start_graph_run_stream(
         StartGraphRunStreamCommand {
             turn_id,
@@ -201,9 +311,11 @@ pub(crate) fn trigger_idle_ask_injection_turn(
             input,
         },
     )?;
+    let launched_turn_id = prepared.turn_id.clone();
     prepared.turn_kind = Some(pony_agent_core::agent::dispatcher::TurnKind::AskResume);
     crate::tauri_adapter::register_turn_sink(app, &prepared.turn_id);
-    crate::tauri_adapter::spawn_graph_run_stream(app, prepared)
+    crate::tauri_adapter::spawn_graph_run_stream(app, prepared)?;
+    Ok(launched_turn_id)
 }
 
 fn report_goal_rounds_stopped(

@@ -61,6 +61,31 @@ import type {
   TurnEventsActions,
   TurnEventsGetters,
 } from "./types";
+
+function isInternalControlSuspensionText(
+  text: string | null | undefined,
+  fallbackReason?: string | null
+): boolean {
+  if (fallbackReason === "control_outcome_pending") {
+    return true;
+  }
+  const trimmed = text?.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed === "工具调用进入控制请求状态，等待宿主应答后继续。") {
+    return true;
+  }
+  return (
+    /^(?:Ask|Approval)\s+`?control-[^`\s]+`?\s+awaits a host answer before the run resumes\.?$/i.test(
+      trimmed
+    ) ||
+    /^(?:Ask|Approval) awaits a host answer before run\s+`?[^`\s]+`?\s+resumes\.?$/i.test(
+      trimmed
+    )
+  );
+}
+
 /**
  * `registerTurnEventListeners` 的 `this` 口径：监听器聚合体里 6 处 `this.$patch(...)` 是既有实现，
  * 拆解前 `this` 是 Pinia store 实例。Pinia 内建成员的类型面统一由 `./types.ts` 的
@@ -310,7 +335,17 @@ export const turnEventsActions = {
         return;
       }
       if (!ownsCurrentTurn(payload)) {
-        return;
+        if (!this.activeTurnId && !this.isSubmitting && payload.turnId?.trim()) {
+          this.activeTurnId = payload.turnId.trim();
+          const payloadRunId = (payload as { runId?: string | null }).runId;
+          if (payloadRunId?.trim()) {
+            this.activeRunId = payloadRunId.trim();
+          }
+          this.isSubmitting = true;
+          this.error = null;
+        } else {
+          return;
+        }
       }
       if (!this.shouldProcessTurnEvent(payload)) {
         return;
@@ -1725,7 +1760,10 @@ export const turnEventsActions = {
         buildAssistantModelLabel(payload.providerName, payload.providerModel)
       );
 
-      if (payload.text) {
+      if (
+        payload.text &&
+        !isInternalControlSuspensionText(payload.text, payload.fallbackReason)
+      ) {
         assistantMessage.content = payload.text;
       }
       assistantMessage.reasoningContent = normalizeReasoningContent(payload.reasoningContent ?? assistantMessage.reasoningContent ?? null);

@@ -424,6 +424,8 @@ export interface MessagesActions {
   getAttachmentAssets(filter?: AttachmentAssetFilter | null): AttachmentAsset[];
   /** :1738 */
   loadRetrievedContextState(sessionId: string, options?: { runId?: string | null; snapshot?: SessionSnapshot | null; nodeId?: string | null }): Promise<RetrievedContextState | null>;
+  adoptHostTurn(turnId: string, runId?: string | null): void;
+  recordAskAnswerMessage(requestId: string, content: string, turnId?: string | null): ChatMessage | null;
 }
 
 export interface TelemetryActions {
@@ -657,7 +659,8 @@ export type FrozenActionKeys =
   "runBrowserPreviewTurn" | "cancelBrowserPreviewTurn" | "handleSubmissionWatchdogTimeout" |
   "persistHistory" | "updatePersistedBackgroundSession" | "shouldProcessTurnEvent" |
   "commitTurnEventCursor" | "registerTurnEventListeners" |
-  "openSubSessionView" | "closeSubSessionView";
+  "openSubSessionView" | "closeSubSessionView" |
+  "adoptHostTurn" | "recordAskAnswerMessage";
 
 export interface RuntimeStoreGetters
   extends SessionCatalogGetters,

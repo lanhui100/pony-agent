@@ -462,4 +462,57 @@ export const messagesActions = {
       return deriveRetrievedContextFromSnapshot(fallbackSnapshot);
     }
   },
+  adoptHostTurn(this: RuntimeStoreThis, turnId: string, runId?: string | null): void {
+    const trimmedTurnId = turnId.trim();
+    if (!trimmedTurnId) {
+      return;
+    }
+    const alreadyFinished = this.messages.some(
+      (item) =>
+        item.turnId === trimmedTurnId &&
+        item.role === "assistant" &&
+        item.status === "done"
+    );
+    if (alreadyFinished) {
+      return;
+    }
+    if (this.activeTurnId && this.activeTurnId !== trimmedTurnId && this.isSubmitting) {
+      return;
+    }
+    this.activeTurnId = trimmedTurnId;
+    if (runId?.trim()) {
+      this.activeRunId = runId.trim();
+    }
+    this.isSubmitting = true;
+    this.error = null;
+    this.startSubmissionWatchdog(trimmedTurnId);
+  },
+  recordAskAnswerMessage(
+    this: RuntimeStoreThis,
+    requestId: string,
+    content: string,
+    turnId?: string | null
+  ): ChatMessage | null {
+    const trimmed = content.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const messageId = `ask-answer-${requestId}`;
+    const existing = this.messages.find((item) => item.id === messageId);
+    if (existing) {
+      return existing;
+    }
+    const message: ChatMessage = {
+      id: messageId,
+      turnId: turnId?.trim() || messageId,
+      role: "user",
+      content: trimmed,
+      status: "done",
+      tokenCount: null
+    };
+    this.messages.push(message);
+    this.messageRevision = null;
+    this.scheduleDeferredPersist();
+    return message;
+  },
 } as MessagesActions;

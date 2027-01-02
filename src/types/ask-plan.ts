@@ -152,3 +152,20 @@ export type GraphAskResumeOutcome = {
   answer: unknown;
   terminalResult: unknown;
 };
+
+export type ApprovalDecision = "allow_once" | "allow_session";
+
+export type PendingApproval = {
+  requestId: string;
+  requestKind: "approval" | string;
+  sessionId?: string | null;
+  runId?: string | null;
+  turnId: string;
+  callId: string;
+  descriptorId?: string | null;
+  prompt?: string | null;
+  options?: Record<string, unknown> | null;
+  version: number;
+  expiresAtMs?: number | null;
+  state: PendingAskState;
+};

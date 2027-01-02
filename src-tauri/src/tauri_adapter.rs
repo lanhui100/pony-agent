@@ -294,6 +294,86 @@ pub fn spawn_graph_run_stream(
     })
 }
 
+pub(crate) fn spawn_ask_resume_turn_stream(
+    app: &AppHandle,
+    turn_id: String,
+    session_id: String,
+    run_id: String,
+    input: crate::agent::runtime::TurnInput,
+) -> Result<(), String> {
+    spawn_stream_task(
+        app,
+        turn_id.clone(),
+        session_id,
+        "ask resume",
+        move |app, sink| {
+            let control_plane = app.state::<HostControlPlane>();
+            let outcome = control_plane.continue_ask_resume_turn_stream_checked(
+                sink,
+                &run_id,
+                crate::agent::control_plane::StartTurnStreamCommand { turn_id, input },
+            )?;
+            if matches!(
+                outcome,
+                pony_agent_core::agent::control_plane::TurnStreamOutcome::Completed
+            ) {
+                let authorization_modes =
+                    app.state::<crate::goal_resume::SessionAuthorizationModes>();
+                if let Err(error) = crate::goal_resume::resume_goal_rounds_after_host_answer(
+                    app,
+                    &control_plane,
+                    &run_id,
+                    &authorization_modes,
+                ) {
+                    eprintln!("[pony-agent] goal continuation after ask resume failed: {error}");
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+pub(crate) fn spawn_approval_resume_turn_stream(
+    app: &AppHandle,
+    turn_id: String,
+    session_id: String,
+    run_id: String,
+    input: crate::agent::runtime::TurnInput,
+) -> Result<(), String> {
+    spawn_stream_task(
+        app,
+        turn_id.clone(),
+        session_id,
+        "approval resume",
+        move |app, sink| {
+            let control_plane = app.state::<HostControlPlane>();
+            let outcome = control_plane.continue_approval_resume_turn_stream_checked(
+                sink,
+                &run_id,
+                &crate::agent::control_plane::StartTurnStreamCommand { turn_id, input },
+            )?;
+            if matches!(
+                outcome,
+                pony_agent_core::agent::control_plane::TurnStreamOutcome::Completed
+            ) {
+                let authorization_modes =
+                    app.state::<crate::goal_resume::SessionAuthorizationModes>();
+                if let Err(error) = crate::goal_resume::resume_goal_rounds_after_host_answer(
+                    app,
+                    &control_plane,
+                    &run_id,
+                    &authorization_modes,
+                ) {
+                    eprintln!(
+                        "[pony-agent] goal continuation after approval resume failed: {error}"
+                    );
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
 /// ACP 委派事件名（B163）。与 `goal://*` 同族：领域前缀 + 事实名，前端常量必须与此同源。
 pub(crate) const ACP_DELEGATE_EVENT: &str = "acp://delegate";
 
