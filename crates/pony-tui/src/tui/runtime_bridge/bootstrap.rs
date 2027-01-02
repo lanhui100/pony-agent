@@ -323,7 +323,16 @@ fn setup_runtime_log_stderr(
     witness
 }
 
-#[expect(clippy::needless_pass_by_value, clippy::field_reassign_with_default, reason = "保持既有入口签名与状态初始化")]
+/// 初始化 header 依赖的上下文：家目录快照（折叠判据，ADR 0078）与当前 git 分支（ADR 2027-01-02）。
+///
+/// 两个启动入口（`run_tui` / `run_tui_demo_ask`）共用，避免各自重复两行调用；
+/// 分支此后由事件循环周期刷新，会话恢复时由 `hydrate_state_from_session` 重读。
+fn init_header_context(state: &mut TuiState) {
+    state.home_dir = detect_home_dir();
+    state.refresh_git_branch();
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "保持既有入口签名与状态初始化")]
 pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
     unsafe {
@@ -388,8 +397,8 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     let mut terminal = new_tui_terminal(stdout)?;
 
     let mut state = TuiState::default();
-    // ADR 0078：header 折叠判据在启动时冻结一次。
-    state.home_dir = detect_home_dir();
+    // ADR 0078：header 折叠判据在启动时冻结一次（同时读取当前 git 分支，后续由事件循环周期刷新）。
+    init_header_context(&mut state);
     // 启动即与注册表对齐：`selected_provider_id` / `selected_model_id` 必须真正生效，
     // 否则 header 显示的模型与实际发送口径分叉（wave-35c 遗留：sync 函数此前无调用点）。
     sync_state_with_registry(&mut state);
@@ -525,7 +534,6 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     }
 }
 
-#[expect(clippy::field_reassign_with_default, reason = "保持既有演示入口状态初始化")]
 pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
     unsafe {
@@ -583,7 +591,7 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = TuiState::default();
     // ADR 0078：与 `run_tui` 同口径，header 折叠判据启动即冻结。
-    state.home_dir = detect_home_dir();
+    init_header_context(&mut state);
     let control_plane = Arc::new(build_control_plane(&state.workspace, &state.gateway_url, &state.model));
 
     // 预注入 Ask 问题供打磨验证与截图

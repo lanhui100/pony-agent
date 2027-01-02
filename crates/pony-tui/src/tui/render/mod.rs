@@ -99,6 +99,12 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // 品牌锚点统一大写；工作区只显示 `~/<文件夹名称>`（全屏仅此一处，ADR 0078）；
     // 右槽是最新数值指标（token / 缓存 / 上下文 / 速度 / 首 token），无值时留空。
     let mut ws_name = workspace_header_label_with_home(&state.workspace, state.home_dir.as_deref());
+    // 2027-01-02：工作区标签后紧贴 `:<当前分支>`（无分支时不追加任何字节，旧输出逐字节不变）。
+    // `left_w` 由 `ws_name` 派生，三档宽度布局天然把分支宽度计入左侧；MINIMAL 后缀位于分支之后。
+    if let Some(branch) = state.git_branch.as_deref() {
+        ws_name.push(':');
+        ws_name.push_str(branch);
+    }
     if state.effective_harness_mode().is_minimal() {
         ws_name.push_str("  ·  MINIMAL");
     }

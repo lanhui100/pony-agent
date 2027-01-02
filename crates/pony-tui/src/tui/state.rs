@@ -529,6 +529,7 @@ pub struct TuiState {
     /// 必须**在 `TuiState` 构造时冻结**，不得每帧重读环境变量——否则同进程内
     /// 任何 `set_var("HOME")`（测试隔离、嵌入运行）都会让 header 在帧间抖动。
     pub home_dir: Option<String>,
+    pub git_branch: Option<String>, // Header 的 `:<branch>` 后缀（ADR 2027-01-02）；None = 非 git / 读取失败 / 不追加任何字节。
     /// wave-38 R1.4：启动目录登记后的活跃 workspace id；`None` = 沿用注册表默认工作区。
     /// `main` 在 `control_plane` 构造后用 `ensure_workspace_for_root` 填充，并作为
     /// `TurnInput.workspace_id` 的唯一来源。
@@ -855,6 +856,7 @@ impl Default for TuiState {
             // 同口径）。真实家目录由 `run_tui` 启动时注入，避免同进程内 HOME 变化
             // 让两帧 header 折叠结果不一致。
             home_dir: None,
+            git_branch: None,
             active_workspace_id: None,
             startup_workspace_path: canonical_workspace,
             startup_workspace_id: None,
