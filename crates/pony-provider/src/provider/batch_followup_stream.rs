@@ -1,6 +1,6 @@
 use super::{
-    normalize_openai_messages, openai_followup_messages_for_tool_results,
-    openai_messages_with_tool_result, preview_text, provider_log,
+    normalize_openai_messages, openai_followup_messages_for_tool_results_with_vision,
+    openai_messages_with_tool_result_with_vision, preview_text, provider_log,
     provider_native_assistant_message_with_reasoning_value,
     provider_native_assistant_tool_call_message_with_reasoning_value,
     provider_native_assistant_tool_calls_message_with_reasoning_value,
@@ -400,28 +400,32 @@ where
 }
 
 /// 为 OpenAI 流式 followup（1:1 与批量共用）构造标准化消息转录并更新 `accumulated_messages`。
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
 pub(super) fn build_openai_followup_stream_messages(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     if calls.len() == 1 && results.len() == 1 {
-        Ok(normalize_openai_messages(openai_messages_with_tool_result(
+        Ok(normalize_openai_messages(openai_messages_with_tool_result_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             &calls[0],
             &results[0],
+            supports_image_input,
         )))
     } else {
-        openai_followup_messages_for_tool_results(
+        openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            supports_image_input,
         )
     }
 }

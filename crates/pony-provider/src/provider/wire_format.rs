@@ -1195,6 +1195,25 @@ pub(super) fn openai_messages_with_tool_result(
     tool_call: &ToolCall,
     tool_result: &ToolResult,
 ) -> Vec<Value> {
+    openai_messages_with_tool_result_with_vision(
+        request,
+        accumulated_messages,
+        assistant_message,
+        tool_call,
+        tool_result,
+        false,
+    )
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_messages_with_tool_result_with_vision(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+    supports_image_input: bool,
+) -> Vec<Value> {
     let mut messages = if accumulated_messages.is_empty() {
         openai_request_messages(request)
     } else {
@@ -1207,9 +1226,7 @@ pub(super) fn openai_messages_with_tool_result(
     ));
 
     messages.push(openai_followup_tool_result_message(tool_call, tool_result));
-    // Fail-closed: callers must sanitize tool_result.images via ProviderManager
-    // or call `openai_messages_with_tool_result_with_vision` explicitly.
-    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], false) {
+    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], supports_image_input) {
         messages.push(img_msg);
     }
 
@@ -1643,7 +1660,7 @@ pub(super) fn anthropic_native_assistant_message_from_parts(
 }
 
 pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
-    anthropic_tool_result_content_with_vision(tool_result, true)
+    anthropic_tool_result_content_with_vision(tool_result, false)
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
@@ -1918,6 +1935,17 @@ pub fn openai_messages_with_tool_results(
     calls: &[ToolCall],
     results: &[ToolResult],
 ) -> Result<Vec<Value>, String> {
+    openai_messages_with_tool_results_with_vision(messages, assistant, calls, results, false)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub fn openai_messages_with_tool_results_with_vision(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+    supports_image_input: bool,
+) -> Result<Vec<Value>, String> {
     if calls.len() != results.len() {
         return Err(format!(
             "tool_calls/tool_results length mismatch: calls={} results={}",
@@ -1935,9 +1963,7 @@ pub fn openai_messages_with_tool_results(
     for (call, result) in calls.iter().zip(results.iter()) {
         out.push(openai_followup_tool_result_message(call, result));
     }
-    // Fail-closed: callers must pass supports_image_input explicitly via
-    // `provider_native_tool_results_messages_for_protocol_with_vision` or strip images first.
-    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, false) {
+    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, supports_image_input) {
         out.push(img_msg);
     }
     Ok(out)
@@ -2037,12 +2063,14 @@ pub fn anthropic_messages_with_tool_results(
 ///
 /// 基础转录口径与 1:1 路径一致：`accumulated_messages` 为空时用请求自带的消息，
 /// 否则在其后追加；构造完成后 `accumulated_messages` 更新为本次完整转录。
-pub(super) fn openai_followup_messages_for_tool_results(
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_followup_messages_for_tool_results_with_vision(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     let base = if accumulated_messages.is_empty() {
         openai_request_messages(request)
@@ -2052,11 +2080,12 @@ pub(super) fn openai_followup_messages_for_tool_results(
     // D1b 构造器要求 `&Value`：缺失 assistant 时用 `Null` 触发「按 calls 重建」分支
     // （与 1:1 路径 `assistant_message=None` 的合成形态一致）。
     let assistant = assistant_message.cloned().unwrap_or(Value::Null);
-    let messages = normalize_openai_messages(openai_messages_with_tool_results(
+    let messages = normalize_openai_messages(openai_messages_with_tool_results_with_vision(
         &base,
         &assistant,
         calls,
         results,
+        supports_image_input,
     )?);
     (*accumulated_messages).clone_from(&messages);
     Ok(messages)
@@ -2478,5 +2507,48 @@ mod phase3_wire_format_tests {
             assert!(!serialized.contains("image_url"));
             assert!(!serialized.contains("iVBORw0KGgo="));
         }
+    }
+
+    #[test]
+    fn openai_messages_with_tool_results_gates_images_on_vision_capability() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let base = vec![json!({ "role": "user", "content": "inspect image" })];
+        let call = ToolCall {
+            call_id: Some("call_v1".to_string()),
+            name: "view_image".to_string(),
+            arguments: json!({ "path": "shot.png" }),
+            plan: None,
+        };
+        let assistant = json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "call_v1",
+                "type": "function",
+                "function": { "name": "view_image", "arguments": "{\"path\":\"shot.png\"}" }
+            }]
+        });
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "ok".to_string(),
+            duration_ms: 1,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("shot.png".to_string()),
+            }],
+        };
+
+        let on = openai_messages_with_tool_results_with_vision(
+            &base, &assistant, &[call.clone()], &[result.clone()], true,
+        )
+        .expect("vision batch messages");
+        assert!(on.iter().any(|m| m["role"] == "user" && m.to_string().contains("image_url")));
+
+        let off = openai_messages_with_tool_results(&base, &assistant, &[call], &[result])
+            .expect("fail-closed batch messages");
+        assert!(!off.iter().any(|m| m.to_string().contains("image_url")));
     }
 }

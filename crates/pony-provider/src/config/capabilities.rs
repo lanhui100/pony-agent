@@ -62,16 +62,6 @@ pub const CAPABILITY_CATALOG: &[CapabilityCatalogEntry] = &[
     },
     CapabilityCatalogEntry {
         protocol: Some("openai"),
-        patterns: &["gpt-5", "gpt-5.4", "gpt-5.5", "o1", "o3", "reason"],
-        preset: ProviderCapabilityPreset::OpenAiReasoning,
-    },
-    CapabilityCatalogEntry {
-        protocol: Some("openai"),
-        patterns: &["gpt-4.1", "vision"],
-        preset: ProviderCapabilityPreset::OpenAiChat,
-    },
-    CapabilityCatalogEntry {
-        protocol: Some("openai"),
         patterns: &["deepseek-reasoner", "deepseek-r1", "deepseek-v4-pro"],
         preset: ProviderCapabilityPreset::DeepseekReasoner,
     },
@@ -79,6 +69,16 @@ pub const CAPABILITY_CATALOG: &[CapabilityCatalogEntry] = &[
         protocol: Some("openai"),
         patterns: &["deepseek-chat", "deepseek-v4-flash"],
         preset: ProviderCapabilityPreset::DeepseekChat,
+    },
+    CapabilityCatalogEntry {
+        protocol: Some("openai"),
+        patterns: &["gpt-5", "gpt-5.4", "gpt-5.5", "o1", "o3"],
+        preset: ProviderCapabilityPreset::OpenAiReasoning,
+    },
+    CapabilityCatalogEntry {
+        protocol: Some("openai"),
+        patterns: &["gpt-4.1", "vision"],
+        preset: ProviderCapabilityPreset::OpenAiChat,
     },
 ];
 
@@ -197,6 +197,22 @@ mod tests {
             assert!(
                 resolved.supports_image_input,
                 "OpenAiReasoning preset for '{model}' must default supports_image_input = true"
+            );
+        }
+    }
+
+    #[test]
+    fn deepseek_reasoner_models_default_image_input_false_under_auto() {
+        for model in ["deepseek-reasoner", "deepseek-r1", "deepseek-v4-pro"] {
+            let resolved = normalize_model_capabilities(
+                &ProviderProtocol::OpenAiCompletions,
+                model,
+                &ProviderCapabilityPreset::Auto,
+                undeclared_model_capabilities(),
+            );
+            assert!(
+                !resolved.supports_image_input,
+                "Auto catalog resolution for '{model}' must keep supports_image_input = false"
             );
         }
     }

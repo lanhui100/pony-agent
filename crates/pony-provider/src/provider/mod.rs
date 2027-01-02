@@ -1279,12 +1279,13 @@ impl ProviderManager {
             } else {
                 match self.config.protocol {
                     ProviderProtocol::OpenAiCompletions | ProviderProtocol::OpenAiResponses => {
-                        let _ = openai_followup_messages_for_tool_results(
+                        let _ = openai_followup_messages_for_tool_results_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             calls,
                             results,
+                            self.supports_image_input(),
                         )?;
                     }
                     ProviderProtocol::AnthropicMessages => {
@@ -1322,12 +1323,13 @@ impl ProviderManager {
             request.model,
             calls.len()
         ));
-        let messages = openai_followup_messages_for_tool_results(
+        let messages = openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         {
             let tool_call_ids = calls
@@ -1389,12 +1391,13 @@ impl ProviderManager {
             request.model,
             calls.len()
         ));
-        let messages = openai_followup_messages_for_tool_results(
+        let messages = openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let mut conversion_request = request.clone();
         conversion_request.native_messages = messages;
@@ -1620,6 +1623,7 @@ impl ProviderManager {
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let tool_call_ids = calls
             .iter()
@@ -2039,6 +2043,7 @@ impl ProviderManager {
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let mut conversion_request = request.clone();
         conversion_request.native_messages = messages;

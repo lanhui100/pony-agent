@@ -1646,12 +1646,13 @@ impl Inner {
                     return DispatchError::new("output_budget_exceeded", message)
                         .into_outcome(&request.descriptor_id);
                 }
+                let images = extract_tool_result_images(&value);
                 ToolOutcome::from_legacy_result(ToolResult {
                     tool_name: descriptor.identity.model_name.clone(),
                     status: "ok".to_string(),
                     output,
                     duration_ms: started.elapsed().as_millis() as u64,
-                    images: Vec::new(),
+                    images,
                 })
             }
             Err(mut error) => {
@@ -2396,6 +2397,23 @@ pub fn render_output(value: &Value) -> String {
         return text.to_string();
     }
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+const MAX_TOOL_RESULT_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Extract a bounded `ToolResultImage` when a tool emits an `ImageArtifact` JSON payload
+/// containing embedded `bytes`, avoiding silent text-only degradation.
+fn extract_tool_result_images(value: &Value) -> Vec<pony_protocol::tool_types::ToolResultImage> {
+    let Ok(artifact) = serde_json::from_value::<crate::image_artifact::ImageArtifact>(value.clone())
+    else {
+        return Vec::new();
+    };
+    if !artifact.mime_type.starts_with("image/") {
+        return Vec::new();
+    }
+    crate::image_artifact::build_tool_result_image(&artifact, MAX_TOOL_RESULT_IMAGE_BYTES)
+        .into_iter()
+        .collect()
 }
 
 /// Surface the Ask tool's user-facing question verbatim (phase-4 wiring P2-9). Recognizes the

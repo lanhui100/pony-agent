@@ -43,6 +43,13 @@ npm run contract:check
 | `TurnStreamEvent` | `runtime/types.rs` | `src/types/runtime.ts` |
 | `TurnResult` | `runtime/types.rs` | `src/types/runtime.ts` |
 
+### `ToolResult.images`（2027-01-02）
+
+- `ToolResult`（`crates/pony-protocol/src/tool_types.rs`）新增可选字段 `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub images: Vec<ToolResultImage>`。
+- `ToolResultImage` 采用 `camelCase` 键：`mimeType`（`String`）、`dataUrl`（`String`）、`path`（`Option<String>`，为空时省略）。
+- 生产侧上限：由 `dispatcher::finalize_execution` 调用 `build_tool_result_image`，单图上限 `8 MiB`，每个 `ImageArtifact` 工具结果最多透传 1 张。
+- 消费侧 fail-closed：非视觉模型（`supports_image_input == false`，含 `deepseek-reasoner` / `deepseek-r1`）不得下发图片块；视觉模型下 Anthropic 走 `tool_result` base64 image block，OpenAI 走伴随 `user` 多模态消息（Responses API 映射为 `input_image`），严禁注入 `assistant` 消息。
+
 `TurnInput` 暂未纳入：Rust 侧只有 `#[derive(Deserialize)]`（无 `Serialize`），无法用
 `serde_json::to_value` 取真实键名；纳入前需先在实现侧补 `Serialize`（属实现写域）。
 
