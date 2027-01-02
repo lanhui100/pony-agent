@@ -537,7 +537,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "maxBytes": {
                         "type": "integer",
-                        "description": "嵌入字节时的最大文件字节数，超出标记 truncated（默认 2 MiB）"
+                        "description": "嵌入字节时的最大文件字节数，超出标记 truncated（默认 8 MiB）"
                     }
                 },
                 "required": ["path"],

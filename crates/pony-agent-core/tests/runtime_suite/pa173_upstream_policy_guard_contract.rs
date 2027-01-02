@@ -659,12 +659,14 @@ fn batch_calls_and_results() -> (Vec<ToolCall>, Vec<ToolResult>) {
             status: "ok".to_string(),
             output: "todos written".to_string(),
             duration_ms: 3,
+            images: Vec::new(),
         },
         ToolResult {
             tool_name: "read_file".to_string(),
             status: "ok".to_string(),
             output: "pa173 content".to_string(),
             duration_ms: 5,
+            images: Vec::new(),
         },
     ];
     (calls, results)

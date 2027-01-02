@@ -71,6 +71,7 @@ fn ok_result(call: &ToolCall, index: usize) -> ToolResult {
         status: "ok".to_string(),
         output: format!("executed:{index}"),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 

@@ -1,6 +1,6 @@
 use super::{
-    normalize_openai_messages, openai_followup_messages_for_tool_results,
-    openai_messages_with_tool_result, preview_text, provider_log,
+    normalize_openai_messages, openai_followup_messages_for_tool_results_with_vision,
+    openai_messages_with_tool_result_with_vision, preview_text, provider_log,
     provider_native_assistant_message_with_reasoning_value,
     provider_native_assistant_tool_call_message_with_reasoning_value,
     provider_native_assistant_tool_calls_message_with_reasoning_value,
@@ -11,6 +11,49 @@ use pony_protocol::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use serde_json::Value;
 
 impl ProviderManager {
+    pub(super) fn sanitize_tool_result<'a>(
+        &self,
+        tool_result: &'a ToolResult,
+    ) -> std::borrow::Cow<'a, ToolResult> {
+        if !self.supports_image_input() && !tool_result.images.is_empty() {
+            provider_log(format!(
+                "warn: non-vision model {} received {} tool_result images; stripping for safety",
+                self.model(),
+                tool_result.images.len()
+            ));
+            let mut stripped = tool_result.clone();
+            stripped.images.clear();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(tool_result)
+        }
+    }
+
+    pub(super) fn sanitize_tool_results<'a>(
+        &self,
+        results: &'a [ToolResult],
+    ) -> std::borrow::Cow<'a, [ToolResult]> {
+        if !self.supports_image_input() && results.iter().any(|r| !r.images.is_empty()) {
+            let count: usize = results.iter().map(|r| r.images.len()).sum();
+            provider_log(format!(
+                "warn: non-vision model {} received {} batch tool_result images; stripping for safety",
+                self.model(),
+                count
+            ));
+            let stripped: Vec<ToolResult> = results
+                .iter()
+                .map(|r| {
+                    let mut c = r.clone();
+                    c.images.clear();
+                    c
+                })
+                .collect();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(results)
+        }
+    }
+
     /// D2/2026-11-27 修订：批量工具结果 followup（流式入口）。
     ///
     /// 分派顺序：
@@ -91,6 +134,8 @@ impl ProviderManager {
 
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let results_cow = self.sanitize_tool_results(results);
+        let results = results_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
             let response = match self.continue_with_tool_results(
                 request,
@@ -355,28 +400,32 @@ where
 }
 
 /// 为 OpenAI 流式 followup（1:1 与批量共用）构造标准化消息转录并更新 `accumulated_messages`。
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
 pub(super) fn build_openai_followup_stream_messages(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     if calls.len() == 1 && results.len() == 1 {
-        Ok(normalize_openai_messages(openai_messages_with_tool_result(
+        Ok(normalize_openai_messages(openai_messages_with_tool_result_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             &calls[0],
             &results[0],
+            supports_image_input,
         )))
     } else {
-        openai_followup_messages_for_tool_results(
+        openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            supports_image_input,
         )
     }
 }

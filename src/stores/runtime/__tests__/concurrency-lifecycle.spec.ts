@@ -101,7 +101,7 @@ const ACTION_NAMES = [
   "applyTurnTokenStats", "applyActiveProviderCallRecords", "applyMetricsSnapshot", "applyOutputEnd",
   "clearTimeoutRetryPlaceholder", "applyTurnRetryProgress", "ensureAssistantMessage", "syncToolMessages",
   "setDraftMessage", "recallLastUserMessage", "setPendingAttachments", "clearPendingAttachments",
-  "removePendingAttachment", "addPendingAttachments", "fetchHealth", "fetchAvailableTools",
+  "removePendingAttachment", "addPendingAttachments", "addPendingAttachmentPaths", "fetchHealth", "fetchAvailableTools",
   "fetchCapabilitySources", "fetchCapabilities", "inspectCapability", "inspectCapabilitySource",
   "initializeTurnEvents", "disposeTurnEvents", "registerTurnEventListeners", "runBrowserPreviewTurn",
   "stopTurn", "enterStoppingPhase", "setSessionNotice", "retryLastTurn", "submitTurn",
@@ -126,7 +126,7 @@ const COVERED_ACTIONS = [
   "setDraftMessage", "setPendingAttachments", "clearPendingAttachments", "recallLastUserMessage",
   "flushPendingTraceTimeline", "clearPendingTraceTimeline", "shouldProcessTurnEvent", "commitTurnEventCursor",
   // Wave 2a（B277）：等价测试见 `equivalence-wave2a.spec.ts`（宿主命令边界 + 状态转移）。
-  "fetchHealth", "fetchAvailableTools", "fetchCapabilitySources", "fetchCapabilities", "inspectCapability", "inspectCapabilitySource", "overrideGovernanceBlock", "fetchUsageGovernanceSummary", "stopTurn", "enterStoppingPhase", "setSessionNotice", "addPendingAttachments", "removePendingAttachment", "getAttachmentAssets",
+  "fetchHealth", "fetchAvailableTools", "fetchCapabilitySources", "fetchCapabilities", "inspectCapability", "inspectCapabilitySource", "overrideGovernanceBlock", "fetchUsageGovernanceSummary", "stopTurn", "enterStoppingPhase", "setSessionNotice", "addPendingAttachments", "addPendingAttachmentPaths", "removePendingAttachment", "getAttachmentAssets",
   // Wave 2b（B277）：等价测试见 `equivalence-wave2b.spec.ts`（D1 会话目录写 + D2 工作区注册表）。
   "loadWorkspaces", "createNewWorkspace", "renameWorkspace", "deleteWorkspace",
   "renameSession", "archiveSession", "unarchiveSession",
@@ -198,12 +198,12 @@ describe("场景 6 · 并发与生命周期", () => {
     expect(GETTER_NAMES).toHaveLength(19);
     // action：101（fact-map 记 96；差集 = performHistoryOperation + 2 个子会话动作 + 2 个 Ask/Approval 续轮动作）。
     expect([...actionKeys].sort()).toEqual([...ACTION_NAMES].sort());
-    expect(ACTION_NAMES).toHaveLength(101);
+    expect(ACTION_NAMES).toHaveLength(102);
     // 覆盖自评的完整性：已覆盖 ∪ 未覆盖 == 全部 action，且两侧不相交。
     const uncoveredNames = UNCOVERED_ACTIONS.map((item) => item.name);
     expect([...COVERED_ACTIONS, ...uncoveredNames].sort()).toEqual([...ACTION_NAMES].sort());
     expect(COVERED_ACTIONS.filter((name) => uncoveredNames.includes(name))).toEqual([]);
-    expect(COVERED_ACTIONS).toHaveLength(90);
+    expect(COVERED_ACTIONS).toHaveLength(91);
     expect(uncoveredNames).toHaveLength(11);
     // 每个 action 名字确实可调用（类型面契约，非行为门禁）。
     for (const name of ACTION_NAMES) {

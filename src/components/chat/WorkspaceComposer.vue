@@ -11,6 +11,7 @@ import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useAskStore } from "@/stores/ask";
 import { pickFiles } from "@/lib/runtime/file-attachments";
+import { useComposerAttachments } from "@/composables/useComposerAttachments";
 import { recordFrontendInstant } from "@/lib/frontend-flight-recorder";
 import { isImeComposingEvent } from "@/lib/ime";
 import { isMacPlatform, resolveShortcutKey, SHORTCUT_MODIFIER_TOKEN } from "@/lib/chat/keyboard-shortcuts";
@@ -213,6 +214,9 @@ function onTextareaCompositionEnd() {
 }
 
 function onTextareaPaste(event: ClipboardEvent) {
+  if (handlePasteImages(event)) {
+    return;
+  }
   const rawText = event.clipboardData?.getData("text/plain");
   if (rawText && /[\r\n]/.test(rawText)) {
     lastPasteAtMs = Date.now();
@@ -452,6 +456,28 @@ const modelSupportsVision = computed(() => {
 });
 
 const attachNotice = ref<string | null>(null);
+
+const {
+  isDragOver,
+  onDragEnter,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  handlePasteImages
+} = useComposerAttachments({
+  addFiles: async (files) => {
+    attachNotice.value = null;
+    return runtimeStore.addPendingAttachments(files);
+  },
+  addPaths: async (paths) => {
+    attachNotice.value = null;
+    return runtimeStore.addPendingAttachmentPaths(paths);
+  },
+  onErrors: (errors) => {
+    attachNotice.value = errors.join("；");
+  },
+  disabled: () => Boolean(sessionOperation.value) || Boolean(props.readOnlySubSession)
+});
 
 async function handleAttach() {
   attachNotice.value = null;
@@ -1080,10 +1106,23 @@ onBeforeUnmount(() => {
   <div class="absolute bottom-0 left-0 right-0 z-30 px-4 py-3 sm:px-5 pointer-events-none">
     <div
       :ref="setComposerShellRef"
-      class="relative mx-auto w-full max-w-[46.4rem] rounded-[0.6rem] bg-white/76 px-4 py-3 shadow-[0_-4px_20px_-2px_rgba(60,40,20,0.06)] backdrop-blur-[8px]"
+      class="relative mx-auto w-full max-w-[46.4rem] rounded-[0.6rem] bg-white/76 px-4 py-3 shadow-[0_-4px_20px_-2px_rgba(60,40,20,0.06)] backdrop-blur-[8px] transition-shadow"
+      :class="{ 'ring-2 ring-amber-500/70 bg-amber-50/40': isDragOver }"
+      :data-drag-active="String(isDragOver)"
       data-testid="workspace-composer-shell"
       style="pointer-events: auto;"
+      @dragenter="onDragEnter"
+      @dragover="onDragOver"
+      @dragleave="onDragLeave"
+      @drop="onDrop"
     >
+      <div
+        v-if="isDragOver"
+        data-testid="workspace-composer-dropzone-overlay"
+        class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[0.6rem] border-2 border-dashed border-amber-500/70 bg-amber-50/85 text-[13px] font-medium text-amber-800 backdrop-blur-[2px]"
+      >
+        释放以添加附件
+      </div>
       <slot name="top-right" />
       <div
         v-if="askStore.statusNotice && !activeAsk"

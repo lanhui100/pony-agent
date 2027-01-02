@@ -192,6 +192,7 @@ fn panic_result(call: &ToolCall, detail: &str) -> ToolResult {
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -214,6 +215,7 @@ mod tests {
             status: "ok".to_string(),
             output: "{}".to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 

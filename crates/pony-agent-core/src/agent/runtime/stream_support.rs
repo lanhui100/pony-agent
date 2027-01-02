@@ -1517,6 +1517,7 @@ mod b010_timeout_signal_tests {
                 "error": serde_json::Value::Null,
             })
             .to_string(),
+            images: Vec::new(),
         }
     }
 
@@ -1534,6 +1535,7 @@ mod b010_timeout_signal_tests {
                 "error": { "code": "timeout", "kind": "timeout", "message": "超时" },
             })
             .to_string(),
+            images: Vec::new(),
         }
     }
 
@@ -1544,6 +1546,7 @@ mod b010_timeout_signal_tests {
             status: "ok".to_string(),
             duration_ms: 0,
             output: json!({ "ok": true, "exitCode": 0, "timedOut": false }).to_string(),
+            images: Vec::new(),
         }
     }
 
@@ -1840,6 +1843,7 @@ mod w1_pending_control_match_tests {
             status: "ok".to_string(),
             output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
             duration_ms: 5,
+            images: Vec::new(),
         };
         guard.observe_and_annotate(&search_call, &mut res1);
         let p1: serde_json::Value = serde_json::from_str(&res1.output).unwrap();
@@ -1852,6 +1856,7 @@ mod w1_pending_control_match_tests {
             status: "ok".to_string(),
             output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
             duration_ms: 4,
+            images: Vec::new(),
         };
         guard.observe_and_annotate(&glob_call, &mut res2);
         let p2: serde_json::Value = serde_json::from_str(&res2.output).unwrap();
@@ -1865,6 +1870,7 @@ mod w1_pending_control_match_tests {
             status: "ok".to_string(),
             output: serde_json::json!({ "matchCount": 3, "matches": ["a", "b", "c"] }).to_string(),
             duration_ms: 4,
+            images: Vec::new(),
         };
         guard.observe_and_annotate(&search_call, &mut res_hit);
         let mut res_after = ToolResult {
@@ -1872,6 +1878,7 @@ mod w1_pending_control_match_tests {
             status: "ok".to_string(),
             output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
             duration_ms: 4,
+            images: Vec::new(),
         };
         guard.observe_and_annotate(&search_call, &mut res_after);
         let p_after: serde_json::Value = serde_json::from_str(&res_after.output).unwrap();

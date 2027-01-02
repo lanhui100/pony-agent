@@ -90,6 +90,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => {
                     let code = if err.starts_with("subagent_recursion_denied") {
@@ -361,6 +362,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_WORKFLOW, "workflow_failed", err, None),
             },
@@ -419,6 +421,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             "result": res,
                         })),
                         duration_ms: 0,
+                        images: Vec::new(),
                     },
                     Err(err) => {
                         let code = if err.starts_with("delegation_model_not_in_pool") {
@@ -509,6 +512,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                     "wait": wait,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_LIST_AGENTS, "list_agents_failed", err, None),
         }
@@ -553,6 +557,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_SEND_MESSAGE, "send_failed", err, None),
             },
@@ -594,6 +599,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(TOOL_INTERRUPT_AGENT, "interrupt_failed", err, None),
             },
@@ -637,6 +643,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "result": res,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => {
                     let code = if caller.is_lead {
@@ -698,6 +705,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             "result": res,
                         })),
                         duration_ms: 0,
+                        images: Vec::new(),
                     },
                     Err(err) => error_result(TOOL_DRAIN_INBOX, "drain_failed", err, None),
                 }
@@ -757,6 +765,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                                 "write_scope_overlap_warnings": overlap_warnings,
                             })),
                             duration_ms: 0,
+                            images: Vec::new(),
                         }
                     }
                     Err(err) => error_result(TOOL_TEAM_TASK_CREATE, "task_create_failed", err, None),
@@ -841,6 +850,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "write_scope_overlap_warnings": overlap_warnings,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(err) => error_result(TOOL_TEAM_TASK_UPDATE, "task_update_failed", err, None),
@@ -878,6 +888,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_TEAM_TASK_LIST, "task_list_failed", err, None),
         }
@@ -924,6 +935,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                     "result": res,
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             },
             Err(err) => error_result(TOOL_TEAM_TASK_GET, "task_get_failed", err, None),
         }

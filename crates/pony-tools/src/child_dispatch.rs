@@ -547,6 +547,7 @@ fn execute_composite_shared(
                 status: "ok".to_string(),
                 output,
                 duration_ms: started.elapsed().as_millis() as u64,
+                images: Vec::new(),
             })
         }
         Err(error) => error.into_outcome(&request.descriptor_id),
@@ -604,6 +605,7 @@ fn not_started_outcome(request: &ChildDispatchRequest) -> ToolOutcome {
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     })
 }
 
@@ -621,6 +623,7 @@ fn child_panic_outcome() -> ToolOutcome {
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     })
 }
 

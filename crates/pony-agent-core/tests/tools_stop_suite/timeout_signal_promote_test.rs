@@ -83,6 +83,7 @@ fn promote_result(command: &str, timeout_ms: u64, job_id: &str) -> ToolResult {
             "summary": { "text": "（真实文案由 ④ 的真实 Run 验收，此处不复制）" }
         })
         .to_string(),
+        images: Vec::new(),
     }
 }
 
@@ -104,6 +105,7 @@ fn timeout_error_result(timeout_ms: u64) -> ToolResult {
             }
         })
         .to_string(),
+        images: Vec::new(),
     }
 }
 
@@ -292,6 +294,7 @@ fn promoted_run_result_guides_to_job_output() {
             status: result.status.clone(),
             duration_ms: result.duration_ms,
             output: result.output.clone(),
+            images: Vec::new(),
         },
     )
     .unwrap_or_else(|| {

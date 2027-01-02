@@ -115,6 +115,7 @@ impl ToolExecutor for NoopToolExecutor {
             status: "ok".to_string(),
             output: String::new(),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }

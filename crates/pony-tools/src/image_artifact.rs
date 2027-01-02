@@ -39,10 +39,30 @@ impl Default for ImageReadOptions {
         Self {
             max_width: 8_192,
             max_height: 8_192,
-            max_bytes: 2 * 1024 * 1024,
+            max_bytes: 8 * 1024 * 1024,
             include_bytes: false,
         }
     }
+}
+
+/// Build a bounded multimodal [`pony_protocol::tool_types::ToolResultImage`] from raw bytes
+/// without emitting a large JSON integer array in text output.
+#[must_use]
+pub fn build_tool_result_image(
+    artifact: &ImageArtifact,
+    max_bytes: usize,
+) -> Option<pony_protocol::tool_types::ToolResultImage> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let raw = artifact.bytes.as_deref()?;
+    if raw.is_empty() || raw.len() > max_bytes {
+        return None;
+    }
+    let encoded = STANDARD.encode(raw);
+    Some(pony_protocol::tool_types::ToolResultImage {
+        mime_type: artifact.mime_type.clone(),
+        data_url: format!("data:{};base64,{encoded}", artifact.mime_type),
+        path: Some(artifact.path.clone()),
+    })
 }
 
 /// A bounded, reference-based view of a workspace image.

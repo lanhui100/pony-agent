@@ -297,6 +297,7 @@ fn single_call_and_result() -> (ToolCall, ToolResult) {
             status: "ok".to_string(),
             output: "todos written".to_string(),
             duration_ms: 3,
+            images: Vec::new(),
         },
     )
 }

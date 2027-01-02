@@ -1188,12 +1188,32 @@ pub(super) fn extract_anthropic_tool_call(content: &[Value]) -> Option<ToolCall>
     extract_anthropic_tool_calls(content).into_iter().next()
 }
 
+#[cfg(test)]
 pub(super) fn openai_messages_with_tool_result(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     tool_call: &ToolCall,
     tool_result: &ToolResult,
+) -> Vec<Value> {
+    openai_messages_with_tool_result_with_vision(
+        request,
+        accumulated_messages,
+        assistant_message,
+        tool_call,
+        tool_result,
+        false,
+    )
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_messages_with_tool_result_with_vision(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+    supports_image_input: bool,
 ) -> Vec<Value> {
     let mut messages = if accumulated_messages.is_empty() {
         openai_request_messages(request)
@@ -1207,6 +1227,9 @@ pub(super) fn openai_messages_with_tool_result(
     ));
 
     messages.push(openai_followup_tool_result_message(tool_call, tool_result));
+    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], supports_image_input) {
+        messages.push(img_msg);
+    }
 
     (*accumulated_messages).clone_from(&messages);
 
@@ -1573,14 +1596,28 @@ pub fn provider_native_tool_results_messages_for_protocol(
     protocol: &ProviderProtocol,
     pairs: &[(&ToolCall, &ToolResult)],
 ) -> Vec<Value> {
+    provider_native_tool_results_messages_for_protocol_with_vision(protocol, pairs, true)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub fn provider_native_tool_results_messages_for_protocol_with_vision(
+    protocol: &ProviderProtocol,
+    pairs: &[(&ToolCall, &ToolResult)],
+    supports_image_input: bool,
+) -> Vec<Value> {
     if pairs.is_empty() {
         return Vec::new();
     }
     if !protocol.is_anthropic() {
-        return pairs
+        let mut out: Vec<Value> = pairs
             .iter()
             .map(|(tool_call, tool_result)| provider_native_tool_result_message(tool_call, tool_result))
             .collect();
+        let results: Vec<&ToolResult> = pairs.iter().map(|(_, r)| *r).collect();
+        if let Some(img_msg) = openai_tool_result_images_user_message(&results, supports_image_input) {
+            out.push(img_msg);
+        }
+        return out;
     }
 
     let blocks: Vec<Value> = pairs
@@ -1589,7 +1626,7 @@ pub fn provider_native_tool_results_messages_for_protocol(
             json!({
                 "type": "tool_result",
                 "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(tool_result),
+                "content": anthropic_tool_result_content_with_vision(tool_result, supports_image_input),
                 "is_error": tool_result.status != "ok"
             })
         })
@@ -1623,15 +1660,77 @@ pub(super) fn anthropic_native_assistant_message_from_parts(
     anthropic_native_assistant_message(&content)
 }
 
+#[cfg(test)]
 pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
+    anthropic_tool_result_content_with_vision(tool_result, false)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_tool_result_content_with_vision(
+    tool_result: &ToolResult,
+    supports_image_input: bool,
+) -> Value {
     let content = pony_protocol::tool_pruner::prune_tool_result_with_budget(
         &tool_result.output,
         PruneBudget::PROVIDER_FOLLOWUP,
     );
-    json!([{
+    let mut blocks = vec![json!({
         "type": "text",
         "text": content
-    }])
+    })];
+    if supports_image_input {
+        for image in &tool_result.images {
+            if let Some((_, data)) = image.data_url.split_once(',') {
+                if !data.is_empty() {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": image.mime_type,
+                            "data": data
+                        }
+                    }));
+                }
+            }
+        }
+    }
+    Value::Array(blocks)
+}
+
+/// Companion `user` multimodal message carrying OpenAI tool result images.
+/// Never attach images to `assistant` messages.
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_tool_result_images_user_message(
+    tool_results: &[&ToolResult],
+    supports_image_input: bool,
+) -> Option<Value> {
+    if !supports_image_input {
+        return None;
+    }
+    let mut content: Vec<Value> = Vec::new();
+    for result in tool_results {
+        for image in &result.images {
+            if image.data_url.is_empty() {
+                continue;
+            }
+            let label = image.path.as_deref().map_or_else(
+                || format!("Tool `{}` image:", result.tool_name),
+                |p| format!("Tool `{}` image ({p}):", result.tool_name),
+            );
+            content.push(json!({ "type": "text", "text": label }));
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": image.data_url }
+            }));
+        }
+    }
+    if content.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "role": "user",
+        "content": content
+    }))
 }
 
 // 工具结果修剪预算与格式单一真源在 `pony_protocol::tool_pruner`（ADR 0123）：
@@ -1716,12 +1815,32 @@ pub(super) fn json_value_kind(value: &Value) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(super) fn anthropic_messages_with_tool_result(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     tool_call: &ToolCall,
     tool_result: &ToolResult,
+) -> Vec<Value> {
+    anthropic_messages_with_tool_result_with_vision(
+        request,
+        accumulated_messages,
+        assistant_message,
+        tool_call,
+        tool_result,
+        false,
+    )
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_messages_with_tool_result_with_vision(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+    supports_image_input: bool,
 ) -> Vec<Value> {
     let mut messages = if accumulated_messages.is_empty() {
         anthropic_conversation_messages(request)
@@ -1742,7 +1861,7 @@ pub(super) fn anthropic_messages_with_tool_result(
             {
                 "type": "tool_result",
                 "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(tool_result),
+                "content": anthropic_tool_result_content_with_vision(tool_result, supports_image_input),
                 "is_error": tool_result.status != "ok"
             }
         ]
@@ -1838,6 +1957,17 @@ pub fn openai_messages_with_tool_results(
     calls: &[ToolCall],
     results: &[ToolResult],
 ) -> Result<Vec<Value>, String> {
+    openai_messages_with_tool_results_with_vision(messages, assistant, calls, results, false)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub fn openai_messages_with_tool_results_with_vision(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+    supports_image_input: bool,
+) -> Result<Vec<Value>, String> {
     if calls.len() != results.len() {
         return Err(format!(
             "tool_calls/tool_results length mismatch: calls={} results={}",
@@ -1851,8 +1981,12 @@ pub fn openai_messages_with_tool_results(
         Some(assistant),
         calls,
     ));
+    let result_refs: Vec<&ToolResult> = results.iter().collect();
     for (call, result) in calls.iter().zip(results.iter()) {
         out.push(openai_followup_tool_result_message(call, result));
+    }
+    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, supports_image_input) {
+        out.push(img_msg);
     }
     Ok(out)
 }
@@ -1918,6 +2052,17 @@ pub fn anthropic_messages_with_tool_results(
     calls: &[ToolCall],
     results: &[ToolResult],
 ) -> Result<Vec<Value>, String> {
+    anthropic_messages_with_tool_results_with_vision(messages, assistant, calls, results, false)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub fn anthropic_messages_with_tool_results_with_vision(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+    supports_image_input: bool,
+) -> Result<Vec<Value>, String> {
     if calls.len() != results.len() {
         return Err(format!(
             "tool_calls/tool_results length mismatch: calls={} results={}",
@@ -1938,7 +2083,7 @@ pub fn anthropic_messages_with_tool_results(
             json!({
                 "type": "tool_result",
                 "tool_use_id": call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(result),
+                "content": anthropic_tool_result_content_with_vision(result, supports_image_input),
                 "is_error": result.status != "ok"
             })
         })
@@ -1951,12 +2096,14 @@ pub fn anthropic_messages_with_tool_results(
 ///
 /// 基础转录口径与 1:1 路径一致：`accumulated_messages` 为空时用请求自带的消息，
 /// 否则在其后追加；构造完成后 `accumulated_messages` 更新为本次完整转录。
-pub(super) fn openai_followup_messages_for_tool_results(
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_followup_messages_for_tool_results_with_vision(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     let base = if accumulated_messages.is_empty() {
         openai_request_messages(request)
@@ -1966,11 +2113,12 @@ pub(super) fn openai_followup_messages_for_tool_results(
     // D1b 构造器要求 `&Value`：缺失 assistant 时用 `Null` 触发「按 calls 重建」分支
     // （与 1:1 路径 `assistant_message=None` 的合成形态一致）。
     let assistant = assistant_message.cloned().unwrap_or(Value::Null);
-    let messages = normalize_openai_messages(openai_messages_with_tool_results(
+    let messages = normalize_openai_messages(openai_messages_with_tool_results_with_vision(
         &base,
         &assistant,
         calls,
         results,
+        supports_image_input,
     )?);
     (*accumulated_messages).clone_from(&messages);
     Ok(messages)
@@ -1978,12 +2126,14 @@ pub(super) fn openai_followup_messages_for_tool_results(
 
 /// D2：批量回填的 Anthropic 转录（基础转录 + 1 assistant 含全部 tool_use + 1 user 含 N 个
 /// `tool_result`），并写回累积转录。基础转录口径与 1:1 路径一致。
-pub(super) fn anthropic_followup_messages_for_tool_results(
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_followup_messages_for_tool_results_with_vision(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     let base = if accumulated_messages.is_empty() {
         anthropic_conversation_messages(request)
@@ -1991,7 +2141,13 @@ pub(super) fn anthropic_followup_messages_for_tool_results(
         accumulated_messages.clone()
     };
     let assistant = assistant_message.cloned().unwrap_or(Value::Null);
-    let messages = anthropic_messages_with_tool_results(&base, &assistant, calls, results)?;
+    let messages = anthropic_messages_with_tool_results_with_vision(
+        &base,
+        &assistant,
+        calls,
+        results,
+        supports_image_input,
+    )?;
     (*accumulated_messages).clone_from(&messages);
     Ok(messages)
 }
@@ -2306,5 +2462,170 @@ mod phase3_wire_format_tests {
             body["max_tokens"], 128_000,
             "Anthropic Messages 协议强制要求 max_tokens，0 哨兵取兜底值"
         );
+    }
+
+    #[test]
+    fn anthropic_tool_result_includes_image_block_only_when_vision_enabled() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "Loaded screen.png".to_string(),
+            duration_ms: 10,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("screen.png".to_string()),
+            }],
+        };
+
+        let vision_content = anthropic_tool_result_content_with_vision(&result, true);
+        let blocks = vision_content.as_array().expect("content must be array");
+        assert!(blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("text")));
+        let img = blocks
+            .iter()
+            .find(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+            .expect("image block must be included when supports_image_input == true");
+        assert_eq!(img["source"]["type"], "base64");
+        assert_eq!(img["source"]["media_type"], "image/png");
+        assert_eq!(img["source"]["data"], "iVBORw0KGgo=");
+
+        let non_vision_content = anthropic_tool_result_content_with_vision(&result, false);
+        let nv_blocks = non_vision_content.as_array().expect("content must be array");
+        assert!(!nv_blocks
+            .iter()
+            .any(|b| b.get("type").and_then(Value::as_str) == Some("image")));
+    }
+
+    #[test]
+    fn openai_tool_result_never_injects_images_into_assistant_and_strips_when_non_vision() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let call = ToolCall {
+            call_id: Some("call_img_1".to_string()),
+            name: "view_image".to_string(),
+            arguments: json!({ "path": "screen.png" }),
+            plan: None,
+        };
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "Loaded screen.png".to_string(),
+            duration_ms: 10,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("screen.png".to_string()),
+            }],
+        };
+
+        let vision_msgs = provider_native_tool_results_messages_for_protocol_with_vision(
+            &ProviderProtocol::OpenAiCompletions,
+            &[(&call, &result)],
+            true,
+        );
+        assert!(
+            vision_msgs
+                .iter()
+                .any(|m| m.get("role").and_then(Value::as_str) == Some("user")
+                    && m.to_string().contains("iVBORw0KGgo=")),
+            "vision-enabled OpenAI tool result should append companion user image message"
+        );
+        for msg in &vision_msgs {
+            assert_ne!(msg.get("role").and_then(Value::as_str), Some("assistant"));
+        }
+
+        let non_vision_msgs = provider_native_tool_results_messages_for_protocol_with_vision(
+            &ProviderProtocol::OpenAiCompletions,
+            &[(&call, &result)],
+            false,
+        );
+        for msg in &non_vision_msgs {
+            let serialized = msg.to_string();
+            assert!(!serialized.contains("image_url"));
+            assert!(!serialized.contains("iVBORw0KGgo="));
+        }
+    }
+
+    #[test]
+    fn openai_messages_with_tool_results_gates_images_on_vision_capability() {
+        use pony_protocol::tool_types::ToolResultImage;
+
+        let base = vec![json!({ "role": "user", "content": "inspect image" })];
+        let call = ToolCall {
+            call_id: Some("call_v1".to_string()),
+            name: "view_image".to_string(),
+            arguments: json!({ "path": "shot.png" }),
+            plan: None,
+        };
+        let assistant = json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "call_v1",
+                "type": "function",
+                "function": { "name": "view_image", "arguments": "{\"path\":\"shot.png\"}" }
+            }]
+        });
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "ok".to_string(),
+            duration_ms: 1,
+            images: vec![ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("shot.png".to_string()),
+            }],
+        };
+
+        let on = openai_messages_with_tool_results_with_vision(
+            &base, &assistant, &[call.clone()], &[result.clone()], true,
+        )
+        .expect("vision batch messages");
+        assert!(on.iter().any(|m| m["role"] == "user" && m.to_string().contains("image_url")));
+
+        let off = openai_messages_with_tool_results(&base, &assistant, &[call], &[result])
+            .expect("fail-closed batch messages");
+        assert!(!off.iter().any(|m| m.to_string().contains("image_url")));
+    }
+
+    #[test]
+    fn anthropic_messages_with_tool_results_gates_images_on_vision_capability() {
+        let base = vec![json!({"role": "user", "content": "check"})];
+        let assistant = json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "view_image", "input": {"path": "shot.png"}}]
+        });
+        let call = ToolCall {
+            name: "view_image".to_string(),
+            arguments: json!({"path": "shot.png"}),
+            call_id: Some("tu_1".to_string()),
+            plan: None,
+        };
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "ok".to_string(),
+            duration_ms: 1,
+            images: vec![pony_protocol::tool_types::ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("shot.png".to_string()),
+            }],
+        };
+
+        let on = anthropic_messages_with_tool_results_with_vision(
+            &base, &assistant, &[call.clone()], &[result.clone()], true,
+        )
+        .expect("vision anthropic batch messages");
+        assert!(serde_json::to_string(&on).expect("json").contains("\"type\":\"image\""));
+
+        let off = anthropic_messages_with_tool_results(&base, &assistant, &[call], &[result])
+            .expect("fail-closed anthropic batch messages");
+        assert!(!serde_json::to_string(&off).expect("json").contains("\"type\":\"image\""));
     }
 }

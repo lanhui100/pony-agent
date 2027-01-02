@@ -28,6 +28,7 @@ fn anthropic_tool_turn_transcript_uses_native_tool_blocks() {
             status: "ok".to_string(),
             output: "Cargo.toml\nsrc".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         },
     };
     let response = ProviderResponse {
@@ -1176,6 +1177,7 @@ fn tool_failure_signal_skips_success_and_pending_control() {
                 status: "ok".to_string(),
                 output: "{}".to_string(),
                 duration_ms: 0,
+                images: Vec::new(),
             }
         ),
         None
@@ -1189,6 +1191,7 @@ fn tool_failure_signal_skips_success_and_pending_control() {
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     assert_eq!(
         tool_failure_signal(&call, &failing),
@@ -1207,6 +1210,7 @@ fn tool_failure_signal_skips_success_and_pending_control() {
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     assert_eq!(tool_failure_signal(&call, &pending), None);
     // 非结构化错误 output → None
@@ -1218,6 +1222,7 @@ fn tool_failure_signal_skips_success_and_pending_control() {
                 status: "error".to_string(),
                 output: "boom".to_string(),
                 duration_ms: 0,
+                images: Vec::new(),
             }
         ),
         None
@@ -1256,6 +1261,7 @@ fn consecutive_failure_tracker_exempts_non_zero_exit_from_same_tool_count_but_ke
         })
         .to_string(),
         duration_ms: 10,
+        images: Vec::new(),
     };
     let denied_result = ToolResult {
         tool_name: "Run".to_string(),
@@ -1270,6 +1276,7 @@ fn consecutive_failure_tracker_exempts_non_zero_exit_from_same_tool_count_but_ke
         })
         .to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
 
     // 2 次 command_denied 后执行合法命令返回 non_zero_exit：工具已实际拉起执行，same_tool_count 归零。
@@ -1497,6 +1504,7 @@ fn composite_control_outcome_pending_matches_runtime_suspend() {
         })
         .to_string(),
         duration_ms: 8,
+        images: Vec::new(),
     };
     assert!(super::tool_result_control_outcome_pending(
         &composite_pending
@@ -1522,6 +1530,7 @@ fn composite_control_outcome_pending_matches_runtime_suspend() {
         })
         .to_string(),
         duration_ms: 8,
+        images: Vec::new(),
     };
     assert!(super::tool_result_control_outcome_pending(
         &composite_with_real_error
@@ -1553,6 +1562,7 @@ fn composite_control_outcome_pending_matches_runtime_suspend() {
         })
         .to_string(),
         duration_ms: 8,
+        images: Vec::new(),
     };
     assert!(super::tool_result_control_outcome_pending(
         &composite_partial_ok

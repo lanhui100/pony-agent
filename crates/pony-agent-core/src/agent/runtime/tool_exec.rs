@@ -539,6 +539,7 @@ impl AgentRuntime {
                 })
                 .to_string(),
                 duration_ms: 0,
+                images: Vec::new(),
             };
             return (
                 tool_result,
@@ -693,6 +694,7 @@ impl AgentRuntime {
             }))
             .unwrap_or_else(|_| "{}".to_string()),
             duration_ms: 0,
+            images: Vec::new(),
         };
 
         (tool_result, invocation_record)
@@ -973,6 +975,7 @@ impl AgentRuntime {
             }))
             .unwrap_or_else(|_| "{}".to_string()),
             duration_ms: 0,
+            images: Vec::new(),
         };
 
         (tool_result, invocation_record)

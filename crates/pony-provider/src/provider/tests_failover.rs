@@ -55,6 +55,7 @@ fn make_test_tool_result(_id: &str, name: &str) -> ToolResult {
         status: "ok".to_string(),
         output: "file content".to_string(),
         duration_ms: 1,
+        images: Vec::new(),
     }
 }
 

@@ -165,6 +165,7 @@ pub fn run() {
             session::session_unarchive,
             workspace::get_workspace_root,
             workspace::import_attachment,
+            workspace::import_attachment_from_path,
             workspace::load_attachment_image_data_url,
             workspace::workspace_list,
             workspace::workspace_create,

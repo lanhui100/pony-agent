@@ -831,6 +831,8 @@ impl ProviderManager {
         let executor = self.with_aggregate_sync_deadline();
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let tool_result_cow = self.sanitize_tool_result(tool_result);
+        let tool_result = tool_result_cow.as_ref();
         provider_log(format!(
             "followup:start mode=sync requested={} provider={} protocol={} model={} tool={} tool_status={} tool_output_preview={} ",
             self.config.requested_name,
@@ -1003,6 +1005,8 @@ impl ProviderManager {
         // （180s 每轮预算只约束同步调用；流式 attempt 沿用 guard 的取消预算）。
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let tool_result_cow = self.sanitize_tool_result(tool_result);
+        let tool_result = tool_result_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
             let response = match self.continue_with_tool_result(
                 request,
@@ -1118,6 +1122,8 @@ impl ProviderManager {
         let executor = self.with_aggregate_sync_deadline();
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let results_cow = self.sanitize_tool_results(results);
+        let results = results_cow.as_ref();
         provider_log(format!(
             "followup:start mode=sync-batch requested={} provider={} protocol={} model={} calls={} ",
             self.config.requested_name,
@@ -1241,53 +1247,58 @@ impl ProviderManager {
             if calls.len() == 1 {
                 match self.config.protocol {
                     ProviderProtocol::OpenAiCompletions => {
-                        let messages = normalize_openai_messages(openai_messages_with_tool_result(
+                        let messages = normalize_openai_messages(openai_messages_with_tool_result_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             &calls[0],
                             &results[0],
+                            self.supports_image_input(),
                         ));
                         acc = messages;
                     }
                     ProviderProtocol::OpenAiResponses => {
-                        let messages = openai_messages_with_tool_result(
+                        let messages = openai_messages_with_tool_result_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             &calls[0],
                             &results[0],
+                            self.supports_image_input(),
                         );
                         acc = messages;
                     }
                     ProviderProtocol::AnthropicMessages => {
-                        let _ = anthropic_messages_with_tool_result(
+                        let _ = anthropic_messages_with_tool_result_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             &calls[0],
                             &results[0],
+                            self.supports_image_input(),
                         );
                     }
                 }
             } else {
                 match self.config.protocol {
                     ProviderProtocol::OpenAiCompletions | ProviderProtocol::OpenAiResponses => {
-                        let _ = openai_followup_messages_for_tool_results(
+                        let _ = openai_followup_messages_for_tool_results_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             calls,
                             results,
+                            self.supports_image_input(),
                         )?;
                     }
                     ProviderProtocol::AnthropicMessages => {
-                        let _ = anthropic_followup_messages_for_tool_results(
+                        let _ = anthropic_followup_messages_for_tool_results_with_vision(
                             request,
                             &mut acc,
                             assistant_message.as_ref(),
                             calls,
                             results,
+                            self.supports_image_input(),
                         )?;
                     }
                 }
@@ -1316,12 +1327,13 @@ impl ProviderManager {
             request.model,
             calls.len()
         ));
-        let messages = openai_followup_messages_for_tool_results(
+        let messages = openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         {
             let tool_call_ids = calls
@@ -1383,12 +1395,13 @@ impl ProviderManager {
             request.model,
             calls.len()
         ));
-        let messages = openai_followup_messages_for_tool_results(
+        let messages = openai_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let mut conversion_request = request.clone();
         conversion_request.native_messages = messages;
@@ -1445,12 +1458,13 @@ impl ProviderManager {
             request.model,
             calls.len()
         ));
-        let messages = anthropic_followup_messages_for_tool_results(
+        let messages = anthropic_followup_messages_for_tool_results_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let body = with_anthropic_request_options(
             json!({
@@ -1533,12 +1547,13 @@ impl ProviderManager {
             "request:openai followup-sync endpoint={} model={} tool={}",
             endpoint, request.model, tool_call.name
         ));
-        let messages = normalize_openai_messages(openai_messages_with_tool_result(
+        let messages = normalize_openai_messages(openai_messages_with_tool_result_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             tool_call,
             tool_result,
+            self.supports_image_input(),
         ));
         {
             let tool_call_id = tool_call
@@ -1614,6 +1629,7 @@ impl ProviderManager {
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let tool_call_ids = calls
             .iter()
@@ -1679,7 +1695,7 @@ impl ProviderManager {
             json!({
                 "model": request.model,
                 "system": anthropic_system_payload(&request.input),
-                "messages": anthropic_messages_with_tool_result(request, accumulated_messages, assistant_message, tool_call, tool_result),
+                "messages": anthropic_messages_with_tool_result_with_vision(request, accumulated_messages, assistant_message, tool_call, tool_result, self.supports_image_input()),
                 "temperature": request.temperature,
                 "max_tokens": request.max_output_tokens,
                 "tools": anthropic_tools_payload(tools),
@@ -1767,20 +1783,22 @@ impl ProviderManager {
             ));
         }
         let messages = if calls.len() == 1 && results.len() == 1 {
-            anthropic_messages_with_tool_result(
+            anthropic_messages_with_tool_result_with_vision(
                 request,
                 accumulated_messages,
                 assistant_message,
                 &calls[0],
                 &results[0],
+                self.supports_image_input(),
             )
         } else {
-            anthropic_followup_messages_for_tool_results(
+            anthropic_followup_messages_for_tool_results_with_vision(
                 request,
                 accumulated_messages,
                 assistant_message,
                 calls,
                 results,
+                self.supports_image_input(),
             )?
         };
         let body = with_anthropic_request_options(
@@ -1940,12 +1958,13 @@ impl ProviderManager {
         ));
         // 与 completions 相同的 chat 形态中枢：累积转录 + assistant + tool result，
         // 转换到 Responses input 只发生在请求边界（build_responses_request_body）。
-        let messages = openai_messages_with_tool_result(
+        let messages = openai_messages_with_tool_result_with_vision(
             request,
             accumulated_messages,
             assistant_message,
             tool_call,
             tool_result,
+            self.supports_image_input(),
         );
         {
             let call_id = tool_call
@@ -2033,6 +2052,7 @@ impl ProviderManager {
             assistant_message,
             calls,
             results,
+            self.supports_image_input(),
         )?;
         let mut conversion_request = request.clone();
         conversion_request.native_messages = messages;

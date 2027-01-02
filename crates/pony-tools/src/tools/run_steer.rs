@@ -99,6 +99,7 @@ pub(super) fn promote_run_by_steer(input: SteerPromoteInput<'_>) -> ToolResult {
                     }
                 })),
                 duration_ms,
+                images: Vec::new(),
             },
             Err(error) => {
                 pony_observability::otel::log::log_json_with_fields(

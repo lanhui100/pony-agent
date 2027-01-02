@@ -1864,6 +1864,7 @@ fn run_turn_stops_followup_after_consecutive_identical_tool_failures() {
                 })
                 .to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             }
         }
     }

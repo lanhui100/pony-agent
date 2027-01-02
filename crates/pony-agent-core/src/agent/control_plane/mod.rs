@@ -87,8 +87,10 @@ fn default_workspace_root() -> String {
 /// watchdog 兜底 failed trace 拿不到历史 user 消息时的占位（契约允许占位）。
 const WATCHDOG_USER_MESSAGE_PLACEHOLDER: &str = "[watchdog-timeout]";
 
+mod attachment_import;
 mod recording_sink;
 mod types;
+pub use attachment_import::ImportedPathAttachmentInfo;
 pub(crate) use recording_sink::RecordingTurnEventSink;
 pub use types::*;
 

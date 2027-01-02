@@ -61,6 +61,7 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "export_flight_recorder_snapshot",
     "open_diagnostics_dir",
     "fetch_latest_release_manifest",
+    "import_attachment_from_path",
     "plugin:updater|check",
     "plugin:updater|download_and_install",
     "plugin:process|restart",

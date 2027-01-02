@@ -1630,6 +1630,7 @@ fn build_ok_result_with_final_text(
             format!("{{\"ok\":true,\"tool\":\"acp_delegate\",\"warnings\":[\"序列化输出失败：{error}\"]}}")
         }),
         duration_ms: started.elapsed().as_millis() as u64,
+        images: Vec::new(),
     }
 }
 
@@ -1680,6 +1681,7 @@ fn build_failure_result_with_retry(
             format!("{{\"ok\":false,\"tool\":\"acp_delegate\",\"error\":{{\"code\":\"{code}\",\"kind\":\"{code}\",\"message\":\"序列化输出失败：{error}\"}}}}")
         }),
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        images: Vec::new(),
     }
 }
 

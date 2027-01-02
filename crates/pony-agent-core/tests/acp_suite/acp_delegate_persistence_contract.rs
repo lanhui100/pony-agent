@@ -411,6 +411,7 @@ impl ToolExecutor for FixedExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"a.rs\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }

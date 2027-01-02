@@ -464,6 +464,7 @@ impl CompositeToolHandler for GatherContextComposite {
                         "skippedPaths": skipped_paths,
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 };
                 entries.push(NestedEntry {
                     index: gathered_count,
@@ -1323,6 +1324,7 @@ fn aborted_outcome(tool_name: &str, code: &str, message: String) -> ToolOutcome 
             },
         })),
         duration_ms: 0,
+        images: Vec::new(),
     })
 }
 
@@ -1345,6 +1347,7 @@ fn error_result(tool_name: &str, code: &str, message: String) -> ToolResult {
             }
         })),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -1354,6 +1357,7 @@ fn ok_tool_result(tool_name: &str, payload: Value) -> ToolResult {
         status: "ok".to_string(),
         output: json_string(payload),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 

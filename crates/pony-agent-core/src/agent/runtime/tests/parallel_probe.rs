@@ -142,6 +142,7 @@ impl crate::agent::tools::ToolExecutor for ConcurrencyProbeToolExecutor {
                 })
                 .to_string(),
                 duration_ms: 0,
+                images: Vec::new(),
             };
         }
         crate::agent::tools::ToolResult {
@@ -150,7 +151,7 @@ impl crate::agent::tools::ToolExecutor for ConcurrencyProbeToolExecutor {
             // 结果自带「被执行的是哪个调用」的证据：并发下完成顺序不定，回填后仍须与调用一一对应。
             output: json!({ "executed": call.name, "arguments": call.arguments }).to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
-

@@ -131,6 +131,7 @@ fn provider_with(protocol: ProviderProtocol, supports_reasoning: bool) -> Provid
             supports_image_output: false,
             supports_video_output: false,
             supports_audio_output: false,
+            supports_pdf_input: false,
         },
     })
 }
