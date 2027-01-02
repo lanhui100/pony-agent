@@ -258,7 +258,9 @@ fn drawer_agents_tab_reads_attached_control_plane_team_registry() {
     crate::tui::status_bar::sync_task_glance(&mut state, &control_plane);
     let before_lines = task_center::content_lines(&state);
     assert!(
-        !before_lines.iter().any(|(text, _)| text.contains("claire") || text.contains("核对 TUI 面板")),
+        !before_lines.iter().any(|(text, _)| {
+            text.contains("Claire") || text.contains("claire") || text.contains("核对 TUI 面板")
+        }),
         "未绑定前不应穿透读取私有 TeamRegistry：{before_lines:?}"
     );
 
@@ -266,7 +268,7 @@ fn drawer_agents_tab_reads_attached_control_plane_team_registry() {
     crate::tui::status_bar::sync_task_glance(&mut state, &control_plane);
     let lines = task_center::content_lines(&state);
     assert!(
-        lines.iter().any(|(text, _)| text.contains("claire") && text.contains("存储")),
+        lines.iter().any(|(text, _)| text.contains("Claire") && text.contains("存储")),
         "Agents 页签必须从控制面绑定的 TeamRegistry 显示队友：{lines:?}"
     );
     assert!(
