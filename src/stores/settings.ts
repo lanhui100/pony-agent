@@ -21,6 +21,28 @@ const DEFAULT_SETTINGS: AppSettings = {
  */
 export const SUBAGENT_MAX_CONCURRENT_DEFAULT = 4;
 export const SUBAGENT_MAX_CONCURRENT_CEILING = 8;
+export const SHOW_REASONING_STORAGE_KEY = "pony-agent.ui.show-reasoning-content";
+
+function readShowReasoningStorage(): boolean | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SHOW_REASONING_STORAGE_KEY);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function syncShowReasoningStorage(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SHOW_REASONING_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {
+    // Ignore storage write errors in restricted webviews.
+  }
+}
 
 type SettingsState = {
   settings: AppSettings;
@@ -60,6 +82,9 @@ export const useSettingsStore = defineStore("settings", {
     /** 后端性能飞行记录仪默认开启（仅显式 false 时关闭）。 */
     effectiveFlightRecorderEnabled: (state): boolean =>
       state.settings.flightRecorderEnabled !== false,
+    /** 思考过程显示开关默认关闭（仅显式 true 时开启）。 */
+    effectiveShowReasoningContent: (state): boolean =>
+      state.settings.showReasoningContent === true,
   },
   actions: {
     async loadSettings() {
@@ -69,13 +94,23 @@ export const useSettingsStore = defineStore("settings", {
 
       try {
         if (!isTauriAvailable()) {
-          this.settings = { ...DEFAULT_SETTINGS };
+          const storedShowReasoning = readShowReasoningStorage();
+          this.settings =
+            storedShowReasoning === null
+              ? { ...DEFAULT_SETTINGS }
+              : { ...DEFAULT_SETTINGS, showReasoningContent: storedShowReasoning };
           this.notice = "当前是浏览器预览模式，设置仅保留在当前页面会话中。";
           return;
         }
 
         const settings = await safeInvoke<AppSettings>("load_app_settings");
-        this.settings = normalizeAppSettings(settings);
+        const normalized = normalizeAppSettings(settings);
+        if (typeof normalized.showReasoningContent === "boolean") {
+          syncShowReasoningStorage(normalized.showReasoningContent);
+        } else if (readShowReasoningStorage() === true) {
+          normalized.showReasoningContent = true;
+        }
+        this.settings = normalized;
       } catch (error) {
         this.error = `加载应用设置失败：${String(error)}`;
       } finally {
@@ -163,6 +198,22 @@ export const useSettingsStore = defineStore("settings", {
         this.settings.flightRecorderEnabled = previous;
       }
     },
+    async setShowReasoningContent(enabled: boolean) {
+      if ((this.settings.showReasoningContent === true) === enabled) {
+        return;
+      }
+
+      const previous = this.settings.showReasoningContent;
+      this.settings.showReasoningContent = enabled;
+      await this.saveSettings();
+
+      if (this.error) {
+        this.settings.showReasoningContent = previous;
+        return;
+      }
+
+      syncShowReasoningStorage(enabled);
+    },
     /**
      * B125：保存子代理并发上限（越界值 clamp 到 1..=8，与后端同一口径）。
      * 失败回滚到保存前值，避免界面显示未真正生效的上限。
@@ -207,6 +258,10 @@ function normalizeAppSettings(settings?: Partial<AppSettings> | null): AppSettin
     flightRecorderEnabled:
       typeof settings?.flightRecorderEnabled === "boolean"
         ? settings.flightRecorderEnabled
+        : undefined,
+    showReasoningContent:
+      typeof settings?.showReasoningContent === "boolean"
+        ? settings.showReasoningContent
         : undefined,
   } as AppSettings;
 }

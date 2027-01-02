@@ -237,7 +237,20 @@ function openExa() {
 // 持久化复用既有 save_app_settings 通道（不新增 Tauri 命令）；core 侧 gate 由 Rust 落地。
 const traceReportingError = ref<string | null>(null);
 const flightRecorderError = ref<string | null>(null);
+const showReasoningError = ref<string | null>(null);
 const flightRecorderEnabled = computed(() => settingsStore.effectiveFlightRecorderEnabled);
+const showReasoningContent = computed(() => settingsStore.effectiveShowReasoningContent);
+
+async function toggleShowReasoningContent(enabled: boolean) {
+  if (showReasoningContent.value === enabled) return;
+
+  showReasoningError.value = null;
+  await settingsStore.setShowReasoningContent(enabled);
+
+  if (settingsStore.error) {
+    showReasoningError.value = "开关保存失败，已恢复原状态，请重试。";
+  }
+}
 
 async function toggleAgentTraceReporting(enabled: boolean) {
   if (settings.value.agentTraceReporting === enabled) return;
@@ -392,6 +405,32 @@ async function commitSubagentConcurrency() {
               <span class="block text-[12px] opacity-80">仅保留 Run/Read/Edit/Write 核心工具与精简提示词，适合前沿强模型</span>
             </span>
           </button>
+        </div>
+      </div>
+
+      <!-- 思考过程显示开关：与对话输入区菜单的「显示思考」共享同一设置并落盘。 -->
+      <div class="max-w-[680px] space-y-2" data-testid="config-show-reasoning-section">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span class="block text-[13px] font-medium text-stone-900">显示思考过程</span>
+            <span class="block text-[11px] text-stone-500">在对话时间线中展示模型的思考推理内容</span>
+          </div>
+          <Switch
+            :model-value="showReasoningContent"
+            :disabled="saving"
+            aria-label="显示思考过程"
+            data-testid="config-show-reasoning-switch"
+            @update:model-value="toggleShowReasoningContent($event)"
+          />
+        </div>
+
+        <div
+          v-if="showReasoningError"
+          class="flex items-center gap-1.5 text-[12px] text-rose-600"
+          data-testid="config-show-reasoning-error"
+        >
+          <TriangleAlert class="h-3.5 w-3.5 shrink-0" />
+          {{ showReasoningError }}
         </div>
       </div>
 

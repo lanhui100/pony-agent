@@ -5,6 +5,7 @@ import { storeToRefs } from "pinia";
 import { ArrowDown, RotateCcw } from "lucide-vue-next";
 import type { ChatMessage, ConversationCheckpointEntry, HistoryNode, TraceTimelineEntry } from "@/types/runtime";
 import { useRuntimeStore } from "@/stores/runtime";
+import { SHOW_REASONING_STORAGE_KEY, useSettingsStore } from "@/stores/settings";
 import { useTimelineAutoScroll } from "@/lib/useTimelineAutoScroll";
 import { isWorkspaceScrollDebugEnabled } from "@/lib/runtime/utils";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
@@ -46,6 +47,7 @@ const {
 const SYNTHETIC_KEEP_NODE_PREFIX = "synthetic-keep-";
 
 const runtimeStore = useRuntimeStore();
+const settingsStore = useSettingsStore();
 const runtimeStoreSessionList = storeToRefs(runtimeStore).sessionList;
 const showShortcutsModal = ref(false);
 
@@ -92,7 +94,7 @@ function isTransientSessionOverview(session: {
   );
 }
 
-const showReasoningContent = ref(false);
+const showReasoningContent = ref(settingsStore.effectiveShowReasoningContent);
 const hideProcess = ref(false);
 const workspaceContentColumnRef = ref<HTMLElement | null>(null);
 const ROLLBACK_PROGRESS_MIN_VISIBLE_MS = 0;
@@ -114,7 +116,6 @@ const latestAgentMessageRef = ref<HTMLElement | null>(null);
 const scrollToLatestHovered = ref(false);
 let hoverDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let streamingPresentationTimer: ReturnType<typeof setTimeout> | null = null;
-const SHOW_REASONING_STORAGE_KEY = "pony-agent.ui.show-reasoning-content";
 const HIDE_PROCESS_STORAGE_KEY = "pony-agent.ui.hide-process";
 const STREAM_RENDER_DISABLE_STORAGE_KEY = "pony-agent.stream-render.disable-optimization";
 const STREAM_RENDER_CONFIG_CHANGED_EVENT = "pony:stream-render-config-changed";
@@ -1129,6 +1130,7 @@ function setComposerShellRef(element: unknown) {
 
 function onShowReasoningContentChange(value: boolean) {
   showReasoningContent.value = value;
+  void settingsStore.setShowReasoningContent(value);
 }
 
 function onHideProcessChange(value: boolean) {
@@ -1246,7 +1248,11 @@ onMounted(() => {
   // 运行期会抛 ReferenceError 打断挂载。此处按「挂载即初始态」处理，语义与未实现一致。
   if (typeof window !== "undefined") {
     try {
-      showReasoningContent.value = window.localStorage.getItem(SHOW_REASONING_STORAGE_KEY) === "true";
+      if (typeof settingsStore.settings.showReasoningContent === "boolean") {
+        showReasoningContent.value = settingsStore.settings.showReasoningContent;
+      } else {
+        showReasoningContent.value = window.localStorage.getItem(SHOW_REASONING_STORAGE_KEY) === "true";
+      }
       hideProcess.value = window.localStorage.getItem(HIDE_PROCESS_STORAGE_KEY) === "true";
     } catch {
       // Ignore storage access errors in restricted webviews.
@@ -1341,6 +1347,15 @@ watch(
     }
   },
   { flush: "pre", immediate: true }
+);
+
+watch(
+  () => settingsStore.settings.showReasoningContent,
+  (value) => {
+    if (typeof value === "boolean" && showReasoningContent.value !== value) {
+      showReasoningContent.value = value;
+    }
+  }
 );
 
 watch(showReasoningContent, (value) => {
