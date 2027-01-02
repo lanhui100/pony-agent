@@ -42,6 +42,15 @@ pub struct WebTurnEventSink {
     retry_seq: AtomicU64,
 }
 
+impl std::fmt::Debug for WebTurnEventSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebTurnEventSink")
+            .field("session_id", &self.session_id)
+            .field("retry_seq", &self.retry_seq.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 impl WebTurnEventSink {
     #[must_use]
     pub fn new(plane: Arc<HostControlPlane>, session_id: String) -> Self {
@@ -52,10 +61,10 @@ impl WebTurnEventSink {
         }
     }
 
-    pub fn emit_retry(&self, payload: TurnRetryPayload) {
+    pub fn emit_retry(&self, payload: &TurnRetryPayload) {
         let seq = self.retry_seq.fetch_add(1, Ordering::Relaxed);
         let event_id = format!("{}:retry-{seq}", payload.turn_id);
-        let value = match serde_json::to_value(&payload) {
+        let value = match serde_json::to_value(payload) {
             Ok(v) => v,
             Err(err) => {
                 eprintln!("[pony-web][stream] failed to serialize turn:retry payload: {err}");
@@ -91,7 +100,7 @@ fn install_turn_retry_observer(
     session_id: String,
 ) -> RetryObserverGuard {
     install_retry_observer(Box::new(move |notice: &RetryNotice| {
-        sink.emit_retry(TurnRetryPayload {
+        sink.emit_retry(&TurnRetryPayload {
             turn_id: turn_id.clone(),
             session_id: session_id.clone(),
             attempt: notice.attempt,
@@ -114,7 +123,7 @@ impl Drop for SinkCleanupGuard {
 }
 
 /// 在 `prepare_*` 之后、`spawn` 之前同步注册 sink，消除"turn 已可 stop 但无 sink"的窗口。
-fn register_and_spawn_stream(plane: Arc<HostControlPlane>, prepared: PreparedGraphRunStream) {
+fn register_and_spawn_stream(plane: &Arc<HostControlPlane>, prepared: PreparedGraphRunStream) {
     let turn_id = prepared.turn_id.clone();
     let session_id = prepared
         .input
@@ -122,14 +131,14 @@ fn register_and_spawn_stream(plane: Arc<HostControlPlane>, prepared: PreparedGra
         .clone()
         .unwrap_or_else(|| prepared.run_id.clone());
     let sink = Arc::new(WebTurnEventSink::new(
-        Arc::clone(&plane),
+        Arc::clone(plane),
         session_id.clone(),
     ));
     plane.register_turn_event_sink(&turn_id, Arc::clone(&sink));
 
-    let plane_for_task = Arc::clone(&plane);
+    let plane_for_task = Arc::clone(plane);
     let turn_for_task = turn_id.clone();
-    let session_for_task = session_id.clone();
+    let session_for_task = session_id;
     tokio::spawn(async move {
         let _cleanup = SinkCleanupGuard {
             plane: Arc::clone(&plane_for_task),
@@ -243,7 +252,7 @@ async fn handle_start_stream(
                 input,
             },
         )?;
-        register_and_spawn_stream(Arc::clone(&plane), prepared);
+        register_and_spawn_stream(&plane, prepared);
         Ok(response)
     })
     .await
@@ -274,7 +283,7 @@ async fn handle_continue_stream(
                 input,
             },
         )?;
-        register_and_spawn_stream(Arc::clone(&plane), prepared);
+        register_and_spawn_stream(&plane, prepared);
         Ok(response)
     })
     .await
@@ -305,7 +314,7 @@ async fn handle_resume_stream(
                 input,
             },
         )?;
-        register_and_spawn_stream(Arc::clone(&plane), prepared);
+        register_and_spawn_stream(&plane, prepared);
         Ok(response)
     })
     .await
@@ -324,17 +333,14 @@ async fn handle_graph_resume_ask(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    let version = match crate::web_rpc::opt_u64(args, "version", "expectedVersion")
+    let Some(version) = crate::web_rpc::opt_u64(args, "version", "expectedVersion")
         .or_else(|| crate::web_rpc::opt_u64(args, "expected_version", "version"))
-    {
-        Some(v) => v,
-        None => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "missing_arg",
-                "missing required integer argument 'version'",
-            );
-        }
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "missing_arg",
+            "missing required integer argument 'version'",
+        );
     };
     let answer = crate::web_rpc::arg_opt(args, "answer", "answer")
         .cloned()

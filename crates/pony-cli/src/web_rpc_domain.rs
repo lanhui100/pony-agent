@@ -619,30 +619,29 @@ async fn handle_fetch_provider_models(
     let explicit_key = opt_str(args, "apiKey", "api_key");
     blocking_json(state, move || {
         let store = ProviderRegistryStore::new();
-        let api_key = match explicit_key {
-            Some(key) => key,
-            None => {
-                // 回退使用服务端存储密钥时，强制校验 baseUrl 与已配置 Provider 的 origin 一致，防止密钥外泄。
-                let view = store.load_view();
-                let allowed = view
-                    .providers
-                    .iter()
-                    .find(|p| Some(p.id.as_str()) == provider_id.as_deref())
-                    .is_some_and(|p| {
-                        http_url_origin(&p.base_url).as_ref() == Some(&req_origin)
-                            || p.endpoints
-                                .iter()
-                                .any(|ep| http_url_origin(&ep.base_url).as_ref() == Some(&req_origin))
-                    });
-                if !allowed {
-                    return Err(
-                        "baseUrl origin does not match configured provider endpoint".to_string(),
-                    );
-                }
-                store
-                    .provider_api_key(provider_id.as_deref())
-                    .ok_or_else(|| "缺少 API Key".to_string())?
+        let api_key = if let Some(key) = explicit_key {
+            key
+        } else {
+            // 回退使用服务端存储密钥时，强制校验 baseUrl 与已配置 Provider 的 origin 一致，防止密钥外泄。
+            let view = store.load_view();
+            let allowed = view
+                .providers
+                .iter()
+                .find(|p| Some(p.id.as_str()) == provider_id.as_deref())
+                .is_some_and(|p| {
+                    http_url_origin(&p.base_url).as_ref() == Some(&req_origin)
+                        || p.endpoints
+                            .iter()
+                            .any(|ep| http_url_origin(&ep.base_url).as_ref() == Some(&req_origin))
+                });
+            if !allowed {
+                return Err(
+                    "baseUrl origin does not match configured provider endpoint".to_string(),
+                );
             }
+            store
+                .provider_api_key(provider_id.as_deref())
+                .ok_or_else(|| "缺少 API Key".to_string())?
         };
         let auth_hint = store.provider_endpoint_auth(provider_id.as_deref(), &protocol);
         fetch_model_ids(&protocol, &base_url, &auth_hint, &api_key)
@@ -729,19 +728,20 @@ async fn dispatch_capability_governance_diagnostics(
             )
         }
         "query_frontend_trace_window" => {
-            let query = parse_frontend_trace_query(args, true);
+            let mut query = parse_frontend_trace_query(args);
+            query.cursor = opt_str(args, "cursor", "cursor");
             Some(blocking_json(state, move || plane.query_frontend_trace_window(query)).await)
         }
         "query_frontend_stall_snapshots" => {
-            let query = parse_frontend_trace_query(args, false);
+            let query = parse_frontend_trace_query(args);
             Some(blocking_json(state, move || plane.query_frontend_stall_snapshots(query)).await)
         }
         "export_frontend_trace_json" => {
-            let query = parse_frontend_trace_query(args, false);
+            let query = parse_frontend_trace_query(args);
             Some(blocking_json(state, move || plane.export_frontend_trace_json(query)).await)
         }
         "export_frontend_trace_chrome_trace" => {
-            let query = parse_frontend_trace_query(args, false);
+            let query = parse_frontend_trace_query(args);
             Some(
                 blocking_json(state, move || {
                     plane.export_frontend_trace_chrome_trace(query)
@@ -753,17 +753,13 @@ async fn dispatch_capability_governance_diagnostics(
     }
 }
 
-fn parse_frontend_trace_query(args: &Map<String, Value>, include_cursor: bool) -> FrontendTraceQuery {
+fn parse_frontend_trace_query(args: &Map<String, Value>) -> FrontendTraceQuery {
     FrontendTraceQuery {
         session_id: opt_str(args, "sessionId", "session_id"),
         turn_id: opt_str(args, "turnId", "turn_id"),
         from_wall_ms: arg_opt(args, "fromWallMs", "from_wall_ms").and_then(Value::as_i64),
         to_wall_ms: arg_opt(args, "toWallMs", "to_wall_ms").and_then(Value::as_i64),
         limit: opt_u64(args, "limit", "limit").and_then(|v| u32::try_from(v).ok()),
-        cursor: if include_cursor {
-            opt_str(args, "cursor", "cursor")
-        } else {
-            None
-        },
+        cursor: None,
     }
 }
