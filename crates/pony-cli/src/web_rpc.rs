@@ -548,7 +548,7 @@ async fn handle_ask_mutation(
             let mut answered = plane.answer_ask_in_session(&sid, &req_id, version, answer)?;
             if matches!(
                 answered.get("landed").and_then(Value::as_str),
-                Some("queue" | "session_injection")
+                Some("queue")
             ) {
                 let run_id = answered
                     .get("request")

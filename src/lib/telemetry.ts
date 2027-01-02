@@ -5,12 +5,11 @@
 
 import { isTauriAvailable, safeInvoke } from "./tauri";
 import { isWebBackendAvailable } from "./webTransport";
+import packageJson from "../../package.json";
 
 function isNativeDesktopRuntime(): boolean {
   return isTauriAvailable() && !isWebBackendAvailable();
 }
-
-import packageJson from "../../package.json";
 
 // wave-18 C5：默认零 egress —— ingest 端点与客户端凭证**仅**取自环境变量，
 // 未配置即空串（禁止任何硬编码回落）。两者任一为空时 `reportError` 早退，不发 fetch。

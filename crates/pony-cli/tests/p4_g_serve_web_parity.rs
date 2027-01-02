@@ -149,17 +149,13 @@ fn serve_cli_web_dir_implies_web_enabled_and_rejects_wildcard_cors() {
 
 #[test]
 fn web_cli_data_dir_does_not_fallback_to_workspace_dir() {
-    let ws = PathBuf::from("/tmp/user-git-repo");
     assert_eq!(
-        resolve_web_data_dir(None, Some(&ws)),
+        resolve_web_data_dir(None),
         None,
         "omitting --data-dir must NOT fall back to --workspace and pollute user repo"
     );
     let explicit = PathBuf::from("/tmp/pony-data");
-    assert_eq!(
-        resolve_web_data_dir(Some(&explicit), Some(&ws)),
-        Some(explicit)
-    );
+    assert_eq!(resolve_web_data_dir(Some(&explicit)), Some(explicit));
 }
 
 #[tokio::test]
@@ -245,7 +241,7 @@ async fn stop_turn_accepts_stop_reason_without_error() {
         Some(
             &json!({
                 "turnId": "turn-nonexistent",
-                "stopReason": "user_abort"
+                "stopReason": "user"
             })
             .to_string(),
         ),

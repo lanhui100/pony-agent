@@ -375,8 +375,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     };
 
     runtime.block_on(async move {
-        let resolved_data_dir =
-            resolve_web_data_dir(parsed.data_dir.as_deref(), parsed.workspace_dir.as_deref());
+        let resolved_data_dir = resolve_web_data_dir(parsed.data_dir.as_deref());
         if let Some(dir) = resolved_data_dir.as_ref() {
             if let Err(err) = validate_writable_data_dir(dir) {
                 eprintln!("[{program}-web] invalid --data-dir `{}`: {err}", dir.display());
@@ -459,10 +458,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
 
 /// 解析 `pony web` 的会话持久化目录：仅使用显式 `--data-dir`，不回退到 `--workspace`（避免把 `serve-sessions.db` 写入用户代码仓库）。
 #[must_use]
-pub fn resolve_web_data_dir(
-    data_dir: Option<&Path>,
-    _workspace_dir: Option<&Path>,
-) -> Option<PathBuf> {
+pub fn resolve_web_data_dir(data_dir: Option<&Path>) -> Option<PathBuf> {
     data_dir.map(Path::to_path_buf)
 }
 
