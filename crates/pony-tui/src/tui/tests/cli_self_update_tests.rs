@@ -158,6 +158,14 @@
         Truncated { declared: usize, actual: Vec<u8> },
         /// 先发出响应头，随后停滞 `stall_ms`（超时注入；停滞发生在被测算语里，不是测试盲等）。
         Stall { head: Vec<u8>, stall_ms: u64 },
+        /// 返回指定 HTTP 状态码（空响应体；用于 503/404 故障注入）。
+        Status(u16),
+        /// 前 `remaining_failures` 次命中返回 `status`，之后返回 `200 OK` + `body`。
+        FailOnceThenBytes {
+            status: u16,
+            body: Vec<u8>,
+            remaining_failures: AtomicUsize,
+        },
     }
 
     struct MockServer {
@@ -290,6 +298,42 @@
                 let _ = stream.write_all(head);
                 let _ = stream.flush();
                 std::thread::sleep(Duration::from_millis(*stall_ms));
+            }
+            Some(Route::Status(status)) => {
+                let reason = match *status {
+                    404 => "Not Found",
+                    503 => "Service Unavailable",
+                    500 => "Internal Server Error",
+                    _ => "Error",
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.flush();
+            }
+            Some(Route::FailOnceThenBytes {
+                status,
+                body,
+                remaining_failures,
+            }) => {
+                let prev = remaining_failures
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+                if prev.is_ok() {
+                    let reason = match *status {
+                        404 => "Not Found",
+                        503 => "Service Unavailable",
+                        500 => "Internal Server Error",
+                        _ => "Error",
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.flush();
+                } else {
+                    write_mock_response(&mut stream, 200, "application/octet-stream", body);
+                }
             }
             None => {
                 let _ = write!(
@@ -1518,5 +1562,273 @@
                 .is_some_and(|n| n.contains("修复日志噪声")),
             "应复用 GitHub release body：{:?}",
             outcome.release_notes
+        );
+    }
+
+    /// 下载瞬时故障（HTTP 503）自动重试 1 次：第 2 次成功则正常校验、原子安装并无临时文件残留。
+    #[test]
+    fn download_retries_once_on_transient_503_and_installs() {
+        let dir = TempDir::new("e2e-download-retry-503");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let size = u64::try_from(payload.len()).expect("payload 长度应可转为 u64");
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha256_hex(&payload), size);
+
+        let mock = MockServer::start(vec![
+            (
+                format!("/{asset}"),
+                Route::FailOnceThenBytes {
+                    status: 503,
+                    body: payload.clone(),
+                    remaining_failures: AtomicUsize::new(1),
+                },
+            ),
+            ("/manifest".to_string(), Route::Json(manifest)),
+        ]);
+        let _env = update_env(&mock, &target, "/manifest", 30);
+
+        let outcome = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect("下载遇到瞬时 503 应自动重试 1 次并安装成功");
+
+        assert!(outcome.updated);
+        assert_eq!(outcome.latest_version, version);
+        assert_eq!(std::fs::read(&target).expect("读新二进制"), payload);
+
+        let paths = mock.requests_snapshot();
+        let asset_hits = paths.iter().filter(|p| p.ends_with(asset.as_str())).count();
+        assert_eq!(
+            asset_hits, 2,
+            "瞬时 503 应恰好重试 1 次（共 2 次下载请求），实际请求序列={paths:?}"
+        );
+        assert!(
+            dir.leftover_artifacts().is_empty(),
+            "重试成功后不得残留临时文件，实际残留={:?}",
+            dir.leftover_artifacts()
+        );
+    }
+
+    /// 逃生舱单源模式下遇到 HTTP 404 不得重试，也不得回退请求 GitHub Releases。
+    #[test]
+    fn download_does_not_retry_on_404_in_escape_hatch() {
+        let dir = TempDir::new("e2e-download-no-retry-404");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let size = u64::try_from(payload.len()).expect("payload 长度应可转为 u64");
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha256_hex(&payload), size);
+
+        let mock = MockServer::start(vec![
+            (format!("/{asset}"), Route::Status(404)),
+            ("/manifest".to_string(), Route::Json(manifest)),
+        ]);
+        let github = MockServer::start(vec![]);
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MANIFEST_URL", mock.path_of("/manifest")),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+            ("PONY_UPDATE_DOWNLOAD_BUDGET_SECS", "30".to_string()),
+        ]);
+
+        let error = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect_err("逃生舱 404 必须失败返回 Err");
+
+        assert!(
+            matches!(error, pony_agent_core::agent::updater::UpdateError::HttpStatus(404)),
+            "404 必须返回 UpdateError::HttpStatus(404)，实际={error:?}"
+        );
+        assert_eq!(error.exit_code(), 3, "HTTP 404 必须映射为退出码 3");
+
+        let paths = mock.requests_snapshot();
+        let asset_hits = paths.iter().filter(|p| p.ends_with(asset.as_str())).count();
+        assert_eq!(
+            asset_hits, 1,
+            "HTTP 404 不得重试（仅允许 1 次请求），实际请求序列={paths:?}"
+        );
+        assert!(
+            github.requests_snapshot().is_empty(),
+            "逃生舱单源模式下不得回退请求 GitHub，实际={:?}",
+            github.requests_snapshot()
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("读旧二进制"),
+            b"OLD-BINARY".to_vec(),
+            "失败后旧二进制必须保持原样"
+        );
+        assert!(
+            dir.leftover_artifacts().is_empty(),
+            "失败后不得残留临时文件，实际残留={:?}",
+            dir.leftover_artifacts()
+        );
+    }
+
+    /// MinIO 发现清单成功但下载持续 503 时，自动回退 GitHub Releases 下载并完成强校验安装。
+    #[test]
+    fn minio_download_failure_falls_back_to_github_releases() {
+        let dir = TempDir::new("e2e-minio-dl-fallback-gh");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let size = u64::try_from(payload.len()).expect("payload 长度应可转为 u64");
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha256_hex(&payload), size);
+
+        // MinIO：清单 200，制品持续 503
+        let mirror = MockServer::start(vec![
+            (
+                "/pony-agent/pony-cli-latest.json".to_string(),
+                Route::Json(manifest.clone()),
+            ),
+            (format!("/pony-agent/{asset}"), Route::Status(503)),
+        ]);
+
+        // GitHub Releases 兜底：返回匹配 version 的 release 资产 URL
+        let (gh_listener, gh_base) = MockServer::bind();
+        let releases_payload = json!([
+            {
+                "tag_name": format!("v{version}"),
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-29T12:00:00Z",
+                "assets": [
+                    {
+                        "name": "pony-cli-latest.json",
+                        "browser_download_url": format!("{gh_base}/download/pony-cli-latest.json")
+                    },
+                    {
+                        "name": asset,
+                        "browser_download_url": format!("{gh_base}/download/{asset}")
+                    }
+                ]
+            }
+        ])
+        .to_string();
+        let github = MockServer::serve(
+            gh_listener,
+            gh_base,
+            vec![
+                (
+                    "/repos/lanhui100/pony-agent/releases?per_page=20".to_string(),
+                    Route::Json(releases_payload),
+                ),
+                (
+                    "/download/pony-cli-latest.json".to_string(),
+                    Route::Json(manifest),
+                ),
+                (format!("/download/{asset}"), Route::Bytes(payload.clone())),
+            ],
+        );
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+            ("PONY_UPDATE_DOWNLOAD_BUDGET_SECS", "30".to_string()),
+        ]);
+
+        let outcome = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect("MinIO 下载持续 503 时必须自动回退 GitHub Releases 完成更新");
+
+        assert!(outcome.updated);
+        assert_eq!(outcome.latest_version, version);
+        assert_eq!(std::fs::read(&target).expect("读新二进制"), payload);
+
+        let mirror_paths = mirror.requests_snapshot();
+        assert!(
+            mirror_paths
+                .iter()
+                .any(|p| p == "/pony-agent/pony-cli-latest.json"),
+            "应先从 MinIO 发现清单，实际={mirror_paths:?}"
+        );
+        assert!(
+            mirror_paths.iter().any(|p| p.ends_with(asset.as_str())),
+            "应先尝试从 MinIO 下载制品，实际={mirror_paths:?}"
+        );
+
+        let gh_paths = github.requests_snapshot();
+        assert!(
+            gh_paths
+                .iter()
+                .any(|p| p == "/repos/lanhui100/pony-agent/releases?per_page=20"),
+            "MinIO 下载失败后必须查询 GitHub Releases，实际={gh_paths:?}"
+        );
+        assert!(
+            gh_paths.iter().any(|p| p.ends_with(asset.as_str())),
+            "必须从 GitHub Releases 下载制品，实际={gh_paths:?}"
+        );
+        assert!(
+            dir.leftover_artifacts().is_empty(),
+            "回退安装成功后不得残留临时文件，实际残留={:?}",
+            dir.leftover_artifacts()
+        );
+    }
+
+    /// MinIO 镜像下载失败且 GitHub 兜底也不可用（404）时，整轮失败（退出码 3），旧二进制原样且无残留。
+    #[test]
+    fn minio_and_github_download_both_fail_preserves_existing_binary() {
+        let dir = TempDir::new("e2e-minio-and-gh-fail");
+        let target = dir.join("pony");
+        std::fs::write(&target, b"OLD-BINARY").expect("写旧二进制");
+
+        let version = fixture_version();
+        let asset = fixture_asset_name();
+        let payload = fake_binary_script(&version, &target);
+        let size = u64::try_from(payload.len()).expect("payload 长度应可转为 u64");
+        let manifest = manifest_json(&version, test_platform(), &asset, &sha256_hex(&payload), size);
+
+        // MinIO：清单 200，制品持续 503
+        let mirror = MockServer::start(vec![
+            (
+                "/pony-agent/pony-cli-latest.json".to_string(),
+                Route::Json(manifest),
+            ),
+            (format!("/pony-agent/{asset}"), Route::Status(503)),
+        ]);
+        // GitHub：未注册任何路由，一律 404
+        let github = MockServer::start(vec![]);
+
+        let _env = EnvGuard::acquire(&[
+            ("PONY_UPDATE_MIRROR_BASE", format!("{}/pony-agent", mirror.base)),
+            ("PONY_UPDATE_API_BASE", github.base.clone()),
+            ("PONY_UPDATE_ALLOW_INSECURE", "1".to_string()),
+            ("PONY_UPDATE_INSTALL_PATH", target.to_string_lossy().to_string()),
+            ("PONY_UPDATE_DOWNLOAD_BUDGET_SECS", "30".to_string()),
+        ]);
+
+        let error = pony_agent_core::agent::updater::run_self_update(
+            &pony_agent_core::agent::updater::UpdateOptions::default(),
+        )
+        .expect_err("MinIO 与 GitHub 均失败时必须返回 Err");
+
+        assert_eq!(error.exit_code(), 3, "双源均失败必须映射为退出码 3");
+        assert!(
+            !github.requests_snapshot().is_empty(),
+            "MinIO 下载失败后必须尝试回退 GitHub，实际未发起任何 GitHub 请求"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("读旧二进制"),
+            b"OLD-BINARY".to_vec(),
+            "双源均失败时旧二进制必须保持原样"
+        );
+        assert!(
+            dir.leftover_artifacts().is_empty(),
+            "双源均失败时不得残留临时文件，实际残留={:?}",
+            dir.leftover_artifacts()
         );
     }
