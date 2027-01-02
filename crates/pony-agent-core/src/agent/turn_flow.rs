@@ -2818,6 +2818,8 @@ pub enum LlmRequestMode {
     ToolRecovery,
     /// Prefix-Fork 上下文压缩摘要请求。
     Compaction,
+    /// AI 会话标题生成请求。
+    Title,
 }
 
 impl LlmRequestMode {
@@ -2827,6 +2829,7 @@ impl LlmRequestMode {
             LlmRequestMode::ToolFollowup => "tool_followup",
             LlmRequestMode::ToolRecovery => "tool_recovery",
             LlmRequestMode::Compaction => "compaction",
+            LlmRequestMode::Title => "title",
         }
     }
 }

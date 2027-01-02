@@ -83,7 +83,18 @@ pub fn turn_span_attributes(input: &TurnSpanInput) -> Vec<(String, AttrValue)> {
 /// `None` / 全空白（trim 后为空）⇒ `None`（不写键）；否则返回 `sanitize` 后的文本。
 pub(super) fn turn_failed_reason_value(reason: Option<&str>) -> Option<String> {
     let reason = reason.map(str::trim).filter(|text| !text.is_empty())?;
-    Some(crate::ponysentry::sanitize(reason))
+    let sanitized = crate::ponysentry::sanitize(reason);
+    Some(truncate_tool_payload_preview(&sanitized))
+}
+
+/// 工具错误属性值单一映射：先脱敏再按 `TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES` 做 UTF-8 安全截断。
+pub(super) fn tool_error_value(error: &str) -> Option<String> {
+    let error = error.trim();
+    if error.is_empty() {
+        return None;
+    }
+    let sanitized = crate::ponysentry::sanitize(error);
+    Some(truncate_tool_payload_preview(&sanitized))
 }
 
 /// 协议标签 → `gen_ai.system` 枚举值（wave-53 C3）。
@@ -313,8 +324,8 @@ pub fn tool_span_attributes(input: &ToolSpanInput) -> Vec<(String, AttrValue)> {
             AttrValue::I64(i64::try_from(duration_ms).unwrap_or(i64::MAX)),
         ));
     }
-    if let Some(error) = input.error.as_deref() {
-        push_str(&mut attributes, ATTR_AGENT_TOOL_ERROR, error);
+    if let Some(err) = input.error.as_deref().and_then(tool_error_value) {
+        attributes.push((ATTR_AGENT_TOOL_ERROR.to_string(), AttrValue::Str(err)));
     }
 
     // P0-1：入参/结果预览（默认开启采集）。`None` ⇒ 不写键；非 None ⇒ 走统一的

@@ -801,6 +801,13 @@ pub struct ToolCallSpanGuard {
     call_id: String,
 }
 
+#[cfg(test)]
+impl ToolCallSpanGuard {
+    pub(super) fn for_test(call_id: String) -> Self {
+        Self { call_id }
+    }
+}
+
 impl Drop for ToolCallSpanGuard {
     fn drop(&mut self) {
         TOOL_SPAN_PARENTS.with(|stack| {
@@ -809,6 +816,14 @@ impl Drop for ToolCallSpanGuard {
                 stack.remove(position);
             }
         });
+        // M5：panic 或早退未走记账入口时，立即收割并结束未完成的 tool.call span，避免线程局部堆积。
+        if let Some(mut span) = take_pending_tool_span(&self.call_id) {
+            span.set_attribute(KeyValue::new(ATTR_AGENT_TOOL_STATUS, "aborted"));
+            span.set_status(opentelemetry::trace::Status::error(
+                "tool_span_dropped_without_finish",
+            ));
+            span.end();
+        }
     }
 }
 
@@ -882,11 +897,13 @@ pub(super) fn finish_pending_tool_span(span: &mut opentelemetry_sdk::trace::Span
             i64::try_from(duration_ms).unwrap_or(i64::MAX),
         ));
     }
-    if let Some(error) = input.error.as_deref().filter(|_| input.status != "suspended") {
-        span.set_attribute(KeyValue::new(
-            ATTR_AGENT_TOOL_ERROR,
-            crate::ponysentry::sanitize(error),
-        ));
+    if let Some(error) = input
+        .error
+        .as_deref()
+        .filter(|_| input.status != "suspended")
+        .and_then(super::span_attrs::tool_error_value)
+    {
+        span.set_attribute(KeyValue::new(ATTR_AGENT_TOOL_ERROR, error));
     }
     if capture_tool_payloads_enabled() {
         if let Some(result) = input.result_preview.as_deref() {

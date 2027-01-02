@@ -886,6 +886,7 @@ impl AgentRuntime {
                     "用量治理已阻断本轮：当前已用 ${current:.6}，上限 ${limit:.6}（触发 {reason}）。\
                      如需继续，请提高上限或关闭「强制拦截」——设置 → 用量治理 → 关闭 enforcement（一键出口）。"
                 );
+                otel_turn_scope.set_failed_reason(error.as_str());
                 otel_turn_scope.set_phase("failed");
                 return build_failed_turn_result(
                     None,
@@ -900,6 +901,7 @@ impl AgentRuntime {
         let mut prepared = match self.prepare_turn(&input, false, ask_injection.as_ref()) {
             Ok(prepared) => { if let Some(ctx) = governed_context.as_mut() { ctx.harness_mode = prepared.harness_mode; } prepared }
             Err(error) => {
+                otel_turn_scope.set_failed_reason(error.as_str());
                 otel_turn_scope.set_phase("failed");
                 return build_failed_turn_result(
                     None,
@@ -937,6 +939,7 @@ impl AgentRuntime {
             self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
         let initial_model_hook_trace_records = model_call_hook_outcome.trace_records.clone();
         if let Some(error) = model_call_hook_outcome.fail_turn_error {
+            otel_turn_scope.set_failed_reason(error.as_str());
             otel_turn_scope.set_phase("failed");
             return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
                 sync_turn_id: &sync_turn_id,
@@ -948,10 +951,11 @@ impl AgentRuntime {
                 error,
             });
         }
-        if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: "turn_cancelled: turn was cancelled or timed out".to_string() }); }
+        if self.is_turn_cancelled() { otel_turn_scope.set_phase("cancelled"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: "turn_cancelled: turn was cancelled or timed out".to_string() }); }
         let planned = match self.plan_turn_with_overflow_rescue(&input, &sync_turn_id, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
+                otel_turn_scope.set_failed_reason(error.as_str());
                 otel_turn_scope.set_phase("failed");
                 return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
                     sync_turn_id: &sync_turn_id,
@@ -972,7 +976,7 @@ impl AgentRuntime {
             initial_decision_retry,
             planner_hook_trace_records,
         } = planned;
-        if let Some(err) = self.early_turn_boundary_error(first_decision.token_usage.as_ref()) { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: err }); }
+        if let Some(err) = self.early_turn_boundary_error(first_decision.token_usage.as_ref()) { otel_turn_scope.set_failed_reason(err.as_str()); otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: err }); }
         let PreparedTurn {
             user_message,
             display_message,
@@ -1040,6 +1044,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
+            otel_turn_scope.set_failed_reason(error.as_str());
             let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
@@ -1098,6 +1103,9 @@ impl AgentRuntime {
                         &provider_meta, &first_decision, &build_context_observation,
                         &provider_call_records, failed_result,
                     );
+                    if result.phase != SUSPENDED_TURN_PHASE && !result.assistant_message.trim().is_empty() {
+                        otel_turn_scope.set_failed_reason(result.assistant_message.as_str());
+                    }
                     otel_turn_scope.set_phase(if result.phase == SUSPENDED_TURN_PHASE { "suspended" } else { "failed" });
                     return result;
                 }
@@ -1161,6 +1169,7 @@ impl AgentRuntime {
                     &sync_turn_id,
                     &envelope,
                 );
+                otel_turn_scope.set_failed_reason(error.as_str());
                 let mut result = build_failed_turn_result_with_hooks(
                     Some(&provider_meta),
                     display_message,
@@ -1228,6 +1237,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
+            otel_turn_scope.set_failed_reason(error.as_str());
             let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
@@ -1278,6 +1288,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
+            otel_turn_scope.set_failed_reason(error.as_str());
             let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,

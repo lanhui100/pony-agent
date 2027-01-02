@@ -1217,7 +1217,7 @@ fn resolve_cli_session_id(
 fn noise_preference_of(args: &CliArgs) -> NoisePreference {
     if args.quiet { NoisePreference::Quiet } else if args.verbose { NoisePreference::Verbose } else { NoisePreference::Default }
 }
-struct ObservabilityBootstrap;
+pub struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
     fn install(
@@ -1225,6 +1225,16 @@ impl ObservabilityBootstrap {
         verbosity: Verbosity,
         noise: NoisePreference,
         persistence: PersistenceMode,
+    ) -> Self {
+        Self::install_with_surface(output_format, verbosity, noise, persistence, "cli")
+    }
+
+    fn install_with_surface(
+        output_format: OutputFormat,
+        verbosity: Verbosity,
+        noise: NoisePreference,
+        persistence: PersistenceMode,
+        surface: &str,
     ) -> Self {
         // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默；
         // `--no-persist` 时跳过本地日志落盘，保持严格零磁盘写入。
@@ -1263,7 +1273,7 @@ impl ObservabilityBootstrap {
         );
 
         let snapshot = settings.otel_settings_snapshot();
-        pony_agent_core::agent::otel::set_client_surface("cli");
+        pony_agent_core::agent::otel::set_client_surface(surface);
         if let Err(err) = pony_agent_core::agent::otel::init(
             pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&snapshot)),
         ) {
@@ -1280,6 +1290,30 @@ impl ObservabilityBootstrap {
         pony_agent_core::agent::ponysentry::init_from_settings(Some(&ponysentry_settings));
         Self
     }
+}
+
+/// 为早拦截宿主子命令（`acp` / `acp-server` / `serve` / `web`）装配可观测性（OTel + PonySentry）
+/// 并返回 RAII 守卫（Drop 时执行有界 flush + shutdown）。
+/// `stderr_only = true` 时强制静默控制台输出并改道 stderr，避免污染 JSON-RPC/JSONL/SSE 协议流。
+pub fn install_host_observability(surface: &str, stderr_only: bool) -> ObservabilityBootstrap {
+    pony_agent_core::agent::ponysentry::install_panic_hook();
+    let noise = if stderr_only {
+        NoisePreference::Quiet
+    } else {
+        NoisePreference::Default
+    };
+    let format = if stderr_only {
+        OutputFormat::Json
+    } else {
+        OutputFormat::Text
+    };
+    ObservabilityBootstrap::install_with_surface(
+        format,
+        Verbosity::Normal,
+        noise,
+        PersistenceMode::Persist,
+        surface,
+    )
 }
 
 impl Drop for ObservabilityBootstrap {

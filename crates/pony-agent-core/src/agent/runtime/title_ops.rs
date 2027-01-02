@@ -193,16 +193,43 @@ fn read_session_snapshot(
     store.snapshot_at_readonly(Some(session_id), None, &[])
 }
 
-/// 带确定性墙钟上界的模型调用（与 `compaction_ops::summarize_with_deadline` 同款纪律）。
-fn call_with_deadline(provider: ProviderManager, request: ProviderRequest) -> Result<String, String> {
+/// 带确定性墙钟上界与 OTel `llm.chat` 观测的标题生成模型调用（与 `compaction_ops::summarize_with_deadline` 同款纪律）。
+fn call_with_deadline(
+    session_id: &str,
+    provider: ProviderManager,
+    request: ProviderRequest,
+) -> Result<String, String> {
     let deadline = Duration::from_secs(TITLE_TIMEOUT_SECS);
-    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    let streamable = provider.supports_true_streaming_decision();
+    let transport = if streamable {
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM
+    } else {
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED
+    };
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        &provider,
+        &request,
+        crate::agent::turn_flow::LlmRequestMode::Title,
+        transport,
+        None,
+    );
+    llm_span.record_session_id_fallback(session_id);
+    let started_at = std::time::Instant::now();
+
+    let (tx, rx) = mpsc::channel::<(
+        Result<crate::agent::provider::ProviderDecision, String>,
+        Option<u64>,
+        Option<std::time::SystemTime>,
+    )>();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_for_worker = Arc::clone(&cancel);
-    let streamable = provider.supports_true_streaming_decision();
+    let worker_provider = provider.clone();
+    let worker_request = request.clone();
 
     std::thread::spawn(move || {
         let _guard = crate::agent::runtime_helper::TestRuntimeGuard::new();
+        let mut first_token_time: Option<std::time::Instant> = None;
+        let mut first_token_wall_time: Option<std::time::SystemTime> = None;
         let result = if streamable {
             let cancel_check = || cancel_for_worker.load(AtomicOrdering::Relaxed);
             let stream_guard = ProviderStreamGuard::new(
@@ -210,30 +237,56 @@ fn call_with_deadline(provider: ProviderManager, request: ProviderRequest) -> Re
                 ProviderStreamGuard::DEFAULT_CANCEL_TICK,
                 Some(&cancel_check),
             );
-            provider
-                .decide_with_tools_stream_bounded(&stream_guard, &request, &[], |_chunk| {})
-                .map(|decision| decision.output_text)
+            worker_provider.decide_with_tools_stream_bounded(
+                &stream_guard,
+                &worker_request,
+                &[],
+                |_chunk| {
+                    if first_token_time.is_none() {
+                        first_token_time = Some(std::time::Instant::now());
+                        first_token_wall_time = Some(std::time::SystemTime::now());
+                    }
+                },
+            )
         } else {
-            provider
-                .decide_with_tools(&request, &[])
-                .map(|decision| decision.output_text)
+            worker_provider.decide_with_tools(&worker_request, &[])
         };
-        let _ = tx.send(result);
+        let ttft_ms = first_token_time
+            .map(|t| u64::try_from(t.duration_since(started_at).as_millis()).unwrap_or(u64::MAX));
+        let _ = tx.send((result, ttft_ms, first_token_wall_time));
     });
 
-    match rx.recv_timeout(deadline) {
-        Ok(result) => result,
+    let (decision_result, ttft_ms, first_token_wall_time) = match rx.recv_timeout(deadline) {
+        Ok(payload) => payload,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             cancel.store(true, AtomicOrdering::Relaxed);
-            Err(format!(
-                "{TITLE_TIMEOUT_ERROR_CODE}: title generation timed out after {}s",
-                deadline.as_secs()
-            ))
+            (
+                Err(format!(
+                    "{TITLE_TIMEOUT_ERROR_CODE}: title generation timed out after {}s",
+                    deadline.as_secs()
+                )),
+                None,
+                None,
+            )
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err("title: generation worker exited without a result".to_string())
-        }
-    }
+        Err(mpsc::RecvTimeoutError::Disconnected) => (
+            Err("title: generation worker exited without a result".to_string()),
+            None,
+            None,
+        ),
+    };
+    let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    crate::agent::turn_flow_otel::finish_llm_span_decision_with_propagation(
+        &mut llm_span,
+        &provider,
+        &request,
+        &decision_result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+        crate::agent::turn_flow_otel::TurnErrorPropagation::LocalOnly,
+    );
+    decision_result.map(|decision| decision.output_text)
 }
 
 /// AI 标题生成唯一实现：短读快照 → 无锁生成 → 短写回写。
@@ -253,7 +306,7 @@ pub(crate) fn generate_session_title_with_sessions(
         format!("{TITLE_NO_USER_MESSAGE_ERROR_CODE}: session {session_id} has no real user turn")
     })?;
     let request = build_title_request(&provider, &context);
-    let raw = call_with_deadline(provider, request)?;
+    let raw = call_with_deadline(session_id, provider, request)?;
     let title = normalize_title_output(&raw)
         .ok_or_else(|| format!("{TITLE_EMPTY_OUTPUT_ERROR_CODE}: model returned empty title"))?;
 

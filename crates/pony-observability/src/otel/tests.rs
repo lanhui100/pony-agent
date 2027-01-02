@@ -1959,3 +1959,192 @@ fn wave2_child_turn_uses_pony_child_session_id_instead_of_langfuse_session_id() 
         .expect("child turn must emit pony.child_session.id");
     assert_eq!(child_attr.value.as_str().as_ref(), "child-sess-99");
 }
+
+// --- P0 专项 1 红相测试 (M1 / M3 / M4 / M5 / M6) ---
+
+#[derive(Debug, Clone)]
+struct CaptureSpanExporter(std::sync::Arc<std::sync::Mutex<Vec<SpanData>>>);
+
+impl SpanExporter for CaptureSpanExporter {
+    fn export(&self, batch: Vec<SpanData>) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.extend(batch);
+        }
+        std::future::ready(Ok(()))
+    }
+}
+
+fn make_test_turn_guard(
+    provider: &opentelemetry_sdk::trace::SdkTracerProvider,
+    turn_id: &str,
+    session_id: &str,
+) -> TurnTraceGuard {
+    let tracer = opentelemetry::trace::TracerProvider::tracer(provider, "p0-m1-test");
+    let span = opentelemetry::trace::Tracer::start(&tracer, "agent.turn");
+    let slot = register_active_turn(turn_id, session_id, 0, true, span_context(0x3001), true);
+    TurnTraceGuard {
+        span: Some(span),
+        slot,
+        phase: None,
+        trace_id: None,
+        turn_speed: None,
+        turn_speed_basis: None,
+        turn_cost: None,
+        turn_duration_ms: None,
+        turn_ttft_ms: None,
+        turn_calls: None,
+        turn_started_at: None,
+        turn_speed_recorded: false,
+        turn_timing_recorded: false,
+        trace_scope: TurnTraceScope::Root,
+        input_preview: None,
+        output_preview: None,
+        failed_reason: None,
+    }
+}
+
+#[test]
+fn m1_turn_trace_guard_set_failed_reason_sanitizes_and_falls_back() {
+    let _guard = test_lock();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(CaptureSpanExporter(std::sync::Arc::clone(&captured)))
+        .build();
+
+    // 路径 1：显式 set_failed_reason 优先于 aggregated_error，且经 Drop 脱敏写入 ATTR_AGENT_TURN_FAILED_REASON
+    {
+        let mut trace = make_test_turn_guard(&provider, "turn-m1-explicit", "sess-m1");
+        mark_active_turn_error("aggregated_secondary_error");
+        trace.set_failed_reason("auth failed: Bearer sk_live_abc123");
+        trace.set_phase("failed");
+    }
+    // 路径 2：未调用 set_failed_reason 时，Drop 回退使用 active turn aggregated_error
+    {
+        let mut fallback_trace = make_test_turn_guard(&provider, "turn-m1-fb", "sess-m1-fb");
+        mark_active_turn_error("fallback_quota_blocked");
+        fallback_trace.set_phase("failed");
+    }
+
+    let spans = captured.lock().expect("lock captured spans");
+    assert_eq!(spans.len(), 2, "两次 failed turn Drop 应各导出 1 个 span");
+
+    let explicit_reason = spans[0]
+        .attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == ATTR_AGENT_TURN_FAILED_REASON)
+        .map(|kv| kv.value.as_str().into_owned())
+        .expect("显式失败路径 Drop 必须写出 agent.turn.failed_reason");
+    assert!(explicit_reason.contains("auth failed:"), "got: {explicit_reason}");
+    assert!(explicit_reason.contains("[REDACTED_SECRET]"), "got: {explicit_reason}");
+    assert!(!explicit_reason.contains("sk_live_abc123"), "不得泄露裸 token: {explicit_reason}");
+    assert!(
+        !explicit_reason.contains("aggregated_secondary_error"),
+        "显式 set_failed_reason 应优先于 aggregated_error: {explicit_reason}"
+    );
+
+    let fallback_reason = spans[1]
+        .attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == ATTR_AGENT_TURN_FAILED_REASON)
+        .map(|kv| kv.value.as_str().into_owned())
+        .expect("未设显式原因时 Drop 必须回退写出 active turn aggregated_error");
+    assert_eq!(fallback_reason, "fallback_quota_blocked");
+}
+
+#[test]
+fn m3_error_fields_sanitize_and_utf8_truncate_safely() {
+    let _guard = test_lock();
+    let prefix = "请求失败 Bearer sk_live_secret_token_9999 ";
+    let body = "中文错误详情".repeat(400);
+    let long_err = format!("{prefix}{body}");
+    assert!(long_err.len() > 4096);
+
+    let turn_reason =
+        turn_failed_reason_value(Some(&long_err)).expect("超长错误应返回截断结果");
+    assert!(turn_reason.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
+    assert!(turn_reason.contains(TOOL_PAYLOAD_TRUNCATION_MARKER));
+    assert!(!turn_reason.contains("sk_live_secret_token_9999"));
+    assert!(std::str::from_utf8(turn_reason.as_bytes()).is_ok());
+
+    let input = ToolSpanInput {
+        tool_name: "read_file".to_string(),
+        status: "failed".to_string(),
+        duration_ms: Some(12),
+        error: Some(long_err),
+        args_preview: None,
+        result_preview: None,
+    };
+    let attrs = tool_span_attributes(&input);
+    let tool_err = str_attr(&attrs, ATTR_AGENT_TOOL_ERROR);
+    assert!(tool_err.len() <= TOOL_PAYLOAD_PREVIEW_LIMIT_BYTES);
+    assert!(tool_err.contains(TOOL_PAYLOAD_TRUNCATION_MARKER));
+    assert!(!tool_err.contains("sk_live_secret_token_9999"));
+    assert!(std::str::from_utf8(tool_err.as_bytes()).is_ok());
+}
+
+#[test]
+fn m4_export_retry_worst_case_fits_exit_flush_budget() {
+    let attempts = EXPORT_MAX_ATTEMPTS as u64;
+    assert!(attempts >= 1, "EXPORT_MAX_ATTEMPTS 必须 >= 1");
+    let worst_case_ms =
+        attempts * EXPORT_TIMEOUT_MS + (attempts - 1) * EXPORT_RETRY_DELAY_MS;
+    assert!(
+        worst_case_ms <= EXIT_FLUSH_BUDGET_MS,
+        "导出重试最坏耗时 {worst_case_ms}ms 超出退出刷写预算 {EXIT_FLUSH_BUDGET_MS}ms"
+    );
+    assert!(EXPORT_TIMEOUT_MS > SHUTDOWN_TIMEOUT_MS);
+    assert!(EXPORT_TIMEOUT_MS > EXPORT_RETRY_DELAY_MS);
+}
+
+#[test]
+fn m5_tool_call_span_guard_drop_reaps_pending_span() {
+    let _guard = test_lock();
+    let call_id = "call-leak-test";
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+    let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "p0-m5-test");
+    let span = opentelemetry::trace::Tracer::start(&tracer, "tool.leak_test");
+
+    span_guards::stash_pending_tool_span(call_id.to_string(), span);
+    TOOL_SPAN_PARENTS.with(|s| {
+        s.borrow_mut().push((
+            call_id.to_string(),
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string(),
+        ));
+    });
+
+    let tool_guard = span_guards::ToolCallSpanGuard::for_test(call_id.to_string());
+    drop(tool_guard);
+
+    let still_pending = span_guards::PENDING_TOOL_SPANS
+        .with(|m| m.borrow().iter().any(|(id, _)| id == call_id));
+    let still_parented = TOOL_SPAN_PARENTS
+        .with(|s| s.borrow().iter().any(|(id, _)| id == call_id));
+    assert!(!still_pending, "Drop 后 PENDING_TOOL_SPANS 不应残留 {call_id}");
+    assert!(!still_parented, "Drop 后 TOOL_SPAN_PARENTS 不应残留 {call_id}");
+}
+
+#[test]
+fn m6_llm_cache_prefix_attributes_export_stable_prefix_hash_only_when_non_empty() {
+    let hash = "0123456789abcdef";
+    let attrs_with = llm_cache_prefix_attributes(Some(hash), None, true);
+    assert_eq!(
+        str_attr(&attrs_with, ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH),
+        hash
+    );
+
+    let attrs_none = llm_cache_prefix_attributes(None, None, false);
+    assert!(
+        attrs_none
+            .iter()
+            .all(|(k, _)| k != ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH),
+        "stable_prefix_hash 为 None 时不应导出 {ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH}"
+    );
+
+    let attrs_empty = llm_cache_prefix_attributes(Some("   "), None, false);
+    assert!(
+        attrs_empty
+            .iter()
+            .all(|(k, _)| k != ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH),
+        "stable_prefix_hash 为空串时不应导出 {ATTR_LLM_CONTEXT_STABLE_PREFIX_HASH}"
+    );
+}

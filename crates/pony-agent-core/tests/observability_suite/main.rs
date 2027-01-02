@@ -20,6 +20,7 @@ mod otel_trace_migration_test;
 mod otel_traceparent_test;
 mod otel_turn_failure_reason_test;
 mod otel_user_id_acceptance_test;
+mod p0_spec1_fixes_test;
 mod ponysentry_credential_gate;
 mod ponysentry_credential_gate_adversarial;
 mod ponysentry_issue_resilience_test;

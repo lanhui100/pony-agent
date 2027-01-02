@@ -60,6 +60,10 @@ static RE_EMAIL_PII: LazyLock<Option<Regex>> =
 static RE_URL_CREDENTIAL: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://[^:\s/@"'\\]+:)([^\s"'\\]+)(@[^@\s/"'\\]+)"#).ok()
 });
+/// 无冒号 URL userinfo 凭据（`https://token@host`）；排除 `[`/`]` 保持幂等且不误杀普通邮箱。
+static RE_URL_TOKEN_USERINFO: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)([^:\s/@"'\\\[\]]+)(@[^@\s/"'\\]+)"#).ok()
+});
 /// `curl -u user:pass` / `--user user:pass` 命令行凭据脱敏。
 static RE_CURL_USER_PASS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
@@ -78,7 +82,7 @@ static RE_GOOGLE_API_KEY: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\bAIza[0-9A-Za-z_-]{35,}").ok());
 
 static RE_BEARER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)bearer\s+[a-zA-Z0-9_\.\-]{10,}").ok());
+    LazyLock::new(|| Regex::new(r"(?i)\bbearer\s+[a-zA-Z0-9_\.\-+=/]+").ok());
 static RE_BASIC: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)basic\s+[a-zA-Z0-9+/=]{10,}").ok());
 /// Authorization 头的其他常见方案（`ApiKey` / `Token`）。
@@ -259,6 +263,30 @@ fn is_unescaped_json_quote(bytes: &[u8], start: usize, pos: usize) -> bool {
         && !is_escaped_at(bytes, start, pos)
 }
 
+/// `QuoteKind::None` 下若首个 token 是 `Bearer`/`Basic`（大小写不敏感），继续向后吞并紧随的凭证 token。
+fn extend_auth_scheme_value_end(input: &str, v_start: usize, val_end: usize) -> usize {
+    let first_token = &input[v_start..val_end];
+    if !first_token.eq_ignore_ascii_case("bearer") && !first_token.eq_ignore_ascii_case("basic") {
+        return val_end;
+    }
+    let bytes = input.as_bytes();
+    let mut cursor = val_end;
+    while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+        cursor += 1;
+    }
+    let token_start = cursor;
+    while cursor < bytes.len()
+        && !bytes[cursor].is_ascii_whitespace()
+        && !matches!(
+            bytes[cursor],
+            b'"' | b'\'' | b',' | b';' | b'&' | b'|' | b']' | b'}' | b')'
+        )
+    {
+        cursor += 1;
+    }
+    if cursor > token_start { cursor } else { val_end }
+}
+
 /// 零回溯 O(n) 词法 KV 扫描器：
 /// - 兼容前缀/中划线变量名（`VOLC_API_KEY`、`root_password`、`SSH_PASS`、`X-Api-Key`）
 /// - 兼容 JSON 键值形态（`"refresh_token":"..."`）、JSON 转义形态（`\"password\":\"...\"`）、三引号、Python `f"..."` 与未闭合截断引号
@@ -418,7 +446,14 @@ fn scan_and_redact_kv(input: &str) -> String {
                     i += 1;
                 }
 
-                let val = &input[v_start..i];
+                let val_end = if matches!(quote_kind, QuoteKind::None) {
+                    let extended = extend_auth_scheme_value_end(input, v_start, i);
+                    i = extended;
+                    extended
+                } else {
+                    i
+                };
+                let val = &input[v_start..val_end];
                 if is_safe_kv_value(key_slice, sep, val, quote_kind) {
                     out.push_str(val);
                 } else {
@@ -511,6 +546,13 @@ pub fn sanitize(input: &str) -> String {
             .into_owned();
     }
     if let Some(re) = RE_URL_CREDENTIAL.as_ref() {
+        s = re
+            .replace_all(&s, |caps: &Captures<'_>| {
+                format!("{}{}{}", &caps[1], REDACTED_SECRET, &caps[3])
+            })
+            .into_owned();
+    }
+    if let Some(re) = RE_URL_TOKEN_USERINFO.as_ref() {
         s = re
             .replace_all(&s, |caps: &Captures<'_>| {
                 format!("{}{}{}", &caps[1], REDACTED_SECRET, &caps[3])
@@ -858,5 +900,41 @@ mod tests {
         assert_eq!(sanitized["key"], "[REDACTED_SECRET]");
         assert_eq!(sanitized["service_key"], "[REDACTED_SECRET]");
         assert_eq!(sanitized["service-key"], "[REDACTED_SECRET]");
+    }
+
+    #[test]
+    fn m2_sanitizer_blocks_short_and_base64_bearer_and_colonless_userinfo() {
+        let short_auth = "Authorization: Bearer abc12";
+        let sanitized_short_auth = sanitize(short_auth);
+        assert!(!sanitized_short_auth.contains("abc12"), "got: {sanitized_short_auth}");
+        assert!(sanitized_short_auth.contains("[REDACTED_SECRET]"), "got: {sanitized_short_auth}");
+
+        let short_bare = "Bearer short";
+        let sanitized_short_bare = sanitize(short_bare);
+        assert!(!sanitized_short_bare.contains("short"), "got: {sanitized_short_bare}");
+        assert!(sanitized_short_bare.contains("[REDACTED_SECRET]"), "got: {sanitized_short_bare}");
+
+        let b64_auth = "Authorization: Bearer YWFh+bbb/ccc==";
+        let sanitized_b64 = sanitize(b64_auth);
+        assert!(!sanitized_b64.contains("YWFh"), "got: {sanitized_b64}");
+        assert!(!sanitized_b64.contains("bbb"), "got: {sanitized_b64}");
+        assert!(!sanitized_b64.contains("ccc"), "got: {sanitized_b64}");
+        assert!(sanitized_b64.contains("[REDACTED_SECRET]"), "got: {sanitized_b64}");
+
+        let url_userinfo = "https://ghp_secretToken123@github.com/org/repo";
+        let sanitized_url = sanitize(url_userinfo);
+        assert!(!sanitized_url.contains("ghp_secretToken123"), "got: {sanitized_url}");
+        assert!(sanitized_url.contains("https://"), "got: {sanitized_url}");
+        assert!(sanitized_url.contains("@github.com/org/repo"), "got: {sanitized_url}");
+
+        let email = "user@example.com";
+        let sanitized_email = sanitize(email);
+        assert!(!sanitized_email.contains("[REDACTED_SECRET]"), "email must not hit secret rule: {sanitized_email}");
+
+        for case in [short_auth, short_bare, b64_auth, url_userinfo, email] {
+            let once = sanitize(case);
+            let twice = sanitize(&once);
+            assert_eq!(once, twice, "脱敏应对输入保持幂等: {case}");
+        }
     }
 }
