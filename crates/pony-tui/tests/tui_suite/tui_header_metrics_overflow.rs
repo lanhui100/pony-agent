@@ -101,7 +101,7 @@ fn state_with_all_metrics() -> tui::TuiState {
 }
 
 // ---------------------------------------------------------------------------
-// C1：宽度压力下「首token」整段存活（旧实现会先砍掉它 / 砍成 `首t…`）
+// C1：宽度压力下「首字」整段存活（旧实现会先砍掉它 / 砍成 `首…`）
 // ---------------------------------------------------------------------------
 #[test]
 fn c1_first_token_segment_survives_width_pressure() {
@@ -109,12 +109,16 @@ fn c1_first_token_segment_survives_width_pressure() {
         let mut state = state_with_all_metrics();
         let header = header_row(&mut state, width);
         assert!(
-            header.contains("首token 800ms"),
-            "w={width}：首token 必须整段可见（不得被速度段挤掉），实际 {header:?}"
+            header.contains("首字 800ms"),
+            "w={width}：首字 必须整段可见（不得被速度段挤掉），实际 {header:?}"
         );
         assert!(
-            !header.contains("首t…") && !header.contains("首token…"),
-            "w={width}：禁止输出半截首token 段，实际 {header:?}"
+            !header.contains("首token"),
+            "w={width}：不得再展示旧文案「首token」，实际 {header:?}"
+        );
+        assert!(
+            !header.contains("首…") && !header.contains("首字…"),
+            "w={width}：禁止输出半截首字 段，实际 {header:?}"
         );
     }
 }
@@ -135,7 +139,7 @@ fn c2_overflow_drops_whole_segments_and_keeps_speed_value_only() {
         "上下文 ▬▬▬⋯⋯⋯⋯⋯⋯⋯⋯⋯ 25%",
         // ADR 2026-11-17-tui-speed-segment-drop-annotations：速度数值之后不留注释文字。
         "120 t/s",
-        "首token 800ms",
+        "首字 800ms",
     ] {
         assert!(full.contains(needle), "宽屏缺少指标段 {needle:?}：{full:?}");
     }
@@ -171,8 +175,8 @@ fn c2_overflow_drops_whole_segments_and_keeps_speed_value_only() {
             );
         }
         assert!(
-            header.contains("首token 800ms"),
-            "w={width}：首token 必须保留在右端，实际 {header:?}"
+            header.contains("首字 800ms"),
+            "w={width}：首字 必须保留在右端，实际 {header:?}"
         );
         for orphan in [" ·  · ", "· …", "… ·"] {
             assert!(
@@ -195,9 +199,9 @@ fn c3_extreme_narrow_degrades_to_single_ellipsized_segment() {
     for width in [40u16, 44, 48] {
         let mut state = state_with_all_metrics();
         let header = header_row(&mut state, width);
-        // 该区间仍进入「中等宽度」档（pad > left_w + 12），必须至少保留首token 的段首。
+        // 该区间仍进入「中等宽度」档（pad > left_w + 12），必须至少保留首字的段首。
         assert!(
-            header.contains("首token"),
+            header.contains("首字"),
             "w={width}：极端窄屏也必须保留最右读数的段首，实际 {header:?}"
         );
         assert!(

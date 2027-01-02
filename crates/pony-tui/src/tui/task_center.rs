@@ -36,10 +36,10 @@ impl TaskCenterTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            TaskCenterTab::Goal => "Goal",
-            TaskCenterTab::Tasks => "Tasks",
-            TaskCenterTab::Agents => "Agents",
-            TaskCenterTab::Jobs => "Jobs",
+            TaskCenterTab::Goal => "目标",
+            TaskCenterTab::Tasks => "任务",
+            TaskCenterTab::Agents => "团队",
+            TaskCenterTab::Jobs => "后台任务",
         }
     }
 
@@ -1576,7 +1576,7 @@ pub(crate) fn tab_badge(state: &TuiState, tab: TaskCenterTab) -> Option<String> 
     }
 }
 
-/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1/3  Jobs 2` + 右侧键位提示，同时返回每个页签的屏幕列区间。
+/// 页签栏：`▸ 目标  任务 2/5  团队 1/3  后台任务 2` + 右侧键位提示，同时返回每个页签的屏幕列区间。
 fn tab_bar_with_bounds(
     state: &TuiState,
     width: usize,
