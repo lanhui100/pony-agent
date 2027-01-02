@@ -74,7 +74,7 @@ export function useCopyFeedback() {
   let copiedTimer: number | null = null;
 
   function copyText(key: string, text: string) {
-    if (!text.trim()) {
+    if (!text.trim() || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
       return;
     }
 

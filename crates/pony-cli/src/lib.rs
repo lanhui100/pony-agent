@@ -22,6 +22,8 @@ pub mod web_cli;
 pub mod web_fs;
 pub mod web_hardening;
 pub mod web_rpc;
+pub mod web_rpc_domain;
+pub mod web_rpc_stream;
 pub mod web_static;
 pub mod web_ws;
 

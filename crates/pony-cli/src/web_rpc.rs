@@ -42,6 +42,16 @@ const ADMIN_ONLY_COMMANDS: &[&str] = &[
     "workspace_rename",
     "workspace_delete",
     "delete_session",
+    "get_service_api_key",
+    "set_service_api_key",
+    "save_delegation_pool",
+    "fetch_provider_models",
+    "collaboration_mode_set",
+    "job_kill",
+    "team_interrupt_agent",
+    "import_attachment",
+    "export_frontend_trace_json",
+    "export_frontend_trace_chrome_trace",
 ];
 
 /// Tier C：仅 Tauri 原生桌面支持的命令（Web 模式返回 `501 unsupported_in_web`）。
@@ -170,10 +180,20 @@ async fn dispatch_authorized_rpc(
     if let Some(resp) = dispatch_turn_and_ask_rpc(command, args, state).await {
         return resp;
     }
+    if let Some(resp) =
+        crate::web_rpc_stream::dispatch_stream_and_ask_rpc(command, args, state).await
+    {
+        return resp;
+    }
     if let Some(resp) = dispatch_workspace_and_settings_rpc(command, args, state).await {
         return resp;
     }
     if let Some(resp) = dispatch_team_and_meta_rpc(command, args, state).await {
+        return resp;
+    }
+    if let Some(resp) =
+        crate::web_rpc_domain::dispatch_domain_parity_rpc(command, args, state).await
+    {
         return resp;
     }
 
@@ -800,23 +820,49 @@ async fn dispatch_team_and_meta_rpc(
                 .await,
             )
         }
-        "team_drain_settlements" => {
-            let sid = opt_str(args, "sessionId", "session_id").unwrap_or_default();
-            Some(
-                blocking_json(state, move || {
-                    let notices = plane.with_team_registry(|| {
-                        orchestration::drain_subagent_settlements_for_session(&sid)
-                    });
-                    Ok(json!({ "notices": notices, "needsWakeup": !notices.is_empty() }))
-                })
-                .await,
-            )
-        }
+        "team_drain_settlements" => Some(handle_team_drain_settlements(args, state).await),
         _ => None,
     }
 }
 
-async fn blocking_json<T, F>(state: &Arc<ServerState>, work: F) -> Response<ServerBody>
+async fn handle_team_drain_settlements(
+    args: &Map<String, Value>,
+    state: &Arc<ServerState>,
+) -> Response<ServerBody> {
+    let plane = Arc::clone(&state.control_plane);
+    let sid = opt_str(args, "sessionId", "session_id").unwrap_or_default();
+    blocking_json(state, move || {
+        if sid.is_empty() {
+            return Ok(json!({
+                "notices": Vec::<orchestration::SubagentSettlementNotice>::new(),
+                "message": "",
+                "displayText": "",
+                "needsWakeup": false,
+            }));
+        }
+        let notices = plane.with_team_registry(|| {
+            orchestration::drain_subagent_settlements_for_session(&sid)
+        });
+        let (message, display_text, needs_wakeup) = if notices.is_empty() {
+            (String::new(), String::new(), false)
+        } else {
+            (
+                orchestration::format_subagent_settlement_message(&notices),
+                orchestration::format_settlement_timeline_label(&notices),
+                orchestration::settlement_notices_need_lead_wakeup(&notices),
+            )
+        };
+        Ok(json!({
+            "notices": notices,
+            "message": message,
+            "displayText": display_text,
+            "needsWakeup": needs_wakeup,
+        }))
+    })
+    .await
+}
+
+pub(crate) async fn blocking_json<T, F>(state: &Arc<ServerState>, work: F) -> Response<ServerBody>
 where
     T: Serialize + Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
@@ -847,7 +893,7 @@ fn is_forbidden_authorize_path(raw: &str) -> bool {
     crate::web_fs::has_sensitive_segment(path)
 }
 
-fn map_core_error(msg: &str) -> Response<ServerBody> {
+pub(crate) fn map_core_error(msg: &str) -> Response<ServerBody> {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("mismatch") && lower.contains("session") {
         error_response(
@@ -874,11 +920,11 @@ fn map_core_error(msg: &str) -> Response<ServerBody> {
     }
 }
 
-fn arg_opt<'a>(args: &'a Map<String, Value>, camel: &str, snake: &str) -> Option<&'a Value> {
+pub(crate) fn arg_opt<'a>(args: &'a Map<String, Value>, camel: &str, snake: &str) -> Option<&'a Value> {
     args.get(camel).or_else(|| args.get(snake))
 }
 
-fn req_str(
+pub(crate) fn req_str(
     args: &Map<String, Value>,
     camel: &str,
     snake: &str,
@@ -897,7 +943,7 @@ fn req_str(
         })
 }
 
-fn opt_str(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<String> {
+pub(crate) fn opt_str(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<String> {
     arg_opt(args, camel, snake)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -905,15 +951,15 @@ fn opt_str(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<String
         .map(ToString::to_string)
 }
 
-fn opt_bool(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<bool> {
+pub(crate) fn opt_bool(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<bool> {
     arg_opt(args, camel, snake).and_then(Value::as_bool)
 }
 
-fn opt_u64(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<u64> {
+pub(crate) fn opt_u64(args: &Map<String, Value>, camel: &str, snake: &str) -> Option<u64> {
     arg_opt(args, camel, snake).and_then(Value::as_u64)
 }
 
-fn req_typed<T: DeserializeOwned>(
+pub(crate) fn req_typed<T: DeserializeOwned>(
     args: &Map<String, Value>,
     camel: &str,
     snake: &str,

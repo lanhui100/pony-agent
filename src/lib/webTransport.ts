@@ -64,6 +64,7 @@ const attachedEventTypes = new Set<string>();
 
 let activeEventSource: EventSource | null = null;
 let activeSseSessionId: string | null = null;
+let connectingSseSessionId: string | null = null;
 let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let sseReconnectAttempt = 0;
 let sseConnecting = false;
@@ -457,7 +458,12 @@ export async function webListen<T>(
 export function reconnectWebEvents(sessionId: string): void {
   const trimmed = sessionId.trim();
   if (!trimmed || eventListeners.size === 0) return;
-  if (activeSseSessionId === trimmed && activeEventSource) return;
+  if (
+    (activeSseSessionId === trimmed && activeEventSource) ||
+    connectingSseSessionId === trimmed
+  ) {
+    return;
+  }
   closeSseConnection();
   void openSseConnection(trimmed);
 }
@@ -483,6 +489,7 @@ function closeSseConnection(): void {
     activeEventSource = null;
   }
   activeSseSessionId = null;
+  connectingSseSessionId = null;
   attachedEventTypes.clear();
   sseConnecting = false;
 }
@@ -492,6 +499,7 @@ async function openSseConnection(sessionId: string): Promise<void> {
   if (typeof EventSource === "undefined") return;
   const gen = ++sseConnectionGen;
   sseConnecting = true;
+  connectingSseSessionId = sessionId;
 
   try {
     const ticketResp = await fetch(`${baseUrl()}/v1/auth/sse-ticket`, {
@@ -571,6 +579,7 @@ async function openSseConnection(sessionId: string): Promise<void> {
   } finally {
     if (gen === sseConnectionGen) {
       sseConnecting = false;
+      connectingSseSessionId = null;
     }
   }
 }

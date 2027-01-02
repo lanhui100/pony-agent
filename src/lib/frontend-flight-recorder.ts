@@ -1,4 +1,4 @@
-import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isBackendAvailable, isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type {
   FrontendRecorderCapabilitySnapshot,
   FrontendRecorderStats,
@@ -141,8 +141,8 @@ const recorderState: RecorderState = {
   lastSnapshotAtMsByKey: {},
   lastSampleAtMsByKey: {},
   capability: {
-    tauriAvailable: typeof window !== "undefined" && typeof (window as Window & { __TAURI__?: unknown }).__TAURI__ !== "undefined",
-    persistenceAvailable: false,
+    tauriAvailable: isBackendAvailable(),
+    persistenceAvailable: isBackendAvailable(),
     performanceObserverAvailable: typeof PerformanceObserver !== "undefined",
     longtaskAvailable: false,
     requestIdleCallbackAvailable: false,
