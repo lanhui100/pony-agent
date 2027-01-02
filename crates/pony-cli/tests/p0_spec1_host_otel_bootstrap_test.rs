@@ -7,7 +7,7 @@ static OTEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn b1_install_host_observability_bootstraps_and_shuts_down() {
     let _lock = OTEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let guard: ObservabilityBootstrap = install_host_observability("acp", true);
+    let guard: ObservabilityBootstrap = install_host_observability("acp", pony_cli::entry::HostLogTarget::StderrOnly);
     assert_eq!(otel::get_client_surface().as_deref(), Some("acp"));
     assert!(otel::config().is_some(), "bootstrap 后 OTEL config 应已就绪");
 

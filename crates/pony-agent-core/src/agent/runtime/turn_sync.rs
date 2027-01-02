@@ -542,12 +542,7 @@ impl AgentRuntime {
                 }
             }
 
-            if let Some(reason) = accumulated_fallback_reason
-                .as_deref()
-                .filter(|reason| !reason.trim().is_empty())
-            {
-                crate::agent::otel::mark_active_turn_fallback(reason);
-            }
+            if let Some(r) = accumulated_fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
             return Ok(SyncToolTurnOutcome {
                 assistant_message: response.output_text.clone(),
                 assistant_reasoning_content: response.reasoning_content.clone(),
@@ -892,8 +887,7 @@ impl AgentRuntime {
                     "用量治理已阻断本轮：当前已用 ${current:.6}，上限 ${limit:.6}（触发 {reason}）。\
                      如需继续，请提高上限或关闭「强制拦截」——设置 → 用量治理 → 关闭 enforcement（一键出口）。"
                 );
-                otel_turn_scope.set_failed_reason(error.as_str());
-                otel_turn_scope.set_phase("failed");
+                otel_turn_scope.set_failed_reason(error.as_str()); otel_turn_scope.set_phase("failed");
                 return build_failed_turn_result(
                     None,
                     String::new(),
@@ -907,8 +901,7 @@ impl AgentRuntime {
         let mut prepared = match self.prepare_turn(&input, false, ask_injection.as_ref()) {
             Ok(prepared) => { if let Some(ctx) = governed_context.as_mut() { ctx.harness_mode = prepared.harness_mode; } prepared }
             Err(error) => {
-                otel_turn_scope.set_failed_reason(error.as_str());
-                otel_turn_scope.set_phase("failed");
+                otel_turn_scope.set_failed_reason(error.as_str()); otel_turn_scope.set_phase("failed");
                 return build_failed_turn_result(
                     None,
                     String::new(),
@@ -945,8 +938,7 @@ impl AgentRuntime {
             self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
         let initial_model_hook_trace_records = model_call_hook_outcome.trace_records.clone();
         if let Some(error) = model_call_hook_outcome.fail_turn_error {
-            otel_turn_scope.set_failed_reason(error.as_str());
-            otel_turn_scope.set_phase("failed");
+            otel_turn_scope.set_failed_reason(error.as_str()); otel_turn_scope.set_phase("failed");
             return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
                 sync_turn_id: &sync_turn_id,
                 input: &input,
@@ -961,8 +953,7 @@ impl AgentRuntime {
         let planned = match self.plan_turn_with_overflow_rescue(&input, &sync_turn_id, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
-                otel_turn_scope.set_failed_reason(error.as_str());
-                otel_turn_scope.set_phase("failed");
+                otel_turn_scope.set_failed_reason(error.as_str()); otel_turn_scope.set_phase("failed");
                 return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
                     sync_turn_id: &sync_turn_id,
                     input: &input,
@@ -1050,8 +1041,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
-            otel_turn_scope.set_failed_reason(error.as_str());
-            let mut result = self.fail_sync_turn_result(
+            otel_turn_scope.set_failed_reason(error.as_str()); let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
                 failed_trace,
@@ -1109,10 +1099,7 @@ impl AgentRuntime {
                         &provider_meta, &first_decision, &build_context_observation,
                         &provider_call_records, failed_result,
                     );
-                    if result.phase != SUSPENDED_TURN_PHASE && !result.assistant_message.trim().is_empty() {
-                        otel_turn_scope.set_failed_reason(result.assistant_message.as_str());
-                    }
-                    otel_turn_scope.set_phase(if result.phase == SUSPENDED_TURN_PHASE { "suspended" } else { "failed" });
+                    if result.phase != SUSPENDED_TURN_PHASE && !result.assistant_message.trim().is_empty() { otel_turn_scope.set_failed_reason(result.assistant_message.as_str()); } otel_turn_scope.set_phase(if result.phase == SUSPENDED_TURN_PHASE { "suspended" } else { "failed" });
                     return result;
                 }
             }
@@ -1175,8 +1162,7 @@ impl AgentRuntime {
                     &sync_turn_id,
                     &envelope,
                 );
-                otel_turn_scope.set_failed_reason(error.as_str());
-                let mut result = build_failed_turn_result_with_hooks(
+                otel_turn_scope.set_failed_reason(error.as_str()); let mut result = build_failed_turn_result_with_hooks(
                     Some(&provider_meta),
                     display_message,
                     error,
@@ -1243,8 +1229,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
-            otel_turn_scope.set_failed_reason(error.as_str());
-            let mut result = self.fail_sync_turn_result(
+            otel_turn_scope.set_failed_reason(error.as_str()); let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
                 failed_trace_steps,
@@ -1294,8 +1279,7 @@ impl AgentRuntime {
                 &sync_turn_id,
                 &envelope,
             );
-            otel_turn_scope.set_failed_reason(error.as_str());
-            let mut result = self.fail_sync_turn_result(
+            otel_turn_scope.set_failed_reason(error.as_str()); let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
                 failed_trace_steps,
@@ -1343,12 +1327,7 @@ impl AgentRuntime {
             Some(persisted.session_summary.clone()),
             None,
         );
-        if let Some(reason) = fallback_reason
-            .as_deref()
-            .filter(|reason| !reason.trim().is_empty())
-        {
-            crate::agent::otel::mark_active_turn_fallback(reason);
-        }
+        if let Some(r) = fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
         // PA-095：同步入口成功终态——发射 turn:completed（携带 token 结算与
         // per-call records → 触发 assistant/message + provider/usage×N + turn/end
         // 三连事件，与 streaming 入口等价）；终态信封取自发射本身（同源序列号）。

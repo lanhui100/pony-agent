@@ -1082,12 +1082,7 @@ impl AgentRuntime {
                 accumulated_fallback_reason,
                 response.fallback_reason.clone(),
             );
-            if let Some(reason) = accumulated_fallback_reason
-                .as_deref()
-                .filter(|reason| !reason.trim().is_empty())
-            {
-                crate::agent::otel::mark_active_turn_fallback(reason);
-            }
+            if let Some(r) = accumulated_fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
             emit_stream_hop_complete(
                 sink,
                 turn_id,
@@ -1261,13 +1256,7 @@ impl AgentRuntime {
                     provider_call_records.push(recovery.provider_call_record);
                     accumulated_token_usage = merge_token_usage(accumulated_token_usage, recovery.response.token_usage.as_ref());
                     accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, extra_fallback.map(str::to_string));
-                    accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone());
-                    if let Some(reason) = accumulated_fallback_reason
-                        .as_deref()
-                        .filter(|reason| !reason.trim().is_empty())
-                    {
-                        crate::agent::otel::mark_active_turn_fallback(reason);
-                    }
+                    accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone()); if let Some(r) = accumulated_fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
                     response = recovery.response;
                 } else {
                     prior_batches.push((current_assistant_message.clone(), executed_calls.clone(), executed_results.clone()));
@@ -1595,13 +1584,7 @@ impl AgentRuntime {
             if let Some(lease) = injection_lease {
                 self.ack_pending_ask_injection(lease, "completed");
             }
-            crate::agent::otel::record_active_turn_output(&response.output_text);
-            if let Some(reason) = accumulated_fallback_reason
-                .as_deref()
-                .filter(|reason| !reason.trim().is_empty())
-            {
-                crate::agent::otel::mark_active_turn_fallback(reason);
-            }
+            crate::agent::otel::record_active_turn_output(&response.output_text); if let Some(r) = accumulated_fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
             crate::agent::skill_invocation::emit_invocation_miss_for_tools(
                 input.session_id.as_deref(),
                 turn_id,
@@ -1747,8 +1730,7 @@ impl AgentRuntime {
                     "用量治理已阻断本轮：当前已用 ${current:.6}，上限 ${limit:.6}（触发 {reason}）。\
                      如需继续，请提高上限或关闭「强制拦截」——设置 → 用量治理 → 关闭 enforcement（一键出口）。"
                 );
-                otel_turn_scope.set_failed_reason(error.as_str());
-                emit_turn_failed(
+                otel_turn_scope.set_failed_reason(error.as_str()); emit_turn_failed(
                     sink,
                     turn_id,
                     None,
@@ -1781,8 +1763,7 @@ impl AgentRuntime {
                 if !claim_failed_terminal(control, &turn_id) {
                     return;
                 }
-                otel_turn_scope.set_failed_reason(error.as_str());
-                emit_turn_failed(
+                otel_turn_scope.set_failed_reason(error.as_str()); emit_turn_failed(
                     sink,
                     turn_id,
                     None,
@@ -1923,10 +1904,7 @@ impl AgentRuntime {
                 Some(prepared.provider.protocol_label().to_string()),
                 Some(prepared.provider.model().to_string()),
                 trace_steps,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 input.session_id.clone(),
             );
             otel_turn_scope.set_phase("failed");
@@ -1989,10 +1967,7 @@ impl AgentRuntime {
                 Some(prepared.provider.protocol_label().to_string()),
                 Some(prepared.provider.model().to_string()),
                 trace_steps,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 input.session_id.clone(),
             );
             otel_turn_scope.set_phase("failed");
@@ -2438,10 +2413,7 @@ impl AgentRuntime {
                             None,
                             Some(turn_started_at.elapsed().as_millis() as u64),
                             0,
-                            {
-                                otel_turn_scope.set_failed_reason(hook_error.as_str());
-                                hook_error
-                            },
+                            { otel_turn_scope.set_failed_reason(hook_error.as_str()); hook_error },
                             // B017：本函数（首轮决策 / 收尾 hook）作用域内没有「已渲染正文」累积器，传 None 走既有占位文案。
                             None,
                             // 本调用点在工具阶段之前：本轮没有可恢复的工具往返。
@@ -2524,10 +2496,7 @@ impl AgentRuntime {
                     Some(prepared.provider.protocol_label().to_string()),
                     Some(prepared.provider.model().to_string()),
                     trace_steps,
-                    {
-                        otel_turn_scope.set_failed_reason(error.as_str());
-                        error
-                    },
+                    { otel_turn_scope.set_failed_reason(error.as_str()); error },
                     input.session_id.clone(),
                 );
                 otel_turn_scope.set_phase("failed");
@@ -2582,8 +2551,7 @@ impl AgentRuntime {
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         error.clone(),
                     );
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    emit_turn_failed(
+                    otel_turn_scope.set_failed_reason(error.as_str()); emit_turn_failed(
                         sink,
                         turn_id,
                         Some(prepared.provider.requested_name().to_string()),
@@ -2687,10 +2655,7 @@ impl AgentRuntime {
                 Some(prepared.provider.protocol_label().to_string()),
                 Some(prepared.provider.model().to_string()),
                 trace_steps,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 input.session_id.clone(),
             );
             otel_turn_scope.set_phase("failed");
@@ -2757,10 +2722,7 @@ impl AgentRuntime {
                 Some(prepared.provider.protocol_label().to_string()),
                 Some(prepared.provider.model().to_string()),
                 trace_steps,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 input.session_id.clone(),
             );
             otel_turn_scope.set_phase("failed");
@@ -2864,10 +2826,7 @@ impl AgentRuntime {
                 None,
                 Some(provider_call_records.clone()),
                 None,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 input.session_id.clone(),
                 // P0-3：工具选择分派即失败，`stream_text_chunks` 尚未调用 ⇒ 没有任何已渲染正文。
                 None,
@@ -3100,10 +3059,7 @@ impl AgentRuntime {
                     None,
                     Some(provider_call_records.clone()),
                     None,
-                    {
-                        otel_turn_scope.set_failed_reason(error.as_str());
-                        error
-                    },
+                    { otel_turn_scope.set_failed_reason(error.as_str()); error },
                     input.session_id.clone(),
                     // P0-3：首轮回复正文已由 `stream_text_chunks` 渲染出去（`completed_text`），
                     // 失败（保存附件）后仍须保留它，避免失败轮只剩占位文案。
@@ -3262,10 +3218,7 @@ impl AgentRuntime {
                 first_token_latency_ms,
                 turn_duration_ms,
                 0,
-                {
-                    otel_turn_scope.set_failed_reason(error.as_str());
-                    error
-                },
+                { otel_turn_scope.set_failed_reason(error.as_str()); error },
                 // B017：本函数（首轮决策 / 收尾 hook）作用域内没有「已渲染正文」累积器，传 None 走既有占位文案。
                 None,
                 // 本调用点在工具阶段之前：本轮没有可恢复的工具往返。
@@ -3281,8 +3234,7 @@ impl AgentRuntime {
         terminal_hook_trace_records.extend(checkpoint_hook_trace_records);
         terminal_hook_trace_records.extend(finalize_hook_trace_records);
         if let Some(error) = finalize_hook_outcome.fail_turn_error {
-            otel_turn_scope.set_failed_reason(error.as_str());
-            self.fail_stream_turn_gated_dispatch(
+            otel_turn_scope.set_failed_reason(error.as_str()); self.fail_stream_turn_gated_dispatch(
                 sink,
                 control,
                 input.session_id.as_deref(),
@@ -3393,14 +3345,7 @@ impl AgentRuntime {
         if let Some(lease) = injection_lease.as_ref() {
             self.ack_pending_ask_injection(lease, "completed");
         }
-        skill_inv::emit_miss_no_tools(input.session_id.as_deref(), turn_id.as_str(), skill_miss.as_ref());
-        if let Some(reason) = first_decision
-            .fallback_reason
-            .as_deref()
-            .filter(|reason| !reason.trim().is_empty())
-        {
-            crate::agent::otel::mark_active_turn_fallback(reason);
-        }
+        skill_inv::emit_miss_no_tools(input.session_id.as_deref(), turn_id.as_str(), skill_miss.as_ref()); if let Some(r) = first_decision.fallback_reason.as_deref().filter(|r| !r.trim().is_empty()) { crate::agent::otel::mark_active_turn_fallback(r); }
         emit_stream_event(
             sink,
             "turn:completed",

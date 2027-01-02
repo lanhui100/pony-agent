@@ -122,7 +122,7 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
 
     let _observability = crate::entry::install_host_observability(
         "acp",
-        parsed.output_format != OutputFormat::Text,
+        if parsed.output_format == OutputFormat::Text { crate::entry::HostLogTarget::Standard } else { crate::entry::HostLogTarget::StderrOnly },
     );
 
     // 2) 非 `--list` / `--doctor` 必须显式 --agent（不静默进入默认流程）。

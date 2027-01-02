@@ -127,7 +127,7 @@ impl HostControlPlane {
         let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID);
         let provider = self.title_provider();
         let sessions = Arc::clone(&self.sessions_rwlock);
-        generate_session_title_with_sessions(&sessions, provider, session_key)
+        generate_session_title_with_sessions(&sessions, &provider, session_key)
     }
 
     /// 首轮后**自动**生成标题的准入入口：仅当会话已有真实用户轮、且标题来源仍为「派生」
@@ -192,7 +192,7 @@ impl HostControlPlane {
         }
 
         let sessions = Arc::clone(&self.sessions_rwlock);
-        match generate_session_title_with_sessions(&sessions, provider, session_key) {
+        match generate_session_title_with_sessions(&sessions, &provider, session_key) {
             Ok(outcome) => Some(outcome),
             Err(error) if error.starts_with(TITLE_NO_USER_MESSAGE_ERROR_CODE) => None,
             Err(error) => {

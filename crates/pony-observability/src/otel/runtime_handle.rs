@@ -76,6 +76,7 @@ impl OtelRuntimeHandle {
     }
 
     /// 设置上报开关状态。
+    #[expect(clippy::fn_params_excessive_bools, reason = "preserves existing public set_reporting_enabled(bool) API")]
     pub fn set_reporting_enabled(&self, enabled: bool) {
         self.reporting_enabled.store(enabled, Ordering::SeqCst);
     }
@@ -152,7 +153,7 @@ pub(crate) fn record_host_timeout_with_tracer(
 ) -> bool {
     let Some(parent_sc) = OtelRuntimeHandle::global()
         .exported_span_context_for_turn(turn_id)
-        .filter(|sc| sc.is_valid())
+        .filter(opentelemetry::trace::SpanContext::is_valid)
     else {
         return false;
     };

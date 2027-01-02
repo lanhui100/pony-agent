@@ -352,7 +352,7 @@ impl AgentRuntime {
             &provider_call_records,
         );
         let (degraded, tool_failures) =
-            Self::session_trace_health_fields(phase, is_provider_fallback);
+            Self::session_trace_health_fields(phase, provider_fallback);
         TurnTraceRecord {
             turn_id: turn_id.to_string(),
             session_id: session_id.map(str::to_string),
@@ -526,12 +526,13 @@ impl AgentRuntime {
     /// 值敏感序列化过滤（`Some(false)`/`Some(0)` 同样不写键）。
     fn session_trace_health_fields(
         phase: &str,
-        provider_fallback: bool,
+        provider_fallback: Option<bool>,
     ) -> (Option<bool>, Option<usize>) {
         let failures = crate::agent::otel::active_turn_tool_failures();
         let tool_failures = usize::try_from(failures).ok().filter(|count| *count > 0);
+        let fallback_active = provider_fallback == Some(true);
         let degraded =
-            (phase == "completed" && (tool_failures.is_some() || provider_fallback)).then_some(true);
+            (phase == "completed" && (tool_failures.is_some() || fallback_active)).then_some(true);
         (degraded, tool_failures)
     }
 
@@ -1528,7 +1529,7 @@ impl AgentRuntime {
             &provider_call_records,
         );
         // C1：失败轮的健康度字段（同一 OTel 计数器；phase="failed" ⇒ degraded=None）。
-        let failed_turn_health = Self::session_trace_health_fields("failed", false);
+        let failed_turn_health = Self::session_trace_health_fields("failed", None);
         self.sessions
             .write()
             .unwrap_or_else(|e| {
@@ -1654,7 +1655,7 @@ impl AgentRuntime {
         // 若本轮已有真实用户原话或已执行进度且历史尚未落盘，同时把中断检查点与带 user 边界的
         // native transcript 写入历史，避免后续「继续」回滚到上一轮上下文。
         // C1：watchdog 失败落盘同样带健康度字段（同源同口径）。
-        let failed_turn_health = Self::session_trace_health_fields("failed", false);
+        let failed_turn_health = Self::session_trace_health_fields("failed", None);
         let trace_record = TurnTraceRecord {
             turn_id: turn_id.to_string(),
             session_id: session_id.map(str::to_string),
