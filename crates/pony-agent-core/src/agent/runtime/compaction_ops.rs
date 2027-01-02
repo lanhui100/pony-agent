@@ -313,11 +313,45 @@ pub(super) fn compact_session_with_retain_override(
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
+fn compact_session_with_options(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    threshold_provider: Option<&ProviderManager>,
+    session_id: &str,
+    mode: CompactionMode,
+    retain_override: Option<usize>,
+    prefix_ctx: &CompactionPrefixContext,
+) -> Result<ManualCompactionOutcome, String> {
+    let mut compact_span = crate::agent::otel::begin_session_compact_span(session_id);
+    let result = compact_session_with_options_inner(
+        sessions,
+        provider,
+        threshold_provider,
+        session_id,
+        mode,
+        retain_override,
+        prefix_ctx,
+    );
+    match &result {
+        Ok(outcome) if outcome.compacted => {
+            compact_span.record_outcome("compacted", Some(outcome.reason.as_str()));
+        }
+        Ok(outcome) => {
+            compact_span.record_outcome("skipped", Some(outcome.reason.as_str()));
+        }
+        Err(err) => {
+            compact_span.record_outcome("failed", Some(err.as_str()));
+        }
+    }
+    result
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
 #[expect(clippy::as_conversions, reason = "受控领域数值/时长/坐标或 FFI 边界的显式类型转换")]
 #[expect(clippy::cast_possible_truncation, reason = "领域数值范围受限（时间戳/长度/终端坐标），截断转换在契约边界内安全")]
 #[expect(clippy::cast_precision_loss, reason = "指标/费用/进度浮点近似计算可接受 u64/usize 转 f64 精度损失")]
 #[expect(clippy::cast_sign_loss, reason = "已由上下文或领域约束保证非负，符号位转换安全")]
-fn compact_session_with_options(
+fn compact_session_with_options_inner(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
     threshold_provider: Option<&ProviderManager>,

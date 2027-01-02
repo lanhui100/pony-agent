@@ -20,6 +20,12 @@ pub mod log;
 pub mod spool;
 
 
+mod compact_span;
+pub use self::compact_span::{begin_session_compact_span, SessionCompactSpanGuard};
+#[cfg(test)]
+pub(crate) use self::compact_span::{
+    begin_session_compact_span_with_tracer, current_compact_parent_context,
+};
 mod constants;
 pub use self::constants::*;
 mod export_replay;
@@ -2654,7 +2660,10 @@ fn start_child_span(
         return None;
     }
     let state = current_state()?;
-    let parent = active_exported_turn_context().unwrap_or_default();
+    let parent = compact_span::current_compact_parent_context()
+        .map(|sc| Context::new().with_remote_span_context(sc))
+        .or_else(active_exported_turn_context)
+        .unwrap_or_default();
     Some(state.tracer.build_with_context(
         opentelemetry::trace::SpanBuilder::from_name(name.to_string())
             .with_kind(SpanKind::Internal)
