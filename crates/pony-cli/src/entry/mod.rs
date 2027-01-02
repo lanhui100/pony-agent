@@ -1293,9 +1293,15 @@ impl ObservabilityBootstrap {
     }
 }
 
-/// 为早拦截宿主子命令（`acp` / `acp-server` / `serve` / `web`）装配可观测性（OTel + PonySentry）
-/// 并返回 RAII 守卫（Drop 时执行有界 flush + shutdown）。
-/// `stderr_only = true` 时强制静默控制台输出并改道 stderr，避免污染 JSON-RPC/JSONL/SSE 协议流。
+/// 宿主子命令（`acp` / `acp-server` / `serve` / `web`）的日志输出目标，决定
+/// `install_host_observability` 装配的控制台日志口径：
+/// - `StderrOnly`：诊断日志保持开启（`OutputFormat::Jsonl` + `NoisePreference::Default`
+///   ⇒ `ConsoleOutput::Enabled`），配合 `set_stderr_output(true)` 一律走 stderr，
+///   stdout 仅承载 JSON-RPC/JSONL/SSE 协议流而不被污染；
+/// - `Standard`：按 text 口径抑制控制台诊断输出（`ConsoleOutput::Suppressed`），诊断落盘兜底。
+///
+/// 早拦截宿主子命令用它装配可观测性（OTel + PonySentry），并返回 RAII 守卫
+/// （Drop 时执行有界 flush + shutdown）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostLogTarget {
     StderrOnly,
@@ -1303,6 +1309,7 @@ pub enum HostLogTarget {
 }
 
 pub fn install_host_observability(surface: &str, log_target: HostLogTarget) -> ObservabilityBootstrap {
+    // 控制台日志口径完全由 `log_target` 决定，行为契约见 [`HostLogTarget`]。
     pony_agent_core::agent::ponysentry::install_panic_hook();
     let format = match log_target {
         HostLogTarget::StderrOnly => OutputFormat::Jsonl,
