@@ -41,6 +41,8 @@ const PROGRAMMATIC_SCROLL_MAX_MS = 1600;
 const USER_SCROLL_IDLE_MS = DEFAULT_SCROLL_INTENT.idleResumeMs;
 const SCROLL_LERP_DURATION_MS = 320;
 const COMPENSATION_SCROLL_LERP_DURATION_MS = 160;
+const SCROLL_LERP_FRAME_STEP_MS = 16;
+const MAX_CONTINUOUS_LERP_MS = 2400;
 const SCROLL_RAF_STUCK_TIMEOUT_MS = 500;
 const AUTO_FOLLOW_MIN_FORWARD_PX = 2;
 const STREAMING_RESIZE_FALLBACK_WINDOW_MS = 180;
@@ -88,7 +90,17 @@ export function useTimelineAutoScroll(options: UseTimelineAutoScrollOptions) {
   let lastUserScrollAtMs = 0;
   let navigationLerpRafId: number | null = null;
   let navigationLerpRestartCount = 0;
+  let navigationLerpStartMs = 0;
+  let navigationLerpStartTop = 0;
+  let navigationLerpDistance = 0;
+  let navigationLerpTotalStartMs = 0;
+  let navigationLerpStartScrollHeight = 0;
   let compensationLerpRafId: number | null = null;
+  let compensationLerpStartMs = 0;
+  let compensationLerpStartTop = 0;
+  let compensationLerpDistance = 0;
+  let compensationLerpTotalStartMs = 0;
+  let compensationLerpStartScrollHeight = 0;
   let outerCompensationRafId: number | null = null;
   let compensationLerpRestartCount = 0;
   let scrollQueueWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -412,43 +424,72 @@ let lastLayoutCompensationAtMs = 0;
         return;
       }
 
-      cancelCompensationLerp();
+      // 补偿缓动运行中时优先平滑重定位（同步 rebase 起点与时间，避免高进度帧瞬间前跳）
+      if (compensationLerpRafId != null) {
+        if (anchorTarget > programmaticScrollTargetTop + AUTO_FOLLOW_MIN_FORWARD_PX) {
+          const previousTargetTop = programmaticScrollTargetTop;
+          const currentTop = viewport.scrollTop;
+          programmaticScrollTargetTop = anchorTarget;
+          programmaticScrollUntilMs = Date.now() + PROGRAMMATIC_SCROLL_MAX_MS;
+          compensationLerpStartMs = performance.now();
+          compensationLerpStartTop = currentTop;
+          compensationLerpDistance = anchorTarget - currentTop;
+          compensationLerpStartScrollHeight = viewport.scrollHeight;
+          emit("anchor-compensation-scroll:retarget", {
+            targetTop: anchorTarget,
+            previousTargetTop,
+            startTop: currentTop
+          });
+        }
+        return;
+      }
+
       programmaticScrollActive = true;
       programmaticScrollTargetMode = "anchor";
       programmaticScrollTargetTop = anchorTarget;
       programmaticScrollUntilMs = Date.now() + PROGRAMMATIC_SCROLL_MAX_MS;
       compensationLerpRestartCount = 0;
 
-      let lerpStartMs = performance.now();
-      let lerpStartTop = startTop;
-      let lerpDistance = distance;
+      compensationLerpStartMs = performance.now();
+      compensationLerpTotalStartMs = compensationLerpStartMs;
+      compensationLerpStartTop = startTop;
+      compensationLerpDistance = distance;
+      compensationLerpStartScrollHeight = viewport.scrollHeight;
       compensationLerpRafId = window.requestAnimationFrame(function lerp(now: number) {
         if (!streamAutoFollowEnabled.value || isDestroyed) {
           compensationLerpRafId = null;
+          compensationLerpRestartCount = 0;
           finalizeProgrammaticScrollCycle();
           return;
         }
-        const elapsed = now - lerpStartMs;
+        const elapsed = Math.max(now - compensationLerpStartMs, 0);
         const t = Math.min(elapsed / COMPENSATION_SCROLL_LERP_DURATION_MS, 1);
         const eased = easeOutScroll(t);
-        viewport.scrollTop = lerpStartTop + lerpDistance * eased;
+        viewport.scrollTop = compensationLerpStartTop + compensationLerpDistance * eased;
         if (t < 1) {
           compensationLerpRafId = window.requestAnimationFrame(lerp);
           return;
         }
 
-        const currentTarget = getForwardOnlyAnchorTargetTop(getAnchorTargetTop(), viewport.scrollTop);
-        if (currentTarget > viewport.scrollTop + 2 && compensationLerpRestartCount < 3) {
-          compensationLerpRestartCount += 1;
-          lerpStartMs = performance.now();
-          lerpStartTop = viewport.scrollTop;
-          lerpDistance = currentTarget - lerpStartTop;
-          compensationLerpRafId = window.requestAnimationFrame(lerp);
-          return;
-        }
-
-        if (currentTarget > viewport.scrollTop + 2) {
-          viewport.scrollTo({ top: currentTarget, behavior: "auto" });
+        const contentGrew = viewport.scrollHeight > compensationLerpStartScrollHeight || contentDirtyWhileAnimating;
+        if (contentGrew) {
+          contentDirtyWhileAnimating = false;
+          const currentTarget = getForwardOnlyAnchorTargetTop(getAnchorTargetTop(), viewport.scrollTop);
+          const currentMaxScrollTop = Math.max(viewport.scrollHeight - viewport.clientHeight, 0);
+          const reachedMax = currentMaxScrollTop > 0 && currentTarget <= currentMaxScrollTop && viewport.scrollTop >= currentMaxScrollTop - 0.5;
+          if (!reachedMax && currentTarget > viewport.scrollTop + AUTO_FOLLOW_MIN_FORWARD_PX) {
+            if (now - compensationLerpTotalStartMs < MAX_CONTINUOUS_LERP_MS) {
+              compensationLerpRestartCount += 1;
+              compensationLerpStartMs = now;
+              compensationLerpStartTop = viewport.scrollTop;
+              compensationLerpDistance = currentTarget - compensationLerpStartTop;
+              compensationLerpStartScrollHeight = viewport.scrollHeight;
+              programmaticScrollTargetTop = currentTarget;
+              compensationLerpRafId = window.requestAnimationFrame(lerp);
+              return;
+            }
+            viewport.scrollTop = currentTarget;
+          }
         }
 
         compensationLerpRafId = null;
@@ -535,12 +576,57 @@ let lastLayoutCompensationAtMs = 0;
     queueScrollToLatestTurn(behavior, userScrollOverrideVersion, targetMode);
   }
 
+  function tryRetargetActiveNavigationLerp(targetMode: ScrollTargetMode): "handled" | "not-active" {
+    if (
+      targetMode !== "anchor" ||
+      !programmaticScrollActive ||
+      programmaticScrollTargetMode !== "latest-user" ||
+      navigationLerpRafId == null
+    ) {
+      return "not-active";
+    }
+
+    const viewport = getViewport();
+    const metrics = readViewportMetrics(viewport);
+    if (!viewport || !metrics) {
+      return "handled";
+    }
+
+    const anchorTarget = getAnchorTargetTop();
+    if (!Number.isFinite(anchorTarget) || anchorTarget <= programmaticScrollTargetTop + AUTO_FOLLOW_MIN_FORWARD_PX) {
+      emit("scroll-to-latest-turn:preserve-latest-user", {
+        anchorTarget,
+        programmaticScrollTargetTop
+      });
+      return "handled";
+    }
+
+    const previousTargetTop = programmaticScrollTargetTop;
+    const currentTop = viewport.scrollTop;
+    programmaticScrollTargetMode = "anchor";
+    programmaticScrollTargetTop = anchorTarget;
+    programmaticScrollUntilMs = Date.now() + PROGRAMMATIC_SCROLL_MAX_MS;
+    navigationLerpStartMs = performance.now();
+    navigationLerpStartTop = currentTop;
+    navigationLerpDistance = anchorTarget - currentTop;
+    navigationLerpStartScrollHeight = metrics.scrollHeight;
+    emit("scroll-to-latest-turn:retarget-anchor", {
+      anchorTarget,
+      previousTargetTop,
+      startTop: currentTop
+    });
+    return "handled";
+  }
+
   function queueScrollToLatestTurn(
     behavior: ScrollBehavior = "smooth",
     expectedOverrideVersion = userScrollOverrideVersion,
     targetMode: ScrollTargetMode = "anchor",
     options: { sameFrame?: boolean } = {}
   ) {
+    if (tryRetargetActiveNavigationLerp(targetMode) === "handled") {
+      return;
+    }
     scheduledScrollRequestId += 1;
     const requestId = scheduledScrollRequestId;
     scrollQueued.value = true;
@@ -599,6 +685,123 @@ let lastLayoutCompensationAtMs = 0;
           scrollQueued.value = false;
         }
         return;
+      }
+
+      if (behavior === "smooth") {
+        const viewport = getViewport();
+        if (viewport) {
+          scrollQueued.value = false;
+          const startTop = viewport.scrollTop;
+          const rawTargetTop = getTargetTop(targetMode);
+          const targetTop =
+            targetMode === "anchor" ? getForwardOnlyAnchorTargetTop(rawTargetTop, startTop) : rawTargetTop;
+
+          if (!Number.isFinite(targetTop)) {
+            emit("scroll-to-latest-turn:invalid-target", { requestId, behavior, targetMode, targetTop });
+            finalizeProgrammaticScrollCycle();
+            return;
+          }
+
+          programmaticScrollActive = true;
+          programmaticScrollTargetMode = targetMode;
+          programmaticScrollTargetTop = targetTop;
+          programmaticScrollUntilMs = Date.now() + PROGRAMMATIC_SCROLL_MAX_MS;
+          emit("scroll-to-latest-turn", {
+            requestId,
+            behavior,
+            targetMode,
+            targetTop,
+            expiresAt: programmaticScrollUntilMs
+          });
+
+          cancelScrollLerp();
+          cancelCompensationLerp();
+          const distance = targetTop - startTop;
+          if (!Number.isFinite(startTop) || !Number.isFinite(distance)) {
+            emit("scroll-to-latest-turn:invalid-distance", { requestId, behavior, targetMode, startTop, targetTop });
+            finalizeProgrammaticScrollCycle();
+            return;
+          }
+          if (distance < 5) {
+            emit("scroll-to-latest-turn:skip-reverse-or-small", {
+              requestId,
+              behavior,
+              targetMode,
+              startTop,
+              targetTop,
+              distance
+            });
+            finalizeProgrammaticScrollCycle();
+            return;
+          }
+
+          if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+            viewport.scrollTo({ top: targetTop, behavior: "auto" });
+            finalizeProgrammaticScrollCycle();
+            return;
+          }
+
+          navigationLerpStartMs = performance.now();
+          navigationLerpTotalStartMs = navigationLerpStartMs;
+          navigationLerpStartTop = startTop;
+          navigationLerpDistance = distance;
+          navigationLerpStartScrollHeight = viewport.scrollHeight;
+          navigationLerpRestartCount = 0;
+          let isFirstFrame = true;
+          navigationLerpRafId = window.requestAnimationFrame(function lerp(now: number) {
+            if (!streamAutoFollowEnabled.value || expectedOverrideVersion !== userScrollOverrideVersion || isDestroyed) {
+              navigationLerpRestartCount = 0;
+              navigationLerpRafId = null;
+              finalizeProgrammaticScrollCycle();
+              return;
+            }
+            if (isFirstFrame) {
+              isFirstFrame = false;
+              if (now - navigationLerpStartMs < SCROLL_LERP_FRAME_STEP_MS) {
+                navigationLerpStartMs = now - SCROLL_LERP_FRAME_STEP_MS;
+              }
+            }
+            const elapsed = Math.max(now - navigationLerpStartMs, 0);
+            const t = Math.min(elapsed / SCROLL_LERP_DURATION_MS, 1);
+            const eased = easeOutScroll(t);
+            viewport.scrollTop = navigationLerpStartTop + navigationLerpDistance * eased;
+            if (t < 1) {
+              navigationLerpRafId = window.requestAnimationFrame(lerp);
+              return;
+            }
+
+            const contentGrew = viewport.scrollHeight > navigationLerpStartScrollHeight || contentDirtyWhileAnimating;
+            if (contentGrew) {
+              contentDirtyWhileAnimating = false;
+              const activeTargetMode = programmaticScrollTargetMode;
+              const rawFinalTarget = getTargetTop(activeTargetMode);
+              const finalTarget =
+                activeTargetMode === "anchor"
+                  ? getForwardOnlyAnchorTargetTop(rawFinalTarget, viewport.scrollTop)
+                  : rawFinalTarget;
+              const currentMaxScrollTop = Math.max(viewport.scrollHeight - viewport.clientHeight, 0);
+              const reachedMax = currentMaxScrollTop > 0 && finalTarget <= currentMaxScrollTop && viewport.scrollTop >= currentMaxScrollTop - 0.5;
+              if (!reachedMax && finalTarget > viewport.scrollTop + AUTO_FOLLOW_MIN_FORWARD_PX) {
+                if (now - navigationLerpTotalStartMs < MAX_CONTINUOUS_LERP_MS) {
+                  navigationLerpRestartCount += 1;
+                  navigationLerpStartMs = now;
+                  navigationLerpStartTop = viewport.scrollTop;
+                  navigationLerpDistance = finalTarget - navigationLerpStartTop;
+                  navigationLerpStartScrollHeight = viewport.scrollHeight;
+                  programmaticScrollTargetTop = finalTarget;
+                  navigationLerpRafId = window.requestAnimationFrame(lerp);
+                  return;
+                }
+                viewport.scrollTop = finalTarget;
+              }
+            }
+
+            navigationLerpRestartCount = 0;
+            navigationLerpRafId = null;
+            finalizeProgrammaticScrollCycle();
+          });
+          return;
+        }
       }
 
       scrollAfterPaintFrameId.value = window.requestAnimationFrame(() => {
@@ -874,7 +1077,7 @@ let lastLayoutCompensationAtMs = 0;
     if (payload.streaming) {
       lastStreamingFollowQueuedAt = Date.now();
     }
-    queueScrollToLatestTurn("auto", userScrollOverrideVersion, "anchor", {
+    queueScrollToLatestTurn("smooth", userScrollOverrideVersion, "anchor", {
       sameFrame: payload.streaming
     });
   }

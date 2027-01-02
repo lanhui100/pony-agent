@@ -864,19 +864,27 @@ const toolIconByCanonicalName: Record<string, any> = {
       </template>
 
       <div
-        v-if="turn.assistant && !isAssistantStreaming(turn.assistant) && turn.assistant.content.trim().length > 0"
-        class="agent-action-bar ml-auto flex flex-wrap items-center justify-end gap-2"
-        data-testid="workspace-agent-actions"
+        v-if="turn.assistant"
+        class="min-h-[1.35rem] flex items-center justify-end"
+        data-testid="workspace-agent-actions-slot"
       >
-        <button
-          class="checkpoint-icon-button"
-          type="button"
-          :title="copiedAssistantResponse ? '已复制' : '复制回复'"
-          @click="copyAssistantResponse(turn.turnId, turn.assistant?.content ?? '')"
-        >
-          <component :is="copiedAssistantResponse ? Check : Copy" class="h-3.5 w-3.5" />
-          <span class="sr-only">复制回复</span>
-        </button>
+        <Transition name="agent-actions-fade">
+          <div
+            v-if="!isAssistantStreaming(turn.assistant) && turn.assistant.content.trim().length > 0"
+            class="agent-action-bar ml-auto flex flex-wrap items-center justify-end gap-2"
+            data-testid="workspace-agent-actions"
+          >
+            <button
+              class="checkpoint-icon-button"
+              type="button"
+              :title="copiedAssistantResponse ? '已复制' : '复制回复'"
+              @click="copyAssistantResponse(turn.turnId, turn.assistant?.content ?? '')"
+            >
+              <component :is="copiedAssistantResponse ? Check : Copy" class="h-3.5 w-3.5" />
+              <span class="sr-only">复制回复</span>
+            </button>
+          </div>
+        </Transition>
       </div>
     </article>
 
@@ -1258,6 +1266,16 @@ const toolIconByCanonicalName: Record<string, any> = {
     opacity: 1 !important;
     transform: none !important;
   }
+
+  .agent-actions-fade-enter-active,
+  .agent-actions-fade-leave-active {
+    transition: none !important;
+  }
+}
+
+:global([data-pds-reduce-motion="true"]) .agent-actions-fade-enter-active,
+:global([data-pds-reduce-motion="true"]) .agent-actions-fade-leave-active {
+  transition: none !important;
 }
 
 .conversation-disclosure {
@@ -1354,6 +1372,16 @@ const toolIconByCanonicalName: Record<string, any> = {
 .conversation-agent-shell:hover .agent-action-bar,
 .conversation-agent-shell:focus-within .agent-action-bar {
   opacity: 1;
+}
+
+.agent-actions-fade-enter-active,
+.agent-actions-fade-leave-active {
+  transition: opacity 160ms ease-out;
+}
+
+.agent-actions-fade-enter-from,
+.agent-actions-fade-leave-to {
+  opacity: 0;
 }
 
 .reasoning-italic {
