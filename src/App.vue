@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { TooltipProvider } from "reka-ui";
-import { Folder, PanelRight } from "lucide-vue-next";
+import { Check, Copy, Folder, PanelRight } from "lucide-vue-next";
 import HomeSidebar from "@/components/HomeSidebar.vue";
 import HomeSessionSidebar from "@/components/HomeSessionSidebar.vue";
 import HomeWorkspace from "@/components/HomeWorkspace.vue";
@@ -28,6 +28,8 @@ import { useRuntimeStore } from "@/stores/runtime";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamStore } from "@/stores/team";
 import { useUpdateStore } from "@/stores/update";
+import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
+import { useCopyFeedback } from "@/composables/useTraceProjection";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/runtime/workspace-constants";
 import type { ConfigTab, SidebarNavigationPage } from "@/types/config";
 
@@ -58,8 +60,10 @@ const providerStore = useProviderStore();
 const runtimeStore = useRuntimeStore();
 const settingsStore = useSettingsStore();
 const teamStore = useTeamStore();
+const workspacePanelsStore = useWorkspacePanelsStore();
 // PA-099：更新检测 store（initialize 只水合缓存，网络检查在内部 void 后台化）。
 const updateStore = useUpdateStore();
+const { copiedKey, copyText, resetCopy, dispose: disposeCopyFeedback } = useCopyFeedback();
 const isResizing = ref(false);
 let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 let onBeforeUnload: (() => void) | null = null;
@@ -69,18 +73,28 @@ let longTaskObserver: PerformanceObserver | null = null;
 
 const forceCloseRightSidebar = computed(() => windowWidth.value < AUTO_CLOSE_RIGHT_SIDEBAR_WIDTH);
 const forceCollapseLeftSidebar = computed(() => windowWidth.value < AUTO_COLLAPSE_LEFT_SIDEBAR_WIDTH);
-const rightSidebarOpen = computed(() => rightSidebarPreferredOpen.value && !forceCloseRightSidebar.value);
 const hasActiveRightSidebarContent = computed(
   () =>
+    Boolean(runtimeStore.governanceBlockDetail) ||
     goalStore.hasGoal ||
+    workspacePanelsStore.activePanel === "goal" ||
     planStore.mode.active ||
     Boolean(planStore.mode.plan) ||
     planStore.todos.length > 0 ||
-    teamStore.members.some((m) => m.role !== "lead") ||
+    teamStore.members.some((m) => m.target !== "lead") ||
+    teamStore.members.length > 1 ||
     teamStore.subagentRuns.length > 0 ||
+    teamStore.historyAgents.length > 0 ||
     teamStore.tasks.length > 0 ||
     jobsStore.jobs.length > 0
 );
+const canOpenRightSidebar = computed(
+  () => hasActiveRightSidebarContent.value && !forceCloseRightSidebar.value
+);
+const rightSidebarOpen = computed(
+  () => canOpenRightSidebar.value && rightSidebarPreferredOpen.value
+);
+const canCopyHeaderSessionId = computed(() => Boolean(runtimeStore.sessionId?.trim()));
 
 // 左栏一级键高亮跟随派生导航态：config 页仅 general tab 对应"设置"键。
 const sessionSidebarActivePage = computed<SidebarNavigationPage | null>(() => {
@@ -270,8 +284,16 @@ onBeforeUnmount(() => {
   unsubscribeWebAuth = null;
   longTaskObserver?.disconnect();
   longTaskObserver = null;
+  disposeCopyFeedback();
   logLifecycle("beforeUnmount");
 });
+
+watch(
+  () => runtimeStore.sessionId,
+  () => {
+    resetCopy();
+  }
+);
 
 watch(rightSidebarPreferredOpen, (value) => {
   if (typeof window !== "undefined") {
@@ -292,10 +314,10 @@ watch(rightSidebarPreferredOpen, (value) => {
       >
         <HomeSessionSidebar :current-page="sessionSidebarActivePage" :force-collapsed="forceCollapseLeftSidebar" @navigate="handleSessionNavigate" />
 
-        <section class="flex flex-col min-h-0 min-w-0 flex-1">
-          <!-- 方案 A：极简沉浸融合顶栏，原生拖拽热区贯穿工作区顶缘 -->
+        <section class="relative flex flex-col min-h-0 min-w-0 flex-1">
+          <!-- 极简沉浸毛玻璃顶栏：绝对定位悬浮于工作区顶缘，消息区可从下方穿过 -->
           <header
-            class="flex h-11 shrink-0 items-center justify-between gap-3 bg-gradient-to-b from-[#fdfbf9]/95 via-[#fdfbf9]/72 to-transparent px-4 backdrop-blur-[6px]"
+            class="absolute top-0 left-0 right-0 z-30 flex h-11 items-center justify-between gap-3 border-b border-stone-200/45 bg-[#fdfbf9]/68 px-4 backdrop-blur-md backdrop-saturate-150"
             data-tauri-drag-region
             data-testid="app-top-header"
           >
@@ -348,7 +370,7 @@ watch(rightSidebarPreferredOpen, (value) => {
 
             <div class="flex shrink-0 items-center gap-1.5" @mousedown.stop>
               <button
-                v-if="currentPage === 'home' && !forceCloseRightSidebar"
+                v-if="currentPage === 'home' && canOpenRightSidebar"
                 type="button"
                 class="relative inline-flex h-7 w-7 items-center justify-center rounded-md transition-[background-color,color] duration-200 ease-out hover:cursor-pointer"
                 :class="
@@ -369,8 +391,21 @@ watch(rightSidebarPreferredOpen, (value) => {
                   data-testid="right-sidebar-active-dot"
                 />
               </button>
+              <button
+                v-else-if="currentPage === 'home'"
+                type="button"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-transparent text-stone-500 transition-[background-color,color] duration-200 ease-out hover:cursor-pointer hover:bg-stone-900/[0.05] hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-40"
+                :disabled="!canCopyHeaderSessionId"
+                :aria-label="copiedKey === 'session-id' ? '已复制会话 ID' : '复制会话 ID'"
+                :title="copiedKey === 'session-id' ? '已复制会话 ID' : '复制会话 ID'"
+                data-testid="app-header-copy-session-id"
+                @click="copyText('session-id', runtimeStore.sessionId)"
+              >
+                <Check v-if="copiedKey === 'session-id'" class="h-3.5 w-3.5 text-emerald-600" />
+                <Copy v-else class="h-3.5 w-3.5" />
+              </button>
               <span
-                v-if="currentPage === 'home' && !forceCloseRightSidebar && showDesktopWindowControlsDivider"
+                v-if="currentPage === 'home' && showDesktopWindowControlsDivider"
                 class="mx-1 h-3.5 w-px bg-stone-300/75"
                 data-testid="app-header-window-divider"
                 aria-hidden="true"
@@ -406,7 +441,7 @@ watch(rightSidebarPreferredOpen, (value) => {
                       ? 'max-h-[70rem] opacity-100 translate-x-0 lg:w-[20rem] lg:max-h-none xl:w-[21rem]'
                       : 'pointer-events-none max-h-0 opacity-0 translate-x-6 lg:w-0 lg:max-h-none'
                   "
-                  class="min-h-0 min-w-0 shrink-0 overflow-hidden transition-[width,max-height,opacity,transform] duration-300 ease-out"
+                  class="min-h-0 min-w-0 shrink-0 overflow-hidden pt-11 transition-[width,max-height,opacity,transform] duration-300 ease-out"
                   :data-open="rightSidebarOpen ? 'true' : 'false'"
                   data-testid="home-right-sidebar-shell"
                 >
@@ -422,7 +457,7 @@ watch(rightSidebarPreferredOpen, (value) => {
                 v-else
                 key="page-config"
                 v-model:tab="configTab"
-                class="h-full"
+                class="h-full pt-11"
               />
             </Transition>
           </ErrorBoundary>

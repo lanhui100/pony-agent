@@ -25,6 +25,7 @@ type UseTimelineAutoScrollOptions = {
   showDebug: (event: string, patch?: Record<string, unknown>) => void;
   isDebugEnabled?: () => boolean;
   updateFloatingUiPositions: () => void;
+  topInsetPx?: number;
 };
 
 type ScrollTargetMode = "anchor" | "latest-user" | "latest-agent";
@@ -64,7 +65,8 @@ export function useTimelineAutoScroll(options: UseTimelineAutoScrollOptions) {
     getLatestAgentMessageElement,
     showDebug,
     isDebugEnabled,
-    updateFloatingUiPositions
+    updateFloatingUiPositions,
+    topInsetPx = 0
   } = options;
 
   const showScrollToBottom = ref(false);
@@ -247,7 +249,7 @@ let lastLayoutCompensationAtMs = 0;
 
     const userRect = latestUserMessage.getBoundingClientRect();
     const viewportRect = viewport.getBoundingClientRect();
-    const targetTop = metrics.scrollTop + (userRect.top - viewportRect.top);
+    const targetTop = metrics.scrollTop + (userRect.top - viewportRect.top) - topInsetPx;
     if (!Number.isFinite(targetTop)) {
       emit("latest-user-target:invalid", {
         userTop: userRect.top,

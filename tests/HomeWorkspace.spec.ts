@@ -5633,12 +5633,12 @@ it.skip("renders message-level checkpoint actions only for non-latest assistant 
       resetScrollDebugBuffer();
       viewportScrollToSpy.mockClear();
 
-      // 默认锚定最后一轮；Alt+↑ => 第二轮（offsetTop 400 - 16）
+      // 默认锚定最后一轮；Alt+↑ => 第二轮（offsetTop 400 - 60，避让 44px 悬浮毛玻璃顶栏 + 16px 间距）
       const upEvent = pressWindowKey({ key: "ArrowUp", altKey: true });
       await nextTick();
       expect(upEvent.defaultPrevented).toBe(true);
       expect(viewportScrollToSpy).toHaveBeenLastCalledWith({
-        top: 400 - 16,
+        top: 400 - 60,
         behavior: "smooth"
       });
       expect(latestScrollDebugEvent("keyboard-nav:turn")).toMatchObject({
@@ -5647,13 +5647,13 @@ it.skip("renders message-level checkpoint actions only for non-latest assistant 
         toIndex: 1
       });
 
-      // 当前已锚定第二轮；Alt+↓ => 第三轮（offsetTop 800 - 16）
+      // 当前已锚定第二轮；Alt+↓ => 第三轮（offsetTop 800 - 60）
       viewportScrollToSpy.mockClear();
       const downEvent = pressWindowKey({ key: "ArrowDown", altKey: true });
       await nextTick();
       expect(downEvent.defaultPrevented).toBe(true);
       expect(viewportScrollToSpy).toHaveBeenLastCalledWith({
-        top: 800 - 16,
+        top: 800 - 60,
         behavior: "smooth"
       });
       expect(latestScrollDebugEvent("keyboard-nav:turn")).toMatchObject({
