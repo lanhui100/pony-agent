@@ -2449,7 +2449,7 @@ fn extract_view_image_payload(
         }
     } else if artifact.truncated {
         Some("image truncated by dimension or byte limit; omitted from multimodal attachment".to_string())
-    } else if artifact.bytes_len > MAX_TOOL_RESULT_IMAGE_BYTES as u64 {
+    } else if artifact.bytes_len > u64::try_from(MAX_TOOL_RESULT_IMAGE_BYTES).unwrap_or(u64::MAX) {
         Some(format!(
             "image size ({} bytes) exceeds {MAX_TOOL_RESULT_IMAGE_BYTES} byte limit; omitted from multimodal attachment",
             artifact.bytes_len
@@ -2480,7 +2480,7 @@ fn read_bounded_image_bytes(path: &std::path::Path, max_bytes: usize) -> Result<
     }
     let file = std::fs::File::open(path).map_err(|e| format!("open failed: {e}"))?;
     let mut buf = Vec::new();
-    file.take((max_bytes as u64).saturating_add(1))
+    file.take(u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| format!("read failed: {e}"))?;
     if buf.len() > max_bytes {
