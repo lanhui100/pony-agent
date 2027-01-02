@@ -1622,40 +1622,21 @@ pub struct GitDirtySnapshot {
     pub files: std::collections::HashMap<String, GitPathFingerprint>,
 }
 
-fn run_git_command(
-    workspace_root: &Path,
-    args: &[&str],
-    extra_arg: Option<&Path>,
-    extra_tail: Option<&str>,
-    label: &str,
-) -> std::io::Result<std::process::Output> {
+fn run_git_command(root: &Path, args: &[&str], extra: Option<&Path>, tail: Option<&str>, label: &str) -> std::io::Result<std::process::Output> {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(args);
-    if let Some(p) = extra_arg {
-        cmd.arg(p);
-    }
-    if let Some(tail) = extra_tail {
-        cmd.arg(tail);
-    }
-    cmd.current_dir(workspace_root);
+    cmd.args(args).current_dir(root);
+    if let Some(p) = extra { cmd.arg(p); }
+    if let Some(t) = tail { cmd.arg(t); }
     #[cfg(windows)]
     pony_tools::process::hide_console_window(&mut cmd);
     let started = Instant::now();
     let result = cmd.output();
-    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    pony_observability::flight_recorder::record_git_spawn(elapsed_ms, true, label);
+    pony_observability::flight_recorder::record_git_spawn(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), true, label);
     result
 }
 
 fn git_head_oid(workspace_root: &Path) -> Option<String> {
-    let out = run_git_command(
-        workspace_root,
-        &["rev-parse", "HEAD"],
-        None,
-        None,
-        "git_rev_parse_head",
-    )
-    .ok()?;
+    let out = run_git_command(workspace_root, &["rev-parse", "HEAD"], None, None, "git_rev_parse_head").ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1664,14 +1645,7 @@ fn git_head_oid(workspace_root: &Path) -> Option<String> {
 }
 
 fn git_repo_prefix(workspace_root: &Path) -> Option<PathBuf> {
-    let out = run_git_command(
-        workspace_root,
-        &["rev-parse", "--show-toplevel"],
-        None,
-        None,
-        "git_rev_parse_toplevel",
-    )
-    .ok()?;
+    let out = run_git_command(workspace_root, &["rev-parse", "--show-toplevel"], None, None, "git_rev_parse_toplevel").ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1701,14 +1675,7 @@ fn normalize_repo_rel_to_workspace(raw_repo_rel: &str, repo_prefix: Option<&Path
 /// 捕获当前 git 工作区脏文件/未跟踪文件与 HEAD 快照（使用 `-z` 规避非 ASCII/空格 C-转义，
 /// 同时记录重命名源路径与目标路径）。
 pub fn capture_git_dirty_snapshot(workspace_root: &Path) -> Option<GitDirtySnapshot> {
-    let output = run_git_command(
-        workspace_root,
-        &["status", "--porcelain=v1", "-z", "-uall"],
-        None,
-        None,
-        "git_status_uall",
-    )
-    .ok()?;
+    let output = run_git_command(workspace_root, &["status", "--porcelain=v1", "-z", "-uall"], None, None, "git_status_uall").ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1806,13 +1773,7 @@ pub fn detect_git_write_scope_violations_excluding_peers(
     if let (Some(before_head), Some(after_head)) = (&before.head_oid, &after.head_oid) {
         if before_head != after_head {
             let repo_prefix = git_repo_prefix(workspace_root);
-            if let Ok(diff_out) = run_git_command(
-                workspace_root,
-                &["diff", "--no-renames", "--name-only", "-z", before_head, after_head],
-                None,
-                None,
-                "git_diff_heads",
-            )
+            if let Ok(diff_out) = run_git_command(workspace_root, &["diff", "--no-renames", "--name-only", "-z", before_head, after_head], None, None, "git_diff_heads")
             {
                 if diff_out.status.success() {
                     for raw in diff_out.stdout.split(|b| *b == 0) {
@@ -1892,13 +1853,7 @@ pub struct GitWorktreeLease {
 
 impl GitWorktreeLease {
     pub fn create(workspace_root: &Path, lease_id: &str) -> Result<Self, String> {
-        let toplevel = run_git_command(
-            workspace_root,
-            &["rev-parse", "--show-toplevel"],
-            None,
-            None,
-            "worktree_rev_parse_toplevel",
-        )
+        let toplevel = run_git_command(workspace_root, &["rev-parse", "--show-toplevel"], None, None, "worktree_rev_parse_toplevel")
         .map_err(|err| format!("worktree_git_failed: failed to run git rev-parse: {err}"))?;
         if !toplevel.status.success() {
             return Err(format!(
@@ -1919,13 +1874,7 @@ impl GitWorktreeLease {
         } else {
             safe_id
         });
-        let output = run_git_command(
-            &repo_root,
-            &["worktree", "add", "--detach"],
-            Some(&worktree_path),
-            Some("HEAD"),
-            "worktree_add",
-        )
+        let output = run_git_command(&repo_root, &["worktree", "add", "--detach"], Some(&worktree_path), Some("HEAD"), "worktree_add")
         .map_err(|err| format!("worktree_add_failed: {err}"))?;
         if !output.status.success() {
             return Err(format!(
@@ -1953,13 +1902,7 @@ impl GitWorktreeLease {
     /// 复用的租约**不会**在 Drop 时被清理（`keep = true`）：队友的改动要留给后续轮次与 Lead 审查，
     /// 清理责任在显式的成员移除流程（当前尚无该 API，见审计 P1-5）。
     pub fn acquire_or_create(workspace_root: &Path, lease_id: &str) -> Result<Self, String> {
-        let toplevel = run_git_command(
-            workspace_root,
-            &["rev-parse", "--show-toplevel"],
-            None,
-            None,
-            "worktree_acquire_toplevel",
-        )
+        let toplevel = run_git_command(workspace_root, &["rev-parse", "--show-toplevel"], None, None, "worktree_acquire_toplevel")
         .map_err(|err| format!("worktree_git_failed: failed to run git rev-parse: {err}"))?;
         if !toplevel.status.success() {
             return Err(format!(
@@ -1990,13 +1933,7 @@ impl GitWorktreeLease {
 
     /// 确认 `path` 是本仓库 `git worktree list` 里登记的工作区（避免把任意目录当 worktree 复用）。
     fn is_registered_worktree(repo_root: &Path, path: &Path) -> bool {
-        let Ok(output) = run_git_command(
-            repo_root,
-            &["worktree", "list", "--porcelain"],
-            None,
-            None,
-            "worktree_list",
-        )
+        let Ok(output) = run_git_command(repo_root, &["worktree", "list", "--porcelain"], None, None, "worktree_list")
         else {
             return false;
         };
@@ -2028,13 +1965,7 @@ impl GitWorktreeLease {
     }
 
     pub fn diff_patch(&self) -> Result<String, String> {
-        let output = run_git_command(
-            &self.worktree_path,
-            &["diff", "HEAD"],
-            None,
-            None,
-            "worktree_diff_patch",
-        )
+        let output = run_git_command(&self.worktree_path, &["diff", "HEAD"], None, None, "worktree_diff_patch")
         .map_err(|err| format!("worktree_diff_failed: {err}"))?;
         if !output.status.success() {
             return Err(format!(
@@ -2046,13 +1977,7 @@ impl GitWorktreeLease {
     }
 
     fn remove_inner(&self) -> Result<(), String> {
-        let output = run_git_command(
-            &self.repo_root,
-            &["worktree", "remove", "--force"],
-            Some(&self.worktree_path),
-            None,
-            "worktree_remove",
-        )
+        let output = run_git_command(&self.repo_root, &["worktree", "remove", "--force"], Some(&self.worktree_path), None, "worktree_remove")
         .map_err(|err| format!("worktree_remove_failed: {err}"))?;
         if self.worktree_path.exists() {
             let _ = std::fs::remove_dir_all(&self.worktree_path);
