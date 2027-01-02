@@ -821,10 +821,10 @@ export const turnEventsActions = {
         // wave-metrics（task-4）：终态快照必须落库 —— 后续 background / 历史模式 /
         // turnId / 去重门禁都会提前 return（`null`/缺键 ⇒ 保持不变，I7）。
         this.applyMetricsSnapshot(payload.metrics);
+        // Wave-1 C6：仅当前前台会话 turn 结束才刷新计划/目标面板，
+        // 避免后台会话 turn:completed 覆写前台 planStore.todos。
+        refreshPlanGoalAfterTurn(payload.turnId, payload.sessionId ?? this.sessionId);
       }
-      // Wave-1 C6：turn 结束（含后台会话 turn）即刷新计划/目标面板；
-      // 同一 turnId 只刷新一次，失败不影响主流程。
-      refreshPlanGoalAfterTurn(payload.turnId, payload.sessionId ?? this.sessionId);
       // Detect terminal event for a background session's turn
       if (payload.sessionId) {
         const bg = this.runningSessionMap[payload.sessionId];
@@ -1243,6 +1243,7 @@ export const turnEventsActions = {
         this.clearTimeoutRetryPlaceholder();
         // wave-metrics（task-4）：失败终态若携带结算快照同样落库（`null`/缺键 ⇒ 保持不变，I7）。
         this.applyMetricsSnapshot(payload.metrics);
+        refreshPlanGoalAfterTurn(payload.turnId, payload.sessionId ?? this.sessionId);
       }
       if (payload.sessionId) {
         const bg = this.runningSessionMap[payload.sessionId];
@@ -1505,6 +1506,7 @@ export const turnEventsActions = {
         this.clearTimeoutRetryPlaceholder();
         // wave-metrics（task-4）：取消终态若携带结算快照同样落库（`null`/缺键 ⇒ 保持不变，I7）。
         this.applyMetricsSnapshot(payload.metrics);
+        refreshPlanGoalAfterTurn(payload.turnId, payload.sessionId ?? this.sessionId);
       }
       // Detect terminal event for a background session's turn
       if (payload.sessionId) {

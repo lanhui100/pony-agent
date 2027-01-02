@@ -44,6 +44,8 @@ pub struct TodoWriteArgs {
 pub struct TodoWriteResult {
     pub success: bool,
     pub count: usize,
+    #[serde(default)]
+    pub pending_count: usize,
     pub in_progress_count: usize,
     pub completed_count: usize,
 }

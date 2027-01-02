@@ -1,6 +1,8 @@
 import { defineStore } from "pinia";
-import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
 import type { PlanModeState, TodoItem } from "@/types/ask-plan";
+
+export const TODO_CHANGED_EVENT = "todo://changed";
 
 let latestModeRequestSeq = 0;
 let latestTodosRequestSeq = 0;
@@ -9,6 +11,7 @@ type PlanStoreState = {
   /** 会话级 Plan 模式投影（模式开关 + 方案正文，无步骤清单）。 */
   mode: PlanModeState;
   todos: TodoItem[];
+  todosSessionId: string;
   loading: boolean;
   todosLoading: boolean;
   error: string | null;
@@ -30,6 +33,7 @@ export const usePlanStore = defineStore("plan", {
       revision: 0
     },
     todos: [],
+    todosSessionId: "",
     loading: false,
     todosLoading: false,
     error: null
@@ -168,20 +172,37 @@ export const usePlanStore = defineStore("plan", {
 
     /** List todos for a session. */
     async listTodos(sessionId: string): Promise<TodoItem[]> {
-      if (!isTauriAvailable() || !sessionId.trim()) {
+      const normalizedSessionId = sessionId?.trim() ?? "";
+      if (!normalizedSessionId) {
+        latestTodosRequestSeq += 1;
+        this.todos = [];
+        this.todosSessionId = "";
+        return [];
+      }
+      if (!isTauriAvailable()) {
         return [];
       }
 
       const seq = ++latestTodosRequestSeq;
+      if (this.todosSessionId !== normalizedSessionId) {
+        this.todosSessionId = normalizedSessionId;
+        this.todos = [];
+      }
       this.todosLoading = true;
       try {
-        const todos = await safeInvoke<TodoItem[] | null>("todo_list", { sessionId });
+        const todos = await safeInvoke<TodoItem[] | null>("todo_list", {
+          sessionId: normalizedSessionId
+        });
         if (seq !== latestTodosRequestSeq) {
           return this.todos;
         }
+        this.todosSessionId = normalizedSessionId;
         this.todos = Array.isArray(todos) ? todos : [];
         return this.todos;
       } catch (error) {
+        if (seq === latestTodosRequestSeq && this.todosSessionId === normalizedSessionId) {
+          this.todos = [];
+        }
         console.warn("Failed to load todos for session:", error);
         return [];
       } finally {
@@ -189,6 +210,53 @@ export const usePlanStore = defineStore("plan", {
           this.todosLoading = false;
         }
       }
+    },
+
+    /** Apply a `todo://changed` push event only if it targets the active session. */
+    applyTodoChangedEvent(
+      sessionId: string,
+      todos: TodoItem[],
+      activeSessionId?: string
+    ): boolean {
+      const normalizedEventSession = sessionId?.trim() ?? "";
+      const targetSession = (activeSessionId ?? this.todosSessionId).trim();
+      if (!normalizedEventSession || !targetSession || normalizedEventSession !== targetSession) {
+        return false;
+      }
+
+      latestTodosRequestSeq += 1;
+      this.todosSessionId = targetSession;
+      this.todos = Array.isArray(todos) ? todos : [];
+      return true;
+    },
+
+    /** Subscribe to `todo://changed` push events through the store layer. */
+    subscribeTodoChanged(getActiveSessionId: () => string): () => void {
+      let disposed = false;
+      let unlisten: (() => void) | null = null;
+      void safeListen<{ sessionId?: string; todos?: TodoItem[] }>(
+        TODO_CHANGED_EVENT,
+        ({ payload }) => {
+          this.applyTodoChangedEvent(
+            payload?.sessionId ?? "",
+            Array.isArray(payload?.todos) ? payload.todos : [],
+            getActiveSessionId()
+          );
+        }
+      ).then((fn) => {
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+      });
+      return () => {
+        disposed = true;
+        if (unlisten) {
+          unlisten();
+          unlisten = null;
+        }
+      };
     },
 
     reset(): void {
@@ -202,6 +270,7 @@ export const usePlanStore = defineStore("plan", {
         revision: 0
       };
       this.todos = [];
+      this.todosSessionId = "";
       this.loading = false;
       this.todosLoading = false;
       this.error = null;

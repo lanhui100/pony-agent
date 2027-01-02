@@ -127,18 +127,24 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
 
     match state.with_team_registry(|| team_task_list_for_session(&host)) {
         Ok(list) => {
-            let completed_ids: HashSet<&str> = list
+            let resolved_ids: HashSet<&str> = list
                 .tasks
                 .iter()
                 .filter(|task| {
                     tui_task_status_from_team_status(&task.status) == TuiTaskStatus::Completed
+                        || projection::is_terminal_dropped_team_status(&task.status)
                 })
                 .map(|task| task.task_id.as_str())
                 .collect();
             let mut open = 0usize;
             let mut blocked = 0usize;
             let mut done = 0usize;
+            let mut active_total = 0usize;
             for task in &list.tasks {
+                if projection::is_terminal_dropped_team_status(&task.status) {
+                    continue;
+                }
+                active_total += 1;
                 match tui_task_status_from_team_status(&task.status) {
                     TuiTaskStatus::Completed => done += 1,
                     TuiTaskStatus::Blocked => {
@@ -150,7 +156,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
                         let has_unresolved_dep = task
                             .blocked_by
                             .iter()
-                            .any(|dep| !completed_ids.contains(dep.as_str()));
+                            .any(|dep| !resolved_ids.contains(dep.as_str()));
                         if has_unresolved_dep {
                             blocked += 1;
                         }
@@ -160,7 +166,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
             state.task_glance.team_open = open;
             state.task_glance.team_blocked = blocked;
             state.task_glance.team_done = done;
-            state.task_glance.team_total = list.tasks.len();
+            state.task_glance.team_total = active_total;
         }
         Err(error) => state.status_text = format!("任务同步失败: {error}"),
     }

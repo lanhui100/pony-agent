@@ -14,25 +14,75 @@ pub use pony_protocol::todo::{
 };
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Todo 状态变更事件（供 Tauri 宿主与测试观察）。
+#[derive(Debug, Clone)]
+pub enum TodoEvent {
+    Changed {
+        session_id: String,
+        todos: Vec<TodoItem>,
+    },
+}
+
+/// Todo 事件观察者回调类型。
+pub type TodoEventObserver = dyn Fn(&TodoEvent) + Send + Sync;
 
 /// 按 session 分槽的待办表。`None` = 从未写入过（读取侧退化为空列表）。
 static TODO_STORE: Mutex<Option<HashMap<String, Vec<TodoItem>>>> = Mutex::new(None);
+
+/// 多观察者注册表（使用 `Vec` 而非 `OnceLock`，确保多个测试与宿主均可接收事件）。
+static TODO_EVENT_OBSERVERS: Mutex<Vec<Arc<TodoEventObserver>>> = Mutex::new(Vec::new());
+
+/// 每次写/清操作分配的单调序号（防释放锁后乱序派发旧快照覆盖新状态）。
+static TODO_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+static TODO_LAST_EMITTED_SEQ: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 /// 锁中毒策略单点：待办表是进程内缓存，恢复比 panic 安全。
 fn store() -> MutexGuard<'static, Option<HashMap<String, Vec<TodoItem>>>> {
     TODO_STORE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 注册 Todo 事件观察者。
+pub fn install_todo_event_observer(observer: Arc<TodoEventObserver>) {
+    TODO_EVENT_OBSERVERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(observer);
+}
+
+/// 在不持有 `TODO_STORE` 锁的前提下向已注册观察者快照广播事件（按单调序号丢弃乱序旧快照，防止覆盖新状态与回调死锁）。
+fn emit_todo_event(session_id: String, todos: Vec<TodoItem>, seq: u64) {
+    {
+        let mut emitted = TODO_LAST_EMITTED_SEQ
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let map = emitted.get_or_insert_with(HashMap::new);
+        if let Some(&prev) = map.get(&session_id) {
+            if seq < prev {
+                return;
+            }
+        }
+        map.insert(session_id.clone(), seq);
+    }
+    let observers: Vec<Arc<TodoEventObserver>> = TODO_EVENT_OBSERVERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if observers.is_empty() {
+        return;
+    }
+    let event = TodoEvent::Changed { session_id, todos };
+    for observer in observers {
+        observer(&event);
+    }
+}
+
 /// 写入（整表替换）某 session 的待办列表。
 pub fn todo_write(args: TodoWriteArgs) -> Result<TodoWriteResult, String> {
     let session = args.session_id.unwrap_or_else(|| "default".to_string());
-    let mut lock = store();
-    if lock.is_none() {
-        *lock = Some(HashMap::new());
-    }
-    let map = lock.as_mut().ok_or("todo store unavailable")?;
-
+    let mut pending = 0;
     let mut in_progress = 0;
     let mut completed = 0;
     for item in &args.todos {
@@ -40,21 +90,57 @@ pub fn todo_write(args: TodoWriteArgs) -> Result<TodoWriteResult, String> {
             return Err("Todo item content cannot be empty".to_string());
         }
         match item.status {
+            TodoStatus::Pending => pending += 1,
             TodoStatus::InProgress => in_progress += 1,
             TodoStatus::Completed => completed += 1,
-            TodoStatus::Pending => {}
         }
     }
 
     let count = args.todos.len();
-    map.insert(session, args.todos);
+    let snapshot = args.todos.clone();
+    let seq = {
+        let mut lock = store();
+        if lock.is_none() {
+            *lock = Some(HashMap::new());
+        }
+        let map = lock.as_mut().ok_or("todo store unavailable")?;
+        map.insert(session.clone(), args.todos);
+        TODO_WRITE_SEQ.fetch_add(1, Ordering::AcqRel) + 1
+    };
+    emit_todo_event(session, snapshot, seq);
 
     Ok(TodoWriteResult {
         success: true,
         count,
+        pending_count: pending,
         in_progress_count: in_progress,
         completed_count: completed,
     })
+}
+
+/// 清空某 session 的待办列表；若原槽位存在且非空则移除、释放锁后发射空列表事件并返回 `true`。
+pub fn todo_clear(session_id: &str) -> bool {
+    let removed_seq = {
+        let mut lock = store();
+        if let Some(ref mut map) = *lock {
+            if map
+                .remove(session_id)
+                .is_some_and(|existing| !existing.is_empty())
+            {
+                Some(TODO_WRITE_SEQ.fetch_add(1, Ordering::AcqRel) + 1)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(seq) = removed_seq {
+        emit_todo_event(session_id.to_string(), Vec::new(), seq);
+        true
+    } else {
+        false
+    }
 }
 
 /// 读取某 session 的待办列表；未写入过 ⇒ 空列表（不报错）。
