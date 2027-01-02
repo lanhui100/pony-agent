@@ -1455,7 +1455,7 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
             == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
             || name == "turn:suspended";
         let (live_session_id, live_last_completed_message, live_status_text) =
-            crate::agent::orchestration::extract_live_event_activity(name, &payload, is_suspended);
+            crate::agent::orchestration::extract_live_event_activity(name, &payload);
         let mut live_output_preview: Option<Option<String>> = None;
         {
             let mut state = self

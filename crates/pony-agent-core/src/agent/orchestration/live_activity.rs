@@ -78,6 +78,7 @@ fn normalize_single_line_activity(text: &str, max_chars: usize) -> Option<String
 /// 按 `session_id` 同步更新 `SubagentRunRecord` 与 `TeammateMember` 的实时活动快照字段。
 ///
 /// 语义：`Some(Some(s))` 写入截断后的非空单行摘要，`Some(None)` 清空，`None` 保持原值。
+#[expect(clippy::option_option, reason = "三态字段更新语义：None=保持、Some(None)=清空、Some(Some(v))=写入")]
 pub fn update_agent_live_activity(
     session_id: &str,
     last_completed_message: Option<Option<&str>>,
@@ -169,8 +170,10 @@ pub fn update_agent_live_activity(
 pub(crate) fn extract_live_event_activity(
     name: &str,
     payload: &crate::agent::runtime::TurnStreamEvent,
-    is_suspended: bool,
 ) -> (Option<String>, Option<String>, Option<Option<String>>) {
+    let is_suspended = payload.phase.as_deref()
+        == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
+        || name == "turn:suspended";
     let session_id = payload
         .session_id
         .as_deref()
