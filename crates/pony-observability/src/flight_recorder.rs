@@ -191,11 +191,13 @@ pub fn is_flight_recorder_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "公共布尔开关 setter 签名简洁清晰")]
 pub fn set_flight_recorder_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }
 
 /// 记录一次 `git` 子进程调用（热路径无锁，仅慢调用尝试记录 label）。
+#[expect(clippy::fn_params_excessive_bools, reason = "内部埋点 API 携带明确的 CREATE_NO_WINDOW 标记")]
 pub fn record_git_spawn(duration_ms: u64, has_no_window: bool, label: &str) {
     if !is_flight_recorder_enabled() {
         return;
@@ -419,6 +421,7 @@ pub fn build_snapshot(trigger: &str, frontend_stalls: Vec<Value>) -> FlightRecor
 }
 
 /// 将诊断快照写入 `dir/flight-recorder-latest.json` 与滚动异常文件（不调 `sync_all()`）。
+#[expect(clippy::fn_params_excessive_bools, reason = "区分覆盖 latest 与额外保存滚动异常副本")]
 pub fn dump_snapshot_to_dir(
     dir: &Path,
     trigger: &str,
@@ -458,7 +461,7 @@ fn prune_old_incidents(dir: &Path, keep: usize) {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            if name.starts_with("stall-incident-") && name.ends_with(".json") {
+            if name.starts_with("stall-incident-") && Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
                 Some((name, entry.path()))
             } else {
                 None
@@ -482,20 +485,17 @@ pub fn status_in_dir(dir: &Path) -> FlightRecorderStatus {
     let latest_file = latest_path
         .exists()
         .then(|| latest_path.to_string_lossy().to_string());
-    let incident_count = fs::read_dir(dir)
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|n| n.starts_with("stall-incident-") && n.ends_with(".json"))
-                })
-                .count()
-        })
-        .unwrap_or(0);
+    let incident_count = fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("stall-incident-") && Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+            })
+            .count()
+    });
     let ring_frames = meta_state()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

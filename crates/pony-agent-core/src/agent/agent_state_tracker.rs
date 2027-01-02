@@ -46,7 +46,7 @@ impl std::fmt::Debug for LeasePersistWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LeasePersistWorker")
             .field("active", &self.handle.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -303,7 +303,7 @@ impl AgentStateTracker {
             );
             let _ = std::fs::remove_file(&tmp_path);
         }
-        let write_ms = start.elapsed().as_millis() as u64;
+        let write_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         pony_observability::flight_recorder::record_lease_persist(write_ms, 0);
     }
 
@@ -420,7 +420,7 @@ impl AgentStateTracker {
             guard.insert(session_id.to_string(), snap.clone());
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -462,7 +462,7 @@ impl AgentStateTracker {
             guard.insert(session_id.to_string(), snap.clone());
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         Some(snap)
     }
@@ -496,7 +496,7 @@ impl AgentStateTracker {
             guard.insert(session_id.to_string(), snap.clone());
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -529,7 +529,7 @@ impl AgentStateTracker {
             guard.insert(session_id.to_string(), snap.clone());
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -563,7 +563,7 @@ impl AgentStateTracker {
             guard.insert(session_id.to_string(), snap.clone());
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -597,7 +597,7 @@ impl AgentStateTracker {
             Self::evict_terminal_if_needed(&mut guard);
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -631,7 +631,7 @@ impl AgentStateTracker {
             Self::evict_terminal_if_needed(&mut guard);
             (snap, self.clone_for_persist(&guard))
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -649,7 +649,7 @@ impl AgentStateTracker {
             Self::evict_terminal_if_needed(&mut guard);
             self.clone_for_persist(&guard)
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         snap
     }
@@ -668,7 +668,7 @@ impl AgentStateTracker {
                 None
             }
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
     }
 
@@ -689,14 +689,14 @@ impl AgentStateTracker {
                 }
             }
             Self::evict_terminal_if_needed(&mut guard);
-            let pending = if !reaped.is_empty() {
-                self.clone_for_persist(&guard)
-            } else {
+            let pending = if reaped.is_empty() {
                 None
+            } else {
+                self.clone_for_persist(&guard)
             };
             (reaped, pending)
         };
-        let lock_hold_ms = lock_start.elapsed().as_millis() as u64;
+        let lock_hold_ms = u64::try_from(lock_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.schedule_persist(pending, lock_hold_ms);
         reaped
     }
