@@ -1087,6 +1087,40 @@ impl HostControlPlane {
             }
         };
 
+        // 图片魔数预检：先于拷贝拒绝对符号链接的读取并校验前 12 字节，避免非法文件污染/覆盖 `.tmp/imports/`。
+        let pre_sniffed_image_mime: Option<&'static str> = if route == "image" {
+            use std::io::Read;
+            let src_meta = std::fs::symlink_metadata(src)
+                .map_err(|error| format!("[import_attachment_failed] 无法读取源文件：{error}"))?;
+            if src_meta.file_type().is_symlink() {
+                return Err("[import_attachment_failed] 不支持导入符号链接".into());
+            }
+            if !src_meta.is_file() {
+                return Err("[import_attachment_failed] 源路径不是常规文件".into());
+            }
+            let mut header = [0u8; 12];
+            let mut file = std::fs::File::open(src)
+                .map_err(|error| format!("[import_attachment_failed] 无法读取源文件：{error}"))?;
+            let n = file
+                .read(&mut header)
+                .map_err(|error| format!("[import_attachment_failed] 读取文件头失败：{error}"))?;
+            let slice = &header[..n];
+            let sniffed = if slice.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+                Some("image/png")
+            } else if slice.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                Some("image/jpeg")
+            } else if slice.len() >= 12 && &slice[0..4] == b"RIFF" && &slice[8..12] == b"WEBP" {
+                Some("image/webp")
+            } else if slice.starts_with(b"GIF8") {
+                Some("image/gif")
+            } else {
+                None
+            };
+            Some(sniffed.ok_or_else(|| format!("[import_attachment_failed] 无效图片文件：{name}"))?)
+        } else {
+            None
+        };
+
         let workspace_root = {
             let sessions = self.sessions_rwlock.read().unwrap_or_else(|e| {
                 tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
@@ -1114,18 +1148,9 @@ impl HostControlPlane {
                 let bytes = std::fs::read(&imported.path).map_err(|error| {
                     format!("[import_attachment_failed] 读取导入图片失败：{error}")
                 })?;
-                let sniffed_mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-                    "image/png"
-                } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-                    "image/jpeg"
-                } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-                    "image/webp"
-                } else if bytes.starts_with(b"GIF8") {
-                    "image/gif"
-                } else {
-                    return Err(format!("[import_attachment_failed] 无效图片文件：{name}"));
-                };
-                mime_type = sniffed_mime.to_string();
+                if let Some(sniffed) = pre_sniffed_image_mime {
+                    mime_type = sniffed.to_string();
+                }
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 data_url = Some(format!("data:{mime_type};base64,{b64}"));
             }

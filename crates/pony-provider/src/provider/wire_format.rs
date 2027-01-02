@@ -1207,7 +1207,9 @@ pub(super) fn openai_messages_with_tool_result(
     ));
 
     messages.push(openai_followup_tool_result_message(tool_call, tool_result));
-    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], true) {
+    // Fail-closed: callers must sanitize tool_result.images via ProviderManager
+    // or call `openai_messages_with_tool_result_with_vision` explicitly.
+    if let Some(img_msg) = openai_tool_result_images_user_message(&[tool_result], false) {
         messages.push(img_msg);
     }
 
@@ -1931,7 +1933,9 @@ pub fn openai_messages_with_tool_results(
     for (call, result) in calls.iter().zip(results.iter()) {
         out.push(openai_followup_tool_result_message(call, result));
     }
-    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, true) {
+    // Fail-closed: callers must pass supports_image_input explicitly via
+    // `provider_native_tool_results_messages_for_protocol_with_vision` or strip images first.
+    if let Some(img_msg) = openai_tool_result_images_user_message(&result_refs, false) {
         out.push(img_msg);
     }
     Ok(out)

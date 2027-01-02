@@ -88,15 +88,20 @@ pub fn import_attachment_bytes(
     })
 }
 
-/// 零拷贝路径导入（Desktop 拖拽）：校验源路径为常规文件且 `0 < size <= max_bytes`，
-/// 净化文件名后直接 `std::fs::copy` 到受控导入目录（避免经过 JS/base64 IPC）。
+/// 零拷贝路径导入（Desktop 拖拽）：拒绝符号链接与非正规文件，流式限长写入同目录临时文件
+/// （防 TOCTOU 与半成品残留），校验 `0 < written <= max_bytes` 后原子 rename 到受控导入目录。
 pub fn import_attachment_from_path(
     src_path: &Path,
     workspace_root: &Path,
     max_bytes: u64,
 ) -> Result<ImportAttachmentResult, String> {
-    let metadata = std::fs::metadata(src_path)
+    use std::io::{Read, Write};
+
+    let metadata = std::fs::symlink_metadata(src_path)
         .map_err(|error| format!("[import_attachment_failed] 无法读取源文件：{error}"))?;
+    if metadata.file_type().is_symlink() {
+        return Err("[import_attachment_failed] 不支持导入符号链接".into());
+    }
     if !metadata.is_file() {
         return Err("[import_attachment_failed] 源路径不是常规文件".into());
     }
@@ -122,6 +127,11 @@ pub fn import_attachment_from_path(
     if !target.starts_with(&import_dir) {
         return Err("[import_attachment_failed] 目标路径逃逸导入目录".into());
     }
+    if let Ok(dst_meta) = std::fs::symlink_metadata(&target) {
+        if dst_meta.file_type().is_symlink() {
+            return Err("[import_attachment_failed] 目标路径为符号链接，拒绝覆盖".into());
+        }
+    }
 
     // 同路径防自截断：若源文件已在导入目录中且与目标同一文件，直接复用。
     let same_file = match (std::fs::canonicalize(src_path), std::fs::canonicalize(&target)) {
@@ -129,8 +139,42 @@ pub fn import_attachment_from_path(
         _ => false,
     };
     if !same_file {
-        std::fs::copy(src_path, &target)
-            .map_err(|error| format!("[import_attachment_failed] 复制附件失败：{error}"))?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = import_dir.join(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
+        let copy_result = (|| -> Result<(), String> {
+            let src_file = std::fs::File::open(src_path)
+                .map_err(|error| format!("[import_attachment_failed] 打开源文件失败：{error}"))?;
+            let mut reader = src_file.take(max_bytes.saturating_add(1));
+            let mut tmp_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|error| format!("[import_attachment_failed] 创建临时文件失败：{error}"))?;
+            let written = std::io::copy(&mut reader, &mut tmp_file)
+                .map_err(|error| format!("[import_attachment_failed] 复制附件失败：{error}"))?;
+            if written == 0 {
+                return Err("[import_attachment_failed] 附件内容为空".into());
+            }
+            if written > max_bytes {
+                return Err(format!(
+                    "[import_attachment_too_large] 附件超过大小上限（{written} > {max_bytes}）"
+                ));
+            }
+            tmp_file
+                .flush()
+                .map_err(|error| format!("[import_attachment_failed] 刷新临时文件失败：{error}"))?;
+            drop(tmp_file);
+            std::fs::rename(&tmp_path, &target)
+                .map_err(|error| format!("[import_attachment_failed] 提交附件失败：{error}"))?;
+            Ok(())
+        })();
+        if copy_result.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            copy_result?;
+        }
     }
 
     let relative_path = if import_dir.starts_with(workspace_root) {
@@ -291,5 +335,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_from_path_rejects_symlinks_for_source_and_target() {
+        let root = unique_root("path-symlink");
+        let src_dir = unique_root("path-symlink-src");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src_dir);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let real_src = src_dir.join("real.txt");
+        std::fs::write(&real_src, b"secret").unwrap();
+        let src_link = src_dir.join("link.txt");
+        std::os::unix::fs::symlink(&real_src, &src_link).unwrap();
+
+        let err = import_attachment_from_path(&src_link, &root, 1024).unwrap_err();
+        assert!(err.contains("符号链接"));
+
+        let import_dir = root.join(IMPORT_RELATIVE_DIR);
+        std::fs::create_dir_all(&import_dir).unwrap();
+        let target_link = import_dir.join("real.txt");
+        let victim = src_dir.join("victim.txt");
+        std::fs::write(&victim, b"do-not-overwrite").unwrap();
+        std::os::unix::fs::symlink(&victim, &target_link).unwrap();
+
+        let err = import_attachment_from_path(&real_src, &root, 1024).unwrap_err();
+        assert!(err.contains("符号链接"));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "do-not-overwrite");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src_dir);
     }
 }
