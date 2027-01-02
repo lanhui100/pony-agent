@@ -1641,12 +1641,16 @@ impl Inner {
                     .into_outcome(&request.descriptor_id)
             }
             Ok(value) => {
-                let output = render_output(&value);
+                let (sanitized_value, images) = extract_view_image_payload(
+                    &descriptor.identity.model_name,
+                    &request.descriptor_id,
+                    &value,
+                );
+                let output = render_output(&sanitized_value);
                 if let Err(message) = ledger.reserve_bytes(output.len() as u64) {
                     return DispatchError::new("output_budget_exceeded", message)
                         .into_outcome(&request.descriptor_id);
                 }
-                let images = extract_tool_result_images(&value);
                 ToolOutcome::from_legacy_result(ToolResult {
                     tool_name: descriptor.identity.model_name.clone(),
                     status: "ok".to_string(),
@@ -2401,19 +2405,88 @@ pub fn render_output(value: &Value) -> String {
 
 const MAX_TOOL_RESULT_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Extract a bounded `ToolResultImage` when a tool emits an `ImageArtifact` JSON payload
-/// containing embedded `bytes`, avoiding silent text-only degradation.
-fn extract_tool_result_images(value: &Value) -> Vec<pony_protocol::tool_types::ToolResultImage> {
-    let Ok(artifact) = serde_json::from_value::<crate::image_artifact::ImageArtifact>(value.clone())
+/// Decouple `view_image` multimodal payloads from `ToolResult.output`:
+/// - Only inspects `view_image` outputs (avoiding accidental promotion of unrelated JSON).
+/// - Strips raw `bytes` integer arrays from the text output so `output` stays tiny metadata.
+/// - For reference-only `view_image` calls (`bytes: None`, non-truncated, within cap), reads the
+///   bounded image file directly (rejecting symlinks) so vision providers receive `ToolResult.images`.
+/// - On oversized or unreadable images, degrades cleanly to metadata plus `imageWarning`.
+fn extract_view_image_payload(
+    model_name: &str,
+    descriptor_id: &str,
+    value: &Value,
+) -> (Value, Vec<pony_protocol::tool_types::ToolResultImage>) {
+    let is_view_image = model_name == pony_protocol::tool_contract::TOOL_VIEW_IMAGE
+        || descriptor_id == "pony.tool.view_image";
+    if !is_view_image {
+        return (value.clone(), Vec::new());
+    }
+    let mut sanitized = value.clone();
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.remove("bytes");
+    }
+    let Ok(mut artifact) =
+        serde_json::from_value::<crate::image_artifact::ImageArtifact>(value.clone())
     else {
-        return Vec::new();
+        return (sanitized, Vec::new());
     };
     if !artifact.mime_type.starts_with("image/") {
-        return Vec::new();
+        return (sanitized, Vec::new());
     }
-    crate::image_artifact::build_tool_result_image(&artifact, MAX_TOOL_RESULT_IMAGE_BYTES)
+    let warning = if artifact.bytes.is_some() {
+        if artifact.truncated
+            || artifact
+                .bytes
+                .as_ref()
+                .is_some_and(|b| b.len() > MAX_TOOL_RESULT_IMAGE_BYTES)
+        {
+            artifact.bytes = None;
+            Some(format!(
+                "image exceeds {MAX_TOOL_RESULT_IMAGE_BYTES} byte limit or dimension cap; omitted from multimodal attachment"
+            ))
+        } else {
+            None
+        }
+    } else if artifact.truncated {
+        Some("image truncated by dimension or byte limit; omitted from multimodal attachment".to_string())
+    } else if artifact.bytes_len > MAX_TOOL_RESULT_IMAGE_BYTES as u64 {
+        Some(format!(
+            "image size ({} bytes) exceeds {MAX_TOOL_RESULT_IMAGE_BYTES} byte limit; omitted from multimodal attachment",
+            artifact.bytes_len
+        ))
+    } else {
+        match read_bounded_image_bytes(std::path::Path::new(&artifact.path), MAX_TOOL_RESULT_IMAGE_BYTES) {
+            Ok(bytes) => {
+                artifact.bytes = Some(bytes);
+                None
+            }
+            Err(reason) => Some(format!("image omitted from multimodal attachment: {reason}")),
+        }
+    };
+    let images = crate::image_artifact::build_tool_result_image(&artifact, MAX_TOOL_RESULT_IMAGE_BYTES)
         .into_iter()
-        .collect()
+        .collect();
+    if let (Some(msg), Some(obj)) = (warning, sanitized.as_object_mut()) {
+        obj.insert("imageWarning".to_string(), Value::String(msg));
+    }
+    (sanitized, images)
+}
+
+fn read_bounded_image_bytes(path: &std::path::Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat failed: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("not a regular file".to_string());
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("open failed: {e}"))?;
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("exceeds {max_bytes} byte limit"));
+    }
+    Ok(buf)
 }
 
 /// Surface the Ask tool's user-facing question verbatim (phase-4 wiring P2-9). Recognizes the

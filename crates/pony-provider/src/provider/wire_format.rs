@@ -1188,6 +1188,7 @@ pub(super) fn extract_anthropic_tool_call(content: &[Value]) -> Option<ToolCall>
     extract_anthropic_tool_calls(content).into_iter().next()
 }
 
+#[cfg(test)]
 pub(super) fn openai_messages_with_tool_result(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
@@ -1659,6 +1660,7 @@ pub(super) fn anthropic_native_assistant_message_from_parts(
     anthropic_native_assistant_message(&content)
 }
 
+#[cfg(test)]
 pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
     anthropic_tool_result_content_with_vision(tool_result, false)
 }
@@ -1813,12 +1815,32 @@ pub(super) fn json_value_kind(value: &Value) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(super) fn anthropic_messages_with_tool_result(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     tool_call: &ToolCall,
     tool_result: &ToolResult,
+) -> Vec<Value> {
+    anthropic_messages_with_tool_result_with_vision(
+        request,
+        accumulated_messages,
+        assistant_message,
+        tool_call,
+        tool_result,
+        false,
+    )
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_messages_with_tool_result_with_vision(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+    supports_image_input: bool,
 ) -> Vec<Value> {
     let mut messages = if accumulated_messages.is_empty() {
         anthropic_conversation_messages(request)
@@ -1839,7 +1861,7 @@ pub(super) fn anthropic_messages_with_tool_result(
             {
                 "type": "tool_result",
                 "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(tool_result),
+                "content": anthropic_tool_result_content_with_vision(tool_result, supports_image_input),
                 "is_error": tool_result.status != "ok"
             }
         ]
@@ -2030,6 +2052,17 @@ pub fn anthropic_messages_with_tool_results(
     calls: &[ToolCall],
     results: &[ToolResult],
 ) -> Result<Vec<Value>, String> {
+    anthropic_messages_with_tool_results_with_vision(messages, assistant, calls, results, false)
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub fn anthropic_messages_with_tool_results_with_vision(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+    supports_image_input: bool,
+) -> Result<Vec<Value>, String> {
     if calls.len() != results.len() {
         return Err(format!(
             "tool_calls/tool_results length mismatch: calls={} results={}",
@@ -2050,7 +2083,7 @@ pub fn anthropic_messages_with_tool_results(
             json!({
                 "type": "tool_result",
                 "tool_use_id": call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
-                "content": anthropic_tool_result_content(result),
+                "content": anthropic_tool_result_content_with_vision(result, supports_image_input),
                 "is_error": result.status != "ok"
             })
         })
@@ -2093,12 +2126,14 @@ pub(super) fn openai_followup_messages_for_tool_results_with_vision(
 
 /// D2：批量回填的 Anthropic 转录（基础转录 + 1 assistant 含全部 tool_use + 1 user 含 N 个
 /// `tool_result`），并写回累积转录。基础转录口径与 1:1 路径一致。
-pub(super) fn anthropic_followup_messages_for_tool_results(
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_followup_messages_for_tool_results_with_vision(
     request: &ProviderRequest,
     accumulated_messages: &mut Vec<Value>,
     assistant_message: Option<&Value>,
     calls: &[ToolCall],
     results: &[ToolResult],
+    supports_image_input: bool,
 ) -> Result<Vec<Value>, String> {
     let base = if accumulated_messages.is_empty() {
         anthropic_conversation_messages(request)
@@ -2106,7 +2141,13 @@ pub(super) fn anthropic_followup_messages_for_tool_results(
         accumulated_messages.clone()
     };
     let assistant = assistant_message.cloned().unwrap_or(Value::Null);
-    let messages = anthropic_messages_with_tool_results(&base, &assistant, calls, results)?;
+    let messages = anthropic_messages_with_tool_results_with_vision(
+        &base,
+        &assistant,
+        calls,
+        results,
+        supports_image_input,
+    )?;
     (*accumulated_messages).clone_from(&messages);
     Ok(messages)
 }
@@ -2550,5 +2591,41 @@ mod phase3_wire_format_tests {
         let off = openai_messages_with_tool_results(&base, &assistant, &[call], &[result])
             .expect("fail-closed batch messages");
         assert!(!off.iter().any(|m| m.to_string().contains("image_url")));
+    }
+
+    #[test]
+    fn anthropic_messages_with_tool_results_gates_images_on_vision_capability() {
+        let base = vec![json!({"role": "user", "content": "check"})];
+        let assistant = json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "view_image", "input": {"path": "shot.png"}}]
+        });
+        let call = ToolCall {
+            name: "view_image".to_string(),
+            arguments: json!({"path": "shot.png"}),
+            call_id: Some("tu_1".to_string()),
+            plan: None,
+        };
+        let result = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "ok".to_string(),
+            duration_ms: 1,
+            images: vec![pony_protocol::tool_types::ToolResultImage {
+                mime_type: "image/png".to_string(),
+                data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                path: Some("shot.png".to_string()),
+            }],
+        };
+
+        let on = anthropic_messages_with_tool_results_with_vision(
+            &base, &assistant, &[call.clone()], &[result.clone()], true,
+        )
+        .expect("vision anthropic batch messages");
+        assert!(serde_json::to_string(&on).expect("json").contains("\"type\":\"image\""));
+
+        let off = anthropic_messages_with_tool_results(&base, &assistant, &[call], &[result])
+            .expect("fail-closed anthropic batch messages");
+        assert!(!serde_json::to_string(&off).expect("json").contains("\"type\":\"image\""));
     }
 }

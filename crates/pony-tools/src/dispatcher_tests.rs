@@ -1938,3 +1938,64 @@ fn batch_execute_rewrites_single_file_read_alias_to_read_primitives_and_keeps_ne
     assert_eq!(blocked_payload["ok"], json!(false), "payload={blocked_payload}");
     assert_eq!(blocked_payload["error"]["code"], json!("child_not_allowed"), "payload={blocked_payload}");
 }
+
+#[test]
+fn view_image_decouples_images_from_text_output_and_reads_reference_file() {
+    let dir = std::env::temp_dir().join(format!("pony_view_img_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let png_path = dir.join("sample.png");
+    let png_bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+    std::fs::write(&png_path, &png_bytes).expect("write png");
+
+    // 1) Reference-only (default includeBytes=false): reads file into ToolResult.images, keeps output tiny
+    let ref_value = json!({
+        "path": png_path.to_string_lossy(),
+        "bytes": null,
+        "width": 1,
+        "height": 1,
+        "mimeType": "image/png",
+        "bytesLen": png_bytes.len(),
+        "truncated": false
+    });
+    let (sanitized, images) = extract_view_image_payload("view_image", "pony.tool.view_image", &ref_value);
+    assert_eq!(images.len(), 1);
+    assert!(sanitized.get("bytes").is_none());
+    assert!(serde_json::to_string(&sanitized).expect("json").len() < 64 * 1024);
+
+    // 2) includeBytes=true: strips raw bytes array from output while emitting ToolResult.images
+    let embedded_value = json!({
+        "path": png_path.to_string_lossy(),
+        "bytes": png_bytes,
+        "width": 1,
+        "height": 1,
+        "mimeType": "image/png",
+        "bytesLen": png_bytes.len(),
+        "truncated": false
+    });
+    let (sanitized_emb, images_emb) =
+        extract_view_image_payload("view_image", "pony.tool.view_image", &embedded_value);
+    assert_eq!(images_emb.len(), 1);
+    assert!(sanitized_emb.get("bytes").is_none());
+
+    // 3) Oversized/truncated degrades cleanly with imageWarning
+    let oversized_value = json!({
+        "path": png_path.to_string_lossy(),
+        "bytes": null,
+        "width": 99999,
+        "height": 99999,
+        "mimeType": "image/png",
+        "bytesLen": png_bytes.len(),
+        "truncated": true
+    });
+    let (sanitized_over, images_over) =
+        extract_view_image_payload("view_image", "pony.tool.view_image", &oversized_value);
+    assert!(images_over.is_empty());
+    assert!(sanitized_over.get("imageWarning").is_some());
+
+    // 4) Non-view_image tool is never promoted
+    let (_, images_other) = extract_view_image_payload("read_file", "pony.tool.read_file", &embedded_value);
+    assert!(images_other.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
