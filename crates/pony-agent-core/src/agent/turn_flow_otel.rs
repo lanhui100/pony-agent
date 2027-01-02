@@ -121,20 +121,24 @@ fn start_llm_span_with_shape<P: ProviderClient>(
         request_has_system_prefix,
         transport,
     );
+    // 3-B1：Prompt Cache 诊断字段不含任何 PII 原文（仅 16 位 hex 哈希、枚举名、bool），
+    // 不受 `is_span_capture_enabled()` 开关阻断，确保关闭内容采集时仍能观测缓存命中与前缀稳定性。
+    let stable_prefix_hash = stable_prefix_hash_hex(&request.observation.stable_prefix_text);
+    // 3-B2：仅在发生完整前缀重装配的 `initial` / `tool_recovery` 模式下输出 `prefix_mutation_reasons`，
+    // 避免同轮 `tool_followup` / `compaction` / `title` 重复透传轮初原因造成假阳性漂移告警。
+    let mutation_reasons =
+        prefix_mutation_reasons_for_mode(request_mode, &request.observation.prefix_mutation_reasons);
+    let prompt_cache_key_present = request
+        .observation
+        .prompt_cache_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
+    llm_span.record_cache_prefix_diagnostics(
+        stable_prefix_hash.as_deref(),
+        mutation_reasons.as_deref(),
+        prompt_cache_key_present,
+    );
     if crate::agent::otel::is_span_capture_enabled() {
-        let stable_prefix_hash = stable_prefix_hash_hex(&request.observation.stable_prefix_text);
-        let mutation_reasons =
-            format_prefix_mutation_reasons(&request.observation.prefix_mutation_reasons);
-        let prompt_cache_key_present = request
-            .observation
-            .prompt_cache_key
-            .as_deref()
-            .is_some_and(|key| !key.trim().is_empty());
-        llm_span.record_cache_prefix_diagnostics(
-            stable_prefix_hash.as_deref(),
-            mutation_reasons.as_deref(),
-            prompt_cache_key_present,
-        );
         if let Some(prompt) = followup_hint.or_else(|| extract_request_prompt_preview(request)) {
             llm_span.record_prompt_preview(&prompt);
         }
@@ -564,6 +568,20 @@ pub(crate) fn format_prefix_mutation_reasons(reasons: &[PrefixMutationReason]) -
     Some(labels.join(","))
 }
 
+/// 3-B2：按 `LlmRequestMode` 门控 `prefix_mutation_reasons` 输出。
+/// 仅 `Initial` 与 `ToolRecovery` 允许输出；`ToolFollowup` / `Compaction` / `Title` 恒返回 `None`。
+pub(crate) fn prefix_mutation_reasons_for_mode(
+    mode: LlmRequestMode,
+    reasons: &[PrefixMutationReason],
+) -> Option<String> {
+    match mode {
+        LlmRequestMode::Initial | LlmRequestMode::ToolRecovery => {
+            format_prefix_mutation_reasons(reasons)
+        }
+        LlmRequestMode::ToolFollowup | LlmRequestMode::Compaction | LlmRequestMode::Title => None,
+    }
+}
+
 #[cfg(test)]
 mod cache_prefix_otel_tests {
     use super::*;
@@ -593,5 +611,32 @@ mod cache_prefix_otel_tests {
             formatted.as_deref(),
             Some("history_boundary_shifted,model_selection_changed")
         );
+    }
+
+    #[test]
+    fn spec3_3b2_prefix_mutation_reasons_only_emitted_for_initial_and_recovery() {
+        let reasons = [
+            PrefixMutationReason::SessionSummaryChanged,
+            PrefixMutationReason::HistoryBoundaryShifted,
+        ];
+        assert_eq!(
+            prefix_mutation_reasons_for_mode(LlmRequestMode::Initial, &reasons).as_deref(),
+            Some("session_summary_changed,history_boundary_shifted")
+        );
+        assert_eq!(
+            prefix_mutation_reasons_for_mode(LlmRequestMode::ToolRecovery, &reasons).as_deref(),
+            Some("session_summary_changed,history_boundary_shifted")
+        );
+        for suppressed in [
+            LlmRequestMode::ToolFollowup,
+            LlmRequestMode::Compaction,
+            LlmRequestMode::Title,
+        ] {
+            assert_eq!(
+                prefix_mutation_reasons_for_mode(suppressed, &reasons),
+                None,
+                "{suppressed:?} 不得重复输出 prefix_mutation_reasons"
+            );
+        }
     }
 }

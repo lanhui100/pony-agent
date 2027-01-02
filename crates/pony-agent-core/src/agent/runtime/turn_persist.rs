@@ -324,10 +324,11 @@ impl AgentRuntime {
         let error_class = error
             .as_deref()
             .map(|text| crate::agent::retry::classify_error_class(text).to_string());
-        let provider_fallback = fallback_reason
-            .as_deref()
-            .filter(|reason| !reason.trim().is_empty())
-            .map(|_| true);
+        let is_provider_fallback = phase == "completed"
+            && fallback_reason.as_deref().is_some_and(|reason| {
+                !reason.trim().is_empty() && reason.trim() != "turn_failed_no_fallback"
+            });
+        let provider_fallback = is_provider_fallback.then_some(true);
         let trace_timeline = build_persisted_trace_timeline_with_provider_calls(
             user_message,
             phase,
@@ -350,7 +351,8 @@ impl AgentRuntime {
             turn_duration_ms,
             &provider_call_records,
         );
-        let (degraded, tool_failures) = Self::session_trace_health_fields(phase);
+        let (degraded, tool_failures) =
+            Self::session_trace_health_fields(phase, provider_fallback);
         TurnTraceRecord {
             turn_id: turn_id.to_string(),
             session_id: session_id.map(str::to_string),
@@ -518,14 +520,19 @@ impl AgentRuntime {
     ///
     /// 口径与根 span 完全一致（**不新建第二份统计**）：
     /// - `tool_failures`：`agent.turn.tool_failures` 的同一计数，`> 0` 才落值；
-    /// - `degraded`：同一计数 `> 0` **且** `phase == "completed"`（部分失败但轮次正常收尾）。
+    /// - `degraded`：`phase == "completed"` **且**（`tool_failures > 0` **或** `provider_fallback`）。
     ///
     /// 返回 `(degraded, tool_failures)`，两个 `Option` 都会被 `TurnTraceRecord` 的
     /// 值敏感序列化过滤（`Some(false)`/`Some(0)` 同样不写键）。
-    fn session_trace_health_fields(phase: &str) -> (Option<bool>, Option<usize>) {
+    fn session_trace_health_fields(
+        phase: &str,
+        provider_fallback: Option<bool>,
+    ) -> (Option<bool>, Option<usize>) {
         let failures = crate::agent::otel::active_turn_tool_failures();
         let tool_failures = usize::try_from(failures).ok().filter(|count| *count > 0);
-        let degraded = (phase == "completed" && tool_failures.is_some()).then_some(true);
+        let fallback_active = provider_fallback == Some(true);
+        let degraded =
+            (phase == "completed" && (tool_failures.is_some() || fallback_active)).then_some(true);
         (degraded, tool_failures)
     }
 
@@ -1522,7 +1529,7 @@ impl AgentRuntime {
             &provider_call_records,
         );
         // C1：失败轮的健康度字段（同一 OTel 计数器；phase="failed" ⇒ degraded=None）。
-        let failed_turn_health = Self::session_trace_health_fields("failed");
+        let failed_turn_health = Self::session_trace_health_fields("failed", None);
         self.sessions
             .write()
             .unwrap_or_else(|e| {
@@ -1648,7 +1655,7 @@ impl AgentRuntime {
         // 若本轮已有真实用户原话或已执行进度且历史尚未落盘，同时把中断检查点与带 user 边界的
         // native transcript 写入历史，避免后续「继续」回滚到上一轮上下文。
         // C1：watchdog 失败落盘同样带健康度字段（同源同口径）。
-        let failed_turn_health = Self::session_trace_health_fields("failed");
+        let failed_turn_health = Self::session_trace_health_fields("failed", None);
         let trace_record = TurnTraceRecord {
             turn_id: turn_id.to_string(),
             session_id: session_id.map(str::to_string),
@@ -2015,5 +2022,98 @@ mod degraded_turn_close_out_tests {
             transcript.is_none() || transcript.as_ref().is_some_and(|items| !items.is_empty()),
             "transcript 要么缺省、要么非空片段"
         );
+    }
+
+    #[test]
+    fn spec2_2m3_turn_trace_record_degraded_and_provider_fallback_unified() {
+        let completed_with_fallback = AgentRuntime::build_turn_trace_record(
+            Some("sess-2m3"),
+            "turn-2m3-1",
+            "hello",
+            "completed",
+            Vec::new(),
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            Some("fallback".to_string()),
+            None,
+            Some("fallback answer".to_string()),
+            None,
+            Some("provider_followup_failed: err".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(completed_with_fallback.provider_fallback, Some(true));
+        assert_eq!(completed_with_fallback.degraded, Some(true));
+
+        let failed_with_no_fallback = AgentRuntime::build_turn_trace_record(
+            Some("sess-2m3"),
+            "turn-2m3-2",
+            "hello",
+            "failed",
+            Vec::new(),
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("turn_failed_no_fallback".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("provider_timeout".to_string()),
+        );
+        assert_eq!(failed_with_no_fallback.provider_fallback, None);
+        assert_eq!(failed_with_no_fallback.degraded, None);
+
+        let completed_clean = AgentRuntime::build_turn_trace_record(
+            Some("sess-2m3"),
+            "turn-2m3-3",
+            "hello",
+            "completed",
+            Vec::new(),
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            Some("primary".to_string()),
+            None,
+            Some("ok".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(completed_clean.provider_fallback, None);
+        assert_eq!(completed_clean.degraded, None);
     }
 }

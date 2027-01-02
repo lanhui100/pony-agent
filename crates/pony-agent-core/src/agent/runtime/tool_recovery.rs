@@ -377,8 +377,10 @@ pub(super) fn build_tool_followup_recovery_request(
 ) -> ProviderRequest {
     let mut request = planning_request.clone();
     let cache_key = planning_request.observation.prompt_cache_key.clone();
+    let stable_prefix_text = planning_request.observation.stable_prefix_text.clone();
     request.observation = pony_protocol::provider_types::ProviderRequestObservation::default();
     request.observation.prompt_cache_key = cache_key;
+    request.observation.stable_prefix_text = stable_prefix_text;
     request
 }
 
@@ -1145,5 +1147,33 @@ mod failed_turn_transcript_tests {
         assert_eq!(anthropic_transcript[2]["content"].as_array().unwrap().len(), 2);
         assert_eq!(anthropic_transcript[2]["content"][0]["type"], "tool_result");
         assert_eq!(anthropic_transcript[2]["content"][1]["type"], "tool_result");
+    }
+
+    #[test]
+    fn spec3_3m1_tool_recovery_request_preserves_stable_prefix_text_and_cache_key() {
+        let mut planning_request = ProviderRequest {
+            model: "test-model".to_string(),
+            input: Vec::new(),
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            observation: pony_protocol::provider_types::ProviderRequestObservation::default(),
+            temperature: 0.0,
+            max_output_tokens: 1024,
+        };
+        planning_request.observation.stable_prefix_text = "STABLE_PREFIX_SENTINEL_3M1".to_string();
+        planning_request.observation.prompt_cache_key = Some("cache-key-sentinel-3m1".to_string());
+        planning_request.observation.prefix_mutation_reasons =
+            vec![pony_protocol::provider_types::PrefixMutationReason::HistoryBoundaryShifted];
+
+        let recovery = build_tool_followup_recovery_request(&planning_request);
+        assert_eq!(
+            recovery.observation.stable_prefix_text,
+            "STABLE_PREFIX_SENTINEL_3M1"
+        );
+        assert_eq!(
+            recovery.observation.prompt_cache_key.as_deref(),
+            Some("cache-key-sentinel-3m1")
+        );
+        assert!(recovery.observation.prefix_mutation_reasons.is_empty());
     }
 }

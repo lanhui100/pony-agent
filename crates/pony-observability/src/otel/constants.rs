@@ -8,6 +8,10 @@ pub const SPAN_LLM_CHAT: &str = "llm.chat";
 
 /// 工具调用子 span 名。语义：一次工具执行一个 span，父 span 为 [`SPAN_AGENT_TURN`]。
 pub const SPAN_TOOL_CALL: &str = "tool.call";
+/// r3-dim3 F2：无头宿主超时锚点 span（挂在根 turn SpanContext 下，绝不造孤儿 trace）。
+pub const SPAN_HEADLESS_TIMEOUT: &str = "headless.timeout";
+/// P0 专项 3 (3-M2, OBS-DEBT-COMPACT-SPAN-1)：会话压缩显式容器 span 名。
+pub const SPAN_SESSION_COMPACT: &str = "agent.session.compact";
 
 // ------------------------------------------------------------ 属性键（OTel GenAI 惯例）
 
@@ -205,6 +209,12 @@ pub const ATTR_GEN_AI_OPERATION_NAME: &str = "gen_ai.operation.name";
 pub const ATTR_LANGFUSE_SESSION_ID: &str = "langfuse.session.id";
 /// 子 turn（teammate/subagent）所属会话 id；避免覆写父 trace 的 `langfuse.session.id`。
 pub const ATTR_PONY_CHILD_SESSION_ID: &str = "pony.child_session.id";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的父上下文归属（`"turn"` | `"none"`）。
+pub const ATTR_COMPACT_PARENT: &str = "pony.compact.parent";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的终态结果（`"compacted"` | `"skipped"` | `"failed"`）。
+pub const ATTR_COMPACT_OUTCOME: &str = "pony.compact.outcome";
+/// P0 专项 3 (3-M2)：`agent.session.compact` 的脱敏/截断原因摘要。
+pub const ATTR_COMPACT_REASON: &str = "pony.compact.reason";
 
 /// Langfuse 用户 id：有则带，无则**不输出该键**。
 pub const ATTR_LANGFUSE_USER_ID: &str = "langfuse.user.id";
@@ -285,6 +295,9 @@ pub const ATTR_AGENT_TURN_PHASE: &str = "agent.turn.phase";
 /// [`crate::ponysentry::sanitize`]；成功/取消轮不输出该键。
 pub const ATTR_AGENT_TURN_FAILED_REASON: &str = "agent.turn.failed_reason";
 
+/// r3-dim3 F1：provider 本地回退原因（如 `provider_followup_failed: ...`）；经脱敏截断后输出。
+pub const ATTR_AGENT_TURN_FALLBACK_REASON: &str = "agent.turn.fallback_reason";
+
 /// turn 终态错误聚合结论（PA-154 / r1-dim6 F3）：**仅**本轮聚合到子 span 错误时输出。
 ///
 /// 值域（r1-dim6 F3 起为单值语义，同一轮只出一个结局）：
@@ -298,8 +311,11 @@ pub const ATTR_AGENT_TURN_OUTCOME: &str = "agent.turn.outcome";
 /// [`ATTR_AGENT_TURN_OUTCOME`] 取值：轮次失败（未正常收尾）。
 pub const TURN_OUTCOME_ERROR: &str = "error";
 
-/// [`ATTR_AGENT_TURN_OUTCOME`] 取值：降级完成（正常收尾但有工具失败）。
+/// [`ATTR_AGENT_TURN_OUTCOME`] 取值：降级完成（正常收尾但有工具失败或 provider 回退）。
 pub const TURN_OUTCOME_DEGRADED: &str = "degraded";
+
+/// [`ATTR_AGENT_TURN_OUTCOME`] 取值：宿主有界执行超时（`headless.timeout` span 终态）。
+pub const TURN_OUTCOME_TIMEOUT: &str = "timeout";
 
 /// 工具执行状态（如 `success` / `failed`）。
 pub const ATTR_AGENT_TOOL_STATUS: &str = "agent.tool.status";

@@ -320,6 +320,9 @@ pub struct ResultEnvelope {
     /// 本轮实际生效的 Harness 模式（`standard` / `minimal`）；未解析时省略以保持 wire 向后兼容。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness_mode: Option<String>,
+    /// r3-dim3 F1：降级完成原因（如 `provider_followup_failed: ...`）；仅降级轮出现，成功轮省略以保持 wire 字节不变。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded_reason: Option<String>,
 }
 
 /// sink 缓冲容量上限（NFR `max_queue_capacity_1024` / `bounded_queue`）。
