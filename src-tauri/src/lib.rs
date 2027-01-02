@@ -3,6 +3,7 @@ mod blocking_helper;
 /// 宿主命令面：按业务域分文件，`lib.rs` 只做装配（B1795831358336 Phase 1）。
 mod commands;
 mod goal_events;
+mod todo_events;
 mod goal_resume;
 mod platform;
 mod tauri_adapter;
@@ -230,6 +231,7 @@ fn setup_desktop_app(app: &mut tauri::App) {
     // B130：goal 领域事件 → `goal://*` 宿主事件的唯一装配点。必须在任何 goal
     // 变更发生前完成安装（否则首批 create/update 无事件；UI 只能等 turn 结束再拉）。
     goal_events::install(app.handle().clone());
+    todo_events::install(app.handle().clone());
     team::install_settlement_signal_bridge(app.handle().clone());
     if let Some(window) = app.get_webview_window("main") {
         platform::apply_icons(app);

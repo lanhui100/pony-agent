@@ -170,6 +170,15 @@
         "crates/pony-tools/src/process.rs"
       ]
     },
+    "PONY_AGENT_TODO_REMINDER_INTERVAL_HOPS": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/todo_reminder.rs",
+        "crates/pony-agent-core/src/agent/runtime/tests/todo_reminder_contract.rs"
+      ]
+    },
     "PONY_ALLOW_CUSTOM_RUSTC": {
       "domain": "build-test",
       "in_env_example": false,

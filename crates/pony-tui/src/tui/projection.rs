@@ -48,16 +48,36 @@ pub fn tui_task_status_from_team_status(status: &str) -> TuiTaskStatus {
     }
 }
 
-/// 真实 Team 任务存储 → TUI 任务看板投影（owner / blocked_by / write_scopes 原样透传）。
+/// 团队任务是否为已丢弃终态（取消/删除）：底栏摘要与抽屉 Tasks 页签共用此口径，
+/// 既不计入活跃/已完成总数，也不再作为下游任务的未决阻塞依赖。
+pub(crate) fn is_terminal_dropped_team_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "cancelled" | "canceled" | "deleted"
+    )
+}
+
+/// 真实 Team 任务存储 → TUI 任务看板投影（owner / blocked_by / write_scopes 原样透传，
+/// 已取消/已删除终态任务统一剔除，保持抽屉 Tasks 页签与状态栏口径一致）。
 pub fn tui_tasks_from_team_tasks(tasks: Vec<TeamTaskItem>) -> Vec<TuiTask> {
+    let dropped_ids: std::collections::HashSet<String> = tasks
+        .iter()
+        .filter(|task| is_terminal_dropped_team_status(&task.status))
+        .map(|task| task.task_id.clone())
+        .collect();
     tasks
         .into_iter()
+        .filter(|task| !is_terminal_dropped_team_status(&task.status))
         .map(|task| TuiTask {
             id: task.task_id,
             subject: task.subject,
             status: tui_task_status_from_team_status(&task.status),
             owner: task.owner,
-            blocked_by: task.blocked_by,
+            blocked_by: task
+                .blocked_by
+                .into_iter()
+                .filter(|dep| !dropped_ids.contains(dep))
+                .collect(),
             write_scopes: task.write_scopes,
         })
         .collect()

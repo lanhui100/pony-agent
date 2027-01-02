@@ -2925,3 +2925,4 @@ mod tools_and_approval_b;
 
 mod wave3_capability_snapshot;
 mod mcp_progressive_disclosure;
+mod todo_reminder_contract;

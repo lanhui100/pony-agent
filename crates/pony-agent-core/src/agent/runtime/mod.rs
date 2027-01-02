@@ -85,6 +85,7 @@ pub mod turn_runner;
 
 mod compaction_ops;
 mod convergence_reminder;
+pub(crate) mod todo_reminder;
 mod failure_gate;
 mod image_normalization;
 #[cfg(test)]

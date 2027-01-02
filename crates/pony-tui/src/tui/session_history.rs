@@ -268,6 +268,12 @@ fn compose_command(command: &str, args: Option<&Value>) -> String {
 
 /// `todo_write`：`arguments_text.todos[]` **整表替换**前一次写入。
 fn apply_todo_write(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActivity) {
+    // 失败调用不得覆盖先前成功的整表；历史老 trace 若缺失 `result_text`（None）则保持兼容继续解析。
+    if let Some(result) = parse_result(activity) {
+        if !is_ok(&result) {
+            return;
+        }
+    }
     let Some(args) = parse_arguments(activity) else {
         return;
     };
@@ -571,5 +577,29 @@ mod unit_tests {
         ])];
         let snapshot = from_traces(&traces);
         assert!(snapshot.is_empty(), "坏数据必须整条跳过：{snapshot:?}");
+    }
+
+    #[test]
+    fn failed_todo_write_does_not_overwrite_previous_todos() {
+        let traces = vec![trace(vec![
+            activity(
+                "TodoWrite",
+                "done",
+                r#"{"description":"成功写入","todos":[{"content":"A","status":"completed"},{"content":"B","status":"in_progress"}]}"#,
+                r#"{"ok":true,"result":{"count":2},"tool":"todo_write"}"#,
+            ),
+            activity(
+                "TodoWrite",
+                "done",
+                r#"{"description":"失败覆盖","todos":[{"content":"BROKEN","status":"pending"}]}"#,
+                r#"{"ok":false,"error":{"code":"invalid_arguments","message":"boom"}}"#,
+            ),
+        ])];
+        let snapshot = from_traces(&traces);
+        assert_eq!(snapshot.todos.len(), 2, "失败的 todo_write 不得覆盖先前成功快照");
+        assert_eq!(snapshot.todos[0].subject, "A");
+        assert_eq!(snapshot.todos[0].status, TuiTaskStatus::Completed);
+        assert_eq!(snapshot.todos[1].subject, "B");
+        assert_eq!(snapshot.todos[1].status, TuiTaskStatus::InProgress);
     }
 }

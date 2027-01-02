@@ -1072,27 +1072,10 @@ fn volatile_context_notes(
     if let Ok(res) = crate::agent::todo::todo_list(crate::agent::todo::TodoListArgs {
         session_id: Some(retrieved.session_context.conversation_id.clone()),
     }) {
-        if !res.todos.is_empty() {
-            let completed = res
-                .todos
-                .iter()
-                .filter(|t| t.status == crate::agent::todo::TodoStatus::Completed)
-                .count();
-            let total = res.todos.len();
-            let in_progress: Vec<&str> = res
-                .todos
-                .iter()
-                .filter(|t| t.status == crate::agent::todo::TodoStatus::InProgress)
-                .map(|t| t.content.as_str())
-                .collect();
-            let in_progress_str = if in_progress.is_empty() {
-                "none".to_string()
-            } else {
-                in_progress.join(", ")
-            };
-            body.push(format!(
-                "Todos: {completed}/{total} completed; in_progress: {in_progress_str}."
-            ));
+        if let Some(summary) =
+            crate::agent::runtime::todo_reminder::render_todo_context_summary(&res.todos)
+        {
+            body.push(summary);
         }
     }
 

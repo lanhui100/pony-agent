@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import {
   AlertCircle,
@@ -132,7 +132,19 @@ async function keepPlanning() {
   }
 }
 
-onMounted(refresh);
+let unlistenTodoChanged: (() => void) | null = null;
+
+onMounted(() => {
+  void refresh();
+  unlistenTodoChanged = planStore.subscribeTodoChanged(() => props.sessionId);
+});
+
+onUnmounted(() => {
+  if (unlistenTodoChanged) {
+    unlistenTodoChanged();
+    unlistenTodoChanged = null;
+  }
+});
 
 watch(
   () => props.sessionId,
