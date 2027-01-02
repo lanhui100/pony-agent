@@ -49,7 +49,8 @@ describe("App runtime smoke (real components)", () => {
     await Promise.resolve();
 
     expect(wrapper.find('[data-testid="session-sidebar-brand"]').exists()).toBe(true);
-    expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="app-header-copy-session-id"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(false);
     const fatal = errors.filter((e) => /Unhandled|TypeError|ReferenceError|RangeError|Cannot read/.test(e));
     expect(fatal, fatal.join("\n---\n")).toEqual([]);
     warnSpy.mockRestore();

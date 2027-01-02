@@ -123,9 +123,15 @@ const STREAMING_MARKDOWN_FOLLOW_DISTANCE_PX = 96;
 // 尾巴遮罩浮现（§3.1）承担；`DEFAULT_REVEAL_BUDGET.charsPerTick` 保持 4 不动（契约 v3 裁定 ①）。
 const STREAMING_PRESENTATION_TICK_MS = 33;
 const COMPOSER_BUFFER_PX = 220;
+// 悬浮顶栏高度（h-11 = 44px）：用于消息滚动定位与内容区顶部避让，使消息既能从毛玻璃顶栏下方穿过，又不会在首屏/跳转时被遮挡。
+const FLOATING_HEADER_HEIGHT_PX = 44;
+// 底部输入浮层与最新消息/状态行之间的安全阅读留白（px）
+const COMPOSER_CLEARANCE_PX = 24;
 // 底部状态行固定高度（pt-2 8px + h-7 28px = 36px）：状态行挂载/卸载时从下方 composer 缓冲等量扣减，
 // 保证消息流内容列总高度零变化，避免触发 ResizeObserver 重排或贴底 scrollTop 夹紧跳动。
 const RUNTIME_STATUS_ROW_HEIGHT_PX = 36;
+const measuredComposerOverlayHeight = ref(0);
+let composerOverlayResizeObserver: ResizeObserver | null = null;
 const streamDebugState = shallowReactive<Record<string, unknown>>({});
 const streamingRenderOptimizationDisabled = ref(false);
 const lastTrustedTraceTimelineByTurnId = new Map<string, TraceTimelineEntry[]>();
@@ -153,7 +159,7 @@ function scrollToTurnElement(targetTurnEl: HTMLElement) {
   if (turnId) {
     activeTurnIdForDial.value = turnId;
   }
-  const targetTop = targetTurnEl.offsetTop - 16;
+  const targetTop = targetTurnEl.offsetTop - (FLOATING_HEADER_HEIGHT_PX + 16);
   viewport.scrollTo({
     top: Math.max(0, targetTop),
     behavior: "smooth"
@@ -643,10 +649,20 @@ const shouldShowAgentRuntimeStatus = computed(() => {
   return Boolean(agentRuntimeStatus.value);
 });
 
+const totalTailReservePx = computed(() => {
+  if (measuredComposerOverlayHeight.value <= 0) {
+    return COMPOSER_BUFFER_PX;
+  }
+  return Math.max(
+    COMPOSER_BUFFER_PX,
+    Math.ceil(measuredComposerOverlayHeight.value) + COMPOSER_CLEARANCE_PX + RUNTIME_STATUS_ROW_HEIGHT_PX
+  );
+});
+
 const composerBufferHeightPx = computed(() =>
   shouldShowAgentRuntimeStatus.value && agentRuntimeStatus.value
-    ? Math.max(0, COMPOSER_BUFFER_PX - RUNTIME_STATUS_ROW_HEIGHT_PX)
-    : COMPOSER_BUFFER_PX
+    ? Math.max(0, totalTailReservePx.value - RUNTIME_STATUS_ROW_HEIGHT_PX)
+    : totalTailReservePx.value
 );
 
 /**
@@ -1078,9 +1094,37 @@ async function handleUndoLastTurn() {
   await executeRollback(latestTurn.turnId, "transcript_only");
 }
 
+function teardownComposerOverlayObserver() {
+  if (composerOverlayResizeObserver) {
+    composerOverlayResizeObserver.disconnect();
+    composerOverlayResizeObserver = null;
+  }
+}
+
+function measureComposerOverlayHeight(overlayEl: HTMLElement | null) {
+  if (!overlayEl) {
+    measuredComposerOverlayHeight.value = 0;
+    return;
+  }
+  const rectHeight = overlayEl.getBoundingClientRect().height;
+  const fallbackHeight = overlayEl.offsetHeight || 0;
+  const nextHeight = Number.isFinite(rectHeight) && rectHeight > 0 ? rectHeight : fallbackHeight;
+  measuredComposerOverlayHeight.value = nextHeight > 0 ? Math.ceil(nextHeight) : 0;
+}
+
 function setComposerShellRef(element: unknown) {
-  composerShellRef.value =
+  const shellEl =
     typeof HTMLElement !== "undefined" && element instanceof HTMLElement ? element : null;
+  composerShellRef.value = shellEl;
+  teardownComposerOverlayObserver();
+  const overlayEl = shellEl?.parentElement ?? shellEl;
+  measureComposerOverlayHeight(overlayEl);
+  if (overlayEl && typeof ResizeObserver !== "undefined") {
+    composerOverlayResizeObserver = new ResizeObserver(() => {
+      measureComposerOverlayHeight(overlayEl);
+    });
+    composerOverlayResizeObserver.observe(overlayEl);
+  }
 }
 
 function onShowReasoningContentChange(value: boolean) {
@@ -1113,7 +1157,8 @@ const timelineAutoScroll = useTimelineAutoScroll({
   getLatestAgentMessageElement,
   showDebug: emitTimelineScrollDebug,
   isDebugEnabled: isWorkspaceScrollDebugEnabled,
-  updateFloatingUiPositions
+  updateFloatingUiPositions,
+  topInsetPx: FLOATING_HEADER_HEIGHT_PX + 12
 });
 
 const {
@@ -1223,6 +1268,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (hoverDebounceTimer) clearTimeout(hoverDebounceTimer);
   stopStreamingPresentationTimer();
+  teardownComposerOverlayObserver();
   window.removeEventListener("keydown", handleWindowKeydown);
   window.removeEventListener("resize", updateFloatingUiPositions);
   if (boundViewport) {
@@ -1376,7 +1422,7 @@ watch(
     <!-- 契约 C5：子会话血缘条 —— 让「我现在看的是谁的子会话」与「怎么回去」始终可见。 -->
     <div
       v-if="subSessionTarget"
-      class="mx-auto flex w-full max-w-[46.4rem] items-center gap-2 px-4 pt-3 sm:px-5"
+      class="mx-auto flex w-full max-w-[46.4rem] items-center gap-2 px-4 pt-14 sm:px-5"
       data-testid="subsession-lineage-bar"
     >
       <button
@@ -1402,11 +1448,13 @@ watch(
       </span>
     </div>
 
-    <QueuedMessagesBubble
-      :messages="pendingQueuedMessages"
-      @steer="(id) => runtimeStore.promoteToSteer(id)"
-      @remove="(id) => runtimeStore.removeQueuedMessage(id)"
-    />
+    <div v-if="pendingQueuedMessages.length > 0" :class="subSessionTarget ? '' : 'pt-11'">
+      <QueuedMessagesBubble
+        :messages="pendingQueuedMessages"
+        @steer="(id) => runtimeStore.promoteToSteer(id)"
+        @remove="(id) => runtimeStore.removeQueuedMessage(id)"
+      />
+    </div>
     <ScrollArea
       ref="timelineScrollAreaRef"
       class="min-h-0 flex-1 rounded-t-[0.6rem]"
@@ -1415,7 +1463,12 @@ watch(
         : 'workspace-timeline-viewport px-4 sm:px-5'"
       :hide-scrollbar="true"
     >
-      <div ref="workspaceContentColumnRef" class="mx-auto w-full max-w-[46.4rem] pt-4 sm:pt-5" data-testid="workspace-content-column">
+      <div
+        ref="workspaceContentColumnRef"
+        class="mx-auto w-full max-w-[46.4rem]"
+        :class="subSessionTarget || pendingQueuedMessages.length > 0 ? 'pt-4 sm:pt-5' : 'pt-14 sm:pt-15'"
+        data-testid="workspace-content-column"
+      >
         <TransitionGroup name="turn-flow" tag="div" class="relative space-y-5" @after-leave="handleTurnFlowAfterLeave">
           <section
             v-if="isEmptyWorkspace"

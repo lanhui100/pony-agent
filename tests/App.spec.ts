@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { defineComponent, h, nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import App from "@/App.vue";
+import { usePlanStore } from "@/stores/plan";
 import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useSettingsStore } from "@/stores/settings";
@@ -204,9 +205,25 @@ describe("App", () => {
     expect(wrapper.find('[data-testid="workspace-observation-toggle"]').exists()).toBe(false);
   });
 
-  it("lets the workspace toggle the right sidebar open state", async () => {
+  it("hides the right sidebar toggle and shows only the session copy button when right sidebar has no content", async () => {
+    window.localStorage.setItem("pony-agent.ui.right-sidebar-open", "true");
+    const runtimeStore = useRuntimeStore();
+    runtimeStore.sessionId = "conv-empty-1";
     const wrapper = mountApp();
+    await nextTick();
 
+    expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
+    expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="app-header-copy-session-id"]').exists()).toBe(true);
+  });
+
+  it("lets the workspace toggle the right sidebar open state when displayable content exists", async () => {
+    const planStore = usePlanStore();
+    planStore.todos = [{ content: "测试任务", status: "pending" }];
+    const wrapper = mountApp();
+    await nextTick();
+
+    expect(wrapper.find('[data-testid="app-header-copy-session-id"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
 
@@ -219,13 +236,18 @@ describe("App", () => {
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
   });
 
-  it("renders the right sidebar toggle inside the seamless top header and highlights when open", async () => {
+  it("renders the right sidebar toggle inside the frosted floating top header and highlights when open", async () => {
+    const planStore = usePlanStore();
+    planStore.todos = [{ content: "测试任务", status: "pending" }];
     const wrapper = mountApp();
+    await nextTick();
 
     const header = wrapper.get('[data-testid="app-top-header"]');
     const toggle = header.get('[data-testid="workspace-right-sidebar-toggle"]');
     expect(header.attributes("data-tauri-drag-region")).toBeDefined();
     expect(header.classes()).toContain("h-11");
+    expect(header.classes()).toContain("absolute");
+    expect(header.classes()).toContain("backdrop-blur-md");
     expect(toggle.classes()).toContain("bg-transparent");
     expect(toggle.classes()).toContain("text-stone-500");
 
@@ -278,6 +300,8 @@ describe("App", () => {
 
   it("restores the right sidebar collapsed state from localStorage on mount", async () => {
     window.localStorage.setItem("pony-agent.ui.right-sidebar-open", "false");
+    const planStore = usePlanStore();
+    planStore.todos = [{ content: "测试任务", status: "pending" }];
 
     const wrapper = mountApp();
     await nextTick();
@@ -287,7 +311,10 @@ describe("App", () => {
   });
 
   it("persists the right sidebar open state after each toggle", async () => {
+    const planStore = usePlanStore();
+    planStore.todos = [{ content: "测试任务", status: "pending" }];
     const wrapper = mountApp();
+    await nextTick();
 
     await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
     expect(window.localStorage.getItem("pony-agent.ui.right-sidebar-open")).toBe("true");
@@ -299,6 +326,8 @@ describe("App", () => {
   it("adapts narrow layouts by closing the right sidebar before forcing the left sidebar collapsed", async () => {
     const originalWidth = window.innerWidth;
     window.localStorage.setItem("pony-agent.ui.right-sidebar-open", "true");
+    const planStore = usePlanStore();
+    planStore.todos = [{ content: "测试任务", status: "pending" }];
     const wrapper = mountApp();
     await nextTick();
 
@@ -310,6 +339,7 @@ describe("App", () => {
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="app-header-copy-session-id"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="home-session-sidebar-stub"]').attributes("data-force-collapsed")).toBe("false");
 
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 780 });
