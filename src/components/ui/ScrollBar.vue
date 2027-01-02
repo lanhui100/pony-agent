@@ -11,17 +11,26 @@ const props = withDefaults(
   defineProps<{
     class?: HTMLAttributes["class"];
     orientation?: ScrollAreaScrollbarProps["orientation"];
+    compact?: boolean;
   }>(),
   {
-    orientation: "vertical"
+    orientation: "vertical",
+    compact: false
   }
 );
 
 const className = computed(() =>
   cn(
-    "pointer-events-none flex touch-none select-none p-[1px] transition-opacity duration-150 data-[state=visible]:opacity-100 data-[state=visible]:pointer-events-auto",
-    props.orientation === "vertical" && "h-full w-2.5 border-l border-l-transparent opacity-0",
-    props.orientation === "horizontal" && "h-2.5 flex-col border-t border-t-transparent opacity-0",
+    "pointer-events-none flex touch-none select-none transition-opacity duration-150 data-[state=visible]:opacity-100 data-[state=visible]:pointer-events-auto",
+    props.compact ? "p-0" : "p-[1px]",
+    props.orientation === "vertical" &&
+      (props.compact
+        ? "h-full w-1.5 border-l border-l-transparent opacity-0"
+        : "h-full w-2.5 border-l border-l-transparent opacity-0"),
+    props.orientation === "horizontal" &&
+      (props.compact
+        ? "h-1.5 flex-col border-t border-t-transparent opacity-0"
+        : "h-2.5 flex-col border-t border-t-transparent opacity-0"),
     props.class
   )
 );
