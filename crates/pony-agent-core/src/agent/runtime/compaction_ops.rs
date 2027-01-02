@@ -312,7 +312,6 @@ pub(super) fn compact_session_with_retain_override(
     )
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
 fn compact_session_with_options(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,

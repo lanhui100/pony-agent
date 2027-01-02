@@ -33,6 +33,15 @@ pub struct SessionCompactSpanGuard {
     pushed_parent: bool,
 }
 
+impl std::fmt::Debug for SessionCompactSpanGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCompactSpanGuard")
+            .field("active", &self.span.is_some())
+            .field("pushed_parent", &self.pushed_parent)
+            .finish()
+    }
+}
+
 impl SessionCompactSpanGuard {
     const fn noop() -> Self {
         Self {
