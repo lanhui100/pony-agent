@@ -411,7 +411,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
                 .build(),
         );
         install_web_goal_event_observer(std::sync::Arc::clone(&control_plane));
-        install_web_subagent_event_observer(std::sync::Arc::clone(&control_plane));
+        install_web_subagent_event_observer(&control_plane);
         let cfg = HttpServerConfig {
             bind_addr,
             ..HttpServerConfig::loopback(parsed.port)
@@ -468,10 +468,10 @@ pub fn resolve_web_data_dir(
 
 /// 注册子智能体流式事件观察者，使子智能体/队友会话增量通过同一条事件总线推向 Web SSE/WS（对齐桌面端 `src-tauri/src/lib.rs`）。
 pub fn install_web_subagent_event_observer(
-    plane: std::sync::Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+    plane: &std::sync::Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
 ) {
     let sink = std::sync::Arc::new(crate::web_rpc_stream::WebTurnEventSink::new(
-        std::sync::Arc::clone(&plane),
+        std::sync::Arc::clone(plane),
         String::new(),
     ));
     plane.with_team_registry(|| {

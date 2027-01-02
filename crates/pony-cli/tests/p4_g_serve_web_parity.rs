@@ -259,7 +259,7 @@ async fn stop_turn_accepts_stop_reason_without_error() {
 #[tokio::test]
 async fn subagent_event_observer_bridges_events_to_event_bus() {
     let plane = make_test_plane();
-    install_web_subagent_event_observer(Arc::clone(&plane));
+    install_web_subagent_event_observer(&plane);
 
     let mut sub = plane.event_bus().subscribe(
         "sub-sess-1",

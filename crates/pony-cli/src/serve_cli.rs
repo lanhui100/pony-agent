@@ -363,7 +363,7 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
             .build(),
     );
     install_web_goal_event_observer(Arc::clone(&plane));
-    install_web_subagent_event_observer(Arc::clone(&plane));
+    install_web_subagent_event_observer(&plane);
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
