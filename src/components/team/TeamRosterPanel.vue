@@ -28,7 +28,9 @@ interface UnifiedRosterItem {
   role: string;
   status: string;
   sessionId: string | null;
-  statusLine: string;
+  lastCompletedMessage: string;
+  runtimeStatusText: string;
+  finalMessage: string;
   errorLine: string;
   isHistory: boolean;
   sendTarget?: string;
@@ -36,11 +38,13 @@ interface UnifiedRosterItem {
   rawSubagent?: SubagentRunItem;
 }
 
-// 浏览器 dev 预览兜底：仅当 store 无数据且无 Tauri 运行时时展示预览夹具。
+// 浏览器 dev 预览兜底：仅当 store 中 live 与 history 全空且无 Tauri 运行时时展示预览夹具。
 const members = computed<TeammateMember[]>(() =>
   teamStore.members.length > 0
     ? teamStore.members
-    : shouldUseTeamPreview()
+    : teamStore.subagentRuns.length === 0 &&
+        teamStore.historyAgents.length === 0 &&
+        shouldUseTeamPreview()
       ? TEAM_PREVIEW_MEMBERS
       : []
 );
@@ -59,10 +63,103 @@ const historyOnly = computed(
     historyAgents.value.length > 0
 );
 
+const OPAQUE_ID_RE =
+  /^(?:subagent[-_]|call[-_]|hist[-_])?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const OPAQUE_PREFIX_RE = /^(?:subagent|call|hist)[-_][0-9a-z_-]{6,}$/i;
+const OPAQUE_HEX_RE = /^[0-9a-f]{16,}$/i;
+
+function isOpaqueAgentId(value: string | null | undefined): boolean {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return true;
+  return OPAQUE_ID_RE.test(trimmed) || OPAQUE_PREFIX_RE.test(trimmed) || OPAQUE_HEX_RE.test(trimmed);
+}
+
 function normalizeRole(role: string | null | undefined, name: string): string {
   const trimmed = role?.trim() ?? "";
   if (!trimmed) return "";
   return trimmed.toLowerCase() === name.trim().toLowerCase() ? "" : trimmed;
+}
+
+function deriveSubagentIdentity(
+  rawName: string | null | undefined,
+  rawRole: string | null | undefined,
+  description: string | null | undefined,
+  presetId: string | null | undefined
+): { name: string; role: string } {
+  const hint = `${presetId ?? ""} ${description ?? ""} ${rawRole ?? ""}`.trim();
+
+  let name = "";
+  const candidateName = rawName?.trim() ?? "";
+  if (candidateName && !isOpaqueAgentId(candidateName)) {
+    name = candidateName;
+  } else if (/研究|调研|探索|分析|排查|research|explore|investigat/i.test(hint)) {
+    name = "研究员";
+  } else if (/审查|评审|审计|review|audit/i.test(hint)) {
+    name = "审查员";
+  } else if (/测试|验收|test|qa/i.test(hint)) {
+    name = "测试员";
+  } else {
+    name = "子代理";
+  }
+
+  let role = normalizeRole(rawRole, name);
+  if (!role) {
+    if (/研究|调研|探索|research|explore/i.test(hint)) {
+      role = "调研";
+    } else if (/分析|排查|诊断|investigat/i.test(hint)) {
+      role = "分析";
+    } else if (/审查|评审|审计|review|audit/i.test(hint)) {
+      role = "审查";
+    } else if (/测试|验收|test|qa/i.test(hint)) {
+      role = "测试";
+    } else {
+      const compactDesc = (description ?? "").replace(/\s+/g, " ").trim();
+      if (compactDesc && !isOpaqueAgentId(compactDesc)) {
+        role = compactDesc.slice(0, 6);
+      }
+    }
+  }
+
+  return { name, role };
+}
+
+function normalizeMemberStatus(member: TeammateMember): string {
+  const live = member.session_id ? teamStore.liveActivityBySessionId[member.session_id] : undefined;
+  if (live?.status) {
+    if (live.status === "completed") return "inactive";
+    return live.status;
+  }
+  if (member.status === "running" && member.is_driving === false) {
+    return "inactive";
+  }
+  return member.status;
+}
+
+function normalizeSubagentStatus(run: SubagentRunItem): string {
+  const live = run.session_id ? teamStore.liveActivityBySessionId[run.session_id] : undefined;
+  if (live?.status) {
+    return live.status;
+  }
+  if (run.status === "failed" && run.error?.startsWith("subagent_cancelled")) {
+    return "interrupted";
+  }
+  return run.status;
+}
+
+function normalizeHistoryStatus(kind: HistoryAgentKind, status: string): string {
+  if (
+    status === "running" ||
+    status === "active" ||
+    status === "provisioning" ||
+    status === "waiting_approval"
+  ) {
+    return kind === "teammate" ? "inactive" : "completed";
+  }
+  return status;
+}
+
+function isRunningLikeStatus(status: string): boolean {
+  return status === "running" || status === "provisioning" || status === "waiting_approval";
 }
 
 function groupRank(kind: RosterItemKind): number {
@@ -72,17 +169,18 @@ function groupRank(kind: RosterItemKind): number {
 function statusRank(status: string): number {
   switch (status) {
     case "running":
-    case "active":
     case "provisioning":
     case "waiting_approval":
       return 0;
-    case "failed":
+    case "active":
       return 1;
+    case "failed":
+      return 2;
     case "inactive":
     case "completed":
     case "interrupted":
     default:
-      return 2;
+      return 3;
   }
 }
 
@@ -97,31 +195,72 @@ const rosterItems = computed<UnifiedRosterItem[]>(() => {
     for (const row of historyAgents.value) {
       const desc = row.description?.trim() ?? "";
       const err = row.error?.trim() ?? "";
+      const normalizedStatus = normalizeHistoryStatus(row.kind, row.status);
+      const isTeammate = row.kind === "teammate";
+      const identity = isTeammate
+        ? {
+            name: (row.displayName?.trim() && !isOpaqueAgentId(row.displayName)
+              ? row.displayName.trim()
+              : row.name),
+            role: normalizeRole(row.role, row.displayName?.trim() || row.name),
+          }
+        : deriveSubagentIdentity(row.displayName ?? row.name, row.role, desc, null);
+      const lastCompletedMessage = row.lastCompletedMessage?.trim() ?? "";
+      const finalMessage =
+        row.outputPreview?.trim() ||
+        (desc && desc !== identity.name && !isOpaqueAgentId(desc) ? desc : "");
       items.push({
         key: `history-${row.kind}-${row.sessionId ?? row.name}`,
         kind: toRosterKind(row.kind),
-        name: row.name,
-        role: row.kind === "teammate" ? normalizeRole(row.role, row.name) : "",
-        status: row.status,
+        name: identity.name,
+        role: identity.role,
+        status: normalizedStatus,
         sessionId: row.sessionId ?? null,
-        statusLine: desc && desc !== row.name ? desc : "",
-        errorLine: row.status === "failed" ? err : "",
+        lastCompletedMessage:
+          lastCompletedMessage && lastCompletedMessage !== finalMessage
+            ? lastCompletedMessage
+            : "",
+        runtimeStatusText: "",
+        finalMessage,
+        errorLine: normalizedStatus === "failed" ? err : "",
         isHistory: true,
       });
     }
   } else {
     for (const member of liveMembers.value) {
+      const live = member.session_id
+        ? teamStore.liveActivityBySessionId[member.session_id]
+        : undefined;
+      const status = normalizeMemberStatus(member);
       const desc = member.description?.trim() ?? "";
-      const err = member.last_error?.trim() ?? "";
+      const err = (live?.error ?? member.last_error)?.trim() ?? "";
+      const running = isRunningLikeStatus(status);
+      const finalMessage =
+        live?.finalAgentMessage?.trim() ||
+        member.output_preview?.trim() ||
+        desc;
+      const rawLastCompleted =
+        live?.lastCompletedMessage?.trim() ||
+        member.last_completed_message?.trim() ||
+        "";
+      const lastCompletedMessage =
+        rawLastCompleted && rawLastCompleted !== finalMessage ? rawLastCompleted : "";
+      const runtimeStatusText = running
+        ? live?.runtimeStatusText?.trim() ||
+          member.runtime_status_text?.trim() ||
+          (status === "waiting_approval" ? "等待确认授权..." : "")
+        : "";
       items.push({
         key: `teammate-${member.target}`,
         kind: "teammate",
         name: member.name,
         role: normalizeRole(member.role, member.name),
-        status: member.status,
+        status,
         sessionId: member.session_id ?? null,
-        statusLine: desc,
-        errorLine: err,
+        lastCompletedMessage,
+        runtimeStatusText,
+        finalMessage: running ? "" : finalMessage,
+        errorLine: status === "failed" ? err : "",
         isHistory: false,
         sendTarget: member.target,
         rawMember: member,
@@ -129,17 +268,38 @@ const rosterItems = computed<UnifiedRosterItem[]>(() => {
     }
 
     for (const run of subagentRuns.value) {
-      const label = run.description?.trim() || "后台代理";
-      const err = run.error?.trim() ?? "";
+      const live = run.session_id ? teamStore.liveActivityBySessionId[run.session_id] : undefined;
+      const status = normalizeSubagentStatus(run);
+      const desc = run.description?.trim() ?? "";
+      const identity = deriveSubagentIdentity(run.name, run.role, desc, run.preset_id);
+      const err = (live?.error ?? run.error)?.trim() ?? "";
+      const running = isRunningLikeStatus(status);
+      const finalMessage =
+        live?.finalAgentMessage?.trim() ||
+        run.output_preview?.trim() ||
+        desc;
+      const rawLastCompleted =
+        live?.lastCompletedMessage?.trim() ||
+        run.last_completed_message?.trim() ||
+        "";
+      const lastCompletedMessage =
+        rawLastCompleted && rawLastCompleted !== finalMessage ? rawLastCompleted : "";
+      const runtimeStatusText = running
+        ? live?.runtimeStatusText?.trim() ||
+          run.runtime_status_text?.trim() ||
+          (status === "waiting_approval" ? "等待确认授权..." : "")
+        : "";
       items.push({
         key: `subagent-${run.session_id}`,
         kind: "subagent",
-        name: label,
-        role: "",
-        status: run.status,
+        name: identity.name,
+        role: identity.role,
+        status,
         sessionId: run.session_id,
-        statusLine: "",
-        errorLine: err,
+        lastCompletedMessage,
+        runtimeStatusText,
+        finalMessage: running ? "" : finalMessage,
+        errorLine: status === "failed" ? err : "",
         isHistory: false,
         rawSubagent: run,
       });
@@ -164,7 +324,7 @@ function dotClass(status: string): string {
     case "running":
       return "bg-emerald-500 animate-pulse";
     case "active":
-      return "bg-emerald-500";
+      return "bg-stone-400";
     case "provisioning":
     case "waiting_approval":
       return "bg-amber-500 animate-pulse";
@@ -183,7 +343,7 @@ function statusLabel(status: string): string {
     case "running":
       return "运行中";
     case "active":
-      return "活跃";
+      return "待命";
     case "provisioning":
       return "启动中";
     case "waiting_approval":
@@ -201,19 +361,7 @@ function statusLabel(status: string): string {
 }
 
 function statusTextClass(status: string): string {
-  switch (status as TeammateStatus | SubagentRunStatus) {
-    case "running":
-      return "text-emerald-700";
-    case "active":
-      return "text-emerald-600";
-    case "provisioning":
-    case "waiting_approval":
-      return "text-amber-700";
-    case "failed":
-      return "text-rose-600";
-    default:
-      return "text-stone-400";
-  }
+  return status === "failed" ? "text-rose-600" : "text-stone-400";
 }
 
 function handleCardClick(item: UnifiedRosterItem) {
@@ -242,7 +390,7 @@ function handleCardClick(item: UnifiedRosterItem) {
         runtimeStore.sessionId,
       title: role ? `${member.name}（${role}）` : member.name,
       kind: "teammate",
-      status: member.status,
+      status: item.status,
       sendTarget: member.target,
     });
     return;
@@ -260,9 +408,9 @@ function handleCardClick(item: UnifiedRosterItem) {
         teamStore.currentSessionId ??
         runtimeStore.subSessionTarget?.parentSessionId ??
         runtimeStore.sessionId,
-      title: run.description?.trim() || item.name,
+      title: item.role ? `${item.name}（${item.role}）` : item.name,
       kind: "subagent",
-      status: run.status,
+      status: item.status,
     });
     return;
   }
@@ -354,7 +502,7 @@ onUnmounted(() => {
                   {{ item.name }}
                 </span>
                 <span
-                  v-if="item.kind === 'teammate' && item.role"
+                  v-if="item.role"
                   data-testid="team-member-role-badge"
                   class="shrink-0 rounded bg-stone-900/[0.055] px-1.5 py-0.5 text-[10px] leading-none text-stone-500"
                 >
@@ -373,11 +521,26 @@ onUnmounted(() => {
             </div>
 
             <div
-              v-if="item.statusLine"
-              class="mt-1.5 flex items-center gap-1.5 pl-3 text-[11px] leading-[1.45] text-stone-400"
+              v-if="item.lastCompletedMessage"
+              data-testid="team-roster-last-completed"
+              class="mt-1.5 flex items-center gap-1.5 pl-3 text-[11px] leading-[1.45] text-stone-500"
             >
               <Wrench class="h-2.5 w-2.5 shrink-0 text-stone-400" />
-              <span class="truncate">{{ item.statusLine }}</span>
+              <span class="truncate">{{ item.lastCompletedMessage }}</span>
+            </div>
+            <div
+              v-if="item.runtimeStatusText"
+              data-testid="team-roster-runtime-status"
+              class="mt-1 truncate pl-3 text-[11px] leading-[1.45] italic text-stone-400"
+            >
+              {{ item.runtimeStatusText }}
+            </div>
+            <div
+              v-else-if="item.finalMessage"
+              data-testid="team-roster-final-message"
+              class="mt-1 truncate pl-3 text-[11px] leading-[1.45] text-stone-500"
+            >
+              {{ item.finalMessage }}
             </div>
             <div
               v-if="item.errorLine"

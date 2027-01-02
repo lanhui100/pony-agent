@@ -394,18 +394,18 @@ describe("Desktop Right Sidebar & Composer Telemetry Bar Redesign", () => {
 
     // Sub-agents follow all teammates (indices 3..6)
     const activeSubagents = cardTexts.slice(3, 5);
+    expect(activeSubagents.length).toBe(2);
     expect(
       activeSubagents.every(
-        (text) =>
-          text.includes("正在检索依赖变更") || text.includes("等待审批执行部署")
+        (text) => text.includes("运行中") || text.includes("待审批")
       )
     ).toBe(true);
     expect(cardTexts[5]).toContain("构建缓存清理失败");
     expect(cardTexts[6]).toContain("已完成日志归档");
 
-    // Role badge renders for teammates
+    // Role badge renders for teammates and derived subagents
     const roleBadges = teamSection.findAll('[data-testid="team-member-role-badge"]');
-    expect(roleBadges.length).toBe(3);
+    expect(roleBadges.length).toBeGreaterThanOrEqual(3);
     const roleTexts = roleBadges.map((b) => b.text().trim());
     expect(roleTexts).toContain("开发实现");
     expect(roleTexts).toContain("测试验收");

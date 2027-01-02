@@ -37,7 +37,7 @@ describe("GoalBar Component", () => {
     expect(wrapper.find('[data-testid="goal-bar"]').exists()).toBe(true);
     expect(wrapper.text()).toContain("Refactor architecture");
     expect(wrapper.text()).toContain("活跃中");
-    expect(wrapper.text()).toContain("轮次: 3 / 10");
+    expect(wrapper.text()).toContain("3/10");
   });
 
   it("renders blocked reason banner when phase is blocked", () => {

@@ -1451,66 +1451,158 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
         // 顺序不能反：收集分支会 `unwrap_or_default` / `mem::take` 消费 payload 里的文本，
         // 放在后面转发就只能送出被掏空的事件。转发本身不改任何收集状态。
         crate::agent::subagent_runtime::forward_subagent_event_to_observer(name, &payload);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if payload.phase.as_deref() == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
-            || name == "turn:suspended"
-        {
-            state.saw_terminal = true;
-            state.phase = crate::agent::runtime::SUSPENDED_TURN_PHASE.to_string();
-            let text = payload.text.unwrap_or_default();
-            state.assistant_message.clone_from(&text);
-            state.session_summary = payload.session_summary.unwrap_or(text);
-            return;
-        }
-        match name {
-            "turn:delta" => {
-                if let Some(text) = payload.text {
-                    state.delta_text.push_str(&text);
+        let live_session_id = payload
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let is_suspended = payload.phase.as_deref()
+            == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
+            || name == "turn:suspended";
+        let live_last_completed_message = payload.tool_activities.as_ref().and_then(|activities| {
+            activities
+                .iter()
+                .rev()
+                .find(|act| {
+                    matches!(
+                        act.status.as_str(),
+                        "completed" | "failed" | "done" | "error" | "ok"
+                    )
+                })
+                .map(|act| {
+                    let tool_name = act.name.trim();
+                    let desc = act.description.trim();
+                    if desc.is_empty() {
+                        tool_name.to_string()
+                    } else {
+                        format!("{tool_name}: {desc}")
+                    }
+                })
+        });
+        let live_status_text: Option<Option<String>> = if is_suspended {
+            Some(Some("等待确认授权...".to_string()))
+        } else {
+            match name {
+                "turn:completed" | "turn:failed" | "turn:cancelled" => Some(None),
+                _ => {
+                    let running_tool = payload.tool_activities.as_ref().and_then(|activities| {
+                        activities
+                            .iter()
+                            .rev()
+                            .find(|act| act.status == "running")
+                            .map(|act| format!("执行工具: {}...", act.name.trim()))
+                    });
+                    let planned_tool = payload.tool_activities.as_ref().and_then(|activities| {
+                        activities
+                            .iter()
+                            .rev()
+                            .find(|act| act.status == "planned")
+                            .map(|act| format!("准备调用工具: {}...", act.name.trim()))
+                    });
+                    if let Some(status) = running_tool {
+                        Some(Some(status))
+                    } else if let Some(status) = planned_tool {
+                        Some(Some(status))
+                    } else if name == "turn:delta"
+                        && payload
+                            .text
+                            .as_deref()
+                            .is_some_and(|t| !t.trim().is_empty())
+                    {
+                        Some(Some("正在回复...".to_string()))
+                    } else if name == "turn:delta"
+                        && payload
+                            .reasoning_content
+                            .as_deref()
+                            .is_some_and(|t| !t.trim().is_empty())
+                    {
+                        Some(Some("思考中...".to_string()))
+                    } else if name == "turn:started" {
+                        Some(Some("正在处理...".to_string()))
+                    } else {
+                        None
+                    }
                 }
             }
-            "turn:completed" => {
+        };
+        let mut live_output_preview: Option<Option<String>> = None;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if is_suspended {
                 state.saw_terminal = true;
-                state.phase = "completed".to_string();
-                let text = payload
-                    .text
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
-                state.assistant_message.clone_from(&text);
-                state.session_summary = payload.session_summary.unwrap_or(text);
-            }
-            "turn:failed" => {
-                state.saw_terminal = true;
-                state.phase = "failed".to_string();
-                let err = payload.error.unwrap_or_default();
+                state.phase = crate::agent::runtime::SUSPENDED_TURN_PHASE.to_string();
                 let text = payload.text.unwrap_or_default();
-                let combined = if !err.trim().is_empty() {
-                    if !text.trim().is_empty() && text.trim() != "This turn failed." {
-                        format!("{text}\n{err}")
-                    } else {
-                        err
-                    }
-                } else if !text.trim().is_empty() && text.trim() != "This turn failed." {
-                    text
-                } else {
-                    std::mem::take(&mut state.delta_text)
-                };
-                state.assistant_message.clone_from(&combined);
-                state.session_summary = payload.session_summary.unwrap_or(combined);
-            }
-            "turn:cancelled" => {
-                state.saw_terminal = true;
-                state.phase = "cancelled".to_string();
-                let text = payload
-                    .text
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
                 state.assistant_message.clone_from(&text);
                 state.session_summary = payload.session_summary.unwrap_or(text);
+            } else {
+                match name {
+                    "turn:delta" => {
+                        if let Some(text) = payload.text {
+                            state.delta_text.push_str(&text);
+                        }
+                    }
+                    "turn:completed" => {
+                        state.saw_terminal = true;
+                        state.phase = "completed".to_string();
+                        let text = payload
+                            .text
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                        if !text.trim().is_empty() {
+                            live_output_preview = Some(Some(text.clone()));
+                        }
+                        state.assistant_message.clone_from(&text);
+                        state.session_summary = payload.session_summary.unwrap_or(text);
+                    }
+                    "turn:failed" => {
+                        state.saw_terminal = true;
+                        state.phase = "failed".to_string();
+                        let err = payload.error.unwrap_or_default();
+                        let text = payload.text.unwrap_or_default();
+                        let combined = if !err.trim().is_empty() {
+                            if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                                format!("{text}\n{err}")
+                            } else {
+                                err
+                            }
+                        } else if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                            text
+                        } else {
+                            std::mem::take(&mut state.delta_text)
+                        };
+                        state.assistant_message.clone_from(&combined);
+                        state.session_summary = payload.session_summary.unwrap_or(combined);
+                    }
+                    "turn:cancelled" => {
+                        state.saw_terminal = true;
+                        state.phase = "cancelled".to_string();
+                        let text = payload
+                            .text
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                        state.assistant_message.clone_from(&text);
+                        state.session_summary = payload.session_summary.unwrap_or(text);
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
+        }
+        if let Some(sid) = live_session_id.as_deref() {
+            let last_msg_opt = live_last_completed_message.as_deref().map(Some);
+            let status_opt = live_status_text.as_ref().map(|o| o.as_deref());
+            let preview_opt = live_output_preview.as_ref().map(|o| o.as_deref());
+            if last_msg_opt.is_some() || status_opt.is_some() || preview_opt.is_some() {
+                crate::agent::orchestration::update_agent_live_activity(
+                    sid,
+                    last_msg_opt,
+                    status_opt,
+                    preview_opt,
+                );
+            }
         }
     }
 }

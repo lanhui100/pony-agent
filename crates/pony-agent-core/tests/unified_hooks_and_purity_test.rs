@@ -96,6 +96,9 @@ fn team_registry_is_instance_scoped_and_isolated() {
             finished_at_ms: None,
             preset_id: None,
             write_scopes: None,
+            last_completed_message: None,
+            runtime_status_text: None,
+            output_preview: None,
         },
     );
 

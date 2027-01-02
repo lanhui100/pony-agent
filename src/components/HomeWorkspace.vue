@@ -39,6 +39,7 @@ const {
   contextDisplayTokens: composerContextDisplayTokens,
   currentContextWindowTokens: composerContextWindowTokens,
   sessionCacheHitRatio: composerCacheHitRatio,
+  sessionToolCallCount: composerToolCallCount,
   sessionTokenGenerationSpeed: composerTokenGenerationSpeed,
   tokenSpeedDebugInfo: composerTokenSpeedDebugInfo
 } = useTraceProjection({ liveTurnEnabled: ref(true) });
@@ -1607,6 +1608,7 @@ watch(
           :context-display-tokens="composerContextDisplayTokens"
           :context-window-tokens="composerContextWindowTokens"
           :cache-hit-ratio="composerCacheHitRatio"
+          :tool-call-count="composerToolCallCount"
           :ttft-ms="composerTokenSpeedDebugInfo?.ttftMs ?? null"
           :token-generation-speed="composerTokenGenerationSpeed"
         />

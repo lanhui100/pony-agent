@@ -74,28 +74,20 @@ describe("GoalBar dual budget (O7)", () => {
     vi.restoreAllMocks();
   });
 
-  it("requests budget lines for the current session on mount", async () => {
+  it("does not request or render removed dual-budget footnote lines on mount", async () => {
     const wrapper = await mountGoalBar();
-    expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("goal_budget_lines", {
+    expect(tauriMocks.mockSafeInvoke).not.toHaveBeenCalledWith("goal_budget_lines", {
       sessionId: "session-1"
     });
+    expect(wrapper.find("[data-testid='goal-budget-lines']").exists()).toBe(false);
     wrapper.unmount();
   });
 
-  it("renders both budget lines verbatim from the host", async () => {
+  it("shows compact rounds counter in header without duplicate footnote lines", async () => {
     const wrapper = await mountGoalBar();
-    const block = wrapper.find("[data-testid='goal-budget-lines']");
-    expect(block.exists()).toBe(true);
-    // 逐字渲染：措辞由 Rust 提供，前端拼错即红。
-    expect(block.text()).toContain(SAMPLE_BUDGET.perInputLine);
-    expect(block.text()).toContain(SAMPLE_BUDGET.targetBudgetLine);
-    wrapper.unmount();
-  });
-
-  it("keeps the target-budget line that already existed (both口径 must coexist)", async () => {
-    const wrapper = await mountGoalBar();
-    expect(wrapper.text()).toContain("轮次: 3 / 50");
-    expect(wrapper.find("[data-testid='goal-budget-lines']").text()).toContain("目标预算: 3/50 轮");
+    expect(wrapper.text()).toContain("3/50");
+    expect(wrapper.text()).not.toContain("轮次: 3 / 50");
+    expect(wrapper.find("[data-testid='goal-budget-lines']").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -140,7 +132,7 @@ describe("GoalBar dual budget (O7)", () => {
     tauriMocks.mockSafeInvoke.mockClear();
     await wrapper.setProps({ sessionId: "session-2" });
     await flushPromises();
-    expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("goal_budget_lines", {
+    expect(tauriMocks.mockSafeInvoke).not.toHaveBeenCalledWith("goal_budget_lines", {
       sessionId: "session-2"
     });
     wrapper.unmount();
