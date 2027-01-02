@@ -121,6 +121,7 @@ pub fn build_early_failure_envelope(code: ExitCode, reason: &str) -> ResultEnvel
         duration_ms: 0,
         failure_reason: Some(reason.to_string()),
         harness_mode: None,
+        degraded_reason: None,
     }
 }
 
@@ -356,6 +357,7 @@ mod tests {
             duration_ms: 10,
             failure_reason: None,
             harness_mode: None,
+            degraded_reason: None,
         };
         let (final_env, final_code) = finalize_envelope_with_persist_result(
             &ok_env,
