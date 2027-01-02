@@ -1,6 +1,12 @@
 import { defineStore } from "pinia";
-import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
-import type { SessionRuntimeView } from "@/types/runtime";
+import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
+import { resolveAgentRuntimeStatus } from "@/lib/runtime/status";
+import type {
+  RuntimePhase,
+  SessionRuntimeView,
+  ToolActivity,
+  TurnStreamEvent,
+} from "@/types/runtime";
 import { setTeamSubSessionOpen } from "@/stores/runtime/subagent-settlement-policy";
 import type {
   HistoryAgentRow,
@@ -18,6 +24,14 @@ export interface ActiveSubSessionTarget {
   status: string;
 }
 
+export interface LiveAgentActivitySnapshot {
+  status?: string;
+  lastCompletedMessage?: string | null;
+  runtimeStatusText?: string | null;
+  finalAgentMessage?: string | null;
+  error?: string | null;
+}
+
 interface TeamState {
   currentSessionId: string | null;
   members: TeammateMember[];
@@ -27,6 +41,8 @@ interface TeamState {
   historyAgents: HistoryAgentRow[];
   /** 已为哪个会话拉过历史智能体行（幂等守卫与切会话清空判据）。 */
   historyAgentsSessionId: string | null;
+  /** 实时子会话活动快照（按子会话 session_id 索引，切会话时清空）。 */
+  liveActivityBySessionId: Record<string, LiveAgentActivitySnapshot>;
   activeSubSession: ActiveSubSessionTarget | null;
   loading: boolean;
   error: string | null;
@@ -47,12 +63,108 @@ const PROGRESS_GROUP_ORDER: Record<TeamTaskItem["status"], number> = {
   deleted: 3,
 };
 
-// 团队面板是「拉取式」可视化（后端无事件流）：面板挂载期间按固定间隔刷新，
-// 引用计数保证多个面板共用同一个定时器，卸载时全部释放。
+const TEAM_TURN_EVENTS = [
+  "turn:started",
+  "turn:trace",
+  "turn:tool",
+  "turn:delta",
+  "turn:completed",
+  "turn:failed",
+  "turn:cancelled",
+  "turn:suspended",
+] as const;
+
+type TeamTurnEventName = (typeof TEAM_TURN_EVENTS)[number];
+
+const KNOWN_RUNTIME_PHASES = new Set<string>([
+  "idle",
+  "connecting",
+  "calling_model",
+  "calling_tool",
+  "waiting_user",
+  "stopping",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+function getToolDisplayName(tool: ToolActivity): string {
+  return (
+    tool.displayNameZh?.trim() ||
+    tool.canonicalToolName?.trim() ||
+    tool.name?.trim() ||
+    ""
+  ).trim();
+}
+
+function formatRuntimeToolDetail(status: { label: string; detail?: string }): string {
+  const detail = status.detail?.trim();
+  return detail ? `${status.label} ${detail}` : status.label;
+}
+
+function isCompletedOrFailedToolStatus(status: string): boolean {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "done" ||
+    status === "error" ||
+    status === "ok"
+  );
+}
+
+function extractLastCompletedToolMessage(toolActivities?: ToolActivity[] | null): string | null {
+  if (!Array.isArray(toolActivities) || toolActivities.length === 0) {
+    return null;
+  }
+  for (let i = toolActivities.length - 1; i >= 0; i -= 1) {
+    const tool = toolActivities[i];
+    if (!tool || !isCompletedOrFailedToolStatus(tool.status)) continue;
+    const displayName = getToolDisplayName(tool);
+    const desc = tool.description?.trim() || "";
+    if (displayName && desc && desc !== displayName) {
+      return `${displayName}: ${desc}`;
+    }
+    if (displayName || desc) {
+      return displayName || desc;
+    }
+  }
+  return null;
+}
+
+function normalizeRuntimePhase(
+  phase: RuntimePhase | string | null | undefined,
+  eventName: TeamTurnEventName
+): RuntimePhase {
+  if (eventName === "turn:suspended") {
+    return "waiting_user";
+  }
+  if (typeof phase === "string" && KNOWN_RUNTIME_PHASES.has(phase)) {
+    return phase as RuntimePhase;
+  }
+  return eventName === "turn:tool" ? "calling_tool" : "calling_model";
+}
+
+// 团队面板轮询与事件监听引用计数：多面板共用同一个 timer 和一组事件监听器，卸载归零时释放。
 const TEAM_POLL_INTERVAL_MS = 2_000;
 let teamPollTimer: ReturnType<typeof setInterval> | null = null;
 let teamPollRefCount = 0;
+let teamEventRefCount = 0;
+let teamEventEpoch = 0;
+let teamEventUnlisteners: Array<() => void> = [];
+let teamEventInitPromise: Promise<void> | null = null;
 let overviewRequestSeq = 0;
+
+function cleanupTeamEventListeners(): void {
+  const unlisteners = teamEventUnlisteners;
+  teamEventUnlisteners = [];
+  for (const unlisten of unlisteners) {
+    try {
+      unlisten();
+    } catch {
+      // 忽略卸载期重复清理错误
+    }
+  }
+}
 
 export const useTeamStore = defineStore("team", {
   state: (): TeamState => ({
@@ -62,6 +174,7 @@ export const useTeamStore = defineStore("team", {
     tasks: [],
     historyAgents: [],
     historyAgentsSessionId: null,
+    liveActivityBySessionId: {},
     activeSubSession: null,
     loading: false,
     error: null,
@@ -69,7 +182,7 @@ export const useTeamStore = defineStore("team", {
   }),
   getters: {
     activeMembersCount(state): number {
-      return state.members.filter((m) => m.status === "running" || m.status === "active").length;
+      return state.members.filter((m) => m.status === "running" && m.is_driving !== false).length;
     },
     activeSubagentsCount(state): number {
       return state.subagentRuns.filter(
@@ -122,17 +235,131 @@ export const useTeamStore = defineStore("team", {
       });
     },
 
-    /// 面板挂载期间启动轮询（引用计数，多面板共用同一 timer）。
+    applyTurnStreamEvent(eventName: TeamTurnEventName, payload: TurnStreamEvent): void {
+      const sid = payload.sessionId?.trim();
+      if (!sid) return;
+      const matchesKnownSession =
+        this.members.some((m) => m.session_id === sid) ||
+        this.subagentRuns.some((r) => r.session_id === sid);
+      if (!matchesKnownSession) return;
+
+      const prev = this.liveActivityBySessionId[sid] ?? {};
+      const completedToolMsg = extractLastCompletedToolMessage(payload.toolActivities);
+      const lastCompletedMessage = completedToolMsg ?? prev.lastCompletedMessage ?? null;
+
+      // 严禁把 reasoningContent / 思考内容写入 lastCompletedMessage 或 finalAgentMessage。
+      if (eventName === "turn:completed") {
+        const finalText = payload.text?.trim();
+        this.liveActivityBySessionId[sid] = {
+          status: "completed",
+          lastCompletedMessage,
+          runtimeStatusText: null,
+          finalAgentMessage: finalText || prev.finalAgentMessage || null,
+          error: null,
+        };
+      } else if (eventName === "turn:failed") {
+        this.liveActivityBySessionId[sid] = {
+          status: "failed",
+          lastCompletedMessage,
+          runtimeStatusText: null,
+          finalAgentMessage: prev.finalAgentMessage ?? null,
+          error: payload.error?.trim() || prev.error || null,
+        };
+      } else if (eventName === "turn:cancelled") {
+        this.liveActivityBySessionId[sid] = {
+          status: "interrupted",
+          lastCompletedMessage,
+          runtimeStatusText: null,
+          finalAgentMessage: prev.finalAgentMessage ?? null,
+          error: prev.error ?? null,
+        };
+      } else {
+        const nextStatus = eventName === "turn:suspended" ? "waiting_approval" : "running";
+        const resolved = resolveAgentRuntimeStatus({
+          isSubmitting: true,
+          phase: normalizeRuntimePhase(payload.phase, eventName),
+          toolActivities: payload.toolActivities ?? [],
+          streamingReasoning: Boolean(payload.reasoningContent),
+          hasStreamingContent: Boolean(payload.text),
+        });
+        const runtimeStatusText = resolved
+          ? formatRuntimeToolDetail(resolved)
+          : eventName === "turn:suspended"
+            ? "等待确认授权..."
+            : prev.runtimeStatusText ?? null;
+        this.liveActivityBySessionId[sid] = {
+          status: nextStatus,
+          lastCompletedMessage,
+          runtimeStatusText,
+          finalAgentMessage: prev.finalAgentMessage ?? null,
+          error: null,
+        };
+      }
+
+      if (this.activeSubSession && this.activeSubSession.sessionId === sid) {
+        const updatedStatus = this.liveActivityBySessionId[sid]?.status;
+        if (updatedStatus) {
+          this.activeSubSession = { ...this.activeSubSession, status: updatedStatus };
+        }
+      }
+    },
+
+    /// 启动子会话实时事件追踪（引用计数，多面板共用同一组 safeListen 监听器）。
+    startEventTracking(): void {
+      teamEventRefCount += 1;
+      if (!isTauriAvailable()) return;
+      if (teamEventUnlisteners.length > 0 || teamEventInitPromise !== null) return;
+      const myEpoch = ++teamEventEpoch;
+      const initTask = (async () => {
+        for (const eventName of TEAM_TURN_EVENTS) {
+          try {
+            const unlisten = await safeListen<TurnStreamEvent>(eventName, ({ payload }) => {
+              if (payload) {
+                this.applyTurnStreamEvent(eventName, payload);
+              }
+            });
+            if (teamEventRefCount === 0 || teamEventEpoch !== myEpoch) {
+              unlisten();
+              return;
+            }
+            teamEventUnlisteners.push(unlisten);
+          } catch {
+            // 单条监听注册失败不影响其余事件与轮询兜底
+          }
+        }
+      })();
+      teamEventInitPromise = initTask;
+      void initTask.finally(() => {
+        if (teamEventInitPromise === initTask) {
+          teamEventInitPromise = null;
+        }
+        if (teamEventRefCount === 0 && teamEventEpoch === myEpoch) {
+          cleanupTeamEventListeners();
+        }
+      });
+    },
+
+    /// 释放一次事件追踪引用；归零后清理全部监听器。
+    stopEventTracking(): void {
+      teamEventRefCount = Math.max(0, teamEventRefCount - 1);
+      if (teamEventRefCount > 0) return;
+      teamEventEpoch += 1;
+      cleanupTeamEventListeners();
+    },
+
+    /// 面板挂载期间启动轮询与实时事件追踪（引用计数，多面板共用同一 timer）。
     startPolling(): void {
       teamPollRefCount += 1;
+      this.startEventTracking();
       if (teamPollTimer !== null) return;
       teamPollTimer = setInterval(() => {
         void this.fetchTeamOverview(this.currentSessionId);
       }, TEAM_POLL_INTERVAL_MS);
     },
 
-    /// 面板卸载时释放一次引用；归零后停止轮询。
+    /// 面板卸载时释放一次引用；归零后停止轮询与实时事件追踪。
     stopPolling(): void {
+      this.stopEventTracking();
       teamPollRefCount = Math.max(0, teamPollRefCount - 1);
       if (teamPollRefCount > 0 || teamPollTimer === null) return;
       clearInterval(teamPollTimer);
@@ -149,6 +376,7 @@ export const useTeamStore = defineStore("team", {
           this.subagentRuns = [];
           this.historyAgents = [];
           this.historyAgentsSessionId = null;
+          this.liveActivityBySessionId = {};
           this.activeSubSession = null;
           setTeamSubSessionOpen(false);
           this.error = null;
@@ -162,6 +390,7 @@ export const useTeamStore = defineStore("team", {
         this.subagentRuns = [];
         this.historyAgents = [];
         this.historyAgentsSessionId = null;
+        this.liveActivityBySessionId = {};
         this.activeSubSession = null;
         setTeamSubSessionOpen(false);
         this.loading = false;
@@ -190,6 +419,32 @@ export const useTeamStore = defineStore("team", {
         }
         if (Array.isArray(subagentsRes)) {
           this.subagentRuns = subagentsRes;
+        }
+        // 后端若已返回新一轮运行态，清除此前残留的旧终态实时快照，避免状态卡死或回退。
+        for (const member of this.members) {
+          const msid = member.session_id?.trim();
+          if (!msid) continue;
+          const live = this.liveActivityBySessionId[msid];
+          if (
+            live &&
+            (live.status === "completed" || live.status === "failed" || live.status === "interrupted") &&
+            member.status === "running" &&
+            member.is_driving !== false
+          ) {
+            delete this.liveActivityBySessionId[msid];
+          }
+        }
+        for (const run of this.subagentRuns) {
+          const rsid = run.session_id?.trim();
+          if (!rsid) continue;
+          const live = this.liveActivityBySessionId[rsid];
+          if (
+            live &&
+            (live.status === "completed" || live.status === "failed" || live.status === "interrupted") &&
+            run.status === "running"
+          ) {
+            delete this.liveActivityBySessionId[rsid];
+          }
         }
         // 历史会话兜底：live 全空时非阻塞幂等拉一次历史智能体行（不进 2s 轮询）。
         void this.ensureHistoryAgents(sid);

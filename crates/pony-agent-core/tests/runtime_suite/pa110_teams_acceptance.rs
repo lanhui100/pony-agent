@@ -68,6 +68,8 @@ fn test_ac01_subagent_dispatch() {
         reasoning_effort: None, preset: None,
         timeout: None,
         external_agent: None,
+        name: None,
+        role: None,
     };
     let res = subagent(args).expect("subagent call should succeed");
     assert!(!res.subagent_id.is_empty());

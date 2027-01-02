@@ -46,6 +46,9 @@ pub struct HistoryAgentRow {
     /// ACP 的 `arguments.cwd`（TUI 的历史 ACP 行在 description 缺失时回退展示其末段）；其他 kind 为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 可选子智能体或队友的简短显示名称（避免把 UUID 直接暴露到界面）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +119,7 @@ fn row_from_spawn_teammate(activity: &TurnToolActivity) -> Option<HistoryAgentRo
         session_id: None,
         identity: None,
         cwd: None,
+        display_name: string_field(member, "name"),
     })
 }
 
@@ -125,7 +129,14 @@ fn row_from_spawn_teammate(activity: &TurnToolActivity) -> Option<HistoryAgentRo
 ///   不编造 session_id（`None`）。
 fn row_from_subagent(activity: &TurnToolActivity) -> Option<HistoryAgentRow> {
     let result = parse_result(activity)?;
-    let description = arguments_description(activity);
+    let args = parse_arguments(activity);
+    let description = args
+        .as_ref()
+        .and_then(|args| str_field(args, "description"))
+        .unwrap_or_default()
+        .to_string();
+    let display_name = args.as_ref().and_then(|args| string_field(args, "name"));
+    let role = args.as_ref().and_then(|args| string_field(args, "role"));
     if is_ok(&result) {
         let inner = result.get("result")?;
         let subagent_id = str_field(inner, "subagent_id")?;
@@ -133,7 +144,7 @@ fn row_from_subagent(activity: &TurnToolActivity) -> Option<HistoryAgentRow> {
         return Some(HistoryAgentRow {
             kind: HistoryAgentKind::Subagent,
             name: subagent_id.to_string(),
-            role: None,
+            role,
             description,
             status: status.to_string(),
             model: string_field(inner, "resolved_model"),
@@ -142,6 +153,7 @@ fn row_from_subagent(activity: &TurnToolActivity) -> Option<HistoryAgentRow> {
             session_id: Some(subagent_id.to_string()),
             identity: None,
             cwd: None,
+            display_name,
         });
     }
     if !matches!(result.get("ok").and_then(Value::as_bool), Some(false)) {
@@ -155,7 +167,7 @@ fn row_from_subagent(activity: &TurnToolActivity) -> Option<HistoryAgentRow> {
     Some(HistoryAgentRow {
         kind: HistoryAgentKind::Subagent,
         name: activity_id.to_string(),
-        role: None,
+        role,
         description,
         status: "failed".to_string(),
         model: None,
@@ -163,6 +175,7 @@ fn row_from_subagent(activity: &TurnToolActivity) -> Option<HistoryAgentRow> {
         session_id: None,
         identity: None,
         cwd: None,
+        display_name,
     })
 }
 
@@ -198,6 +211,7 @@ fn row_from_acp_delegate(activity: &TurnToolActivity) -> Option<HistoryAgentRow>
         session_id: None,
         identity: Some(acp_session_id.to_string()),
         cwd,
+        display_name: None,
     })
 }
 
@@ -266,13 +280,4 @@ fn error_message(value: &Value) -> Option<String> {
         return Some(text.to_string());
     }
     string_field(error, "message")
-}
-
-/// `arguments_text.description`（缺失 / 空白 ⇒ 空串）。
-fn arguments_description(activity: &TurnToolActivity) -> String {
-    parse_arguments(activity)
-        .as_ref()
-        .and_then(|args| str_field(args, "description"))
-        .unwrap_or_default()
-        .to_string()
 }

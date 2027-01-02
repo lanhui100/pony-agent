@@ -122,6 +122,8 @@ fn base_subagent_args(preset: Option<&str>) -> SubagentArgs {
         preset: preset.map(str::to_string),
         timeout: None,
         external_agent: None,
+        name: None,
+        role: None,
     }
 }
 

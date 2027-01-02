@@ -20,13 +20,21 @@ export interface TeammateMember {
   last_error?: string | null;
   /** 读时快照：队友当前生效的工作区写域白名单；`[]` 为严格只读，缺席表示未限定写域。 */
   write_scopes?: string[] | null;
+  last_completed_message?: string | null;
+  runtime_status_text?: string | null;
+  output_preview?: string | null;
+  model?: string | null;
+  started_at_ms?: number | null;
+  finished_at_ms?: number | null;
+  preset_id?: string | null;
 }
 
 export type SubagentRunStatus =
   | "running"
   | "waiting_approval"
   | "completed"
-  | "failed";
+  | "failed"
+  | "interrupted";
 
 export interface SubagentRunItem {
   session_id: string;
@@ -35,6 +43,14 @@ export interface SubagentRunItem {
   parent_session_id?: string | null;
   started_at_ms: number;
   error?: string | null;
+  name?: string | null;
+  role?: string | null;
+  last_completed_message?: string | null;
+  runtime_status_text?: string | null;
+  output_preview?: string | null;
+  finished_at_ms?: number | null;
+  model?: string | null;
+  preset_id?: string | null;
 }
 
 export interface TeamTaskItem {
@@ -62,4 +78,7 @@ export interface HistoryAgentRow {
   model?: string | null;
   error?: string | null;
   sessionId?: string | null;
+  displayName?: string | null;
+  lastCompletedMessage?: string | null;
+  outputPreview?: string | null;
 }

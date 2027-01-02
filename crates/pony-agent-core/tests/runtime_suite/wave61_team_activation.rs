@@ -1635,6 +1635,8 @@ fn run_c8_body() {
         reasoning_effort: None, preset: None,
         timeout: None,
         external_agent: None,
+        name: None,
+        role: None,
     };
 
     // (1) Some(root)：父根必须逐字透传。

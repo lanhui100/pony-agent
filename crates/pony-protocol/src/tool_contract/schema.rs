@@ -876,6 +876,14 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "可选子智能体简短名称（如英文人名或角色名，用于界面显示；勿填 UUID）"
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "可选极短任务说明标签，跟随会话语言（中文 2-4 字 / 英文 1-2 词，如 调研、检索、审计、测试），用于界面卡片标签展示"
+                    },
                     "prompt": {
                         "type": "string",
                         "description": "传递给子智能体的具体任务描述"

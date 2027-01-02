@@ -3,10 +3,15 @@ import { computed } from "vue";
 import { Gauge, Timer } from "lucide-vue-next";
 import Tooltip from "@/components/ui/Tooltip.vue";
 
+const CONTEXT_WARN_THRESHOLD = 70;
+const CACHE_HIT_WARN_THRESHOLD = 90;
+const CACHE_HIT_WARMUP_TOOL_CALLS = 2;
+
 const props = defineProps<{
   contextDisplayTokens: number | null;
   contextWindowTokens: number | null;
   cacheHitRatio?: string | null;
+  toolCallCount?: number | null;
   ttftMs?: number | null;
   tokenGenerationSpeed?: number | null;
 }>();
@@ -46,24 +51,20 @@ const contextPct = computed(() => {
   return Math.min(100, Math.max(1, Math.round((tokens / windowTokens) * 100)));
 });
 
-const contextRingColor = computed(() => {
-  if (contextPct.value >= 80) return "#e11d48";
-  if (contextPct.value >= 60) return "#d97706";
-  return "#78716c";
-});
+const contextRingColor = computed(() =>
+  contextPct.value > CONTEXT_WARN_THRESHOLD ? "#d97706" : "#78716c",
+);
 
-const contextTextClass = computed(() => {
-  if (contextPct.value >= 80) return "text-rose-600";
-  if (contextPct.value >= 60) return "text-amber-700";
-  return "text-stone-500";
-});
+const contextTextClass = computed(() =>
+  contextPct.value > CONTEXT_WARN_THRESHOLD ? "text-amber-700" : "text-stone-500",
+);
 
 const contextTooltip = computed(() => {
   if (!showContext.value) return "";
   const tokens = props.contextDisplayTokens as number;
   const windowTokens = props.contextWindowTokens as number;
   const base = `当前对话已使用 ${contextPct.value}% 上下文空间（${formatCompact(tokens)} / ${formatCompact(windowTokens)}）`;
-  return contextPct.value >= 80 ? `${base}，接近上限，建议适时压缩` : base;
+  return contextPct.value > CONTEXT_WARN_THRESHOLD ? `${base}，接近上限，建议适时压缩` : base;
 });
 
 const cachePct = computed<number | null>(() => {
@@ -75,25 +76,27 @@ const cachePct = computed<number | null>(() => {
   return Math.round(parsed);
 });
 
-const cacheRingColor = computed(() => {
-  if (cachePct.value === null) return "#78716c";
-  if (cachePct.value >= 75) return "#059669";
-  if (cachePct.value >= 50) return "#d97706";
-  return "#78716c";
-});
-
-const cacheTextClass = computed(() => {
-  if (cachePct.value === null) return "text-stone-500";
-  if (cachePct.value >= 75) return "text-emerald-700";
-  if (cachePct.value >= 50) return "text-amber-700";
-  return "text-stone-500";
-});
-
-const cacheTooltip = computed(() =>
-  cachePct.value !== null
-    ? `${cachePct.value}% 的上下文命中缓存，响应更快`
-    : "",
+const isCacheHitLow = computed(
+  () =>
+    cachePct.value !== null &&
+    (props.toolCallCount ?? 0) >= CACHE_HIT_WARMUP_TOOL_CALLS &&
+    cachePct.value < CACHE_HIT_WARN_THRESHOLD,
 );
+
+const cacheRingColor = computed(() =>
+  isCacheHitLow.value ? "#d97706" : "#78716c",
+);
+
+const cacheTextClass = computed(() =>
+  isCacheHitLow.value ? "text-amber-700" : "text-stone-500",
+);
+
+const cacheTooltip = computed(() => {
+  if (cachePct.value === null) return "";
+  return isCacheHitLow.value
+    ? `缓存命中率偏低（${cachePct.value}%）`
+    : `${cachePct.value}% 的上下文命中缓存，响应更快`;
+});
 
 const ttftLabel = computed<string | null>(() => {
   if (

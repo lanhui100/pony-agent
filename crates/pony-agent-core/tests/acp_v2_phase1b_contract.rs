@@ -393,6 +393,8 @@ fn make_subagent_args(prompt: &str, external_agent: Option<String>) -> SubagentA
         reasoning_effort: None,
         preset: None,
         external_agent,
+        name: None,
+        role: None,
     }
 }
 
