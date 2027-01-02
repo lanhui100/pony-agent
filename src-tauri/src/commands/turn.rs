@@ -235,13 +235,17 @@ pub(crate) fn graph_bind_ask_wait(
 }
 
 /// Core `graph_resume_ask` is idempotent: when an answer already landed (`resumed: false` or a
-/// `landed` marker such as `"already_landed"` / `"session_injection"`), it is a no-op and must not
-/// launch a duplicate continuation turn.
+/// no-op `landed` marker `"already_landed"` / `"session_injection"`), it must not launch a
+/// duplicate continuation turn. A real resume returns `resumed: true, landed: "resume"` and MUST
+/// proceed.
 pub(crate) fn should_launch_ask_resume_turn(resumed: &Value) -> bool {
     if resumed.get("resumed").and_then(Value::as_bool) == Some(false) {
         return false;
     }
-    if resumed.get("landed").and_then(Value::as_str).is_some() {
+    if matches!(
+        resumed.get("landed").and_then(Value::as_str),
+        Some("already_landed" | "session_injection")
+    ) {
         return false;
     }
     true
@@ -304,6 +308,11 @@ mod tests {
         })));
         assert!(!should_launch_ask_resume_turn(&json!({
             "resumed": false
+        })));
+        assert!(should_launch_ask_resume_turn(&json!({
+            "resumed": true,
+            "landed": "resume",
+            "runId": "run-1"
         })));
         assert!(should_launch_ask_resume_turn(&json!({
             "resumed": true,

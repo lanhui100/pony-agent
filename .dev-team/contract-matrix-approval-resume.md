@@ -152,3 +152,8 @@ store（`control_plane/ask_plan_commands.rs:27-62`），Approval 永远进不了
   在无 Ask wait 时释放，使同 run 续跑可成立（Ask 路径行为不变）。
   B235/B238 不因本迁移改变：续轮仍以 `message`（`display_message=None`）落一条 user 行，
   host 文案仍以 user 角色入历史（B235）、组合正文仍可能成为首条 user 行（B238）。
+- 2027-01-02 Desktop 接线更新（PR #435）：更新 INV-2，保留 `AgentRuntime` / `HostControlPlaneBuilder` 默认
+  `host_approval_resume = false`（CLI 零回归），桌面端（`src-tauri/src/lib.rs`）通过
+  `HostControlPlaneBuilder::desktop().with_host_approval_resume()` 显式开启路径审批续跑，并补齐会话作用域审批 IPC
+  （`control_list_pending_approvals` / `control_approve_request` / `control_cancel_approval_request`）与前端审批面板（见 ADR
+  `.agents/notes/implemented/bug-fix/2027-01-02-desktop-ask-approval-resume.md`）。

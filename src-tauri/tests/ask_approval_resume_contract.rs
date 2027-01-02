@@ -95,8 +95,9 @@ fn turn_rs_graph_resume_ask_launches_continuation_turn_and_returns_metadata() {
         "graph_resume_ask in src-tauri/src/commands/turn.rs must include `resumeTriggered` in its JSON response"
     );
     assert!(
-        turn_rs.contains("fn idempotent_already_landed_and_session_injection_do_not_launch_resume_turn"),
-        "src-tauri/src/commands/turn.rs must unit-test that `resumed: false` / `landed` does not launch a duplicate resume turn"
+        turn_rs.contains("fn idempotent_already_landed_and_session_injection_do_not_launch_resume_turn")
+            && turn_rs.contains("\"landed\": \"resume\""),
+        "src-tauri/src/commands/turn.rs must unit-test both no-op (`resumed: false` / `already_landed` / `session_injection`) and real resume (`resumed: true, landed: \"resume\"`)"
     );
 }
 
