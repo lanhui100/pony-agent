@@ -85,6 +85,7 @@ export function useTimelineAutoScroll(options: UseTimelineAutoScrollOptions) {
   let contentChangedSincePause = false;
   let lastUserScrollAtMs = 0;
   let navigationLerpRafId: number | null = null;
+  let navigationLerpRestartCount = 0;
   let compensationLerpRafId: number | null = null;
   let outerCompensationRafId: number | null = null;
   let compensationLerpRestartCount = 0;
@@ -232,7 +233,8 @@ let lastLayoutCompensationAtMs = 0;
       });
       return metrics.scrollHeight;
     }
-    return Math.max(0, targetTop);
+    const maxScrollTop = Math.max(metrics.scrollHeight - metrics.clientHeight, 0);
+    return Math.max(0, Math.min(targetTop, maxScrollTop));
   }
 
   function getLatestUserTargetTop(): number {
@@ -344,6 +346,7 @@ let lastLayoutCompensationAtMs = 0;
       window.cancelAnimationFrame(navigationLerpRafId);
       navigationLerpRafId = null;
     }
+    navigationLerpRestartCount = 0;
     clearScrollQueueWatchdog();
     scrollQueued.value = false;
   }
@@ -680,8 +683,10 @@ let lastLayoutCompensationAtMs = 0;
             let lerpStartMs = performance.now();
             let lerpStartTop = startTop;
             let lerpDistance = distance;
+            navigationLerpRestartCount = 0;
             navigationLerpRafId = window.requestAnimationFrame(function lerp(now: number) {
               if (!streamAutoFollowEnabled.value || expectedOverrideVersion !== userScrollOverrideVersion) {
+                navigationLerpRestartCount = 0;
                 navigationLerpRafId = null;
                 finalizeProgrammaticScrollCycle();
                 return;
@@ -695,17 +700,23 @@ let lastLayoutCompensationAtMs = 0;
                 return;
               }
 
+              const maxScrollTop = Math.max(viewport.scrollHeight - viewport.clientHeight, 0);
               const rawFinalTarget = getTargetTop(targetMode);
               const finalTarget =
                 targetMode === "anchor" ? getForwardOnlyAnchorTargetTop(rawFinalTarget, viewport.scrollTop) : rawFinalTarget;
-              if (finalTarget > viewport.scrollTop + 5) {
-                lerpStartMs = performance.now();
-                lerpStartTop = viewport.scrollTop;
-                lerpDistance = finalTarget - lerpStartTop;
-                navigationLerpRafId = window.requestAnimationFrame(lerp);
-                return;
+              if (finalTarget > viewport.scrollTop + 5 && viewport.scrollTop < maxScrollTop) {
+                if (navigationLerpRestartCount < 3) {
+                  navigationLerpRestartCount += 1;
+                  lerpStartMs = performance.now();
+                  lerpStartTop = viewport.scrollTop;
+                  lerpDistance = finalTarget - lerpStartTop;
+                  navigationLerpRafId = window.requestAnimationFrame(lerp);
+                  return;
+                }
+                viewport.scrollTo({ top: finalTarget, behavior: "auto" });
               }
 
+              navigationLerpRestartCount = 0;
               navigationLerpRafId = null;
               finalizeProgrammaticScrollCycle();
             });
