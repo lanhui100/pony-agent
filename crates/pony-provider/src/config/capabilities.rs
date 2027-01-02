@@ -104,6 +104,8 @@ pub struct ProviderModelCapabilities {
     pub supports_video_output: bool,
     #[serde(default)]
     pub supports_audio_output: bool,
+    #[serde(default)]
+    pub supports_pdf_input: bool,
 }
 
 impl Default for ProviderModelCapabilities {
@@ -119,6 +121,7 @@ impl Default for ProviderModelCapabilities {
             supports_image_output: false,
             supports_video_output: false,
             supports_audio_output: false,
+            supports_pdf_input: false,
         }
     }
 }
@@ -180,5 +183,43 @@ mod tests {
             explicit_false,
         );
         assert!(!custom_false.supports_image_input);
+    }
+
+    #[test]
+    fn openai_reasoning_preset_defaults_image_input_true() {
+        for model in ["gpt-5", "gpt-5.4", "o1", "o3"] {
+            let resolved = normalize_model_capabilities(
+                &ProviderProtocol::OpenAiResponses,
+                model,
+                &ProviderCapabilityPreset::OpenAiReasoning,
+                undeclared_model_capabilities(),
+            );
+            assert!(
+                resolved.supports_image_input,
+                "OpenAiReasoning preset for '{model}' must default supports_image_input = true"
+            );
+        }
+    }
+
+    #[test]
+    fn supports_pdf_input_defaults_false_from_json_and_true_for_anthropic_thinking() {
+        let caps: ProviderModelCapabilities =
+            serde_json::from_str(r#"{ "contextWindowTokens": 200000, "supportsTools": true }"#)
+                .expect("capabilities without supportsPdfInput should deserialize");
+        assert!(
+            !caps.supports_pdf_input,
+            "missing supportsPdfInput in JSON must default to false"
+        );
+
+        let anthropic_resolved = normalize_model_capabilities(
+            &ProviderProtocol::AnthropicMessages,
+            "claude-sonnet-4-20250514",
+            &ProviderCapabilityPreset::AnthropicThinking,
+            undeclared_model_capabilities(),
+        );
+        assert!(
+            anthropic_resolved.supports_pdf_input,
+            "AnthropicThinking preset must default supports_pdf_input = true"
+        );
     }
 }

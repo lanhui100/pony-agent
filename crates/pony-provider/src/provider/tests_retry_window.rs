@@ -216,6 +216,7 @@ fn streaming_followup_retry_does_not_duplicate_accumulated_messages() {
         status: "ok".to_string(),
         output: "fn main() {}".to_string(),
         duration_ms: 3,
+        images: Vec::new(),
     };
 
     let mut accumulated: Vec<Value> = Vec::new();
@@ -341,6 +342,7 @@ fn stream_retry_hint_blocks_retry_after_visible_delta() {
         status: "ok".to_string(),
         output: "fn main() {}".to_string(),
         duration_ms: 3,
+        images: Vec::new(),
     };
 
     let mut accumulated: Vec<Value> = Vec::new();

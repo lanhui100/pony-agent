@@ -97,6 +97,7 @@ fn test_batch_execute_error_propagation_in_telemetry() {
                 }
             ]
         }).to_string(),
+        images: Vec::new(),
     };
 
     let activities = telemetry.tool_activities_after_result(&call, &result);
@@ -179,6 +180,7 @@ fn test_tool_failure_signal_normalizes_free_text_description() {
                 "message": "退出码 128"
             }
         }).to_string(),
+        images: Vec::new(),
     };
 
     let sig1 = tool_failure_signal(&call1, &result).expect("sig1 must exist");
@@ -213,6 +215,7 @@ fn wave9_timeout_result() -> pony_agent_core::agent::tools::ToolResult {
             }
         })
         .to_string(),
+        images: Vec::new(),
     }
 }
 
@@ -511,6 +514,7 @@ fn test_tool_failure_signal_falls_back_for_non_timeout_and_non_run() {
             "error": { "code": "non_zero_exit", "kind": "non_zero_exit", "message": "退出码 1" }
         })
         .to_string(),
+        images: Vec::new(),
     };
     let timeout = wave9_timeout_result();
 

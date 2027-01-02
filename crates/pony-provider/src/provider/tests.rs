@@ -396,6 +396,7 @@
             status: "ok".to_string(),
             output: "Cargo.toml\nsrc".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         };
         let thinking = json!([{
             "type": "thinking",
@@ -543,6 +544,7 @@
                 status: "ok".to_string(),
                 output: text.to_string(),
                 duration_ms: 0,
+                images: Vec::new(),
             })
             .collect();
         let assistant = json!({
@@ -1238,6 +1240,7 @@
             status: "ok".to_string(),
             output: "file content".to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         };
 
         let messages = openai_messages_with_tool_result(
@@ -1281,6 +1284,7 @@
             status: "ok".to_string(),
             output: "file content".to_string(),
             duration_ms: 12,
+            images: Vec::new(),
         };
         let structured_reasoning = json!([
             { "type": "reasoning", "text": "先确认工具结果。" },
@@ -1330,6 +1334,7 @@
             status: "ok".to_string(),
             output: "README.md\nsrc".to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         };
         let request = ProviderRequest {
             model: "deepseek-v4-flash".to_string(),
@@ -1425,12 +1430,14 @@
             status: "ok".to_string(),
             output: "Cargo.toml\nsrc".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         };
         let read_result = ToolResult {
             tool_name: "Read".to_string(),
             status: "ok".to_string(),
             output: "[workspace]\nmembers = []".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         };
         let mut accumulated = Vec::new();
 
@@ -1592,6 +1599,7 @@
                     status: "ok".to_string(),
                     output: "Cargo.toml\nsrc".to_string(),
                     duration_ms: 1,
+                    images: Vec::new(),
                 },
             )
             .expect("follow-up response");
@@ -1641,6 +1649,7 @@
             status: "ok".to_string(),
             output: "{\"kind\":\"directory\"}".to_string(),
             duration_ms: 10,
+            images: Vec::new(),
         };
         let assistant_message = json!({
             "role": "assistant",
@@ -1751,6 +1760,7 @@
             status: "ok".to_string(),
             output: "small output".to_string(),
             duration_ms: 3,
+            images: Vec::new(),
         };
 
         let message = openai_followup_tool_result_message(&tool_call, &tool_result);
@@ -1932,6 +1942,7 @@
             status: "ok".to_string(),
             output: large_output.clone(),
             duration_ms: 42,
+            images: Vec::new(),
         };
 
         let message = openai_followup_tool_result_message(&tool_call, &tool_result);
@@ -2131,6 +2142,7 @@
             status: "ok".to_string(),
             output: "{\"summary\":{\"text\":\"已读取 provider follow-up 相关实现\"}}".to_string(),
             duration_ms: 18,
+            images: Vec::new(),
         };
         let mut deltas = Vec::new();
 
@@ -2869,6 +2881,7 @@
             status: "error".to_string(),
             output: "{\"ok\":false}".to_string(),
             duration_ms: 5,
+            images: Vec::new(),
         };
         let full_reasoning = "完整思考文本：先看文件结构。";
         let assistant_message = provider_native_assistant_tool_call_message_with_reasoning_value(

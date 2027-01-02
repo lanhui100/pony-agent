@@ -614,6 +614,7 @@ impl ToolExecutor for UserCancellingAbortingExecutor {
             output: "{\"error\":{\"code\":\"tool_cancelled\",\"message\":\"cancelled by user\"}}"
                 .to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -628,6 +629,7 @@ impl ToolExecutor for PlainAbortingExecutor {
             status: "aborted".to_string(),
             output: "{\"error\":{\"code\":\"tool_cancelled\",\"message\":\"aborted\"}}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -802,6 +804,7 @@ fn r2_non_user_failure_still_terminates_failed() {
                 status: ToolExecutionStatus::Error.as_legacy_status().to_string(),
                 output: "{\"error\":{\"code\":\"boom\"}}".to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             }
         }
     }

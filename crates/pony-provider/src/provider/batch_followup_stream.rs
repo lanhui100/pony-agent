@@ -91,6 +91,8 @@ impl ProviderManager {
 
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let results_cow = self.sanitize_tool_results(results);
+        let results = results_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
             let response = match self.continue_with_tool_results(
                 request,

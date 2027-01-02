@@ -1874,77 +1874,27 @@ fn preset_model_capabilities(
 
     match inferred_preset {
         ProviderCapabilityPreset::OpenAiChat => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
-            supports_image_input: true,
             supports_reasoning: false,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
+            ..ProviderModelCapabilities::default()
         },
         ProviderCapabilityPreset::OpenAiReasoning => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
-            supports_image_input: false,
-            supports_reasoning: true,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
+            supports_image_input: true,
+            ..ProviderModelCapabilities::default()
         },
         ProviderCapabilityPreset::AnthropicThinking => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
-            supports_image_input: true,
-            supports_reasoning: true,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
+            supports_pdf_input: true,
+            ..ProviderModelCapabilities::default()
         },
         ProviderCapabilityPreset::DeepseekChat => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
             supports_image_input: false,
             supports_reasoning: false,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
+            ..ProviderModelCapabilities::default()
         },
         ProviderCapabilityPreset::DeepseekReasoner => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
             supports_image_input: false,
-            supports_reasoning: true,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
+            ..ProviderModelCapabilities::default()
         },
-        ProviderCapabilityPreset::Auto => ProviderModelCapabilities {
-            context_window_tokens: Some(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            supports_tools: true,
-            supports_streaming: true,
-            supports_image_input: true,
-            supports_reasoning: true,
-            supports_video_input: false,
-            supports_audio_input: false,
-            supports_image_output: false,
-            supports_video_output: false,
-            supports_audio_output: false,
-        },
+        ProviderCapabilityPreset::Auto => ProviderModelCapabilities::default(),
         ProviderCapabilityPreset::Custom => ProviderModelCapabilities::default(),
     }
 }
@@ -2013,6 +1963,7 @@ fn normalize_model_capabilities(
             supports_image_output: capabilities.supports_image_output,
             supports_video_output: capabilities.supports_video_output,
             supports_audio_output: capabilities.supports_audio_output,
+            supports_pdf_input: capabilities.supports_pdf_input,
         };
     }
 

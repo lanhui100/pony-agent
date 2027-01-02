@@ -355,6 +355,7 @@ fn same_tool_consecutive_failures_stop_turn_even_with_different_arguments() {
                 })
                 .to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             }
         }
     }
@@ -1151,6 +1152,7 @@ fn recover_tool_followup_stream_passes_cancellation_through_without_local_closeo
             status: "ok".to_string(),
             output: "命令在 . 执行完成，退出码为 0。".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         },
     }];
     let blocked_call = hop_records[0].tool_call.clone();

@@ -497,6 +497,7 @@ impl ToolRouter {
                                         }
                                     })),
                                     duration_ms: 0,
+                                    images: Vec::new(),
                                 };
                             }
                             Err(error) => pony_observability::otel::log::log_json_with_fields(
@@ -655,6 +656,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }

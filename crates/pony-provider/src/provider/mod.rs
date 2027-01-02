@@ -456,6 +456,49 @@ impl ProviderManager {
         }
     }
 
+    pub(super) fn sanitize_tool_result<'a>(
+        &self,
+        tool_result: &'a ToolResult,
+    ) -> std::borrow::Cow<'a, ToolResult> {
+        if !self.supports_image_input() && !tool_result.images.is_empty() {
+            provider_log(format!(
+                "warn: non-vision model {} received {} tool_result images; stripping for safety",
+                self.model(),
+                tool_result.images.len()
+            ));
+            let mut stripped = tool_result.clone();
+            stripped.images.clear();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(tool_result)
+        }
+    }
+
+    pub(super) fn sanitize_tool_results<'a>(
+        &self,
+        results: &'a [ToolResult],
+    ) -> std::borrow::Cow<'a, [ToolResult]> {
+        if !self.supports_image_input() && results.iter().any(|r| !r.images.is_empty()) {
+            let count: usize = results.iter().map(|r| r.images.len()).sum();
+            provider_log(format!(
+                "warn: non-vision model {} received {} batch tool_result images; stripping for safety",
+                self.model(),
+                count
+            ));
+            let stripped: Vec<ToolResult> = results
+                .iter()
+                .map(|r| {
+                    let mut c = r.clone();
+                    c.images.clear();
+                    c
+                })
+                .collect();
+            std::borrow::Cow::Owned(stripped)
+        } else {
+            std::borrow::Cow::Borrowed(results)
+        }
+    }
+
     /// PA-172 §3.4：**唯一参与换手的入口**——决策同步调用（压缩摘要路径
     /// `turn_prep.rs:66` 走同一方法 ⇒ 继承同一链）。
     ///
@@ -831,6 +874,8 @@ impl ProviderManager {
         let executor = self.with_aggregate_sync_deadline();
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let tool_result_cow = self.sanitize_tool_result(tool_result);
+        let tool_result = tool_result_cow.as_ref();
         provider_log(format!(
             "followup:start mode=sync requested={} provider={} protocol={} model={} tool={} tool_status={} tool_output_preview={} ",
             self.config.requested_name,
@@ -1003,6 +1048,8 @@ impl ProviderManager {
         // （180s 每轮预算只约束同步调用；流式 attempt 沿用 guard 的取消预算）。
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let tool_result_cow = self.sanitize_tool_result(tool_result);
+        let tool_result = tool_result_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
             let response = match self.continue_with_tool_result(
                 request,
@@ -1118,6 +1165,8 @@ impl ProviderManager {
         let executor = self.with_aggregate_sync_deadline();
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
+        let results_cow = self.sanitize_tool_results(results);
+        let results = results_cow.as_ref();
         provider_log(format!(
             "followup:start mode=sync-batch requested={} provider={} protocol={} model={} calls={} ",
             self.config.requested_name,

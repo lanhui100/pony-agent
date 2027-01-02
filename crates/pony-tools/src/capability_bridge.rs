@@ -486,6 +486,7 @@ impl CapabilityRegistry {
                 status: "error".to_string(),
                 output,
                 duration_ms: 0,
+                images: Vec::new(),
             },
             failure_kind: Some(failure_kind),
         }
@@ -551,6 +552,7 @@ impl CapabilityRegistry {
                     }
                 },
                 duration_ms: 0,
+                images: Vec::new(),
             },
             failure_kind: None,
         };

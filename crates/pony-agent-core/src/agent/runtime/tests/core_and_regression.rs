@@ -616,6 +616,7 @@ fn run_turn_write_success_clears_same_signature_counts_end_to_end() {
                 status: "ok".to_string(),
                 output: json!({ "ok": true, "tool": call.name }).to_string(),
                 duration_ms: 1,
+                images: Vec::new(),
             }
         }
     }
@@ -1100,12 +1101,14 @@ fn same_signature_drain_inbox_with_messages_does_not_exhaust_but_empty_polls_do(
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "target": "lead", "messages": [{"content": "hi"}] } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     let empty_msgs = ToolResult {
         tool_name: "drain_inbox".to_string(),
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "target": "lead", "messages": [] } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
 
     // 连续 5 次真消费到消息，均不得耗尽
@@ -1143,18 +1146,21 @@ fn same_signature_list_agents_wait_edge_progress_does_not_exhaust_but_no_progres
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "agents": [] }, "wait": { "timed_out": false, "no_progress": null } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     let no_progress = ToolResult {
         tool_name: "list_agents".to_string(),
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "agents": [] }, "wait": { "timed_out": false, "no_progress": { "reason": "no-active-peer" } } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     let timed_out = ToolResult {
         tool_name: "list_agents".to_string(),
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "agents": [] }, "wait": { "timed_out": true, "no_progress": null } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
 
     for _ in 0..5 {
@@ -1193,6 +1199,7 @@ fn same_signature_send_message_and_spawn_teammate_clear_other_signatures() {
         status: "ok".to_string(),
         output: json!({ "ok": true }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
 
     let list_sig = tool_call_signature(&list_call);
@@ -1227,6 +1234,7 @@ fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "agents": [] }, "wait": null }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     record_tool_execution_for_same_signature(&mut tracker, &list_no_wait_call, &list_no_wait_res);
     assert_eq!(tracker.occurrence_count(&list_sig), 1, "无 wait 轮询必须正常计数");
@@ -1243,6 +1251,7 @@ fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
         status: "error".to_string(),
         output: json!({ "ok": false, "error": "failed" }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     record_tool_execution_for_same_signature(&mut tracker, &err_send, &err_res);
     assert_eq!(tracker.occurrence_count(&list_sig), 1, "失败工具不得清空其它签名");
@@ -1253,6 +1262,7 @@ fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "delivery_state": "deduplicated" } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     record_tool_execution_for_same_signature(&mut tracker, &err_send, &dedup_res);
     assert_eq!(tracker.occurrence_count(&list_sig), 1, "deduplicated 不得清空其它签名");
@@ -1269,6 +1279,7 @@ fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "previous_status": "interrupted", "new_status": "interrupted" } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     record_tool_execution_for_same_signature(&mut tracker, &interrupt_call, &noop_interrupt);
     assert_eq!(tracker.occurrence_count(&list_sig), 1, "无状态变化的中断不得清空其它签名");
@@ -1279,6 +1290,7 @@ fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
         status: "ok".to_string(),
         output: json!({ "ok": true, "result": { "previous_status": "running", "new_status": "interrupted" } }).to_string(),
         duration_ms: 0,
+        images: Vec::new(),
     };
     record_tool_execution_for_same_signature(&mut tracker, &interrupt_call, &real_interrupt);
     assert_eq!(tracker.occurrence_count(&list_sig), 0, "真实状态变更的中断应清空其它签名");

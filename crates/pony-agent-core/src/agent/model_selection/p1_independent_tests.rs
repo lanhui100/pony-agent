@@ -100,6 +100,7 @@ impl ToolExecutor for SkipThenRecoverToolExecutor {
             status: "ok".to_string(),
             output: r#"{"entries":["Cargo.toml"]}"#.to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }

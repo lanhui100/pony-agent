@@ -957,6 +957,7 @@ mod tests {
             supports_image_output: false,
             supports_video_output: false,
             supports_audio_output: false,
+            supports_pdf_input: false,
         }
     }
 
@@ -972,6 +973,7 @@ mod tests {
             supports_image_output: false,
             supports_video_output: false,
             supports_audio_output: false,
+            supports_pdf_input: false,
         }
     }
 
@@ -987,6 +989,7 @@ mod tests {
             supports_image_output: false,
             supports_video_output: false,
             supports_audio_output: false,
+            supports_pdf_input: false,
         }
     }
 
@@ -1612,4 +1615,164 @@ mod tests {
         assert_eq!(rendered.lines().filter(|l| l.starts_with("- ")).count(), 1);
     }
 
+    #[test]
+    fn vision_bridge_routes_to_image_capable_helper_when_active_model_lacks_vision() {
+        use crate::config::{
+            ProviderCapabilityPreset, ProviderConfigView, ProviderModelCapabilities,
+            ProviderModelConfig, ProviderRegistryView,
+        };
+        use crate::provider::{ProviderAuthType, ProviderProtocol};
+
+        let non_vision_caps = ProviderModelCapabilities {
+            supports_image_input: false,
+            ..ProviderModelCapabilities::default()
+        };
+        let vision_caps = ProviderModelCapabilities {
+            supports_image_input: true,
+            ..ProviderModelCapabilities::default()
+        };
+
+        let registry = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            preferred_model_ids: vec![],
+            delegation_pool: vec!["p/text-main".into(), "p/vision-helper".into()],
+            selected_provider_id: Some("p".into()),
+            providers: vec![ProviderConfigView {
+                id: "p".into(),
+                name: "P".into(),
+                protocol: ProviderProtocol::OpenAiCompletions,
+                base_url: "https://example.com/v1".into(),
+                auth_type: ProviderAuthType::Auto,
+                api_key_env_var: "P_KEY".into(),
+                api_key_value: String::new(),
+                api_key_present: true,
+                supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
+                endpoints: vec![],
+                selected_model_id: Some("text-main".into()),
+                models: vec![
+                    ProviderModelConfig {
+                        id: "text-main".into(),
+                        name: "text-main".into(),
+                        model: "text-main".into(),
+                        temperature: 0.0,
+                        max_output_tokens: 4096,
+                        capability_preset: ProviderCapabilityPreset::Custom,
+                        reasoning_effort: None,
+                        reasoning_budget_tokens: None,
+                        protocol: None,
+                        base_url: None,
+                        tier: None,
+                        note: None,
+                        alias: None,
+                        capabilities: non_vision_caps,
+                    },
+                    ProviderModelConfig {
+                        id: "vision-helper".into(),
+                        name: "vision-helper".into(),
+                        model: "vision-helper".into(),
+                        temperature: 0.0,
+                        max_output_tokens: 4096,
+                        capability_preset: ProviderCapabilityPreset::Custom,
+                        reasoning_effort: None,
+                        reasoning_budget_tokens: None,
+                        protocol: None,
+                        base_url: None,
+                        tier: None,
+                        note: None,
+                        alias: None,
+                        capabilities: vision_caps,
+                    },
+                ],
+            }],
+        };
+
+        let req = DelegationTargetRequest {
+            required_capabilities: vec![ModelCapabilityTag::ImageInput],
+            default_policy: DelegationDefaultPolicy::PreserveHostSelection,
+            ..Default::default()
+        };
+
+        let resolved = resolve_delegation_selection(
+            &registry,
+            None,
+            &req,
+            |_| true,
+            |_pid, mid| make_host(mid, "p", ProviderModelCapabilities::default()),
+        )
+        .expect("must select vision-capable helper");
+
+        assert_eq!(resolved.model_id, "vision-helper");
+        assert_eq!(
+            registry.providers[0].selected_model_id.as_deref(),
+            Some("text-main"),
+            "main active model selection must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn vision_bridge_returns_actionable_error_without_dropping_evidence_when_no_helper_exists() {
+        use crate::config::{
+            ProviderCapabilityPreset, ProviderConfigView, ProviderModelCapabilities,
+            ProviderModelConfig, ProviderRegistryView,
+        };
+        use crate::provider::{ProviderAuthType, ProviderProtocol};
+
+        let registry = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            preferred_model_ids: vec![],
+            delegation_pool: vec!["p/text-only".into()],
+            selected_provider_id: Some("p".into()),
+            providers: vec![ProviderConfigView {
+                id: "p".into(),
+                name: "P".into(),
+                protocol: ProviderProtocol::OpenAiCompletions,
+                base_url: "https://example.com/v1".into(),
+                auth_type: ProviderAuthType::Auto,
+                api_key_env_var: "P_KEY".into(),
+                api_key_value: String::new(),
+                api_key_present: true,
+                supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
+                endpoints: vec![],
+                selected_model_id: Some("text-only".into()),
+                models: vec![ProviderModelConfig {
+                    id: "text-only".into(),
+                    name: "text-only".into(),
+                    model: "text-only".into(),
+                    temperature: 0.0,
+                    max_output_tokens: 4096,
+                    capability_preset: ProviderCapabilityPreset::Custom,
+                    reasoning_effort: None,
+                    reasoning_budget_tokens: None,
+                    protocol: None,
+                    base_url: None,
+                    tier: None,
+                    note: None,
+                    alias: None,
+                    capabilities: ProviderModelCapabilities {
+                        supports_image_input: false,
+                        ..ProviderModelCapabilities::default()
+                    },
+                }],
+            }],
+        };
+
+        let req = DelegationTargetRequest {
+            required_capabilities: vec![ModelCapabilityTag::ImageInput],
+            ..Default::default()
+        };
+
+        let err = resolve_delegation_selection(
+            &registry,
+            None,
+            &req,
+            |_| true,
+            |_pid, mid| make_host(mid, "p", ProviderModelCapabilities::default()),
+        )
+        .expect_err("must fail closed with CapabilityUnsatisfied when no vision helper is configured");
+
+        assert_eq!(err.code(), "delegation_capability_unsatisfied");
+        assert!(err.to_string().contains("image_input"));
+    }
 }

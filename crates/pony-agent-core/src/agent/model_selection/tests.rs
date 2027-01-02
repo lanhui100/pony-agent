@@ -234,6 +234,7 @@ impl crate::agent::tools::ToolExecutor for ListFilesToolExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"Cargo.toml\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -924,6 +925,7 @@ impl crate::agent::tools::ToolExecutor for SwitchingToolExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"Cargo.toml\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }
@@ -954,6 +956,7 @@ impl crate::agent::tools::ToolExecutor for SequenceSwitchingToolExecutor {
             status: "ok".to_string(),
             output: "{\"entries\":[\"Cargo.toml\"]}".to_string(),
             duration_ms: 1,
+            images: Vec::new(),
         }
     }
 }

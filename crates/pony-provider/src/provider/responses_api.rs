@@ -712,14 +712,46 @@ fn chat_messages_to_responses_input(messages: &[Value]) -> Option<Vec<Value>> {
                     }));
                 }
             }
-            "user" | "system" | "developer" => {
-                if let Some(text) = message.get("content").and_then(Value::as_str) {
+            "user" | "system" | "developer" => match message.get("content") {
+                Some(Value::String(text)) => {
                     items.push(json!({
                         "role": role,
                         "content": [{ "type": "input_text", "text": text }]
                     }));
                 }
-            }
+                Some(Value::Array(blocks)) if role == "user" => {
+                    let mut content = Vec::new();
+                    for block in blocks {
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                    content.push(json!({ "type": "input_text", "text": text }));
+                                }
+                            }
+                            Some("image_url") => {
+                                if let Some(url) = block
+                                    .get("image_url")
+                                    .and_then(|v| v.get("url"))
+                                    .and_then(Value::as_str)
+                                {
+                                    content.push(json!({
+                                        "type": "input_image",
+                                        "image_url": url
+                                    }));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !content.is_empty() {
+                        items.push(json!({
+                            "role": role,
+                            "content": content
+                        }));
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }

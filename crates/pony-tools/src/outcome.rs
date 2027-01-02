@@ -158,6 +158,7 @@ impl ToolOutcomeEnvelope {
             status: status.to_string(),
             output,
             duration_ms: self.telemetry.duration_ms,
+            images: Vec::new(),
         }
     }
 

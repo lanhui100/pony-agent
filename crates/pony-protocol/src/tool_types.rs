@@ -11,12 +11,23 @@ pub struct ToolCall {
     pub plan: Option<ToolPlan>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResultImage {
+    pub mime_type: String,
+    pub data_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolResult {
     pub tool_name: String,
     pub status: String,
     pub output: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolResultImage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -104,6 +115,7 @@ impl ToolOutcome {
             })
             .to_string(),
             duration_ms: 0,
+            images: Vec::new(),
         })
     }
 }
@@ -150,6 +162,7 @@ pub fn error_result(tool_name: &str, code: &str, message: String, hint: Option<S
             }
         })),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -215,6 +228,7 @@ pub fn aborted_result(tool_name: &str, code: &str, message: String) -> ToolResul
             }
         })),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -256,6 +270,7 @@ pub fn error_result_with_evidence(
         status: "error".to_string(),
         output: json_string(payload),
         duration_ms: 0,
+        images: Vec::new(),
     }
 }
 
@@ -266,4 +281,35 @@ pub fn json_string(value: Value) -> String {
 
 pub fn parse_tool_output(output: &str) -> Value {
     serde_json::from_str::<Value>(output).unwrap_or_else(|_| Value::String(output.to_string()))
+}
+
+#[cfg(test)]
+mod p0_ac2_tool_result_tests {
+    use super::*;
+
+    #[test]
+    fn tool_result_omits_empty_images_and_deserializes_legacy_json() {
+        let plain = ToolResult {
+            tool_name: "view_image".to_string(),
+            status: "ok".to_string(),
+            output: "ok".to_string(),
+            duration_ms: 5,
+            images: Vec::new(),
+        };
+        let encoded = serde_json::to_value(&plain).expect("serialize ToolResult");
+        assert!(
+            encoded.get("images").is_none(),
+            "empty images vec must be omitted from JSON"
+        );
+
+        let legacy_json = r#"{
+            "tool_name": "read_file",
+            "status": "ok",
+            "output": "hello",
+            "duration_ms": 12
+        }"#;
+        let decoded: ToolResult =
+            serde_json::from_str(legacy_json).expect("legacy ToolResult without images must parse");
+        assert!(decoded.images.is_empty());
+    }
 }

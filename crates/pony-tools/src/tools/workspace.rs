@@ -226,6 +226,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 
@@ -253,6 +254,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 
@@ -299,6 +301,7 @@ impl ToolRouter {
                     }
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             });
         };
         let Some(expected) = effective_expected_hash.as_deref() else {
@@ -357,6 +360,7 @@ impl ToolRouter {
                     }
                 })),
                 duration_ms: 0,
+                images: Vec::new(),
             });
         }
         if allow_unobserved {
@@ -384,6 +388,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         })
     }
 
@@ -507,6 +512,7 @@ impl ToolRouter {
                         }
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 };
             }
         }
@@ -580,6 +586,7 @@ impl ToolRouter {
                 }
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }
@@ -662,6 +669,7 @@ impl ToolRouter {
                         "note": "文件超过整文件内联上限，已落盘溢出。回读方式：先调用 tool_search（关键词 spill/SpillRead）把 `SpillRead` 提升到本回合工具面，再用 spill_read(ref_id, offset, limit) 按需读取全文。"
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 },
                 Err(err) => error_result(
                     TOOL_WORKSPACE_READ_FILE,
@@ -686,6 +694,7 @@ impl ToolRouter {
                         truncate_preview(&content, 4000)
                     ),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(error) => error_result(
@@ -747,6 +756,7 @@ impl ToolRouter {
                     content_hash
                 ),
                 duration_ms: 0,
+                images: Vec::new(),
                 }
             }
             Ok(FileSegment::Range {
@@ -779,6 +789,7 @@ impl ToolRouter {
                         outline_suffix
                     ),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(ReadSegmentError::StartOutOfRange { total_lines }) => error_result(
@@ -850,6 +861,7 @@ impl ToolRouter {
                         preview.join("\n")
                     ),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(error) => error_result(
@@ -910,6 +922,7 @@ impl ToolRouter {
                         "isReadableTextHint": metadata.is_file(),
                     })),
                     duration_ms: 0,
+                    images: Vec::new(),
                 }
             }
             Err(error) => error_result(
@@ -1034,6 +1047,7 @@ impl ToolRouter {
                 "truncationReason": truncation_reason,
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 
@@ -1223,6 +1237,7 @@ impl ToolRouter {
                 })).collect::<Vec<_>>(),
             })),
             duration_ms: 0,
+            images: Vec::new(),
         }
     }
 }
