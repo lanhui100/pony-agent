@@ -38,6 +38,7 @@ struct LeasePersistState {
 }
 
 struct LeasePersistWorker {
+    path: PathBuf,
     shared: Arc<(Mutex<LeasePersistState>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
@@ -63,6 +64,7 @@ impl LeasePersistWorker {
             }),
             Condvar::new(),
         ));
+        let worker_path = path.clone();
         let worker_shared = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("pony-lease-persist".to_string())
@@ -79,10 +81,17 @@ impl LeasePersistWorker {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                         if state.pending.is_some() && !state.flush_requested && !state.stop {
-                            let wait_res = cv
-                                .wait_timeout(state, LEASE_PERSIST_DEBOUNCE)
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            state = wait_res.0;
+                            let deadline = Instant::now() + LEASE_PERSIST_DEBOUNCE;
+                            while state.pending.is_some() && !state.flush_requested && !state.stop {
+                                let now = Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                let wait_res = cv
+                                    .wait_timeout(state, deadline.saturating_duration_since(now))
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                state = wait_res.0;
+                            }
                         }
                         let snapshot = state.pending.take();
                         let target_seq = state.flush_seq;
@@ -90,7 +99,7 @@ impl LeasePersistWorker {
                         (snapshot, target_seq, state.stop)
                     };
                     if let Some(entries) = snapshot {
-                        AgentStateTracker::persist_entries(&path, &entries);
+                        AgentStateTracker::persist_entries(&worker_path, &entries);
                     }
                     {
                         let mut state = lock
@@ -106,12 +115,26 @@ impl LeasePersistWorker {
                     }
                 }
             })
+            .map_err(|error| {
+                tracing::error!(
+                    target: "agent_state_tracker",
+                    path = %path.display(),
+                    error = %error,
+                    "[pony-agent] failed to spawn lease persist worker; falling back to sync writes"
+                );
+                error
+            })
             .ok();
-        Self { shared, handle }
+        Self {
+            path,
+            shared,
+            handle,
+        }
     }
 
     fn enqueue(&self, generation: u64, entries: HashMap<String, AgentRuntimeStateSnapshot>) {
         if self.handle.is_none() {
+            AgentStateTracker::persist_entries(&self.path, &entries);
             return;
         }
         let (lock, cv) = &*self.shared;
