@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { ChevronRight, Users, ExternalLink } from "lucide-vue-next";
+import { Bot, ChevronRight, User, Users, Wrench } from "lucide-vue-next";
 import { useTeamStore } from "@/stores/team";
 import { useRuntimeStore } from "@/stores/runtime";
 import { shouldUseTeamPreview, TEAM_PREVIEW_MEMBERS } from "@/components/team/team-preview-fixtures";
-import type { SubagentRunItem, SubagentRunStatus, TeammateMember, TeammateStatus } from "@/types/team";
+import type {
+  HistoryAgentKind,
+  SubagentRunItem,
+  SubagentRunStatus,
+  TeammateMember,
+  TeammateStatus,
+} from "@/types/team";
 
 defineProps<{ open: boolean }>();
 const emit = defineEmits<{ toggle: [] }>();
@@ -13,8 +19,25 @@ const teamStore = useTeamStore();
 const runtimeStore = useRuntimeStore();
 const noticeText = ref<string | null>(null);
 
+type RosterItemKind = "teammate" | "subagent" | "acpDelegate";
+
+interface UnifiedRosterItem {
+  key: string;
+  kind: RosterItemKind;
+  name: string;
+  role: string;
+  status: string;
+  sessionId: string | null;
+  statusLine: string;
+  errorLine: string;
+  isHistory: boolean;
+  sendTarget?: string;
+  rawMember?: TeammateMember;
+  rawSubagent?: SubagentRunItem;
+}
+
 // 浏览器 dev 预览兜底：仅当 store 无数据且无 Tauri 运行时时展示预览夹具。
-const members = computed(() =>
+const members = computed<TeammateMember[]>(() =>
   teamStore.members.length > 0
     ? teamStore.members
     : shouldUseTeamPreview()
@@ -22,19 +45,13 @@ const members = computed(() =>
       : []
 );
 
-const subagentRuns = computed(() => teamStore.subagentRuns);
+const liveMembers = computed<TeammateMember[]>(() =>
+  members.value.filter((member) => member.target !== "lead")
+);
 
+const subagentRuns = computed<SubagentRunItem[]>(() => teamStore.subagentRuns);
 const historyAgents = computed(() => teamStore.historyAgents);
-const liveMembers = computed(() => members.value.filter((m) => m.target !== "lead"));
-const historyTeammates = computed(() =>
-  historyAgents.value.filter((row) => row.kind === "teammate")
-);
-const historySubagents = computed(() =>
-  historyAgents.value.filter((row) => row.kind === "subagent")
-);
-const historyAcpDelegates = computed(() =>
-  historyAgents.value.filter((row) => row.kind === "acpDelegate")
-);
+
 const historyOnly = computed(
   () =>
     liveMembers.value.length === 0 &&
@@ -42,127 +59,217 @@ const historyOnly = computed(
     historyAgents.value.length > 0
 );
 
-const totalCount = computed(
-  () => members.value.length + subagentRuns.value.length + historyAgents.value.length
-);
-
-function historyDescription(row: { description?: string | null; name: string }): string {
-  return row.description?.trim() || row.name;
+function normalizeRole(role: string | null | undefined, name: string): string {
+  const trimmed = role?.trim() ?? "";
+  if (!trimmed) return "";
+  return trimmed.toLowerCase() === name.trim().toLowerCase() ? "" : trimmed;
 }
 
-function historyTeammateRole(row: { role?: string | null; name: string }): string {
-  const role = row.role?.trim() ?? "";
-  return role && role.toLowerCase() !== row.name.trim().toLowerCase() ? role : "";
+function groupRank(kind: RosterItemKind): number {
+  return kind === "teammate" ? 0 : 1;
 }
 
-function memberDotClass(status: TeammateStatus) {
+function statusRank(status: string): number {
   switch (status) {
     case "running":
-      return "bg-emerald-500";
     case "active":
-      return "bg-emerald-400";
     case "provisioning":
-      return "bg-amber-500";
+    case "waiting_approval":
+      return 0;
     case "failed":
-      return "bg-rose-400";
+      return 1;
+    case "inactive":
+    case "completed":
+    case "interrupted":
+    default:
+      return 2;
+  }
+}
+
+function toRosterKind(kind: HistoryAgentKind): RosterItemKind {
+  return kind;
+}
+
+const rosterItems = computed<UnifiedRosterItem[]>(() => {
+  const items: UnifiedRosterItem[] = [];
+
+  if (historyOnly.value) {
+    for (const row of historyAgents.value) {
+      const desc = row.description?.trim() ?? "";
+      const err = row.error?.trim() ?? "";
+      items.push({
+        key: `history-${row.kind}-${row.sessionId ?? row.name}`,
+        kind: toRosterKind(row.kind),
+        name: row.name,
+        role: row.kind === "teammate" ? normalizeRole(row.role, row.name) : "",
+        status: row.status,
+        sessionId: row.sessionId ?? null,
+        statusLine: desc && desc !== row.name ? desc : "",
+        errorLine: row.status === "failed" ? err : "",
+        isHistory: true,
+      });
+    }
+  } else {
+    for (const member of liveMembers.value) {
+      const desc = member.description?.trim() ?? "";
+      const err = member.last_error?.trim() ?? "";
+      items.push({
+        key: `teammate-${member.target}`,
+        kind: "teammate",
+        name: member.name,
+        role: normalizeRole(member.role, member.name),
+        status: member.status,
+        sessionId: member.session_id ?? null,
+        statusLine: desc,
+        errorLine: err,
+        isHistory: false,
+        sendTarget: member.target,
+        rawMember: member,
+      });
+    }
+
+    for (const run of subagentRuns.value) {
+      const label = run.description?.trim() || "后台代理";
+      const err = run.error?.trim() ?? "";
+      items.push({
+        key: `subagent-${run.session_id}`,
+        kind: "subagent",
+        name: label,
+        role: "",
+        status: run.status,
+        sessionId: run.session_id,
+        statusLine: "",
+        errorLine: err,
+        isHistory: false,
+        rawSubagent: run,
+      });
+    }
+  }
+
+  return items.sort((a, b) => {
+    const groupDelta = groupRank(a.kind) - groupRank(b.kind);
+    if (groupDelta !== 0) return groupDelta;
+    return statusRank(a.status) - statusRank(b.status);
+  });
+});
+
+const totalCount = computed(() => rosterItems.value.length);
+
+function isItemSelected(item: UnifiedRosterItem): boolean {
+  return Boolean(item.sessionId && runtimeStore.subSessionTarget?.sessionId === item.sessionId);
+}
+
+function dotClass(status: string): string {
+  switch (status as TeammateStatus | SubagentRunStatus) {
+    case "running":
+      return "bg-emerald-500 animate-pulse";
+    case "active":
+      return "bg-emerald-500";
+    case "provisioning":
+    case "waiting_approval":
+      return "bg-amber-500 animate-pulse";
+    case "failed":
+      return "bg-rose-500";
+    case "inactive":
+    case "completed":
+    case "interrupted":
     default:
       return "bg-stone-300";
   }
 }
 
-function memberStatusLabel(status: TeammateStatus): string {
-  switch (status) {
+function statusLabel(status: string): string {
+  switch (status as TeammateStatus | SubagentRunStatus) {
     case "running":
       return "运行中";
     case "active":
       return "活跃";
     case "provisioning":
       return "启动中";
-    case "failed":
-      return "失败";
-    default:
-      return "已空闲";
-  }
-}
-
-function showMemberRole(member: TeammateMember): boolean {
-  const role = member.role?.trim() ?? "";
-  return Boolean(role) && role.toLowerCase() !== member.name.trim().toLowerCase();
-}
-
-function subagentDotClass(status: SubagentRunStatus) {
-  switch (status) {
-    case "running":
-      return "bg-emerald-500";
     case "waiting_approval":
-      return "bg-amber-500";
+      return "待审批";
     case "failed":
-      return "bg-rose-400";
+      return "异常";
     case "completed":
+      return "已完成";
+    case "interrupted":
+      return "已中断";
+    case "inactive":
     default:
-      return "bg-stone-300";
+      return "空闲";
   }
 }
 
-function handleMemberClickFromMainView(member: TeammateMember) {
-  noticeText.value = null;
-  if (member.target === "lead") {
-    return;
+function statusTextClass(status: string): string {
+  switch (status as TeammateStatus | SubagentRunStatus) {
+    case "running":
+      return "text-emerald-700";
+    case "active":
+      return "text-emerald-600";
+    case "provisioning":
+    case "waiting_approval":
+      return "text-amber-700";
+    case "failed":
+      return "text-rose-600";
+    default:
+      return "text-stone-400";
   }
-  if (!member.session_id) {
-    noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
-    return;
-  }
-  const sameRole =
-    member.role && member.role.trim().toLowerCase() === member.name.trim().toLowerCase();
-  void runtimeStore.openSubSessionView({
-    sessionId: member.session_id,
-    parentSessionId: teamStore.currentSessionId ?? runtimeStore.sessionId,
-    title: sameRole || !member.role?.trim() ? member.name : `${member.name}（${member.role}）`,
-    kind: "teammate",
-    status: member.status,
-    sendTarget: member.target
-  });
 }
 
-function handleSubagentClickFromMainView(run: SubagentRunItem) {
+function handleCardClick(item: UnifiedRosterItem) {
   noticeText.value = null;
-  void runtimeStore.openSubSessionView({
-    sessionId: run.session_id,
-    parentSessionId: teamStore.currentSessionId ?? runtimeStore.sessionId,
-    title: run.description?.trim() || "子智能体",
-    kind: "subagent",
-    status: run.status
-  });
-}
 
-function handleMemberClick(member: TeammateMember) {
-  noticeText.value = null;
-  if (member.target === "lead") {
+  if (item.isHistory) {
+    noticeText.value = `「${item.name}」为历史记录，暂无独立会话`;
     return;
   }
-  if (!member.session_id) {
-    noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
+
+  if (item.kind === "teammate" && item.rawMember) {
+    const member = item.rawMember;
+    if (member.target === "lead") {
+      return;
+    }
+    if (!member.session_id) {
+      noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
+      return;
+    }
+    const role = normalizeRole(member.role, member.name);
+    void runtimeStore.openSubSessionView({
+      sessionId: member.session_id,
+      parentSessionId:
+        teamStore.currentSessionId ??
+        runtimeStore.subSessionTarget?.parentSessionId ??
+        runtimeStore.sessionId,
+      title: role ? `${member.name}（${role}）` : member.name,
+      kind: "teammate",
+      status: member.status,
+      sendTarget: member.target,
+    });
     return;
   }
-  const sameRole =
-    member.role && member.role.trim().toLowerCase() === member.name.trim().toLowerCase();
-  teamStore.openSubSession({
-    sessionId: member.session_id,
-    title: sameRole || !member.role?.trim() ? member.name : `${member.name}（${member.role}）`,
-    kind: "teammate",
-    status: member.status,
-  });
-}
 
-function handleSubagentClick(run: SubagentRunItem) {
-  noticeText.value = null;
-  teamStore.openSubSession({
-    sessionId: run.session_id,
-    title: run.description?.trim() || "子智能体",
-    kind: "subagent",
-    status: run.status,
-  });
+  if (item.kind === "subagent" && item.rawSubagent) {
+    const run = item.rawSubagent;
+    if (!run.session_id) {
+      noticeText.value = `「${item.name}」尚无独立会话（未成功运行）`;
+      return;
+    }
+    void runtimeStore.openSubSessionView({
+      sessionId: run.session_id,
+      parentSessionId:
+        teamStore.currentSessionId ??
+        runtimeStore.subSessionTarget?.parentSessionId ??
+        runtimeStore.sessionId,
+      title: run.description?.trim() || item.name,
+      kind: "subagent",
+      status: run.status,
+    });
+    return;
+  }
+
+  if (!item.sessionId) {
+    noticeText.value = `「${item.name}」尚无独立会话（未成功运行）`;
+  }
 }
 
 onMounted(() => {
@@ -176,7 +283,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="collapsible-shell border-b border-stone-200/60 pb-4" :data-open="open">
+  <section class="collapsible-shell" :data-open="open" data-testid="team-roster-section">
     <button
       class="flex w-full items-center justify-between gap-3 text-left"
       type="button"
@@ -188,7 +295,7 @@ onUnmounted(() => {
         <span>团队</span>
       </div>
       <div class="flex items-center gap-2">
-        <span class="text-[10px] leading-[1.2] text-stone-400">{{ totalCount }}</span>
+        <span class="tabular-nums text-[10px] leading-[1.2] text-stone-400">{{ totalCount }}</span>
         <ChevronRight
           class="h-3.5 w-3.5 shrink-0 text-stone-300 transition duration-200"
           :class="{ 'rotate-90': open }"
@@ -203,203 +310,82 @@ onUnmounted(() => {
           class="px-1 text-[10px] leading-5 text-stone-400"
           data-testid="team-roster-empty"
         >
-          暂无团队成员或子智能体
+          暂无团队成员
         </div>
 
-        <div
-          v-else
-          class="rounded-[0.55rem] border border-stone-200/80 bg-[#fbf8f3] px-2.5 py-2 space-y-2"
-          data-testid="team-roster-list"
-        >
-          <ul v-if="members.length > 0" class="space-y-1">
-            <li
-              v-for="member in members"
-              :key="member.target"
-              data-testid="team-roster-item"
-              :data-status="member.status"
-            >
-              <button
-                type="button"
-                class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left transition"
-                :class="
-                  member.target === 'lead'
-                    ? 'cursor-default'
-                    : 'cursor-pointer hover:bg-stone-200/50'
-                "
-                :title="member.session_id ? '点击在会话视图里查看该队友（与本会话同样的完整消息流）' : member.target === 'lead' ? '主会话' : '尚无独立会话'"
-                @click="handleMemberClickFromMainView(member)"
-              >
+        <div v-else class="space-y-1.5" data-testid="team-roster-list">
+          <button
+            v-for="item in rosterItems"
+            :key="item.key"
+            type="button"
+            data-testid="team-roster-card"
+            :data-kind="item.kind"
+            :data-status="item.status"
+            :data-selected="isItemSelected(item) ? 'true' : 'false'"
+            class="w-full cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-[background-color,border-color,box-shadow] duration-150"
+            :class="
+              isItemSelected(item)
+                ? 'bg-white border-stone-400/60 shadow-[0_1px_3px_rgba(47,38,29,0.06)]'
+                : 'bg-transparent border-stone-300/60 hover:bg-stone-900/[0.035]'
+            "
+            @click="handleCardClick(item)"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-1.5">
                 <span
-                  class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
-                  :class="memberDotClass(member.status)"
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="dotClass(item.status)"
                   role="img"
-                  :aria-label="memberStatusLabel(member.status)"
+                  :aria-label="statusLabel(item.status)"
                 />
-                <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                  {{ member.name }}
-                </span>
+                <User
+                  v-if="item.kind === 'teammate'"
+                  class="h-3 w-3 shrink-0 text-stone-500"
+                />
+                <Bot v-else class="h-3 w-3 shrink-0 text-stone-400" />
                 <span
-                  v-if="showMemberRole(member)"
-                  class="shrink-0 text-[10px] uppercase tracking-[0.1em] text-stone-400"
+                  class="truncate text-[12px]"
+                  :class="
+                    item.kind === 'teammate'
+                      ? 'font-medium text-stone-800'
+                      : 'font-normal text-stone-700'
+                  "
                 >
-                  {{ member.role }}
+                  {{ item.name }}
                 </span>
                 <span
-                  class="shrink-0 text-[10px]"
-                  :class="member.status === 'running' || member.status === 'active' ? 'text-emerald-600' : member.status === 'failed' ? 'text-rose-500' : 'text-stone-400'"
+                  v-if="item.kind === 'teammate' && item.role"
+                  data-testid="team-member-role-badge"
+                  class="shrink-0 rounded bg-stone-900/[0.055] px-1.5 py-0.5 text-[10px] leading-none text-stone-500"
+                >
+                  {{ item.role }}
+                </span>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <span
+                  class="text-[10px]"
+                  :class="statusTextClass(item.status)"
                   data-testid="team-roster-status"
                 >
-                  {{ memberStatusLabel(member.status) }}
+                  {{ statusLabel(item.status) }}
                 </span>
-                <ExternalLink
-                  v-if="member.session_id && member.target !== 'lead'"
-                  class="h-2.5 w-2.5 shrink-0 text-stone-400"
-                />
-              </button>
-              <button
-                v-if="member.session_id && member.target !== 'lead'"
-                type="button"
-                class="ml-1 shrink-0 rounded px-1 py-0.5 text-[10px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
-                title="在侧栏抽屉中快速预览"
-                data-testid="team-roster-drawer-preview"
-                @click="handleMemberClick(member)"
-              >
-                预览
-              </button>
-            </li>
-          </ul>
-
-          <div v-if="subagentRuns.length > 0" class="space-y-1" data-testid="subagent-runs-list">
-            <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
-              子智能体
-            </div>
-            <ul class="space-y-1">
-              <li
-                v-for="run in subagentRuns"
-                :key="run.session_id"
-                data-testid="subagent-run-item"
-                :data-status="run.status"
-              >
-                <button
-                  type="button"
-                  class="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-stone-200/50"
-                  title="点击在会话视图里查看该子智能体（与本会话同样的完整消息流）"
-                  @click="handleSubagentClickFromMainView(run)"
-                >
-                  <span
-                    class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
-                    :class="subagentDotClass(run.status)"
-                    role="img"
-                    :aria-label="run.status"
-                  />
-                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                    {{ run.description?.trim() || "子智能体" }}
-                  </span>
-                  <ExternalLink class="h-2.5 w-2.5 shrink-0 text-stone-400" />
-                </button>
-                <button
-                  type="button"
-                  class="ml-1 shrink-0 rounded px-1 py-0.5 text-[10px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
-                  title="在侧栏抽屉中快速预览"
-                  data-testid="subagent-run-drawer-preview"
-                  @click="handleSubagentClick(run)"
-                >
-                  预览
-                </button>
-              </li>
-            </ul>
-          </div>
-
-          <template v-if="historyOnly">
-            <div
-              v-if="historyTeammates.length > 0"
-              class="space-y-1"
-              data-testid="team-history-teammates"
-            >
-              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
-                队友（历史）
               </div>
-              <ul class="space-y-1">
-                <li
-                  v-for="row in historyTeammates"
-                  :key="`teammate-${row.name}`"
-                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
-                  :data-status="row.status"
-                >
-                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                    {{ historyDescription(row) }}
-                  </span>
-                  <span
-                    v-if="historyTeammateRole(row)"
-                    class="shrink-0 text-[10px] uppercase tracking-[0.1em] text-stone-400"
-                  >
-                    （{{ historyTeammateRole(row) }}）
-                  </span>
-                  <span
-                    v-if="row.status === 'failed' && row.error?.trim()"
-                    class="min-w-0 shrink truncate text-[10px] leading-4 text-rose-500"
-                    :title="row.error"
-                  >
-                    {{ row.error }}
-                  </span>
-                </li>
-              </ul>
             </div>
 
             <div
-              v-if="historySubagents.length > 0"
-              class="space-y-1"
-              data-testid="team-history-subagents"
+              v-if="item.statusLine"
+              class="mt-1.5 flex items-center gap-1.5 pl-3 text-[11px] leading-[1.45] text-stone-400"
             >
-              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
-                子智能体（历史）
-              </div>
-              <ul class="space-y-1">
-                <li
-                  v-for="row in historySubagents"
-                  :key="`subagent-${row.name}`"
-                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
-                  :data-status="row.status"
-                >
-                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                    {{ historyDescription(row) }}
-                  </span>
-                  <span
-                    v-if="row.status === 'failed' && row.error?.trim()"
-                    class="min-w-0 shrink truncate text-[10px] leading-4 text-rose-500"
-                    :title="row.error"
-                  >
-                    {{ row.error }}
-                  </span>
-                </li>
-              </ul>
+              <Wrench class="h-2.5 w-2.5 shrink-0 text-stone-400" />
+              <span class="truncate">{{ item.statusLine }}</span>
             </div>
-
             <div
-              v-if="historyAcpDelegates.length > 0"
-              class="space-y-1"
-              data-testid="team-history-acp"
+              v-if="item.errorLine"
+              class="mt-0.5 truncate pl-3 text-[11px] leading-[1.45] text-rose-600/90"
             >
-              <div class="px-1.5 text-[10px] uppercase tracking-[0.12em] text-stone-400">
-                ACP 委派（历史）
-              </div>
-              <ul class="space-y-1">
-                <li
-                  v-for="row in historyAcpDelegates"
-                  :key="`acp-${row.name}`"
-                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
-                  :data-status="row.status"
-                >
-                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                    {{ historyDescription(row) }}
-                  </span>
-                </li>
-              </ul>
+              {{ item.errorLine }}
             </div>
-          </template>
+          </button>
         </div>
 
         <p
@@ -411,7 +397,6 @@ onUnmounted(() => {
         </p>
       </div>
     </div>
-
   </section>
 </template>
 

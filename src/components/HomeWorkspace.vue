@@ -17,6 +17,8 @@ import WorkspaceTurnItem, {
   type TurnBucket
 } from "@/components/chat/WorkspaceTurnItem.vue";
 import WorkspaceComposer from "@/components/chat/WorkspaceComposer.vue";
+import ComposerTelemetryBar from "@/components/chat/ComposerTelemetryBar.vue";
+import { useTraceProjection } from "@/composables/useTraceProjection";
 import QueuedMessagesBubble from "@/components/chat/QueuedMessagesBubble.vue";
 import AgentRuntimeStatusBar from "@/components/chat/AgentRuntimeStatusBar.vue";
 import TurnDial from "@/components/chat/TurnDial.vue";
@@ -32,6 +34,14 @@ const props = withDefaults(
     rightSidebarOpen: false
   }
 );
+
+const {
+  contextDisplayTokens: composerContextDisplayTokens,
+  currentContextWindowTokens: composerContextWindowTokens,
+  sessionCacheHitRatio: composerCacheHitRatio,
+  sessionTokenGenerationSpeed: composerTokenGenerationSpeed,
+  tokenSpeedDebugInfo: composerTokenSpeedDebugInfo
+} = useTraceProjection({ liveTurnEnabled: ref(true) });
 
 const SYNTHETIC_KEEP_NODE_PREFIX = "synthetic-keep-";
 
@@ -1521,6 +1531,15 @@ watch(
             ]"
           ><span class="flex h-5 min-w-5 items-center justify-center rounded-full bg-stone-800 px-1.5 text-[10px] font-semibold text-white">{{ unreadCount > 99 ? '99+' : unreadCount }}</span></span>
         </button>
+      </template>
+      <template #footer>
+        <ComposerTelemetryBar
+          :context-display-tokens="composerContextDisplayTokens"
+          :context-window-tokens="composerContextWindowTokens"
+          :cache-hit-ratio="composerCacheHitRatio"
+          :ttft-ms="composerTokenSpeedDebugInfo?.ttftMs ?? null"
+          :token-generation-speed="composerTokenGenerationSpeed"
+        />
       </template>
     </WorkspaceComposer>
 
