@@ -1285,14 +1285,28 @@ watch(rollbackInFlight, () => {
   void nextTick().then(() => updateRollbackProgressPosition());
 }, { flush: "post" });
 
-watch(latestTurnSignature, (signature, previousSignature) => {
-  if (signature === previousSignature) {
-    return;
-  }
-  syncStreamingPresentationState();
-  scheduleStreamingPresentationTimer();
-  handleLatestTurnSignatureChange(signature, previousSignature);
-}, { flush: "pre" });
+watch(
+  [latestTurnSignature, () => messages.value.length] as const,
+  ([signature, newLen], [previousSignature, oldLen]) => {
+    const countIncreased = oldLen != null && newLen > oldLen;
+    if (newLen !== oldLen) {
+      handleMessageCountChange(newLen, oldLen);
+    }
+    if (signature === previousSignature) {
+      return;
+    }
+    syncStreamingPresentationState();
+    scheduleStreamingPresentationTimer();
+    // 新用户消息追加且自动跟随开启时，已由 handleMessageCountChange 统一触发 latest-user 跟随，
+    // 避免同一 tick 内重复调用 queueScrollToLatestTurn；
+    // 暂停态（streamAutoFollowEnabled === false）仍放行以更新 contentChangedSincePause 与空闲恢复逻辑。
+    if (countIncreased && latestMessageRole.value === "user" && streamAutoFollowEnabled.value) {
+      return;
+    }
+    handleLatestTurnSignatureChange(signature, previousSignature);
+  },
+  { flush: "pre" }
+);
 
 watch(
   messageIdentitySignature,
@@ -1397,11 +1411,6 @@ watch(
     resetStopSequence();
   }
 );
-
-watch(
-  () => messages.value.length,
-  handleMessageCountChange
-);
 </script>
 
 <template>
@@ -1448,16 +1457,23 @@ watch(
       </span>
     </div>
 
-    <div v-if="pendingQueuedMessages.length > 0" :class="subSessionTarget ? '' : 'pt-11'">
-      <QueuedMessagesBubble
-        :messages="pendingQueuedMessages"
-        @steer="(id) => runtimeStore.promoteToSteer(id)"
-        @remove="(id) => runtimeStore.removeQueuedMessage(id)"
-      />
-    </div>
-    <ScrollArea
-      ref="timelineScrollAreaRef"
-      class="min-h-0 flex-1 rounded-t-[0.6rem]"
+    <div class="relative flex min-h-0 flex-1 flex-col">
+      <Transition name="queue-dock-fade">
+        <div
+          v-if="pendingQueuedMessages.length > 0"
+          class="pointer-events-none absolute inset-x-0 z-20"
+          :class="subSessionTarget ? 'top-0' : 'top-11'"
+        >
+          <QueuedMessagesBubble
+            :messages="pendingQueuedMessages"
+            @steer="(id) => runtimeStore.promoteToSteer(id)"
+            @remove="(id) => runtimeStore.removeQueuedMessage(id)"
+          />
+        </div>
+      </Transition>
+      <ScrollArea
+        ref="timelineScrollAreaRef"
+        class="min-h-0 flex-1 rounded-t-[0.6rem]"
       :viewport-class="rightSidebarOpen
         ? 'workspace-timeline-viewport pl-4 pr-10 sm:pl-5 sm:pr-11'
         : 'workspace-timeline-viewport px-4 sm:px-5'"
@@ -1466,7 +1482,7 @@ watch(
       <div
         ref="workspaceContentColumnRef"
         class="mx-auto w-full max-w-[46.4rem]"
-        :class="subSessionTarget || pendingQueuedMessages.length > 0 ? 'pt-4 sm:pt-5' : 'pt-14 sm:pt-15'"
+        :class="subSessionTarget ? 'pt-4 sm:pt-5' : 'pt-14 sm:pt-15'"
         data-testid="workspace-content-column"
       >
         <TransitionGroup name="turn-flow" tag="div" class="relative space-y-5" @after-leave="handleTurnFlowAfterLeave">
@@ -1533,7 +1549,8 @@ watch(
         ></div>
         <div ref="scrollAnchorRef" aria-hidden="true" class="pointer-events-none" style="height:0;width:0"></div>
       </div>
-    </ScrollArea>
+      </ScrollArea>
+    </div>
 
     <TurnDial
       :turns="visibleTurns"
@@ -1658,9 +1675,41 @@ watch(
   }
 
   .runtime-status-slot,
-  .runtime-status-slot-inner {
+  .runtime-status-slot-inner,
+  .queue-dock-fade-enter-active,
+  .queue-dock-fade-leave-active {
     transition: none !important;
   }
+
+  .queue-dock-fade-enter-from,
+  .queue-dock-fade-leave-to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+:global([data-pds-reduce-motion="true"]) .queue-dock-fade-enter-active,
+:global([data-pds-reduce-motion="true"]) .queue-dock-fade-leave-active {
+  transition: none !important;
+}
+
+:global([data-pds-reduce-motion="true"]) .queue-dock-fade-enter-from,
+:global([data-pds-reduce-motion="true"]) .queue-dock-fade-leave-to {
+  opacity: 1;
+  transform: none;
+}
+
+.queue-dock-fade-enter-active,
+.queue-dock-fade-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.queue-dock-fade-enter-from,
+.queue-dock-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 
 .rollback-progress-overlay {
@@ -1701,12 +1750,9 @@ watch(
   }
 }
 
-/* Wave-11 §2.3/§2.6 + 优化1：底部状态行下移采用硬件加速的平滑过渡，并在出现时平滑淡入；
-   contain: layout style 阻断内部文本切换与 rise/fall 动效向外扩散重排。 */
+/* 底部状态行仅做布局/样式隔离，避免无效的 transform 过渡与合成层提升 */
 .runtime-status-row {
   contain: layout style;
-  transition: transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
-  will-change: transform;
 }
 
 .runtime-status-slot {
