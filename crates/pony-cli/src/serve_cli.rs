@@ -284,11 +284,8 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         print_serve_help(program_name);
         return 0;
     }
-    pony_agent_core::agent::otel::set_client_surface(if parsed.web_enabled {
-        "web"
-    } else {
-        "http"
-    });
+    let surface = if parsed.web_enabled { "web" } else { "http" };
+    let _observability = crate::entry::install_host_observability(surface, crate::entry::HostLogTarget::Standard);
 
     let (resolved_web_dir, web_embedded) = if parsed.web_enabled {
         let source = match resolve_web_static_source(parsed.web_dir.as_deref()) {

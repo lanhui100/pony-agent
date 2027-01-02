@@ -1184,6 +1184,7 @@ fn build_turn_trace_guard(
         trace_scope,
         input_preview: None,
         output_preview: None,
+        failed_reason: None,
     }
 }
 
@@ -1297,10 +1298,9 @@ pub struct TurnTraceGuard {
     /// 是否为根 turn（无父 traceparent）：仅根 turn 写入 `langfuse.trace.input/output`，
     /// 避免嵌套子代理/队友 turn 结束时覆盖宿主 trace 的顶层摘要。
     trace_scope: TurnTraceScope,
-    /// P0-1：整轮用户输入预览（根 turn 写入 span + `langfuse.trace.input`，子 turn 仅写 observation）。
     input_preview: Option<String>,
-    /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
     output_preview: Option<String>,
+    failed_reason: Option<String>,
 }
 
 impl std::fmt::Debug for TurnTraceGuard {
@@ -1410,6 +1410,11 @@ impl TurnTraceGuard {
         }
     }
 
+    pub fn set_failed_reason(&mut self, reason: impl Into<String>) {
+        let r = reason.into();
+        if !r.trim().is_empty() { self.failed_reason = Some(r); }
+    }
+
     /// 记录本轮最终输出预览（门禁或 payload 开关关闭时零存储）。
     pub fn record_output_preview(&mut self, response: &str) {
         if self.span.is_some()
@@ -1453,12 +1458,9 @@ impl Drop for TurnTraceGuard {
             match (phase_failed, aggregated_error) {
                 (true, reason) => {
                     span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_OUTCOME, TURN_OUTCOME_ERROR));
-                    // P0-3：失败轮把归因写到根 span —— 复用同一映射（含脱敏），不另写文案。
-                    if let Some(value) = turn_failed_reason_value(reason.as_deref()) {
-                        span.set_attribute(KeyValue::new(
-                            ATTR_AGENT_TURN_FAILED_REASON,
-                            value,
-                        ));
+                    let effective = self.failed_reason.take().or(reason);
+                    if let Some(value) = turn_failed_reason_value(effective.as_deref()) {
+                        span.set_attribute(KeyValue::new(ATTR_AGENT_TURN_FAILED_REASON, value));
                     }
                 }
                 (false, Some(reason)) => {
@@ -1700,9 +1702,10 @@ use opentelemetry_sdk::trace::{
 const TRACER_NAME: &str = "pony-agent.agent.trace";
 /// 导出 runtime 的线程名。
 const RUNTIME_THREAD_NAME: &str = "pony-otel-export";
-/// 单次 OTLP/HTTP 导出的网络超时：与 NFR 冻结的 `external_call_timeout_ms = 3000` 对齐。
-/// 导出层自身必须有界（而不是靠调用方干等），黑洞端点下 `force_flush` 才会在 ~3s 内返回 Err。
-const EXPORT_TIMEOUT_MS: u64 = 3_000;
+/// 单次 OTLP/HTTP 导出网络超时（1400ms）：与重试预算对齐，保证 2*1400+200=3000ms <= EXIT_FLUSH_BUDGET_MS。
+const EXPORT_TIMEOUT_MS: u64 = 1_400;
+#[expect(clippy::as_conversions, reason = "const budget invariant on small usize retry count")]
+const _: () = assert!((EXPORT_MAX_ATTEMPTS as u64) * EXPORT_TIMEOUT_MS + ((EXPORT_MAX_ATTEMPTS as u64) - 1) * EXPORT_RETRY_DELAY_MS <= EXIT_FLUSH_BUDGET_MS, "OTLP export retry budget must fit within EXIT_FLUSH_BUDGET_MS");
 /// 手动导出的单块 flush 等待上限（每块 ≤3000ms；总耗时随块数线性增长，属用户显式动作）。
 const FORCE_EXPORT_FLUSH_TIMEOUT_MS: u64 = 3_000;
 /// 单批导出的最大尝试次数（含首次）。
@@ -2853,11 +2856,7 @@ fn build_runtime_exporter(
     Ok(RuntimeExporter { inner, handle })
 }
 
-/// 执行 `force_flush`，并按 `timeout_ms` 给出超时判定。
-///
-/// 有界性由导出层自身超时保证（`EXPORT_TIMEOUT_MS` = nfr `external_call_timeout_ms` = 3000），
-/// 因此**不再起辅助线程**（辅助线程在超时后无人 join，属泄漏）；这里改为直接调用 + 实测耗时，
-/// 超过 `timeout_ms` 时如实返回 `Err`。失败只降级为 warn JSON 日志，绝不冒泡、不 panic。
+/// 在 `pony-otel-flush` 辅助线程执行 `force_flush` 并以 `min(timeout_ms, MAX_FLUSH_WAIT_MS)` 硬限时等待；失败仅降级 warn。
 fn flush_state(state: &OtelState, timeout_ms: u64) -> Result<(), String> {
     let provider = state.provider.clone();
     // A6：硬截止必须真的落在**等待**路径上（不能「先干等再判超时」）。

@@ -1217,7 +1217,8 @@ fn resolve_cli_session_id(
 fn noise_preference_of(args: &CliArgs) -> NoisePreference {
     if args.quiet { NoisePreference::Quiet } else if args.verbose { NoisePreference::Verbose } else { NoisePreference::Default }
 }
-struct ObservabilityBootstrap;
+#[derive(Debug)]
+pub struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
     fn install(
@@ -1225,6 +1226,16 @@ impl ObservabilityBootstrap {
         verbosity: Verbosity,
         noise: NoisePreference,
         persistence: PersistenceMode,
+    ) -> Self {
+        Self::install_with_surface(output_format, verbosity, noise, persistence, "cli")
+    }
+
+    fn install_with_surface(
+        output_format: OutputFormat,
+        verbosity: Verbosity,
+        noise: NoisePreference,
+        persistence: PersistenceMode,
+        surface: &str,
     ) -> Self {
         // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默；
         // `--no-persist` 时跳过本地日志落盘，保持严格零磁盘写入。
@@ -1263,7 +1274,7 @@ impl ObservabilityBootstrap {
         );
 
         let snapshot = settings.otel_settings_snapshot();
-        pony_agent_core::agent::otel::set_client_surface("cli");
+        pony_agent_core::agent::otel::set_client_surface(surface);
         if let Err(err) = pony_agent_core::agent::otel::init(
             pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&snapshot)),
         ) {
@@ -1280,6 +1291,37 @@ impl ObservabilityBootstrap {
         pony_agent_core::agent::ponysentry::init_from_settings(Some(&ponysentry_settings));
         Self
     }
+}
+
+/// 宿主子命令（`acp` / `acp-server` / `serve` / `web`）的日志输出目标，决定
+/// `install_host_observability` 装配的控制台日志口径：
+/// - `StderrOnly`：诊断日志保持开启（`OutputFormat::Jsonl` + `NoisePreference::Default`
+///   ⇒ `ConsoleOutput::Enabled`），配合 `set_stderr_output(true)` 一律走 stderr，
+///   stdout 仅承载 JSON-RPC/JSONL/SSE 协议流而不被污染；
+/// - `Standard`：按 text 口径抑制控制台诊断输出（`ConsoleOutput::Suppressed`），诊断落盘兜底。
+///
+/// 早拦截宿主子命令用它装配可观测性（OTel + PonySentry），并返回 RAII 守卫
+/// （Drop 时执行有界 flush + shutdown）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLogTarget {
+    StderrOnly,
+    Standard,
+}
+
+pub fn install_host_observability(surface: &str, log_target: HostLogTarget) -> ObservabilityBootstrap {
+    // 控制台日志口径完全由 `log_target` 决定，行为契约见 [`HostLogTarget`]。
+    pony_agent_core::agent::ponysentry::install_panic_hook();
+    let format = match log_target {
+        HostLogTarget::StderrOnly => OutputFormat::Jsonl,
+        HostLogTarget::Standard => OutputFormat::Text,
+    };
+    ObservabilityBootstrap::install_with_surface(
+        format,
+        Verbosity::Normal,
+        NoisePreference::Default,
+        PersistenceMode::Persist,
+        surface,
+    )
 }
 
 impl Drop for ObservabilityBootstrap {

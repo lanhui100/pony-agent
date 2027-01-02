@@ -1473,6 +1473,8 @@ fn run_acp_server_cli(args: &[String], program_name: &str) -> i32 {
         return 2;
     }
 
+    let _observability = crate::entry::install_host_observability("acp", crate::entry::HostLogTarget::StderrOnly);
+
     let store = resolve_session_store(data_dir.as_deref());
     let mut builder = match AgentRuntimeBuilder::new()
         .session_store(store)

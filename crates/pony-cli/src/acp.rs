@@ -120,6 +120,11 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
         return acp_doctor_agents(program_name);
     }
 
+    let _observability = crate::entry::install_host_observability(
+        "acp",
+        if parsed.output_format == OutputFormat::Text { crate::entry::HostLogTarget::Standard } else { crate::entry::HostLogTarget::StderrOnly },
+    );
+
     // 2) 非 `--list` / `--doctor` 必须显式 --agent（不静默进入默认流程）。
     let Some(agent_id) = parsed.agent.clone() else {
         return acp_usage_error(
