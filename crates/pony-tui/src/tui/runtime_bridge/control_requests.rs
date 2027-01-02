@@ -234,9 +234,9 @@ pub(crate) fn close_stale_pending_request(state: &mut TuiState) {
 
 #[cfg(test)]
 pub(crate) const ASK_TIMED_DEGRADED_NOTICE: &str =
-    "提问已超时转入后台待答 · 按 Alt+A 或输入 /ask 随时唤回作答";
+    "提问已超时转入后台待答 · 按 Alt+A 随时唤回作答";
 pub(crate) const ASK_MINIMIZED_NOTICE: &str =
-    "提问已暂存后台待答 · 按 Alt+A 或输入 /ask 随时唤回";
+    "提问已暂存后台待答 · 按 Alt+A 随时唤回";
 pub(crate) const ASK_NO_PENDING_NOTICE: &str = "当前没有待回答的提问";
 
 /// 关闭当前控制请求覆盖层（仅当确实处于该覆盖层：`end_overlay()` 会从栈里回弹）。
@@ -273,7 +273,7 @@ pub(crate) fn is_ask_user_tool_result_label(label: &str) -> bool {
 /// Layer 3：将当前阻塞式 `AskUserQuestion` 模态框优雅降级为非阻塞后台待答条。
 ///
 /// 释放 Composer 输入框（`end_overlay()` 退回 `Normal`），但保留 `pending_request` 与
-/// `ask_user_state`（置 `minimized = true`），以便用户随时通过 `Alt+A` 或 `/ask` 唤回作答。
+/// `ask_user_state`（置 `minimized = true`），以便用户随时通过 `Alt+A` 唤回作答。
 pub(crate) fn degrade_active_ask_to_pending_banner(
     state: &mut TuiState,
     reason_notice: &str,
@@ -297,15 +297,30 @@ pub(crate) fn degrade_active_ask_to_pending_banner(
     true
 }
 
+/// 一条在切 Auto 时被控制面自动结算的 pending `Approval`（契约 C4，`settledApprovals` 元素）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettledApprovalResume {
+    pub request_id: String,
+    pub run_id: Option<String>,
+}
+
+/// 协作模式同步到控制面后的结算投影（契约 C4）：`settledAsks` 的 run 身份 + 已结算审批。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CollaborationModeSync {
+    pub settled_ask_runs: Vec<String>,
+    pub settled_approvals: Vec<SettledApprovalResume>,
+}
+
 /// 将当前 `TuiState.permission_mode` 对应的三态协作模式（审批 / 自动 / 规划）同步到控制面：
 /// - `Plan`（规划）：激活 `PlanMode` + 关闭 `Autonomous`；
 /// - `Standard`（审批）：退出 `PlanMode` + 关闭 `Autonomous`；
-/// - `Auto`（自动）：退出 `PlanMode` + 开启 `Autonomous` + 自动结算本会话未决 `Pending` Ask，
-///   若有未决提问被自动放行则关闭 Ask 覆盖层并返回被结算的条数。
+/// - `Auto`（自动）：退出 `PlanMode` + 开启 `Autonomous` + 自动结算本会话未决 `Pending` Ask 与
+///   未决 `Approval`；若有未决提问被自动放行则关闭 Ask 覆盖层，若有未决审批被结算则收起
+///   审批覆盖层并清掉 `pending_request` 句柄与 `permission_state`（见 [`CollaborationModeSync`]）。
 pub(crate) fn sync_collaboration_mode_to_control_plane(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
-) -> Result<Vec<String>, String> {
+) -> Result<CollaborationModeSync, String> {
     let collab = pony_agent_core::CollaborationMode::from_permission_profile(state.permission_mode);
     let payload = control_plane.collaboration_mode_set(&state.session_id, collab)?;
     let settled_runs: Vec<String> = payload
@@ -323,6 +338,28 @@ pub(crate) fn sync_collaboration_mode_to_control_plane(
                 .collect()
         })
         .unwrap_or_default();
+    // 契约 C4：投影字段 `settledApprovals: [{ requestId, runId, callId, version }]`，
+    // TUI 只消费续轮所需的 `requestId` / `runId`（缺 `requestId` 的元素丢弃）。
+    let settled_approvals: Vec<SettledApprovalResume> = payload
+        .get("settledApprovals")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let request_id =
+                        item.get("requestId").and_then(|v| v.as_str())?.to_string();
+                    Some(SettledApprovalResume {
+                        request_id,
+                        run_id: item
+                            .get("runId")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let plan_projection = control_plane.plan_mode_get(&state.session_id);
     state.update_plan_from_projection(&plan_projection);
     if collab == pony_agent_core::CollaborationMode::Auto && !settled_runs.is_empty() {
@@ -335,10 +372,23 @@ pub(crate) fn sync_collaboration_mode_to_control_plane(
             state.pending_request = None;
         }
     }
-    Ok(settled_runs)
+    if collab == pony_agent_core::CollaborationMode::Auto && !settled_approvals.is_empty() {
+        // 契约 C4（R1/m1）：`PermissionApproval` 下 `close_pending_request_overlay` 内部已调
+        // `cancel_permission_approval()`（含 `end_overlay()`），不得再调第二次（会多弹一层覆盖层栈）。
+        // 仅当仍有残留 `permission_state` 时补收，最后清掉 `is_approval` 句柄。
+        close_pending_request_overlay(state);
+        if state.permission_state.is_some() {
+            state.cancel_permission_approval();
+        }
+        state.pending_request = None;
+    }
+    Ok(CollaborationModeSync {
+        settled_ask_runs: settled_runs,
+        settled_approvals,
+    })
 }
 
-/// Layer 3：通过 `Alt+A` 或 `/ask` 唤回已降级的待答提问面板；若本地无暂存则从宿主同步一次。
+/// Layer 3：通过 `Alt+A` 唤回已降级的待答提问面板；若本地无暂存则从宿主同步一次。
 pub(crate) fn recall_pending_ask_overlay(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,

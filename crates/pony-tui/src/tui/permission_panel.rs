@@ -104,9 +104,9 @@ pub(super) fn render_permission_inline(f: &mut Frame<'_>, area: Rect, state: &Tu
     for (index, choice) in perm.choices.iter().enumerate() {
         let selected = index == perm.selected_choice_index;
         let (text, desc) = match choice {
-            PermissionChoice::AllowOnce => ("AllowOnce (允许一次)", "仅本次工具执行"),
-            PermissionChoice::AllowSession => ("AllowSession (本会话允许)", session_desc),
-            PermissionChoice::Deny => ("Deny (拒绝)", "拦截并取消本次调用"),
+            PermissionChoice::AllowOnce => ("允许一次", "仅本次工具执行"),
+            PermissionChoice::AllowSession => ("本会话允许", session_desc),
+            PermissionChoice::Deny => ("拒绝执行", "拦截并取消本次调用"),
         };
         lines.push(list_row(selected, text, desc, inner_w));
     }

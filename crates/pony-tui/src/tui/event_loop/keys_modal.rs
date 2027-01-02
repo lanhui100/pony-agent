@@ -384,6 +384,7 @@ if ctx.state.mode == InteractionMode::AddingProvider {
 }
 
 // 1e. PermissionApproval 权限审批弹窗按键处理
+// 契约 C1（K2）：模态内只认裸 Tab/Down/Up；BackTab 与 Tab+SHIFT 交回全局协作模式轮转。
 if ctx.state.mode == InteractionMode::PermissionApproval {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n' | 'N') => {
@@ -416,12 +417,14 @@ if ctx.state.mode == InteractionMode::PermissionApproval {
                 approval_run_id,
             );
         }
-        KeyCode::Tab | KeyCode::Down => {
+        KeyCode::Down | KeyCode::Tab
+            if key.code == KeyCode::Down || !key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
             if let Some(ref mut perm) = ctx.state.permission_state {
                 perm.next_choice();
             }
         }
-        KeyCode::BackTab | KeyCode::Up => {
+        KeyCode::Up => {
             if let Some(ref mut perm) = ctx.state.permission_state {
                 perm.prev_choice();
             }

@@ -779,9 +779,9 @@ pub fn render_permission_dialog_stub(f: &mut Frame<'_>, state: &TuiState) {
             "本会话内放行该工具"
         };
         let (label, desc) = match choice {
-            PermissionChoice::AllowOnce => ("AllowOnce (允许一次)", "仅允许当前单次工具执行"),
-            PermissionChoice::AllowSession => ("AllowSession (本会话允许)", session_desc),
-            PermissionChoice::Deny => ("Deny (拒绝执行)", "拦截并取消本次工具调用"),
+            PermissionChoice::AllowOnce => ("允许一次", "仅允许当前单次工具执行"),
+            PermissionChoice::AllowSession => ("本会话允许", session_desc),
+            PermissionChoice::Deny => ("拒绝执行", "拦截并取消本次工具调用"),
         };
         let row = list_row(selected, label, desc, inner_w);
         lines.push(row);

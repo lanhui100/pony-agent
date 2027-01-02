@@ -64,9 +64,10 @@ use pony_agent_core::agent::tools::{ToolCall, ToolExecutor, ToolResult};
 // 2026-12-07 修订18：新增 /main（子会话返回主会话的斜杠兜底，与 Ctrl+↑ / /back 同语义，紧随 /teams 入表）→ 真值 22 条。
 // 2026-12-12 修订19：新增 /mode（Harness 模式切换：minimal | standard，紧随 /plan 入表）→ 真值 23 条。
 // 2026-12-23 修订20：新增 /ask（唤回当前待答提问面板，与 Alt+A 同语义，紧随 /goal 入表）→ 真值 24 条。
-const CONTRACT_COMMANDS: [&str; 24] = [
+// 2027-01-01 修订21（C5/K5）：移除 /ask（唤回统一走 Alt+A；输入 `/ask` 走既有未知命令提示路径）→ 真值 23 条。
+const CONTRACT_COMMANDS: [&str; 23] = [
     "/resume", "/archive", "/rewind", "/provider", "/models", "/thinking", "/permission",
-    "/settings", "/plan", "/mode", "/goal", "/ask", "/approve", "/panel", "/tasks", "/agents", "/teams", "/main",
+    "/settings", "/plan", "/mode", "/goal", "/approve", "/panel", "/tasks", "/agents", "/teams", "/main",
     "/clear", "/compact", "/title", "/help", "/update", "/quit",
 ];
 

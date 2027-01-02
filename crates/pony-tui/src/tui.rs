@@ -168,7 +168,6 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/plan", "进入 Plan 模式：写/执行锁定，出方案后 /approve 批准；/plan off 直接退出"),
     ("/mode", "切换 Harness 模式（/mode minimal 极简 | /mode standard 标准）"),
     ("/goal", "设置或查看当前会话目标"),
-    ("/ask", "唤回当前待回答的提问面板（同 Alt+A）"),
     ("/approve", "批准当前会话已提交的 Plan 方案（退出 Plan 模式，解锁写/执行）"),
     ("/panel", "打开任务抽屉：Goal / Tasks / Agents / Jobs（同 Ctrl+T）"),
     ("/tasks", "切换/查看完整 Team 任务看板（Ctrl+T 打开任务抽屉）"),
@@ -996,3 +995,8 @@ mod mention_phase1_tests;
 #[cfg(test)]
 #[path = "tui/tests/mention_phase2_disambiguation_tests.rs"]
 mod mention_phase2_disambiguation_tests;
+
+/// 2027-01-01：协作模式/审批 follow-up（K2/K3/K4/K5）验收测试。
+#[cfg(test)]
+#[path = "tui/tests/collab_modes_followups_tests.rs"]
+mod collab_modes_followups_tests;

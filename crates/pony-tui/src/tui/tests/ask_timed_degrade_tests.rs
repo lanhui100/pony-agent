@@ -1,4 +1,4 @@
-//! Layer 3（TUI Timed Ask 超时优雅降级 + Alt+A / `/ask` 唤回）单测。
+//! Layer 3（TUI Timed Ask 超时优雅降级 + Alt+A 唤回）单测。
 
 use std::sync::Arc;
 
@@ -152,9 +152,11 @@ fn switching_to_auto_mode_settles_pending_ask_and_closes_overlay() {
     let mut state = open_ask_state("sess-auto-settle-1", &handle);
     state.permission_mode = PermissionMode::FullAccess;
 
-    let settled = sync_collaboration_mode_to_control_plane(&mut state, &cp);
-    let settled = settled.expect("切换至自动模式同步控制面应成功");
-    assert_eq!(settled.len(), 1, "切换至自动模式应自动结算本会话未决 Pending Ask");
+    // 返回投影在 C4（K4-TUI）演化为 `CollaborationModeSync`（含 settled_ask_runs /
+    // settled_approvals），此处只断言行为面（覆盖层退出 + 宿主侧不再残留未决 Ask），
+    // 与返回结构形状解耦；结构字段断言由 `collab_modes_followups_tests` 承担。
+    let _settled = sync_collaboration_mode_to_control_plane(&mut state, &cp)
+        .expect("切换至自动模式同步控制面应成功");
     assert_eq!(state.mode, InteractionMode::Normal, "自动放行后应关闭 Ask 模态释放输入框");
     assert!(state.pending_request.is_none(), "已结算的 Ask 句柄应清空");
     assert!(

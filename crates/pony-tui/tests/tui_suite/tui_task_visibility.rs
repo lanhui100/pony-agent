@@ -365,8 +365,8 @@ fn permission_approval_renders_inline_without_hiding_latest_message() {
     let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(flat.contains("审批"), "底部必须出现内联审批面板：{text:?}");
     assert!(
-        text.contains("AllowOnce"),
-        "审批选项必须可见，实际屏幕：{text:?}"
+        flat.contains("允许一次"),
+        "审批选项必须可见（中文标签），实际屏幕：{text:?}"
     );
     assert!(
         text.contains("LATEST_SENTINEL"),

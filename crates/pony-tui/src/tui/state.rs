@@ -255,17 +255,18 @@ pub enum StreamingKeyDisposition {
     Reject,
 }
 
-
 /// 排队消息载荷口径（冻结）：**直接复用 `String`**，不另立结构体 ——
 /// 内容即提交时刻的输入正文快照，与 `TuiState::queued_user_messages` 同源。
 pub type QueuedUserMessage = String;
 
-
-
-
+/// 契约 C4（K4-TUI R1）：切 Auto 时被结算的 Ask / 审批延迟续轮意图（单飞队列元素）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeferredResumeTurn {
+    Ask { run_id: String },
+    Approval { prompt: String, run_id: String },
+}
 
 // ── C19–C23：第三/四轮契约新增纯函数面（全部不依赖运行态，便于机械断言）──
-
 
 /// C20：流式期 Enter 的**前置动作**（在入队裁决之前判定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +278,6 @@ pub enum StreamingEnterPre {
     /// 其余 ⇒ 交给入队/分发判定。
     Submit,
 }
-
 
 /// C22：队列反馈的语义分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -811,6 +811,9 @@ pub struct TuiState {
     /// 契约（流式期输入）：流式期间提交的消息排队快照（FIFO）；`Vec::new()` = 空队列。
     /// 元素为提交时刻的输入正文，调度口径见 `drain_next_queued`。
     pub queued_user_messages: Vec<String>,
+    /// 契约 C4（R1）：切 Auto 时被结算的 Ask / 审批续轮意图队列（单飞延迟派发）。
+    /// 与 `queued_user_messages` 同属会话作用域：`reset_session_scope` / `clear_messages` 一并清空。
+    pub deferred_resume_turns: std::collections::VecDeque<DeferredResumeTurn>,
     /// 空闲态子智能体结算是否允许自动唤醒主会话。
     pub settlement_wakeup: SettlementAutoWakePolicy,
     /// C23：队列反馈的**短时常驻**文案（C2 已入队 / C4 被拒 / C6 队列满）。
@@ -972,6 +975,7 @@ impl Default for TuiState {
             turn_lifecycle: super::BackgroundTurnLifecycle::Idle,
             session_live_views: std::collections::HashMap::new(),
             queued_user_messages: Vec::new(),
+            deferred_resume_turns: std::collections::VecDeque::new(),
             settlement_wakeup: SettlementAutoWakePolicy::Allowed,
             queue_notice: None,
             render_cache: RenderCache::default(),
@@ -1336,6 +1340,8 @@ impl TuiState {
         // 否则 `/clear` / `/resume` / 队友会话切换（均经本方法 + hydrate）后，上一条会话排的队
         // 会被自动派发进新会话（跨会话正文污染 + 与新会话 turn 交叠）。
         self.queued_user_messages.clear();
+        // 契约 C4（R1）：延迟续轮队列同属会话作用域（不得把 A 会话续轮带进 B 会话）。
+        self.deferred_resume_turns.clear();
         self.settlement_wakeup = SettlementAutoWakePolicy::Allowed;
         // C23：队列反馈文案同属会话作用域，复位时一并清空（否则「排队已满」会跨会话残留）。
         self.queue_notice = None;
@@ -2834,6 +2840,8 @@ impl TuiState {
         // C13/C23（换 session 的另一个入口）：排队消息与队列反馈同属会话作用域，必须一并清空。
         // 否则旧会话排的队会被派发进新 session（正文污染 + 与新会话 turn 交叠）。
         self.queued_user_messages.clear();
+        // 契约 C4（R1）：换 session 的另一个入口，延迟续轮队列同样必须一并清空。
+        self.deferred_resume_turns.clear();
         self.settlement_wakeup = SettlementAutoWakePolicy::Allowed;
         self.queue_notice = None;
         self.turn_in_flight = false;
