@@ -212,7 +212,7 @@ pub(crate) fn control_approve_request(
 ) -> Result<Value, String> {
     let ver = resolve_cas_version(expected_version, version)?;
     let scope = require_ask_scope(session_id.as_deref())?;
-    let decision_kind = decision.as_deref().map(str::trim).unwrap_or("allow_once");
+    let decision_kind = decision.as_deref().map_or("allow_once", str::trim);
     if decision_kind != "allow_once" && decision_kind != "allow_session" {
         return Err(format!(
             "invalid_approval_decision: unsupported decision `{decision_kind}`"
@@ -274,10 +274,6 @@ pub(crate) fn control_approve_request(
 #[expect(
     clippy::needless_pass_by_value,
     reason = "Tauri 命令入参由 IPC 反序列化注入（AppHandle/State 必须按值接收），函数内只借用"
-)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri IPC 命令需同时接收 AppHandle、两个 State 与四个序列化入参，参数列表由前端调用契约冻结"
 )]
 #[tauri::command]
 pub(crate) fn control_cancel_approval_request(

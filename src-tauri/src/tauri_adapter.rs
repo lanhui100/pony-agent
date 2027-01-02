@@ -294,7 +294,7 @@ pub fn spawn_graph_run_stream(
     })
 }
 
-pub fn spawn_ask_resume_turn_stream(
+pub(crate) fn spawn_ask_resume_turn_stream(
     app: &AppHandle,
     turn_id: String,
     session_id: String,
@@ -333,7 +333,7 @@ pub fn spawn_ask_resume_turn_stream(
     )
 }
 
-pub fn spawn_approval_resume_turn_stream(
+pub(crate) fn spawn_approval_resume_turn_stream(
     app: &AppHandle,
     turn_id: String,
     session_id: String,
