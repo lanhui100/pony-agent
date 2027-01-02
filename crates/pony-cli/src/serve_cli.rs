@@ -285,7 +285,7 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         return 0;
     }
     let surface = if parsed.web_enabled { "web" } else { "http" };
-    let _observability = crate::entry::install_host_observability(surface, false);
+    let _observability = crate::entry::install_host_observability(surface, crate::entry::HostLogTarget::Standard);
 
     let resolved_web_dir = if parsed.web_enabled {
         let dir = match resolve_web_static_dir(parsed.web_dir.as_deref()) {
