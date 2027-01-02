@@ -390,6 +390,8 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     let mut state = TuiState::default();
     // ADR 0078：header 折叠判据在启动时冻结一次。
     state.home_dir = detect_home_dir();
+    // ADR 2027-01-02：启动读取一次当前分支（后续由事件循环周期刷新）。
+    state.refresh_git_branch();
     // 启动即与注册表对齐：`selected_provider_id` / `selected_model_id` 必须真正生效，
     // 否则 header 显示的模型与实际发送口径分叉（wave-35c 遗留：sync 函数此前无调用点）。
     sync_state_with_registry(&mut state);
@@ -584,6 +586,8 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = TuiState::default();
     // ADR 0078：与 `run_tui` 同口径，header 折叠判据启动即冻结。
     state.home_dir = detect_home_dir();
+    // ADR 2027-01-02：与 `run_tui` 同口径，启动读取一次当前分支。
+    state.refresh_git_branch();
     let control_plane = Arc::new(build_control_plane(&state.workspace, &state.gateway_url, &state.model));
 
     // 预注入 Ask 问题供打磨验证与截图

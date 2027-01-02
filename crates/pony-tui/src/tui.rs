@@ -184,6 +184,9 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
 
 mod state;
 pub use self::state::*;
+// Header 分支标签的纯文件探测（ADR `2027-01-02-tui-header-git-branch`）。
+mod git_branch;
+pub(crate) use self::git_branch::{detect_git_branch, GIT_BRANCH_REFRESH_MS};
 mod runtime_bridge;
 pub use self::runtime_bridge::*;
 
@@ -1000,3 +1003,8 @@ mod mention_phase2_disambiguation_tests;
 #[cfg(test)]
 #[path = "tui/tests/collab_modes_followups_tests.rs"]
 mod collab_modes_followups_tests;
+
+/// 2027-01-02：header 工作区标签后追加 `:<当前分支>`（纯文件探测 + 渲染 + 刷新周期）。
+#[cfg(test)]
+#[path = "tui/tests/git_branch_header_tests.rs"]
+mod git_branch_header_tests;

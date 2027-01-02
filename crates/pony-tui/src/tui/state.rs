@@ -529,6 +529,11 @@ pub struct TuiState {
     /// 必须**在 `TuiState` 构造时冻结**，不得每帧重读环境变量——否则同进程内
     /// 任何 `set_var("HOME")`（测试隔离、嵌入运行）都会让 header 在帧间抖动。
     pub home_dir: Option<String>,
+    /// 当前工作区的 git 分支名（header 的 `:<branch>` 后缀，ADR `2027-01-02-tui-header-git-branch`）。
+    ///
+    /// `None` = 非 git 目录 / 读取失败（header 不追加 `:`，输出与改动前逐字节一致）。
+    /// 启动、会话恢复改写 `workspace` 后、以及事件循环周期（≤2000ms）重读。
+    pub git_branch: Option<String>,
     /// wave-38 R1.4：启动目录登记后的活跃 workspace id；`None` = 沿用注册表默认工作区。
     /// `main` 在 `control_plane` 构造后用 `ensure_workspace_for_root` 填充，并作为
     /// `TurnInput.workspace_id` 的唯一来源。
@@ -855,6 +860,7 @@ impl Default for TuiState {
             // 同口径）。真实家目录由 `run_tui` 启动时注入，避免同进程内 HOME 变化
             // 让两帧 header 折叠结果不一致。
             home_dir: None,
+            git_branch: None,
             active_workspace_id: None,
             startup_workspace_path: canonical_workspace,
             startup_workspace_id: None,
@@ -1008,6 +1014,16 @@ impl TuiState {
     pub fn has_pending_animation(&self) -> bool {
         self.anim_composer_h.is_some()
             || (self.auto_scroll && self.scroll_offset < self.max_scroll_offset)
+    }
+
+    /// 重新探测 `workspace` 当前 git 分支；返回相对上次是否发生变化（供事件循环按需重绘）。
+    ///
+    /// 纯文件读（`super::detect_git_branch`），失败 / 非 git 目录 ⇒ `None`，不 panic。
+    pub(crate) fn refresh_git_branch(&mut self) -> bool {
+        let branch = super::detect_git_branch(&self.workspace);
+        let changed = branch != self.git_branch;
+        self.git_branch = branch;
+        changed
     }
 
     pub fn transition_runtime_mode(&mut self, next: RuntimeMode) {

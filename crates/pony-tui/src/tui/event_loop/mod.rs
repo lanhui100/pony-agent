@@ -14,7 +14,8 @@ use std::sync::atomic::Ordering;
 use crate::tui::{
     CTRL_C_EXIT_CONFIRM_NOTICE, CTRL_C_EXIT_CONFIRM_WINDOW_MS, ChatMessage,
     ComposerControlAction, ComposerEnterAction, CtrlCAction, CtrlCExitArm, CtrlCExitVerdict,
-    GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction, InteractionMode,
+    GIT_BRANCH_REFRESH_MS, GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction,
+    InteractionMode,
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
@@ -428,6 +429,7 @@ pub(crate) fn tui_event_loop(
 
     let mut last_tick_instant = std::time::Instant::now();
     let mut last_poll_instant = std::time::Instant::now();
+    let mut last_git_branch_refresh = std::time::Instant::now();
     let mut cap_poll_ms: Option<u64> = None;
     // C24 单飞闩（时间窗）：队首派发后置 `now + QUEUE_DISPATCH_LATCH_MS`，窗口内不再派发。
     // 不再「收到任何 InputKey 就清闩」—— 那会在「派发后、合成 Enter 被消费前」开单飞缺口
@@ -524,6 +526,15 @@ pub(crate) fn tui_event_loop(
                 ctx.mark_immediate();
             }
             last_poll_instant = std::time::Instant::now();
+        }
+
+        // header 分支标签周期重读（ADR 2027-01-02，间隔 ≤2000ms）：git checkout/switch 后
+        // 无需重启即可跟上；值未变时不置 dirty，不引入额外重绘。
+        if last_git_branch_refresh.elapsed() >= Duration::from_millis(GIT_BRANCH_REFRESH_MS) {
+            if ctx.state.refresh_git_branch() {
+                ctx.mark_immediate();
+            }
+            last_git_branch_refresh = std::time::Instant::now();
         }
 
         // 存在平滑阻尼过渡（Composer 柔和收拢或平滑滚动追赶）时持续刷新下一帧
