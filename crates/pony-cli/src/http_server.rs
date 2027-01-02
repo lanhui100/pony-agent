@@ -130,6 +130,10 @@ impl HttpServerConfig {
     }
 
     #[must_use]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "explicit boolean builder flag"
+    )]
     pub fn with_web_embedded(mut self, enabled: bool) -> Self {
         self.web_embedded = enabled;
         self

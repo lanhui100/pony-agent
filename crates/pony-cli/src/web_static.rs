@@ -328,7 +328,7 @@ fn serve_embedded_asset(
     if_none_match: Option<&str>,
     is_head: bool,
 ) -> Response<ServerBody> {
-    if data.len() as u64 > MAX_STATIC_ASSET_BYTES {
+    if u64::try_from(data.len()).unwrap_or(u64::MAX) > MAX_STATIC_ASSET_BYTES {
         return error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             "asset_too_large",

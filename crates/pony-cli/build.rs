@@ -3,7 +3,7 @@
 //! When `<CARGO_MANIFEST_DIR>/../../dist/index.html` exists as a regular file (not a symlink),
 //! recursively collects all regular files under `dist/` up to 32 MiB each, normalizes their
 //! relative paths to POSIX forward slashes, sorts them lexicographically, and generates
-//! `$OUT_DIR/embedded_web_dist.rs` with `pub static EMBEDDED_WEB_ASSETS`.
+//! `$OUT_DIR/embedded_web_dist.rs` with `pub(super) static EMBEDDED_WEB_ASSETS`.
 //!
 //! When `dist/index.html` is absent or not a regular file, generates an empty slice so builds
 //! without a frontend artifact still succeed cleanly.
@@ -119,10 +119,10 @@ fn normalize_posix_path(path: &Path) -> String {
 /// Renders the Rust source written to `$OUT_DIR/embedded_web_dist.rs`.
 fn render_embedded_module(entries: &[(String, PathBuf)]) -> String {
     if entries.is_empty() {
-        return String::from("pub static EMBEDDED_WEB_ASSETS: &[(&str, &[u8])] = &[];\n");
+        return String::from("pub(super) static EMBEDDED_WEB_ASSETS: &[(&str, &[u8])] = &[];\n");
     }
 
-    let mut code = String::from("pub static EMBEDDED_WEB_ASSETS: &[(&str, &[u8])] = &[\n");
+    let mut code = String::from("pub(super) static EMBEDDED_WEB_ASSETS: &[(&str, &[u8])] = &[\n");
     for (rel_key, canonical_path) in entries {
         let abs_str = canonical_path.to_string_lossy();
         let _ = writeln!(code, "    ({rel_key:?}, include_bytes!({abs_str:?})),");
