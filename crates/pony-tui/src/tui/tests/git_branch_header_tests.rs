@@ -3,6 +3,7 @@
 //! 覆盖 AC2 纯文件探测（普通仓库 / 含 `/` 分支 / detached / `.git` 文件 worktree 相对与绝对
 //! gitdir / 仓库子目录 / 非 git 目录 / 坏 HEAD）与 AC1/AC3/AC4 渲染/状态刷新/宽度布局。
 
+use super::git_branch::{detect_git_branch, GIT_BRANCH_REFRESH_MS};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

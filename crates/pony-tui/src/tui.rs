@@ -186,7 +186,6 @@ mod state;
 pub use self::state::*;
 // Header 分支标签的纯文件探测（ADR `2027-01-02-tui-header-git-branch`）。
 mod git_branch;
-pub(crate) use self::git_branch::{detect_git_branch, GIT_BRANCH_REFRESH_MS};
 mod runtime_bridge;
 pub use self::runtime_bridge::*;
 
