@@ -58,6 +58,7 @@ const ADMIN_ONLY_COMMANDS: &[&str] = &[
 const DESKTOP_ONLY_COMMANDS: &[&str] = &[
     "open_url",
     "fetch_latest_release_manifest",
+    "import_attachment_from_path",
     "plugin:updater|check",
     "plugin:updater|download_and_install",
     "plugin:process|restart",
