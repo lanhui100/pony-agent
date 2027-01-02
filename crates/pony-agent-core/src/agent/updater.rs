@@ -994,6 +994,13 @@ where
     let part_path = part_path(&install_path);
     let download_client = build_download_client(&config)?;
     let download_deadline = tokio::time::Instant::now() + config.download_budget;
+    let download_ctx = DownloadContext {
+        client: &download_client,
+        dest: &part_path,
+        plan: &plan,
+        config: &config,
+        deadline: download_deadline,
+    };
     let can_fallback_to_github =
         resolved.asset_base_url.is_some() && config.manifest_url.is_none();
     on_progress(UpdateProgressEvent::Downloading {
@@ -1001,18 +1008,7 @@ where
         downloaded: 0,
         total: plan.size,
     });
-    match download_artifact(
-        &download_client,
-        &asset_url,
-        &part_path,
-        &plan,
-        &config,
-        download_deadline,
-        on_progress,
-        logs,
-    )
-    .await
-    {
+    match download_artifact(&download_ctx, &asset_url, on_progress, logs).await {
         Ok(()) => {
             logs.record(
                 "download",
@@ -1034,89 +1030,16 @@ where
                 "fallback",
                 &format!("mirror_code={} target=github", mirror_error.code()),
             );
-            let gh_resolved = match tokio::time::timeout_at(
-                download_deadline,
-                resolve_manifest_from_github(&control_client, &config, Some(&plan.version)),
-            )
-            .await
-            {
-                Ok(Ok(value)) => value,
-                Ok(Err(error)) => {
-                    let _ = std::fs::remove_file(&part_path);
-                    logs.record("download", "fail", &format!("code={}", error.code()));
-                    return Err(error);
-                }
-                Err(_) => {
-                    let _ = std::fs::remove_file(&part_path);
-                    let error = UpdateError::Network(format!(
-                        "制品下载超过 {} 秒预算，已中止",
-                        config.download_budget.as_secs()
-                    ));
-                    logs.record("download", "fail", &format!("code={}", error.code()));
-                    return Err(error);
-                }
-            };
-            let Some(gh_entry) = gh_resolved.manifest.platforms.get(platform) else {
-                let _ = std::fs::remove_file(&part_path);
-                let error = UpdateError::MissingAsset(format!(
-                    "GitHub Release `{}` 的清单缺少平台 `{platform}`",
-                    plan.version
-                ));
-                logs.record("download", "fail", &format!("code={}", error.code()));
-                return Err(error);
-            };
-            if gh_entry.asset != plan.asset
-                || gh_entry.sha256 != plan.sha256
-                || gh_entry.size != plan.size
-            {
-                let _ = std::fs::remove_file(&part_path);
-                let error = UpdateError::Signature(format!(
-                    "GitHub Release `{}` 的平台制品元数据与镜像清单不一致，已拒绝回退",
-                    plan.version
-                ));
-                logs.record("download", "fail", &format!("code={}", error.code()));
-                return Err(error);
-            }
-            let gh_asset_url = match asset_download_url(&gh_resolved, &config, &plan.asset) {
-                Ok(url) => url,
-                Err(error) => {
-                    let _ = std::fs::remove_file(&part_path);
-                    logs.record("download", "fail", &format!("code={}", error.code()));
-                    return Err(error);
-                }
-            };
-            on_progress(UpdateProgressEvent::Downloading {
-                version: plan.version.clone(),
-                downloaded: 0,
-                total: plan.size,
-            });
-            if let Err(error) = download_artifact(
-                &download_client,
-                &gh_asset_url,
-                &part_path,
-                &plan,
-                &config,
-                download_deadline,
+            let gh_release_notes = download_artifact_via_github_fallback(
+                &control_client,
+                &download_ctx,
+                platform,
                 on_progress,
                 logs,
             )
-            .await
-            {
-                let _ = std::fs::remove_file(&part_path);
-                logs.record("download", "fail", &format!("code={}", error.code()));
-                return Err(error);
-            }
-            logs.record(
-                "download",
-                "ok",
-                &format!(
-                    "bytes={} url={}",
-                    plan.size,
-                    sanitize_url_for_log(&gh_asset_url)
-                ),
-            );
+            .await?;
             if resolved.release_notes.is_none() {
-                resolved.release_notes = gh_resolved.release_notes;
+                resolved.release_notes = gh_release_notes;
             }
         }
         Err(error) => {
@@ -1867,14 +1790,100 @@ fn is_retryable_download_error(error: &UpdateError) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn download_artifact<F>(
-    client: &reqwest::Client,
-    url: &str,
-    dest: &Path,
-    plan: &UpdatePlan,
-    config: &UpdateConfig,
+struct DownloadContext<'a> {
+    client: &'a reqwest::Client,
+    dest: &'a Path,
+    plan: &'a UpdatePlan,
+    config: &'a UpdateConfig,
     deadline: tokio::time::Instant,
+}
+
+async fn download_artifact_via_github_fallback<F>(
+    control_client: &reqwest::Client,
+    ctx: &DownloadContext<'_>,
+    platform: &str,
+    on_progress: &mut F,
+    logs: &mut PhaseLogBuffer,
+) -> Result<Option<String>, UpdateError>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    let gh_resolved = match tokio::time::timeout_at(
+        ctx.deadline,
+        resolve_manifest_from_github(control_client, ctx.config, Some(&ctx.plan.version)),
+    )
+    .await
+    {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
+            let _ = std::fs::remove_file(ctx.dest);
+            logs.record("download", "fail", &format!("code={}", error.code()));
+            return Err(error);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(ctx.dest);
+            let error = UpdateError::Network(format!(
+                "制品下载超过 {} 秒预算，已中止",
+                ctx.config.download_budget.as_secs()
+            ));
+            logs.record("download", "fail", &format!("code={}", error.code()));
+            return Err(error);
+        }
+    };
+    let Some(gh_entry) = gh_resolved.manifest.platforms.get(platform) else {
+        let _ = std::fs::remove_file(ctx.dest);
+        let error = UpdateError::MissingAsset(format!(
+            "GitHub Release `{}` 的清单缺少平台 `{platform}`",
+            ctx.plan.version
+        ));
+        logs.record("download", "fail", &format!("code={}", error.code()));
+        return Err(error);
+    };
+    if gh_entry.asset != ctx.plan.asset
+        || gh_entry.sha256 != ctx.plan.sha256
+        || gh_entry.size != ctx.plan.size
+    {
+        let _ = std::fs::remove_file(ctx.dest);
+        let error = UpdateError::Signature(format!(
+            "GitHub Release `{}` 的平台制品元数据与镜像清单不一致，已拒绝回退",
+            ctx.plan.version
+        ));
+        logs.record("download", "fail", &format!("code={}", error.code()));
+        return Err(error);
+    }
+    let gh_asset_url = match asset_download_url(&gh_resolved, ctx.config, &ctx.plan.asset) {
+        Ok(url) => url,
+        Err(error) => {
+            let _ = std::fs::remove_file(ctx.dest);
+            logs.record("download", "fail", &format!("code={}", error.code()));
+            return Err(error);
+        }
+    };
+    on_progress(UpdateProgressEvent::Downloading {
+        version: ctx.plan.version.clone(),
+        downloaded: 0,
+        total: ctx.plan.size,
+    });
+    if let Err(error) = download_artifact(ctx, &gh_asset_url, on_progress, logs).await {
+        let _ = std::fs::remove_file(ctx.dest);
+        logs.record("download", "fail", &format!("code={}", error.code()));
+        return Err(error);
+    }
+    logs.record(
+        "download",
+        "ok",
+        &format!(
+            "bytes={} url={}",
+            ctx.plan.size,
+            sanitize_url_for_log(&gh_asset_url)
+        ),
+    );
+    Ok(gh_resolved.release_notes)
+}
+
+async fn download_artifact<F>(
+    ctx: &DownloadContext<'_>,
+    url: &str,
     on_progress: &mut F,
     logs: &mut PhaseLogBuffer,
 ) -> Result<(), UpdateError>
@@ -1883,18 +1892,27 @@ where
 {
     let attempt_loop = async {
         for attempt in 0..DOWNLOAD_MAX_ATTEMPTS {
-            let _ = std::fs::remove_file(dest);
+            let _ = std::fs::remove_file(ctx.dest);
             if attempt > 0 {
                 on_progress(UpdateProgressEvent::Downloading {
-                    version: plan.version.clone(),
+                    version: ctx.plan.version.clone(),
                     downloaded: 0,
-                    total: plan.size,
+                    total: ctx.plan.size,
                 });
             }
-            match download_to_file(client, url, dest, plan, config, on_progress).await {
+            match download_to_file(
+                ctx.client,
+                url,
+                ctx.dest,
+                ctx.plan,
+                ctx.config,
+                on_progress,
+            )
+            .await
+            {
                 Ok(()) => return Ok(()),
                 Err(error) => {
-                    let _ = std::fs::remove_file(dest);
+                    let _ = std::fs::remove_file(ctx.dest);
                     let can_retry = attempt + 1 < DOWNLOAD_MAX_ATTEMPTS
                         && is_retryable_download_error(&error);
                     if can_retry {
@@ -1918,13 +1936,13 @@ where
         Err(UpdateError::Network("制品下载重试次数耗尽".to_string()))
     };
 
-    if let Ok(result) = tokio::time::timeout_at(deadline, attempt_loop).await {
+    if let Ok(result) = tokio::time::timeout_at(ctx.deadline, attempt_loop).await {
         result
     } else {
-        let _ = std::fs::remove_file(dest);
+        let _ = std::fs::remove_file(ctx.dest);
         Err(UpdateError::Network(format!(
             "制品下载超过 {} 秒预算，已中止",
-            config.download_budget.as_secs()
+            ctx.config.download_budget.as_secs()
         )))
     }
 }
