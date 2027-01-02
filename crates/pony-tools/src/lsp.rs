@@ -50,6 +50,8 @@ pub struct LspClient {
 impl LspClient {
     pub fn connect(spec: &LspServerSpec, timeout: Duration) -> Result<Self, LspClientError> {
         let mut command = Command::new(&spec.command);
+        #[cfg(windows)]
+        crate::process::hide_console_window(&mut command);
         command
             .args(&spec.args)
             .stdin(Stdio::piped())

@@ -135,6 +135,10 @@ pub struct AppSettings {
     /// 设为 `false` 时强制附加 `--unshare-net` 断网隔离。优先级：`PONY_SANDBOX_ALLOW_NETWORK` > 本字段 > `true`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_allow_network: Option<bool>,
+    /// 后端性能飞行记录仪开关（落盘键 `flightRecorderEnabled`）。
+    /// `None` 缺省等价于 `true`（默认开启，零手动命令自动采集并异常落盘）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight_recorder_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for AppSettings {
@@ -164,6 +168,7 @@ impl std::fmt::Debug for AppSettings {
             .field("skill_dirs", &self.skill_dirs)
             .field("subagent_max_concurrent", &self.subagent_max_concurrent)
             .field("sandbox_allow_network", &self.sandbox_allow_network)
+            .field("flight_recorder_enabled", &self.flight_recorder_enabled)
             .finish()
     }
 }
@@ -230,6 +235,8 @@ struct AppSettingsStorage {
     subagent_max_concurrent: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sandbox_allow_network: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flight_recorder_enabled: Option<bool>,
 }
 
 impl From<AppSettingsStorage> for AppSettings {
@@ -250,6 +257,7 @@ impl From<AppSettingsStorage> for AppSettings {
             skill_dirs: value.skill_dirs,
             subagent_max_concurrent: value.subagent_max_concurrent,
             sandbox_allow_network: value.sandbox_allow_network,
+            flight_recorder_enabled: value.flight_recorder_enabled,
         }
     }
 }
@@ -272,6 +280,7 @@ impl From<AppSettings> for AppSettingsStorage {
             skill_dirs: value.skill_dirs,
             subagent_max_concurrent: value.subagent_max_concurrent,
             sandbox_allow_network: value.sandbox_allow_network,
+            flight_recorder_enabled: value.flight_recorder_enabled,
         }
     }
 }
@@ -818,6 +827,46 @@ mod tests {
         let raw_cleared = fs::read_to_string(&path).expect("read cleared settings.json");
         assert!(
             !raw_cleared.contains("sandboxAllowNetwork"),
+            "None should omit key: {raw_cleared}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_recorder_enabled_roundtrips_with_camel_case_key() {
+        let dir = temp_settings_dir("flight-recorder-enabled");
+        let path = dir.join("settings.json");
+        let store = AppSettingsStore::with_path(path.clone());
+
+        let default_view = store.load_view();
+        assert_eq!(default_view.flight_recorder_enabled, None);
+        assert!(default_view.flight_recorder_enabled.unwrap_or(true));
+
+        let saved_false = store
+            .save_view(AppSettings {
+                flight_recorder_enabled: Some(false),
+                ..Default::default()
+            })
+            .expect("save false");
+        assert_eq!(saved_false.flight_recorder_enabled, Some(false));
+        let raw_false = fs::read_to_string(&path).expect("read settings.json");
+        assert!(
+            raw_false.contains(r#""flightRecorderEnabled": false"#),
+            "missing camelCase key: {raw_false}"
+        );
+        assert_eq!(store.load_view().flight_recorder_enabled, Some(false));
+
+        let cleared = store
+            .save_view(AppSettings {
+                flight_recorder_enabled: None,
+                ..Default::default()
+            })
+            .expect("save None");
+        assert_eq!(cleared.flight_recorder_enabled, None);
+        let raw_cleared = fs::read_to_string(&path).expect("read cleared settings.json");
+        assert!(
+            !raw_cleared.contains("flightRecorderEnabled"),
             "None should omit key: {raw_cleared}"
         );
 

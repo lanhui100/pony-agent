@@ -396,6 +396,8 @@ impl PrimitiveToolHandler for GitReadExtensionHandler {
             .unwrap_or_else(|| PathBuf::from("."));
 
         let mut cmd = Command::new("git");
+        #[cfg(windows)]
+        crate::process::hide_console_window(&mut cmd);
         cmd.args(&argv)
             .current_dir(&cwd)
             .stdin(Stdio::null())

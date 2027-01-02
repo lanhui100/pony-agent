@@ -1242,9 +1242,12 @@ impl LogWriter {
         self.file
             .write_all(buf)
             .map_err(|e| io_err(context.clone(), e))?;
+        let fsync_started = std::time::Instant::now();
         self.file
             .sync_all()
             .map_err(|e| io_err(format!("fsync `{}`", self.path.display()), e))?;
+        let fsync_ms = u64::try_from(fsync_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        pony_observability::flight_recorder::record_log_fsync(fsync_ms);
         Ok(previous_len + buf.len() as u64)
     }
 

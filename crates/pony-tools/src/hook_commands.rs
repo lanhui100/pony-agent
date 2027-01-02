@@ -491,6 +491,8 @@ fn build_hook_command(descriptor: &AgentHookDescriptor, spec: &HookSpec) -> Comm
     // Unix：独立进程组，超时时可连同 shell/子命令派生的孙进程一起回收（对齐 MCP 客户端做法）。
     // 用辅助函数而非 `#[cfg]` 块：Windows 上 `mut` 会变成未使用，`-D warnings` 直接判红。
     apply_process_group(&mut command);
+    #[cfg(windows)]
+    crate::process::hide_console_window(&mut command);
     command
 }
 

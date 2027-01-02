@@ -40,6 +40,10 @@ pub(crate) fn load_app_settings(app: AppHandle) -> AppSettings {
     pony_agent_core::agent::subagent_runtime::set_subagent_max_concurrent(
         settings.subagent_max_concurrent,
     );
+    // 后端性能飞行记录仪开关（None ⇒ 默认开启 true）。
+    pony_agent_core::agent::flight_recorder::set_flight_recorder_enabled(
+        settings.flight_recorder_enabled.unwrap_or(true),
+    );
     // PonySentry 凭据分发（settings > env > 构建期烧录 > 缺省）：桌面端也可用 settings 覆盖
     // 构建期烧录的 token；无 token ⇒ fail-closed 零 egress，token 不进日志/Debug。
     let ponysentry_settings = settings.ponysentry_settings_snapshot();
@@ -85,6 +89,10 @@ pub(crate) fn save_app_settings(app: AppHandle, settings: AppSettings) -> Result
     // B125：并发上限保存即生效（只影响后续 acquire，在途 turn 不被打断）。
     pony_agent_core::agent::subagent_runtime::set_subagent_max_concurrent(
         saved.subagent_max_concurrent,
+    );
+    // 后端性能飞行记录仪开关保存即生效。
+    pony_agent_core::agent::flight_recorder::set_flight_recorder_enabled(
+        saved.flight_recorder_enabled.unwrap_or(true),
     );
     Ok(saved)
 }
