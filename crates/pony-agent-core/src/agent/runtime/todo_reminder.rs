@@ -273,10 +273,14 @@ pub(crate) fn render_todo_context_summary(todos: &[TodoItem]) -> Option<String> 
         Some(format!(
             "Todos: {completed}/{total} completed; in_progress: {in_progress_str}."
         ))
+    } else if pending.is_empty() {
+        Some(format!(
+            "Todos: {completed}/{total} completed; in_progress: {in_progress_str}. Update stale items with TodoWrite when work finishes."
+        ))
     } else {
         let pending_str = escape_reminder_tags(&format_capped_contents(&pending));
         Some(format!(
-            "Todos: {completed}/{total} completed; in_progress: {in_progress_str}; pending: {pending_str}. Update stale items with TodoWrite when work finishes."
+            "Todos: {completed}/{total} completed; in_progress: {in_progress_str}. Pending: {pending_str}. Update stale items with TodoWrite when work finishes."
         ))
     }
 }

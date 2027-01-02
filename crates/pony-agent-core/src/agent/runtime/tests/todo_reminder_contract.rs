@@ -340,9 +340,8 @@ fn render_todo_context_summary_handles_empty_and_pending_with_reconcile_hint() {
     let summary = render_todo_context_summary(&todos)
         .expect("non-empty todo list must render a context summary");
 
-    assert!(summary.contains("1/4 completed"));
-    assert!(summary.contains("in_progress"));
-    assert!(summary.contains("pending:"));
+    assert!(summary.contains("1/4 completed; in_progress: implement reminder."));
+    assert!(summary.contains("Pending:"));
     assert!(summary.contains("write contract tests"));
     assert!(summary.contains("run cargo test"));
     assert!(summary.contains("TodoWrite"));
