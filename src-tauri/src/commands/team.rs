@@ -17,7 +17,7 @@ pub(crate) async fn team_get_roster(
             .with_team_registry(|| team_get_roster_scoped(session_id));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_get_roster",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -58,7 +58,7 @@ pub(crate) async fn team_get_subagent_runs(
             .with_team_registry(|| team_get_subagent_runs_scoped(session_id));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_get_subagent_runs",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -87,7 +87,7 @@ pub(crate) async fn team_get_tasks(
             .with_team_registry(|| team_get_tasks_scoped(session_id));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_get_tasks",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -159,7 +159,7 @@ pub(crate) async fn team_claim_task(
             });
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_claim_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -202,7 +202,7 @@ pub(crate) async fn team_complete_task(
             });
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_complete_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -253,7 +253,7 @@ pub(crate) async fn team_release_task(
             .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_release_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -286,7 +286,7 @@ pub(crate) async fn team_delete_task(
             .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_delete_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -327,7 +327,7 @@ pub(crate) async fn team_edit_task(
             .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_edit_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -360,7 +360,7 @@ pub(crate) async fn team_reopen_task(
             .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_reopen_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -394,7 +394,7 @@ pub(crate) async fn team_reassign_task(
             .with_team_registry(|| update_task_for_session(session_id.as_deref(), args));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_reassign_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -421,7 +421,7 @@ pub(crate) async fn team_create_task(
             });
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_create_task",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -517,7 +517,7 @@ pub(crate) async fn team_spawn_teammate(
         });
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_spawn_teammate",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -585,7 +585,7 @@ pub(crate) async fn team_send_message(
         })?;
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_send_message",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         serde_json::to_value(res).map_err(|e| e.to_string())
     })
@@ -608,7 +608,7 @@ pub(crate) async fn team_interrupt_agent(
             .with_team_registry(|| team_interrupt_agent_scoped(session_id, target, reason));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_interrupt_agent",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -708,7 +708,7 @@ pub(crate) async fn team_drain_settlements(
             .with_team_registry(|| team_drain_settlements_scoped(session_id));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_drain_settlements",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
@@ -762,7 +762,7 @@ pub(crate) async fn team_requeue_settlements(
             .with_team_registry(|| team_requeue_settlements_scoped(session_id, notices));
         pony_agent_core::agent::flight_recorder::record_sync_cmd(
             "team_requeue_settlements",
-            start.elapsed().as_millis() as u64,
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         );
         res
     })
