@@ -108,7 +108,7 @@ describe("status.ts Contract & Runtime State Machine Tests", () => {
       // Assert
       expect(status).not.toBeNull();
       expect(status?.mode).toBe("executing_tool");
-      expect(status?.label).toBe("执行工具: 执行终端...");
+      expect(status?.label).toBe("ls -la");
       expect(status?.canonicalToolName).toBe("Run");
       expect(status?.toolName).toBe("bash");
       expect(status?.detail).toBe("ls -la");
@@ -135,7 +135,7 @@ describe("status.ts Contract & Runtime State Machine Tests", () => {
       // Assert
       expect(status).not.toBeNull();
       expect(status?.mode).toBe("tool_drafting");
-      expect(status?.label).toBe("准备调用工具: fetch...");
+      expect(status?.label).toBe("获取网页");
       expect(status?.toolName).toBe("fetch");
     });
 

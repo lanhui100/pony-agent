@@ -570,6 +570,7 @@ pub(super) fn running_tool_activities_with_history(
 #[derive(Default)]
 pub(super) struct StreamReasoningBatcher {
     pub(super) buffer: String,
+    emitted_first: bool,
 }
 
 pub(super) fn canonicalize_tool_argument_value(value: &Value) -> Value {
@@ -1190,7 +1191,14 @@ pub(super) fn match_pending_control_request<'a>(
 impl StreamReasoningBatcher {
     #[expect(clippy::needless_pass_by_value, reason = "保持既有参数值传递签名以维持跨模块与调用点兼容")]
     pub(super) fn push(&mut self, reasoning: String) -> Option<String> {
+        if reasoning.is_empty() {
+            return None;
+        }
         self.buffer.push_str(&reasoning);
+        if !self.emitted_first && !self.buffer.trim().is_empty() {
+            self.emitted_first = true;
+            return self.flush();
+        }
         if self.buffer.chars().count() >= STREAM_REASONING_BATCH_CHARS {
             return self.flush();
         }
@@ -1201,6 +1209,7 @@ impl StreamReasoningBatcher {
         if self.buffer.is_empty() {
             return None;
         }
+        self.emitted_first = true;
         Some(std::mem::take(&mut self.buffer))
     }
 }

@@ -256,8 +256,7 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
   /* `.runtime-status-*`（状态行族）同样纳入降级：扫光/Braille/交接动画一律停（两轨对齐）。 */
   .runtime-status-shimmer,
   .runtime-status-braille,
-  .runtime-status-braille *,
-  .runtime-status-label-fall {
+  .runtime-status-braille * {
     animation: none !important;
   }
 
@@ -270,10 +269,6 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
   [data-pds-status="enter"],
   [data-pds-status="enter-b"] {
     animation: none !important;
-  }
-
-  .runtime-status-label-fall {
-    display: none !important;
   }
 
   .runtime-status-slot,
@@ -315,8 +310,7 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
    此前只有媒体轨关掉了它（属性轨漏掉即"只在一轨降级"的真遗漏）。 */
 [data-pds-reduce-motion="true"] .runtime-status-shimmer,
 [data-pds-reduce-motion="true"] .runtime-status-braille,
-[data-pds-reduce-motion="true"] .runtime-status-braille *,
-[data-pds-reduce-motion="true"] .runtime-status-label-fall {
+[data-pds-reduce-motion="true"] .runtime-status-braille * {
   animation: none !important;
 }
 
@@ -332,10 +326,6 @@ aside [data-reka-scroll-area-viewport]::-webkit-scrollbar {
 [data-pds-status="enter"][data-pds-reduce-motion="true"],
 [data-pds-status="enter-b"][data-pds-reduce-motion="true"] {
   animation: none !important;
-}
-
-[data-pds-reduce-motion="true"] .runtime-status-label-fall {
-  display: none !important;
 }
 
 [data-pds-reduce-motion="true"] .runtime-status-slot,

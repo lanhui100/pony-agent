@@ -65,6 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(
             agent::control_plane::HostControlPlaneBuilder::desktop()
+                .with_host_approval_resume()
                 .with_default_lease_persistence()
                 .with_local_plugins()
                 .build(),
@@ -101,7 +102,9 @@ pub fn run() {
             ask::collaboration_mode_set,
             ask::ask_lifecycle_state,
             ask::ask_answer,
+            ask::control_list_pending_approvals,
             ask::control_approve_request,
+            ask::control_cancel_approval_request,
             ask::ask_cancel,
             ask::ask_expire,
             plan::plan_mode_get,

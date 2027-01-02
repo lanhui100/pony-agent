@@ -247,7 +247,10 @@ fn drawer_puts_a_breathing_row_between_tabs_and_content() {
     let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
     let tab_row = rows
         .iter()
-        .position(|row| row.contains("Goal") && row.contains("Tasks") && row.contains("Jobs"))
+        .position(|row| {
+            let compact = row.replace(' ', "");
+            compact.contains("目标") && compact.contains("任务") && compact.contains("后台任务")
+        })
         .expect("页签栏必须渲染");
     assert!(
         !rows[tab_row].contains("Plan"),
@@ -277,8 +280,9 @@ fn drawer_render_keeps_latest_message_visible() {
         text.contains("LATEST_SENTINEL"),
         "抽屉打开时最新消息必须仍在屏（正文区让位而非被遮），实际屏幕：{text:?}"
     );
+    let compact = text.replace(' ', "");
     assert!(
-        text.contains("Goal") && text.contains("Jobs"),
+        compact.contains("目标") && compact.contains("后台任务"),
         "抽屉必须渲染页签栏，实际屏幕：{text:?}"
     );
 }
@@ -393,7 +397,10 @@ fn drawer_keeps_breathing_row_above_composer() {
     let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
     let tab_row = rows
         .iter()
-        .position(|row| row.contains("Goal") && row.contains("Jobs"))
+        .position(|row| {
+            let compact = row.replace(' ', "");
+            compact.contains("目标") && compact.contains("后台任务")
+        })
         .expect("页签栏必须渲染");
     let composer_row = rows
         .iter()

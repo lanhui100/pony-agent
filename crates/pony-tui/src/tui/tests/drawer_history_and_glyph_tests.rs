@@ -937,12 +937,21 @@ fn render_drawer_tab_bar_with_hit_map(
         })
         .expect("draw task center");
     let buf = terminal.backend().buffer();
-    // 第 0 行是顶部分隔细线，第 1 行是页签栏。
-    let row = (0..100u16)
-        .map(|x| buf[(x, 1)].symbol())
-        .collect::<String>()
-        .trim_end()
-        .to_string();
+    // 第 0 行是顶部分隔细线，第 1 行是页签栏（跳过宽字符右侧占位 cell，还原真实视觉文本）。
+    let mut row = String::new();
+    let mut skip_placeholder = false;
+    for x in 0..100u16 {
+        if skip_placeholder {
+            skip_placeholder = false;
+            continue;
+        }
+        let sym = buf[(x, 1)].symbol();
+        row.push_str(sym);
+        if str_width(sym) == 2 {
+            skip_placeholder = true;
+        }
+    }
+    let row = row.trim_end().to_string();
     (row, captured.expect("drawer hit map must be produced"))
 }
 
@@ -1133,9 +1142,9 @@ fn d11_tab_badges_in_live_mode_and_agents_running_over_total() {
 
     let (tab_bar, hit_map) = render_drawer_tab_bar_with_hit_map(&state);
     assert!(
-        tab_bar.contains("Tasks 2/4")
-            && tab_bar.contains("▸ Agents 3/5")
-            && tab_bar.contains("Jobs 2"),
+        tab_bar.contains("任务 2/4")
+            && tab_bar.contains("▸ 团队 3/5")
+            && tab_bar.contains("后台任务 2"),
         "live 态页签栏必须渲染完整计数，实际 = {tab_bar:?}"
     );
     // 验证页签点击区间随 `Agents 3/5` 宽度自动右移：4 个页签非空且严格有序不重叠。
@@ -1197,9 +1206,9 @@ fn d12_tab_badges_in_resume_history_mode_never_disappear() {
 
     let tab_bar = render_drawer_tab_bar_text(&state);
     assert!(
-        tab_bar.contains("▸ Tasks 1/4")
-            && tab_bar.contains("Agents 0/3")
-            && tab_bar.contains("Jobs 1"),
+        tab_bar.contains("▸ 任务 1/4")
+            && tab_bar.contains("团队 0/3")
+            && tab_bar.contains("后台任务 1"),
         "resume 历史态页签栏必须保留各页签计数，实际 = {tab_bar:?}"
     );
 
@@ -1252,14 +1261,14 @@ fn d13_tab_badges_are_hidden_when_empty() {
 
     let tab_bar = render_drawer_tab_bar_text(&state);
     assert!(
-        tab_bar.contains("▸ Goal")
-            && tab_bar.contains("Tasks")
-            && tab_bar.contains("Agents")
-            && tab_bar.contains("Jobs"),
+        tab_bar.contains("▸ 目标")
+            && tab_bar.contains("任务")
+            && tab_bar.contains("团队")
+            && tab_bar.contains("后台任务"),
         "空态页签栏必须完整显示四个页签名称，实际 = {tab_bar:?}"
     );
     assert!(
-        !tab_bar.contains("0/0") && !tab_bar.contains("Jobs 0") && !tab_bar.contains("Agents 0"),
+        !tab_bar.contains("0/0") && !tab_bar.contains("后台任务 0") && !tab_bar.contains("团队 0"),
         "空态页签栏不得出现 0 或 0/0 噪声，实际 = {tab_bar:?}"
     );
 }

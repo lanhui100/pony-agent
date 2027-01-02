@@ -428,6 +428,7 @@ pub(crate) fn tui_event_loop(
 
     let mut last_tick_instant = std::time::Instant::now();
     let mut last_poll_instant = std::time::Instant::now();
+    let mut last_git_branch_refresh = std::time::Instant::now();
     let mut cap_poll_ms: Option<u64> = None;
     // C24 单飞闩（时间窗）：队首派发后置 `now + QUEUE_DISPATCH_LATCH_MS`，窗口内不再派发。
     // 不再「收到任何 InputKey 就清闩」—— 那会在「派发后、合成 Enter 被消费前」开单飞缺口
@@ -524,6 +525,11 @@ pub(crate) fn tui_event_loop(
                 ctx.mark_immediate();
             }
             last_poll_instant = std::time::Instant::now();
+        }
+
+        // header 分支标签周期重读（ADR 2027-01-02，间隔 ≤2000ms）；值未变不触发额外重绘。
+        if ctx.state.git_branch_tick(&mut last_git_branch_refresh) {
+            ctx.mark_immediate();
         }
 
         // 存在平滑阻尼过渡（Composer 柔和收拢或平滑滚动追赶）时持续刷新下一帧

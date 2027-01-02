@@ -86,8 +86,8 @@ pub(crate) fn format_speed_segment(speed: f64, prefix: &str) -> String {
 /// 指标段的**整段让位**优先级（`Ord` 越小越先被丢弃）。
 ///
 /// 依据（ADR 2026-11-14-tui-header-metrics-overflow）：宽度不足时先牺牲静态比率
-/// （缓存 → 上下文），最后才动轮级实时读数（速度 → 首token）——
-/// 首 token 是「这一轮有没有卡在 prefill」的唯一读数，必须最后退出。
+/// （缓存 → 上下文），最后才动轮级实时读数（速度 → 首字）——
+/// 首字是「这一轮有没有卡在 prefill」的唯一读数，必须最后退出。
 /// （`Tokens` 段已按 2027-01-01 口径移除，不再参与让位。）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MetricsKind {
@@ -152,7 +152,7 @@ pub(crate) fn hop_context_bar(ratio: f64) -> String {
     )
 }
 
-/// 数值指标段（**末次模型调用 hop 口径**）：`缓存 x.x% · 上下文 [bar] y% · t/s · 首token`。
+/// 数值指标段（**末次模型调用 hop 口径**）：`缓存 x.x% · 上下文 [bar] y% · t/s · 首字`。
 ///
 /// 口径矩阵（2027-01-01 用户口径，ADR `2027-01-01-tui-header-metrics-hop`）：
 /// - `缓存 x.x%`：**末次接口返回**的缓存命中率（`TurnMetricsSnapshot::cache_hit_ratio`，
@@ -164,7 +164,7 @@ pub(crate) fn hop_context_bar(ratio: f64) -> String {
 ///   诚实舍入）；快照缺窗口时用调用方解析出的注册表真实窗口回退（比例仍由 core 的
 ///   `context_ratio_for_window` 算出，TUI 不自写公式）；
 /// - `↑in ↓out` 数值 token 段已移除（会话累计仍在 `SessionUsageLedger`，只是不上 header）；
-/// - `t/s`、`首token`：per-call / 轮级快照段。
+/// - `t/s`、`首字`：per-call / 轮级快照段。
 ///
 /// 交互反馈（排队、一次性提示）**不属于**本函数：它们由输入框下方的状态行
 /// [`status_line`] 承担。header 右侧渲染本簇，见 [`header_metrics_text`]。
@@ -241,7 +241,7 @@ pub(crate) fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
         if let Some(ttft_ms) = metrics.first_token_latency_ms {
             segments.push(MetricsSegment::new(
                 MetricsKind::FirstToken,
-                format!("首token {ttft_ms}ms"),
+                format!("首字 {ttft_ms}ms"),
             ));
         }
     }
@@ -250,7 +250,7 @@ pub(crate) fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
     segments
 }
 
-/// header 右侧：数值指标簇文本（`缓存 x.x% · 上下文 [bar] y% · ≈t/s · 首token`）。
+/// header 右侧：数值指标簇文本（`缓存 x.x% · 上下文 [bar] y% · ≈t/s · 首字`）。
 ///
 /// 无任何数值时返回**空串**（v3 R11：无值不显示，也不出占位符），header 只剩品牌 + 工作区。
 pub(crate) fn header_metrics_text(state: &TuiState) -> String {
@@ -270,7 +270,7 @@ pub(crate) const OMITTED_HEAD: &str = "… ";
 /// - 连最后一段都放不下（极端窄屏）才退回 [`ellipsize_width`] 段内省略，此时省略号自身即标记。
 ///
 /// 为什么不能从右往左砍：旧实现 `ellipsize_width` 直接截断整簇，先砍掉的恰好是最右的
-/// `首token`（甚至砍成 `首t…`）；而速度段因 F1 I4 必须自带口径/样本量，砍半还会伪造语义。
+/// `首字`（甚至砍成 `首…`）；而速度段因 F1 I4 必须自带口径/样本量，砍半还会伪造语义。
 pub(crate) fn header_metrics_text_within(state: &TuiState, budget: usize) -> String {
     let segments = metrics_segments(state);
     let full = join_metric_texts(segments.iter());

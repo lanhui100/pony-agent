@@ -209,32 +209,71 @@ describe("App", () => {
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
-    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-0");
 
     await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("true");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("true");
-    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-4");
 
     await wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').trigger("click");
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
-    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-0");
   });
 
-  it("renders the right sidebar toggle as a floating control that shifts with sidebar state", async () => {
+  it("renders the right sidebar toggle inside the seamless top header and highlights when open", async () => {
     const wrapper = mountApp();
 
-    const toggle = wrapper.get('[data-testid="workspace-right-sidebar-toggle"]');
-    expect(toggle.classes()).toContain("absolute");
-    expect(toggle.classes()).toContain("top-2");
-    expect(toggle.classes()).toContain("bg-[#fbf4e8]");
-    expect(toggle.classes()).toContain("transition-[background-color,color]");
-    expect(toggle.classes()).toContain("hover:bg-[#f7e3bf]");
-    expect(toggle.classes()).toContain("hover:text-stone-900");
+    const header = wrapper.get('[data-testid="app-top-header"]');
+    const toggle = header.get('[data-testid="workspace-right-sidebar-toggle"]');
+    expect(header.attributes("data-tauri-drag-region")).toBeDefined();
+    expect(header.classes()).toContain("h-11");
+    expect(toggle.classes()).toContain("bg-transparent");
+    expect(toggle.classes()).toContain("text-stone-500");
 
     await toggle.trigger("click");
-    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').classes()).toContain("right-3");
+    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').classes()).toContain("bg-[#f7e3bf]/70");
+    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').classes()).toContain("text-stone-900");
+  });
+
+  it("displays active workspace badge, session title, running badge, and config title in the top header", async () => {
+    const wrapper = mountApp();
+    const runtimeStore = useRuntimeStore();
+
+    // 空态默认显示轻量“新对话”提示
+    expect(wrapper.find('[data-testid="app-header-empty-hint"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="app-header-session-title"]').exists()).toBe(false);
+
+    // 绑定工作区与活跃会话
+    runtimeStore.workspaceList = [{ id: "ws-1", name: "pony-agent", path: "/workspace/pony-agent", createdAtMs: 1, updatedAtMs: 1 }];
+    runtimeStore.sessionWorkspaceId = "ws-1";
+    runtimeStore.sessionId = "conv-1";
+    runtimeStore.sessionList = [
+      {
+        conversationId: "conv-1",
+        title: "顶部标题栏视觉改造",
+        summary: "summary",
+        turnCount: 2,
+        updatedAtMs: 1000,
+        workspaceId: "ws-1"
+      }
+    ];
+    runtimeStore.isSubmitting = true;
+    await nextTick();
+
+    expect(wrapper.get('[data-testid="app-header-workspace"]').text()).toContain("pony-agent");
+    expect(wrapper.get('[data-testid="app-header-session-title"]').text()).toBe("顶部标题栏视觉改造");
+    expect(wrapper.find('[data-testid="app-header-running-badge"]').exists()).toBe(true);
+
+    // 切换到设置页时显示“设置”并隐藏右侧栏开关与分隔线
+    await wrapper.get('[data-testid="stub-nav-settings"]').trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-testid="app-header-config-title"]').text()).toBe("设置");
+    expect(wrapper.find('[data-testid="workspace-right-sidebar-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="app-header-window-divider"]').exists()).toBe(false);
+  });
+
+  it("hides the window controls divider in non-native web mode", () => {
+    const wrapper = mountApp();
+    expect(wrapper.find('[data-testid="app-header-window-divider"]').exists()).toBe(false);
   });
 
   it("restores the right sidebar collapsed state from localStorage on mount", async () => {
@@ -245,8 +284,6 @@ describe("App", () => {
 
     expect(wrapper.get('[data-testid="home-right-sidebar-shell"]').attributes("data-open")).toBe("false");
     expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').attributes("data-open")).toBe("false");
-    expect(wrapper.get('[data-testid="home-layout-shell"]').classes()).toContain("gap-0");
-    expect(wrapper.get('[data-testid="workspace-right-sidebar-toggle"]').classes()).toContain("right-3");
   });
 
   it("persists the right sidebar open state after each toggle", async () => {
@@ -457,18 +494,20 @@ describe("App", () => {
       }
     });
 
-    it("preserves vertical padding (py-3) on the layout shell", () => {
+    it("keeps the layout shell flush to the top and bottom window edges without legacy pt-9/pb-3 gap", () => {
       const wrapper = mountApp();
       const shell = wrapper.get('[data-testid="app-layout-shell"]');
 
-      expect(shell.classes()).toContain("pb-3");
+      expect(shell.classes()).not.toContain("pt-9");
+      expect(shell.classes()).not.toContain("pb-3");
+      expect(shell.classes()).not.toContain("gap-4");
     });
 
-    it("preserves inter-element gap (gap-4) on the layout shell", () => {
+    it("renders the seamless top header inside the layout shell", () => {
       const wrapper = mountApp();
       const shell = wrapper.get('[data-testid="app-layout-shell"]');
 
-      expect(shell.classes()).toContain("gap-4");
+      expect(shell.find('[data-testid="app-top-header"]').exists()).toBe(true);
     });
 
     it("uses flex layout for the shell to keep sidebars at the edges", () => {

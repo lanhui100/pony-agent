@@ -61,7 +61,7 @@
       "literal_construction_site_ref": "crates/pony-agent-core/src/agent/runtime/mod.rs::with_shared_sessions",
       "inert_this_wave": false,
       "inert_this_wave_reason": "TUI 未接线（不存在续轮实现）。若提前置 true，审批挂起将停在 `turn:suspended` 且无人恢复 = 比现状更糟的死等；故契约 C1 的唯一消费点在执行波次启用",
-      "wired_evidence": "src/bin/tui.rs build_control_plane：AgentRuntimeBuilder::desktop().host_approval_resume(true)；src-tauri/cli 默认 false（INV-2）"
+      "wired_evidence": "src/bin/tui.rs build_control_plane（AgentRuntimeBuilder::desktop().host_approval_resume(true)）与 src-tauri/src/lib.rs（HostControlPlaneBuilder::desktop().with_host_approval_resume()）；AgentRuntime/HostControlPlaneBuilder 默认 false，CLI 保持 false（INV-2）"
     },
     "unrecoverable_predicate": {
       "fn": "crates/pony-agent-core/src/agent/runtime/turn_control.rs::suspension_is_unrecoverable",
@@ -125,7 +125,7 @@
     },
     "security_invariants": {
       "inv1_no_execution_before_approval": "本波不新增任何执行路径；批准只写 read 作用域 path 授权（执行波次实现）",
-      "inv2_desktop_cli_zero_regression": "能力位默认 false ⇒ 桌面/CLI 仍 fail-fast approval_resume_unavailable；src-tauri/src/** 未改动",
+      "inv2_desktop_cli_zero_regression": "能力位默认 false ⇒ CLI 及未显式开启的宿主仍 fail-fast approval_resume_unavailable；桌面端（src-tauri/src/lib.rs）通过 .with_host_approval_resume() 显式开启并配齐会话作用域 CAS 审批 IPC 与前端审批面板",
       "inv3_no_credential_leak": "空桩不返回任何字段，nonce 从未出宿主（契约投影列表亦排除 nonce）",
       "inv4_cas_not_relaxed": "can_consume 逐字未改",
       "inv5_frozen_tests_untouched": "crates/pony-agent-core/tests/** 未改动；仅 turn_control.rs 内单测随语义迁移（contract §1 INV-5 允许）"

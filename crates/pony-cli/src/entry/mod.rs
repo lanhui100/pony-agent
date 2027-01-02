@@ -547,7 +547,6 @@ impl StructuredSink {
 struct TurnFacts {
     outcome: Option<HeadlessOutcome>,
     failure_reason: Option<String>,
-    degraded_reason: Option<String>,
     final_text: String,
     streamed_text: String,
     input_tokens: u64,
@@ -651,13 +650,6 @@ impl TurnEventSink for CliTurnSink {
                 facts.input_tokens = payload.input_tokens.unwrap_or(0);
                 facts.output_tokens = payload.output_tokens.unwrap_or(0);
                 facts.cache_hit_input_tokens = payload.cache_hit_input_tokens;
-                if let Some(reason) = payload
-                    .fallback_reason
-                    .as_deref()
-                    .and_then(pony_agent_core::agent::otel::sanitize_degraded_reason)
-                {
-                    facts.degraded_reason = Some(reason);
-                }
                 if let Some(activities) = payload.tool_activities.as_ref() {
                     facts.tool_calls = activities
                         .iter()
@@ -830,7 +822,6 @@ fn run_single_turn(
         TurnFacts {
             outcome: guard.outcome,
             failure_reason: guard.failure_reason.clone(),
-            degraded_reason: guard.degraded_reason.clone(),
             final_text: guard.final_text.clone(),
             streamed_text: guard.streamed_text.clone(),
             input_tokens: guard.input_tokens,
@@ -861,21 +852,11 @@ fn run_single_turn(
     // 超时后事件流不得无声截断（v5 A-ADV「补终止标记」）：补一条**宿主命名空间**的
     // 终止标记（`headless:` 前缀，不冒充 runtime 的 `turn:*` 事件）。它只说明「本进程
     // 到点收工、流在此截断」，不宣称 turn 已结束（worker 不可抢占，见契约 B1）。
-    if status == TurnStatus::Timeout {
-        let effective_turn_id = facts.turn_id.as_deref().unwrap_or(&turn_id);
-        let effective_session_id = facts.session_id.as_deref().unwrap_or(session_id);
-        if !pony_agent_core::agent::otel::record_host_timeout(
-            effective_turn_id,
-            effective_session_id,
-        ) {
-            eprintln!(
-                "[Pony Agent] headless timeout trace anchor unavailable for turn {effective_turn_id}"
-            );
-        }
-        if matches!(options.output_format, OutputFormat::Jsonl | OutputFormat::Sse) {
-            if let Some(marker) = host_timeout_marker(&turn_id, session_id) {
-                sink.emit("headless:timeout", marker);
-            }
+    if status == TurnStatus::Timeout
+        && matches!(options.output_format, OutputFormat::Jsonl | OutputFormat::Sse)
+    {
+        if let Some(marker) = host_timeout_marker(&turn_id, session_id) {
+            sink.emit("headless:timeout", marker);
         }
     }
     let events = sink.take_events();
@@ -921,16 +902,7 @@ fn run_single_turn(
         duration_ms: facts
             .duration_ms
             .unwrap_or_else(|| started.elapsed().as_millis() as u64),
-        failure_reason: if status == TurnStatus::Timeout {
-            facts.failure_reason.or_else(|| Some("timeout".to_string()))
-        } else {
-            facts.failure_reason
-        },
-        degraded_reason: if status == TurnStatus::Completed {
-            facts.degraded_reason
-        } else {
-            None
-        },
+        failure_reason: facts.failure_reason,
         harness_mode: Some(effective_harness_mode.as_str().to_string()),
     };
 
@@ -1321,9 +1293,15 @@ impl ObservabilityBootstrap {
     }
 }
 
-/// 为早拦截宿主子命令（`acp` / `acp-server` / `serve` / `web`）装配可观测性（OTel + PonySentry）
-/// 并返回 RAII 守卫（Drop 时执行有界 flush + shutdown）。
-/// `stderr_only = true` 时强制静默控制台输出并改道 stderr，避免污染 JSON-RPC/JSONL/SSE 协议流。
+/// 宿主子命令（`acp` / `acp-server` / `serve` / `web`）的日志输出目标，决定
+/// `install_host_observability` 装配的控制台日志口径：
+/// - `StderrOnly`：诊断日志保持开启（`OutputFormat::Jsonl` + `NoisePreference::Default`
+///   ⇒ `ConsoleOutput::Enabled`），配合 `set_stderr_output(true)` 一律走 stderr，
+///   stdout 仅承载 JSON-RPC/JSONL/SSE 协议流而不被污染；
+/// - `Standard`：按 text 口径抑制控制台诊断输出（`ConsoleOutput::Suppressed`），诊断落盘兜底。
+///
+/// 早拦截宿主子命令用它装配可观测性（OTel + PonySentry），并返回 RAII 守卫
+/// （Drop 时执行有界 flush + shutdown）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostLogTarget {
     StderrOnly,
@@ -1331,6 +1309,7 @@ pub enum HostLogTarget {
 }
 
 pub fn install_host_observability(surface: &str, log_target: HostLogTarget) -> ObservabilityBootstrap {
+    // 控制台日志口径完全由 `log_target` 决定，行为契约见 [`HostLogTarget`]。
     pony_agent_core::agent::ponysentry::install_panic_hook();
     let format = match log_target {
         HostLogTarget::StderrOnly => OutputFormat::Jsonl,

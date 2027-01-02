@@ -1596,6 +1596,8 @@ pub(crate) fn hydrate_state_from_session(
     );
     state.active_workspace_id = resumed_id;
     state.workspace = resumed_path;
+    // ADR 2027-01-02：workspace 改写后立即重读分支，header 不残留旧仓库分支。
+    state.refresh_git_branch();
     let collab_projection = control_plane.collaboration_mode_get(session_id);
     if let Some(collab) = collab_projection
         .get("mode")

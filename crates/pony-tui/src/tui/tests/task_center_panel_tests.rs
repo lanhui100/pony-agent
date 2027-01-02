@@ -196,14 +196,14 @@ fn goal_tab_status_and_hint_are_demoted() {
     assert_eq!(hint_index, lines.len() - 1, "命令提示必须是最后一行：{lines:?}");
 }
 
-/// 抽屉仅保留四个任务相关页签（Goal / Tasks / Agents / Jobs），不包含冗余的 Plan 页签。
+/// 抽屉仅保留四个任务相关页签（目标 / 任务 / 团队 / 后台任务，与桌面端一致），不包含冗余的 Plan 页签。
 #[test]
 fn drawer_tabs_exclude_plan_tab() {
     let labels: Vec<&str> = task_center::TaskCenterTab::ALL
         .iter()
         .map(|tab| tab.label())
         .collect();
-    assert_eq!(labels, vec!["Goal", "Tasks", "Agents", "Jobs"]);
+    assert_eq!(labels, vec!["目标", "任务", "团队", "后台任务"]);
 }
 
 /// 底栏 3A：完成态 Goal 从常驻左槽隐藏（抽屉内仍可查看）。

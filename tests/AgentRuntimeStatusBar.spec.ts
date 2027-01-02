@@ -39,7 +39,8 @@ describe("AgentRuntimeStatusBar", () => {
   it("handles executing tool mode", () => {
     const status: AgentRuntimeStatus = {
       mode: "executing_tool",
-      label: "执行工具: bash...",
+      label: "执行命令: cargo test",
+      detail: "执行命令: cargo test",
       toolName: "bash",
       startTime: null,
     };
@@ -48,7 +49,7 @@ describe("AgentRuntimeStatusBar", () => {
       props: { status },
     });
 
-    expect(wrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: bash...");
+    expect(wrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行命令: cargo test");
     expect(wrapper.find('[data-testid="agent-runtime-status-elapsed"]').exists()).toBe(false);
   });
 
@@ -114,7 +115,7 @@ describe("AgentRuntimeStatusBar", () => {
     expect(icon.findAll('[data-testid="agent-runtime-status-braille-dot"]')).toHaveLength(0);
   });
 
-  it("shows tool description in hideProcess (Ctrl+O) mode and keeps normal mode concise", () => {
+  it("shows tool description directly regardless of hideProcess mode", () => {
     const status: AgentRuntimeStatus = {
       mode: "executing_tool",
       label: "执行工具: 运行...",
@@ -127,24 +128,23 @@ describe("AgentRuntimeStatusBar", () => {
     const normalWrapper = mount(AgentRuntimeStatusBar, {
       props: { status, hideProcess: false },
     });
-    expect(normalWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行");
+    expect(normalWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe(
+      "运行全量单元测试 cargo test"
+    );
 
     const minimalWrapper = mount(AgentRuntimeStatusBar, {
       props: { status, hideProcess: true },
     });
     const minimalLabel = minimalWrapper.find('[data-testid="agent-runtime-status-label"]');
-    expect(minimalLabel.text()).toBe("执行工具: 运行 · 运行全量单元测试 cargo test");
-    expect(minimalLabel.attributes("title")).toBe("执行工具: 运行 · 运行全量单元测试 cargo test");
+    expect(minimalLabel.text()).toBe("运行全量单元测试 cargo test");
+    expect(minimalLabel.attributes("title")).toBe("运行全量单元测试 cargo test");
   });
 
-  it("filters protocol placeholder descriptions and duplicate tool names in hideProcess mode", () => {
+  it("filters protocol placeholder descriptions and falls back to label", () => {
     const placeholderCases = [
       "Tool call in progress.",
       "Tool call finished with status ok.",
       "复合调用 当前待执行 3 个子调用。",
-      "运行",
-      "Run",
-      "exec",
     ];
 
     for (const detail of placeholderCases) {
@@ -153,7 +153,7 @@ describe("AgentRuntimeStatusBar", () => {
           hideProcess: true,
           status: {
             mode: "executing_tool",
-            label: "执行工具: 运行...",
+            label: "正在执行工具...",
             toolName: "exec",
             canonicalToolName: "Run",
             detail,
@@ -161,17 +161,17 @@ describe("AgentRuntimeStatusBar", () => {
           },
         },
       });
-      expect(wrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("执行工具: 运行...");
+      expect(wrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe("正在执行工具...");
     }
   });
 
-  it("supports tool_drafting detail and does not leak detail on non-tool modes in hideProcess mode", () => {
+  it("supports tool_drafting detail directly and does not leak detail on non-tool modes", () => {
     const draftingWrapper = mount(AgentRuntimeStatusBar, {
       props: {
         hideProcess: true,
         status: {
           mode: "tool_drafting",
-          label: "准备调用工具: 读取...",
+          label: "准备调用工具...",
           toolName: "read_file",
           canonicalToolName: "Read",
           detail: "读取 Cargo.toml...",
@@ -180,7 +180,7 @@ describe("AgentRuntimeStatusBar", () => {
       },
     });
     expect(draftingWrapper.find('[data-testid="agent-runtime-status-label"]').text()).toBe(
-      "准备调用工具: 读取 · 读取 Cargo.toml"
+      "读取 Cargo.toml"
     );
 
     const retryingWrapper = mount(AgentRuntimeStatusBar, {
@@ -225,11 +225,11 @@ describe("AgentRuntimeStatusBar", () => {
 
     assertFixedGeometry();
 
-    // 切换到长工具描述（触发 fadingLabel 幽灵节点与 rise/fall 交接）
+    // 切换到长工具描述（原位更新，不渲染幽灵残影节点）
     await wrapper.setProps({
       status: {
         mode: "executing_tool",
-        label: "执行工具: 运行...",
+        label: "npm run test:unit && cargo test --workspace",
         toolName: "exec",
         canonicalToolName: "Run",
         detail: "npm run test:unit && cargo test --workspace",
@@ -238,9 +238,7 @@ describe("AgentRuntimeStatusBar", () => {
     });
     assertFixedGeometry();
     const ghost = wrapper.find(".runtime-status-label-fall");
-    expect(ghost.exists()).toBe(true);
-    expect(ghost.classes()).toContain("h-5");
-    expect(ghost.classes()).toContain("leading-5");
+    expect(ghost.exists()).toBe(false);
     const elapsed = wrapper.find('[data-testid="agent-runtime-status-elapsed"]');
     expect(elapsed.exists()).toBe(true);
     expect(elapsed.classes()).toContain("h-5");

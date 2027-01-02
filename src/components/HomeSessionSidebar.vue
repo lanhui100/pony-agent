@@ -7,12 +7,13 @@ import { storeToRefs } from "pinia";
 import {
   Archive,
   ArchiveRestore,
-  ChevronLeft,
   ChevronRight,
   Ellipsis,
   Folder,
   FolderOpen,
   FolderPlus,
+  PanelLeft,
+  PanelLeftClose,
   Pencil,
   Plus,
   Settings,
@@ -604,36 +605,42 @@ function confirmPopoverProps(
 
 <template>
   <aside
-    class="h-full min-h-0 min-w-0 overflow-hidden rounded-[0.6rem] bg-white/72 transition-[width] duration-200 ease-in-out"
+    class="h-full min-h-0 min-w-0 overflow-hidden border-r border-stone-200/75 bg-[#fbf7f0]/88 transition-[width] duration-200 ease-in-out"
     :class="asideClass"
   >
     <div
       class="flex h-full min-h-0 flex-col transition-[padding] duration-200 ease-in-out"
-      :class="sidebarCollapsed ? 'items-center px-1 py-4' : 'px-3 py-4 sm:px-3.5'"
+      :class="sidebarCollapsed ? 'items-center px-1 pb-3 pt-0' : 'px-3 pb-3 pt-0 sm:px-3.5'"
     >
-      <div class="flex w-full items-center gap-2" :class="sidebarCollapsed ? 'justify-center' : 'justify-between'">
+      <div
+        class="flex h-11 w-full shrink-0 items-center gap-2"
+        :class="sidebarCollapsed ? 'justify-center' : 'justify-between'"
+        data-tauri-drag-region
+      >
         <button
           v-if="!sidebarCollapsed"
           class="flex min-w-0 items-center gap-2 text-left"
           type="button"
           data-testid="session-sidebar-brand"
+          @mousedown.stop
           @click="navigate('home')"
         >
-          <PonyBrandIcon class-name="h-7 w-7 shrink-0 rounded-[0.65rem]" />
-          <div class="truncate text-[0.95rem] font-semibold tracking-[-0.03em] text-stone-950">Pony Agent</div>
+          <PonyBrandIcon class-name="h-6 w-6 shrink-0 rounded-[0.55rem]" />
+          <div class="truncate text-[0.92rem] font-semibold tracking-[-0.03em] text-stone-950">Pony Agent</div>
         </button>
 
         <button
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.35rem] bg-transparent text-stone-500 transition hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-stone-500"
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-transparent text-stone-500 transition hover:cursor-pointer hover:bg-[#f7e3bf] hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-stone-500"
           type="button"
           data-testid="session-sidebar-collapse"
           :disabled="forceCollapsed"
           :title="forceCollapsed ? '窗口过窄，侧边栏已自动收起' : sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           :aria-label="forceCollapsed ? '窗口过窄，侧边栏已自动收起' : sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          @mousedown.stop
           @click="toggleCollapsed"
         >
-          <ChevronLeft v-if="!sidebarCollapsed" class="h-3.5 w-3.5" />
-          <ChevronRight v-else class="h-3.5 w-3.5" />
+          <PanelLeftClose v-if="!sidebarCollapsed" class="h-3.5 w-3.5" />
+          <PanelLeft v-else class="h-3.5 w-3.5" />
         </button>
       </div>
 

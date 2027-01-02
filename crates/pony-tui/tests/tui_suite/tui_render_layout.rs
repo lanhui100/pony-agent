@@ -854,11 +854,11 @@ fn wave2_drawer_tab_bar_shows_live_task_and_agent_counts() {
     state.task_glance.todos_total = 5;
     state.task_glance.agents_running = 1;
     let buf = render_to_buffer(&mut state, 100, 26);
-    let text: String = (0..buf.area.height).map(|y| row_text(&buf, y)).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("Tasks 2/5"), "Tasks 页签应展示完成/总数角标: {text:?}");
+    let text = squeezed(&buf);
+    assert!(text.contains("任务2/5"), "任务页签应展示完成/总数角标: {text:?}");
     assert!(
-        text.contains("Agents 1/1"),
-        "Agents 页签应展示运行中/总数角标: {text:?}"
+        text.contains("团队1/1"),
+        "团队页签应展示运行中/总数角标: {text:?}"
     );
 }
 

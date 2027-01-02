@@ -38,8 +38,8 @@ pub const DEFAULT_UPDATE_MIRROR_BASE: &str = "https://s3.ponyjob.top/pony-agent"
 /// 默认 GitHub API 基址（兜底）；可由 `PONY_UPDATE_API_BASE` 覆盖（必须 `https://` 开头）。
 pub const DEFAULT_UPDATE_API_BASE: &str = "https://api.github.com";
 
-/// 制品下载总预算默认值（秒）：300s。
-pub const DEFAULT_DOWNLOAD_BUDGET_SECS: u64 = 300;
+/// 制品下载总预算默认值（秒）：600s（10 分钟）。
+pub const DEFAULT_DOWNLOAD_BUDGET_SECS: u64 = 600;
 
 /// 制品下载总预算硬上限（秒）：1800s；`PONY_UPDATE_DOWNLOAD_BUDGET_SECS` 越界一律回退默认。
 pub const MAX_ALLOWED_DOWNLOAD_BUDGET_SECS: u64 = 1800;

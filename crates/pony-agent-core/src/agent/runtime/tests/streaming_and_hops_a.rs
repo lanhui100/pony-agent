@@ -1929,12 +1929,44 @@ fn run_turn_stops_followup_after_consecutive_identical_tool_failures() {
 #[test]
 fn stream_reasoning_batcher_batches_until_threshold() {
     let mut batcher = StreamReasoningBatcher::default();
-    assert!(batcher.push("abc".repeat(10)).is_none());
+    let first = "abc".repeat(10);
+    assert_eq!(batcher.push(first.clone()), Some(first));
+    assert!(batcher.push("x".repeat(10)).is_none());
     let chunk = batcher
         .push("d".repeat(STREAM_REASONING_BATCH_CHARS))
         .unwrap();
     assert!(chunk.chars().count() >= STREAM_REASONING_BATCH_CHARS);
     assert!(batcher.flush().is_none());
+}
+
+#[test]
+fn stream_reasoning_batcher_emits_first_non_empty_chunk_immediately_then_batches() {
+    // 契约 1 & 3：首帧非空立即释放，后续小块维持批量合批直到阈值，flush 吐出余量并清空。
+    let mut batcher = StreamReasoningBatcher::default();
+    assert_eq!(
+        batcher.push("思考一下".to_string()),
+        Some("思考一下".to_string())
+    );
+    let small = "a".repeat(STREAM_REASONING_BATCH_CHARS - 1);
+    assert!(batcher.push(small.clone()).is_none());
+    let batched = batcher.push("b".to_string()).unwrap();
+    assert_eq!(batched.chars().count(), STREAM_REASONING_BATCH_CHARS);
+    assert_eq!(batched, format!("{small}b"));
+    assert!(batcher.push("余量".to_string()).is_none());
+    assert_eq!(batcher.flush(), Some("余量".to_string()));
+    assert!(batcher.flush().is_none());
+
+    // 契约 2：首次空串或纯空白返回 None 且不消耗首帧机会，随后首个非空可见块仍立即返回 Some(...)。
+    let mut empty_first = StreamReasoningBatcher::default();
+    assert!(empty_first.push(String::new()).is_none());
+    assert!(empty_first.push("\n  ".to_string()).is_none());
+    assert_eq!(
+        empty_first.push("开始思考".to_string()),
+        Some("\n  开始思考".to_string())
+    );
+    assert!(empty_first.push("后续".to_string()).is_none());
+    assert_eq!(empty_first.flush(), Some("后续".to_string()));
+    assert!(empty_first.flush().is_none());
 }
 
 #[test]

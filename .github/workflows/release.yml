@@ -178,6 +178,17 @@ jobs:
       - name: Frontend unit tests
         run: npm run test:unit
 
+      - name: Build frontend dist for CLI embedding
+        run: npm run build
+
+      - name: Upload frontend dist artifact for CLI embedding
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
   build-and-release:
     needs: preflight
     runs-on: windows-latest
@@ -449,7 +460,7 @@ jobs:
   # build-cli 与 build-and-release 并行执行（只产出 Actions artifact，不写 GitHub Release），
   # 真正上传与发布清单的 publish-cli 在两者都完成后写入草稿 release，最终由 publish-release 原子公开。
   build-cli:
-    needs: preflight
+    needs: [preflight, frontend-check]
     strategy:
       fail-fast: false
       matrix:
@@ -543,6 +554,16 @@ jobs:
       - name: Install Linux build deps
         if: matrix.linux_deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
+
+      - name: Download frontend dist artifact for CLI embedding
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+
+      - name: Verify embedded frontend dist/index.html present
+        shell: bash
+        run: test -f dist/index.html || { echo "::error::dist/index.html missing before pony CLI build"; exit 1; }
 
       - name: Build pony CLI binary (${{ matrix.platform }} — Linux)
         if: matrix.linux_deps

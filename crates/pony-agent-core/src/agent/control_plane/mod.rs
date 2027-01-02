@@ -187,6 +187,7 @@ impl HostControlPlane {
 pub struct HostControlPlaneBuilder {
     runtime: Option<AgentRuntime>,
     runtime_builder: Option<AgentRuntimeBuilder>,
+    host_approval_resume: bool,
     execution_control: Option<ExecutionControlRegistry>,
     graph_runs: Option<GraphRunStore>,
     graph_runner: Option<GraphRunner>,
@@ -389,6 +390,7 @@ impl HostControlPlaneBuilder {
         Self {
             runtime: None,
             runtime_builder: None,
+            host_approval_resume: false,
             execution_control: None,
             graph_runs: None,
             graph_runner: None,
@@ -420,6 +422,12 @@ impl HostControlPlaneBuilder {
     #[must_use] pub fn runtime_builder(mut self, runtime_builder: AgentRuntimeBuilder) -> Self {
         self.runtime_builder = Some(runtime_builder);
         self.runtime = None;
+        self
+    }
+
+    #[must_use]
+    pub fn with_host_approval_resume(mut self) -> Self {
+        self.host_approval_resume = true;
         self
     }
 
@@ -526,10 +534,19 @@ impl HostControlPlaneBuilder {
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let session_policies = Arc::new(pony_tools::governed_executor::SessionPolicyRegistry::new());
+        let runtime_builder = if self.host_approval_resume && self.runtime.is_none() {
+            Some(
+                self.runtime_builder
+                    .unwrap_or_default()
+                    .host_approval_resume(true),
+            )
+        } else {
+            self.runtime_builder
+        };
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
             agent_state_commands::build_p0_infra_and_runtime(
                 self.runtime,
-                self.runtime_builder,
+                runtime_builder,
                 self.goal_scope,
                 self.subagent_queue_config,
                 Arc::clone(&session_policies),

@@ -41,6 +41,7 @@ describe("Message Flow Bottom Status Integration", () => {
     const runtimeStatus: AgentRuntimeStatus = {
       mode: "executing_tool",
       label: "执行工具: bash...",
+      detail: "执行命令: cargo test",
       toolName: "bash",
       startTime: Date.now() - 2000,
     };
@@ -55,7 +56,7 @@ describe("Message Flow Bottom Status Integration", () => {
     const statusSlot = wrapper.find('[data-testid="workspace-runtime-status-slot"]');
     expect(statusSlot.exists()).toBe(true);
     expect(statusSlot.find('[data-testid="agent-runtime-status-label"]').text()).toBe(
-      "执行工具: bash"
+      "执行命令: cargo test"
     );
 
     const messageItems = wrapper.findAll(".message-item");
@@ -66,6 +67,7 @@ describe("Message Flow Bottom Status Integration", () => {
     const runtimeStatus: AgentRuntimeStatus = {
       mode: "tool_drafting",
       label: "准备调用工具: 执行命令...",
+      detail: "准备运行 cargo test",
       toolName: "bash",
       canonicalToolName: "Run",
       startTime: Date.now() - 1000,
@@ -81,7 +83,7 @@ describe("Message Flow Bottom Status Integration", () => {
     const statusSlot = wrapper.find('[data-testid="workspace-runtime-status-slot"]');
     expect(statusSlot.exists()).toBe(true);
     expect(statusSlot.find('[data-testid="agent-runtime-status-label"]').text()).toBe(
-      "准备调用工具: 执行命令"
+      "准备运行 cargo test"
     );
     const icon = statusSlot.find('[data-testid="agent-runtime-status-icon"]');
     expect(icon.exists()).toBe(true);

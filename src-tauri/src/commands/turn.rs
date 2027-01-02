@@ -234,6 +234,23 @@ pub(crate) fn graph_bind_ask_wait(
     control_plane.graph_bind_ask_wait(&run_id, binding)
 }
 
+/// Core `graph_resume_ask` is idempotent: when an answer already landed (`resumed: false` or a
+/// no-op `landed` marker `"already_landed"` / `"session_injection"`), it must not launch a
+/// duplicate continuation turn. A real resume returns `resumed: true, landed: "resume"` and MUST
+/// proceed.
+pub(crate) fn should_launch_ask_resume_turn(resumed: &Value) -> bool {
+    if resumed.get("resumed").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if matches!(
+        resumed.get("landed").and_then(Value::as_str),
+        Some("already_landed" | "session_injection")
+    ) {
+        return false;
+    }
+    true
+}
+
 /// Resolve a bound Ask wait, injecting exactly one terminal tool result for the original call id.
 /// A stale `version` is rejected.
 #[expect(
@@ -250,17 +267,56 @@ pub(crate) fn graph_resume_ask(
     version: u64,
     answer: Value,
 ) -> Result<Value, String> {
-    let resumed = control_plane.graph_resume_ask(&run_id, &request_id, version, answer)?;
-    // O1-B（2026-11-27）：答案落地后把 goal 自动续轮重新接上——旧实现到此为止，run 停在
-    // `Ready` 且没有任何线程再发下一轮，目标永久 `active + Armed`（审核报告 P0-1）。
-    // 续跑失败不得回滚答案（答案已持久化），只做可见留痕。
-    if let Err(error) = goal_resume::resume_goal_rounds_after_host_answer(
-        &app,
-        &control_plane,
-        &run_id,
-        &authorization_modes,
-    ) {
-        eprintln!("[pony-agent] goal continuation after ask resume failed: {error}");
+    let mut resumed = control_plane.graph_resume_ask(&run_id, &request_id, version, answer)?;
+    if !should_launch_ask_resume_turn(&resumed) {
+        if let Some(obj) = resumed.as_object_mut() {
+            obj.insert("resumeTriggered".to_string(), Value::Bool(false));
+        }
+        return Ok(resumed);
+    }
+    match goal_resume::launch_ask_resume_turn(&app, &control_plane, &run_id, &authorization_modes) {
+        Ok(resume_turn_id) => {
+            if let Some(obj) = resumed.as_object_mut() {
+                obj.insert("resumeTurnId".to_string(), Value::String(resume_turn_id));
+                obj.insert("resumeTriggered".to_string(), Value::Bool(true));
+            }
+        }
+        Err(error) => {
+            eprintln!("[pony-agent] ask resume turn launch failed: {error}");
+            if let Some(obj) = resumed.as_object_mut() {
+                obj.insert("resumeTriggered".to_string(), Value::Bool(false));
+            }
+        }
     }
     Ok(resumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_launch_ask_resume_turn;
+    use serde_json::json;
+
+    #[test]
+    fn idempotent_already_landed_and_session_injection_do_not_launch_resume_turn() {
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false,
+            "landed": "already_landed"
+        })));
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false,
+            "landed": "session_injection"
+        })));
+        assert!(!should_launch_ask_resume_turn(&json!({
+            "resumed": false
+        })));
+        assert!(should_launch_ask_resume_turn(&json!({
+            "resumed": true,
+            "landed": "resume",
+            "runId": "run-1"
+        })));
+        assert!(should_launch_ask_resume_turn(&json!({
+            "resumed": true,
+            "runId": "run-1"
+        })));
+    }
 }

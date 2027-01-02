@@ -221,7 +221,7 @@ async function handleComplete() {
 <template>
   <section
     v-if="shouldRender"
-    class="collapsible-shell border-b border-stone-200/60 pb-3"
+    class="collapsible-shell"
     :data-open="isOpen"
     data-testid="goal-bar"
   >
@@ -253,7 +253,7 @@ async function handleComplete() {
     <div v-show="isOpen" class="mt-2">
       <div
         v-if="currentGoal"
-        class="rounded-[0.55rem] border border-stone-200/80 bg-[#fbf8f3] px-3 py-2 space-y-2 dark:border-stone-800 dark:bg-stone-900/60"
+        class="space-y-2"
       >
         <!-- 目标主体信息 -->
         <div class="space-y-1">
@@ -286,7 +286,7 @@ async function handleComplete() {
         </div>
 
         <!-- 控制动作按钮组 -->
-        <div class="flex items-center gap-1.5 pt-0.5 border-t border-stone-200/40 dark:border-stone-800/40">
+        <div class="flex items-center gap-1.5 pt-0.5">
           <Button
             v-if="isActive"
             size="sm"
@@ -340,7 +340,7 @@ async function handleComplete() {
       <!-- 空态引导 -->
       <div
         v-else
-        class="rounded-[0.55rem] border border-dashed border-stone-200/80 bg-stone-50/50 p-2.5 text-center text-[11px] text-stone-400 dark:border-stone-800 dark:bg-stone-900/30"
+        class="px-0.5 py-1 text-[11px] text-stone-400"
       >
         <span>当前会话暂无目标</span>
         <div class="mt-1 text-[10px] text-stone-400/80">

@@ -69,7 +69,7 @@
 `item-smooth-appear` 由 `opacity+translateY(4px) / 200ms` ⇒ 加 `filter: blur(2px)→0`，`220ms`。工具行（`[data-pds-tool-row]`）当前无任何入场动画，需补同类规则。
 
 ### 3.4 状态行交接（`AgentRuntimeStatusBar` label）
-原位替换时加 `rise`（`opacity 0→1 + translateY(6px)→0`，240ms）；退场 `fall`（180ms）。保持 label 原位，不重建节点。
+原位替换时仅保留 `rise`（`opacity 0→1 + translateY(3px)→0`，180ms）；已废弃退场 `fall` 幽灵节点（见修订记录 v12，避免高频轮换残影叠字）。保持 label 原位，不重建节点。
 
 ### 3.5 降级（双轨，强制）
 `@media (prefers-reduced-motion: reduce)` 与 `[data-pds-reduce-motion="true"]`：上述全部 `animation: none`、`transition: none`，`[data-stream-tail] { mask-image: none; }`。
@@ -292,3 +292,12 @@
    - 总尝试上限 **8 轮**；若 8 轮内拿不到 3 轮干净 ⇒ FAIL；
    - 所有 `[SPIKE]` 轮次必须落盘（与 `[LOAD-CONTAMINATED]` 同等留证），**禁止静默丢弃**。
    - 注：这是"容许重测"而不是"放宽阈值"——阈值仍是 4ms，3 轮干净仍是硬要求。
+
+## 修订记录 v12（状态行交接动效与工具描述直显收敛）
+
+1. **§3.4 状态行交接动效（废弃 `fall` 幽灵退场，收敛 `rise` 时长与位移）**：
+   - 原 §3.4 的 `fall` 幽灵退场节点（旧文案叠层）在状态高频切换时会出现双文案叠字与残影；同时 `240ms / translateY(6px)` 的 `rise` 幅度偏大。
+   - **裁定**：彻底删除旧文案幽灵节点与 `.runtime-status-label-fall`（含对应降级规则），不得再引入；状态行仅保留原位 `rise`（`180ms`，`opacity 0→1 + translateY(3px)→0`），且仍通过 `enter` / `enter-b` 双相位与 `shimmer-sweep` 并列声明重播（保持 R-B1 / R-B5 约束）。
+   - **R6 守卫同步**：`tests/acceptance/pds-streaming/contract-motion-rhythm-guards.spec.ts` 的 R6 断言组件内 `rise` 与 `shimmer` 并列生效，同时断言组件内 `fall` 规则数量必须为 `0`。
+2. **状态栏工具文案口径（有意取舍）**：
+   - `executing_tool` / `tool_drafting` 状态在底部状态栏直接展示规范化后的工具 `description`（无论是否处于极简过程模式 `hideProcess`），移除中文工具名映射表与 `toolName`/`canonicalToolName` 前缀；当 `description` 缺失或为占位文本时统一回退为「正在执行工具...」/「准备调用工具...」。此为有意精简状态栏噪音的产品口径，非信息回退缺陷。

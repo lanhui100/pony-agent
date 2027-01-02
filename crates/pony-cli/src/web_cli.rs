@@ -288,6 +288,45 @@ pub fn open_browser_best_effort(url: &str, program: &str) {
     }
 }
 
+/// 前端静态资源来源：本地目录或编译期内嵌产物。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebStaticSource {
+    Directory(PathBuf),
+    Embedded,
+}
+
+/// 解析前端静态资源来源（依次检查 `--web-dir`、`PONY_WEB_DIR`、可执行文件旁 `dist`、编译期内嵌产物、当前目录 `./dist`）。
+pub fn resolve_web_static_source(explicit: Option<&Path>) -> Result<WebStaticSource, String> {
+    if let Some(dir) = explicit {
+        return Ok(WebStaticSource::Directory(dir.to_path_buf()));
+    }
+    if let Ok(env_dir) = std::env::var("PONY_WEB_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return Ok(WebStaticSource::Directory(PathBuf::from(trimmed)));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let sibling = parent.join("dist");
+            if sibling.join("index.html").is_file() {
+                return Ok(WebStaticSource::Directory(sibling));
+            }
+        }
+    }
+    if WebStaticRoot::has_embedded_assets() {
+        return Ok(WebStaticSource::Embedded);
+    }
+    let cwd_dist = PathBuf::from("dist");
+    if cwd_dist.join("index.html").is_file() {
+        return Ok(WebStaticSource::Directory(cwd_dist));
+    }
+    Err(
+        "could not locate frontend dist/ directory (missing index.html) and no embedded frontend assets are bundled; run `npm run build` or pass --web-dir <path>"
+            .to_string(),
+    )
+}
+
 /// 解析默认前端构建产物目录（依次检查 `--web-dir`、`PONY_WEB_DIR`、当前目录 `./dist`、可执行文件旁 `dist`）。
 pub fn resolve_web_static_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = explicit {
@@ -351,17 +390,29 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
     let bind_addr = SocketAddr::new(host_ip, parsed.port);
     let launch_token = parsed.token.unwrap_or_else(generate_launch_token);
 
-    let web_dir = match resolve_web_static_dir(parsed.web_dir.as_deref()) {
-        Ok(dir) => dir,
+    let web_source = match resolve_web_static_source(parsed.web_dir.as_deref()) {
+        Ok(source) => source,
         Err(err) => {
             eprintln!("[{program}-web] error: {err}");
             return 2;
         }
     };
-    if let Err(err) = WebStaticRoot::resolve(&web_dir) {
-        eprintln!("[{program}-web] error: {err}");
-        return 2;
-    }
+    let (web_dir, web_embedded, web_static_display) = match &web_source {
+        WebStaticSource::Directory(dir) => {
+            if let Err(err) = WebStaticRoot::resolve(dir) {
+                eprintln!("[{program}-web] error: {err}");
+                return 2;
+            }
+            (Some(dir.clone()), false, dir.display().to_string())
+        }
+        WebStaticSource::Embedded => {
+            if let Err(err) = WebStaticRoot::embedded() {
+                eprintln!("[{program}-web] error: {err}");
+                return 2;
+            }
+            (None, true, "embedded".to_string())
+        }
+    };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -416,7 +467,8 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
             ..HttpServerConfig::loopback(parsed.port)
         }
         .with_bearer_token(Some(launch_token.clone()))
-        .with_web_dir(Some(web_dir.clone()))
+        .with_web_dir(web_dir)
+        .with_web_embedded(web_embedded)
         .with_fs_root(parsed.workspace_dir.clone())
         .with_cors_origins(parsed.cors_origins)
         .with_trust_proxy_proto(parsed.trust_proxy_proto)
@@ -434,7 +486,7 @@ pub fn run_web_mode(args: &[String], program: &str) -> i32 {
         let is_tls = parsed.tls_cert.is_some() && parsed.tls_key.is_some();
         let scheme = if is_tls { "https" } else { "http" };
         let startup_url = format_startup_url_with_scheme(local, &launch_token, is_tls);
-        eprintln!("[{program}-web] listening on {scheme}://{local} (static={})", web_dir.display());
+        eprintln!("[{program}-web] listening on {scheme}://{local} (static={web_static_display})");
         if !local.ip().is_loopback() && !is_tls {
             eprintln!(
                 "[{program}-web] warning: bound to non-loopback address over plain HTTP; place behind HTTPS/TLS reverse proxy or Tailscale/SSH tunnel"

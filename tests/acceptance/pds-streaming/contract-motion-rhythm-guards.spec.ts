@@ -5,7 +5,7 @@
  *   §3.1 尾巴遮罩 = 静态 mask-image 渐变（不是 animation）；
  *   §3.2 reasoning 尾巴：350ms opacity ⇒ 140ms + translateY(2px)→0，ease-out；
  *   §3.3 工具行/面板入场：`item-smooth-appear` 加 `filter: blur(2px)`、时长 220ms；工具行需补同类；
- *   §3.4 状态行：原位替换加 rise（240ms）/ fall（180ms），label 不重建；
+ *   §3.4 状态行（v12）：原位替换仅保留 rise（180ms / translateY 3px），已废弃 fall 幽灵退场（消除轮换残影叠字），label 不重建；
  *   §4 节奏（**v2**）：`STREAMING_PRESENTATION_TICK_MS` 60 → 33；`charsPerTick` **保持 4 不动**；
  *   §5 NFR：新增定时器/监听器泄漏 = 0（卸载后归零）。
  *
@@ -260,7 +260,7 @@ describe("wave-pds-3 附加护栏 · §3.4 状态行交接", () => {
     vi.useRealTimers();
   });
 
-  it("R6: 状态行 label 原位替换且带 rise/fall 动画（240ms / 180ms）", async () => {
+  it("R6: 状态行 label 原位替换且带 rise 动画（无旧文案 fall 残影叠字）", async () => {
     // Arrange
     const wrapper = mount(AgentRuntimeStatusBar, {
       props: { status: { mode: "thinking", label: "思考中", startTime: Date.now() } }
@@ -308,11 +308,11 @@ describe("wave-pds-3 附加护栏 · §3.4 状态行交接", () => {
       ).not.toEqual({ riseRules: [], animatedOnLabel: [] });
     }
 
-    // Assert ③：降级/退场也必须被组件自身覆盖（fall，180ms）
+    // Assert ③：已移除旧文案 fall 幽灵退场节点与动画（避免轮换残影叠字）
     expect(
       fallRules,
-      `R6：${COMPONENT} 内必须存在 fall（退场，180ms）动画规则（契约 §3.4）；实际：${JSON.stringify(fallRules)}`
-    ).not.toHaveLength(0);
+      `R6：${COMPONENT} 内不得残留 fall 幽灵叠字动画规则；实际：${JSON.stringify(fallRules)}`
+    ).toHaveLength(0);
 
     // Assert ④（契约 v7 R-B5）：`data-pds-status` 分支必须有**真** rise 断言。
     //   上一轮的问题：rise 只写了注释/单独规则，被 `.runtime-status-shimmer` 的 `animation` 简写按特异度压掉，

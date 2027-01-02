@@ -8,7 +8,7 @@ use crate::web_auth::generate_launch_token;
 use crate::web_cli::{
     format_startup_url_with_scheme, install_web_goal_event_observer,
     install_web_subagent_event_observer, is_ssh_session, open_browser_best_effort,
-    resolve_web_static_dir, validate_cors_origin,
+    resolve_web_static_source, validate_cors_origin, WebStaticSource,
 };
 use crate::web_static::WebStaticRoot;
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
@@ -287,21 +287,32 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
     let surface = if parsed.web_enabled { "web" } else { "http" };
     let _observability = crate::entry::install_host_observability(surface, crate::entry::HostLogTarget::Standard);
 
-    let resolved_web_dir = if parsed.web_enabled {
-        let dir = match resolve_web_static_dir(parsed.web_dir.as_deref()) {
-            Ok(d) => d,
+    let (resolved_web_dir, web_embedded) = if parsed.web_enabled {
+        let source = match resolve_web_static_source(parsed.web_dir.as_deref()) {
+            Ok(s) => s,
             Err(err) => {
                 eprintln!("[pony-serve] web mode error: {err}");
                 return 2;
             }
         };
-        if let Err(err) = WebStaticRoot::resolve(&dir) {
-            eprintln!("[pony-serve] web mode error: {err}");
-            return 2;
+        match source {
+            WebStaticSource::Directory(dir) => {
+                if let Err(err) = WebStaticRoot::resolve(&dir) {
+                    eprintln!("[pony-serve] web mode error: {err}");
+                    return 2;
+                }
+                (Some(dir), false)
+            }
+            WebStaticSource::Embedded => {
+                if let Err(err) = WebStaticRoot::embedded() {
+                    eprintln!("[pony-serve] web mode error: {err}");
+                    return 2;
+                }
+                (None, true)
+            }
         }
-        Some(dir)
     } else {
-        None
+        (None, false)
     };
 
     let effective_token = if parsed.web_enabled {
@@ -322,6 +333,7 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         ..HttpServerConfig::loopback(parsed.port)
     }
     .with_web_dir(resolved_web_dir.clone())
+    .with_web_embedded(web_embedded)
     .with_cors_origins(parsed.cors_origins.clone())
     .with_trust_proxy_proto(parsed.trust_proxy_proto)
     .with_tls_paths(parsed.tls_cert.clone(), parsed.tls_key.clone());
@@ -389,10 +401,14 @@ fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
         let local = handle.local_addr();
         let scheme = if is_tls { "https" } else { "http" };
         if web_enabled {
-            let static_display = resolved_web_dir
-                .as_ref()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default();
+            let static_display = if web_embedded {
+                "embedded".to_string()
+            } else {
+                resolved_web_dir
+                    .as_ref()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            };
             eprintln!("[pony-serve] listening on {scheme}://{local} (web static={static_display})");
             if let Some(tok) = effective_token.as_deref() {
                 let startup_url = format_startup_url_with_scheme(local, tok, is_tls);

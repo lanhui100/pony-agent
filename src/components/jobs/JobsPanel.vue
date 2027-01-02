@@ -71,7 +71,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="collapsible-shell border-b border-stone-200/60 pb-4" :data-open="open">
+  <section class="collapsible-shell" :data-open="open">
     <button
       class="flex w-full items-center justify-between gap-3 text-left"
       type="button"
@@ -105,7 +105,6 @@ onBeforeUnmount(() => {
 
         <div
           v-else
-          class="rounded-[0.55rem] border border-stone-200/80 bg-[#fbf8f3] px-2.5 py-2"
           data-testid="jobs-panel-list"
         >
           <ul class="space-y-1">
@@ -117,7 +116,8 @@ onBeforeUnmount(() => {
             >
               <button
                 type="button"
-                class="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-stone-200/50"
+                class="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition hover:bg-stone-900/[0.04]"
+                :class="jobsStore.activeJob?.job_id === job.job_id ? 'bg-stone-900/[0.06]' : ''"
                 title="点击查看后台任务详情与输出"
                 @click="handleJobClick(job)"
               >
