@@ -78,6 +78,7 @@ pub struct HttpServerConfig {
     pub header_read_timeout: Duration,
     pub body_read_timeout: Duration,
     pub web_dir: Option<std::path::PathBuf>,
+    pub web_embedded: bool,
     pub cors_origins: Vec<String>,
     pub trust_proxy_proto: bool,
     pub is_tls: bool,
@@ -103,6 +104,7 @@ impl HttpServerConfig {
             header_read_timeout: DEFAULT_HTTP_HEADER_READ_TIMEOUT,
             body_read_timeout: DEFAULT_HTTP_BODY_READ_TIMEOUT,
             web_dir: None,
+            web_embedded: false,
             cors_origins: Vec::new(),
             trust_proxy_proto: false,
             is_tls: false,
@@ -124,6 +126,12 @@ impl HttpServerConfig {
     #[must_use]
     pub fn with_web_dir(mut self, web_dir: Option<std::path::PathBuf>) -> Self {
         self.web_dir = web_dir;
+        self
+    }
+
+    #[must_use]
+    pub fn with_web_embedded(mut self, enabled: bool) -> Self {
+        self.web_embedded = enabled;
         self
     }
 
@@ -356,9 +364,12 @@ impl HttpControlPlaneServer {
         config: HttpServerConfig,
     ) -> Result<HttpServerHandle, String> {
         config.validate()?;
-        let web_static = match config.web_dir.as_deref() {
-            Some(dir) => Some(Arc::new(crate::web_static::WebStaticRoot::resolve(dir)?)),
-            None => None,
+        let web_static = if let Some(dir) = config.web_dir.as_deref() {
+            Some(Arc::new(crate::web_static::WebStaticRoot::resolve(dir)?))
+        } else if config.web_embedded {
+            Some(Arc::new(crate::web_static::WebStaticRoot::embedded()?))
+        } else {
+            None
         };
         let tls_acceptor = match (&config.tls_cert_path, &config.tls_key_path) {
             (Some(cert), Some(key)) => Some(crate::web_hardening::load_tls_acceptor(cert, key)?),
