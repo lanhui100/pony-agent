@@ -416,6 +416,7 @@ export interface MessagesActions {
   removePendingAttachment(id: string): void;
   /** :3692 */
   addPendingAttachments(files: File[], options?: ImportAttachmentOptions): Promise<{ added: number; errors: string[]; }>;
+  addPendingAttachmentPaths(paths: string[], options?: ImportAttachmentOptions): Promise<{ added: number; errors: string[]; }>;
   /** :5733 */
   retryLastTurn(): Promise<boolean>;
   /** :3666 */
@@ -639,7 +640,7 @@ export type FrozenActionKeys =
   "initializeTurnEvents" | "disposeTurnEvents" | "enterStoppingPhase" |
   "applyMessageStateSnapshot" | "resolveDerivedSessionRun" | "applyTurnTokenStats" |
   "ensureAssistantMessage" | "syncToolMessages" | "setDraftMessage" | "setPendingAttachments" |
-  "clearPendingAttachments" | "removePendingAttachment" | "addPendingAttachments" |
+  "clearPendingAttachments" | "removePendingAttachment" | "addPendingAttachments" | "addPendingAttachmentPaths" |
   "retryLastTurn" | "recallLastUserMessage" | "getAttachmentAssets" |
   "loadRetrievedContextState" | "upsertTurnTrace" | "publishTraceTimeline" |
   "scheduleThrottledTraceTimeline" | "flushPendingTraceTimeline" |

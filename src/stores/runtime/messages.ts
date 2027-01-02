@@ -27,6 +27,7 @@ import {
   attachmentDedupKey,
   bytesToDataUrl,
   importAttachment,
+  importAttachmentFromPath,
   MAX_TURN_IMAGES,
   mimeForSniffed,
   mimeFromExtension,
@@ -384,6 +385,84 @@ export const messagesActions = {
       ];
       if (status === "ok") {
         added += 1;
+      }
+    }
+
+    return { added, errors };
+  },
+  async addPendingAttachmentPaths(
+    this: RuntimeStoreThis,
+    paths: string[],
+    options?: ImportAttachmentOptions
+  ): Promise<{ added: number; errors: string[] }> {
+    const errors: string[] = [];
+    let added = 0;
+
+    for (const rawPath of paths) {
+      const srcPath = rawPath.trim();
+      if (!srcPath) continue;
+
+      try {
+        const imported = await importAttachmentFromPath(srcPath, options);
+        if (!imported) {
+          errors.push(`预览模式暂不支持按路径导入：${srcPath}`);
+          continue;
+        }
+        const resolution = resolveAttachmentRoute(imported.name, imported.mimeType);
+        if (!resolution) {
+          errors.push(`暂不支持该文件类型：${imported.name}`);
+          continue;
+        }
+        const { route, spec } = resolution;
+
+        if (
+          route === "image" &&
+          this.pendingAttachments.filter(
+            (attachment) => attachment.route === "image" && attachment.status === "ok"
+          ).length >= MAX_TURN_IMAGES
+        ) {
+          errors.push(`最多添加 ${MAX_TURN_IMAGES} 张图片（${imported.name} 未添加）`);
+          continue;
+        }
+
+        const dedupKey = attachmentDedupKey({
+          name: imported.name,
+          sizeBytes: imported.sizeBytes,
+          lastModified: null
+        });
+        if (
+          this.pendingAttachments.some(
+            (attachment) => attachment.status === "ok" && attachmentDedupKey(attachment) === dedupKey
+          )
+        ) {
+          errors.push(`已添加过该文件：${imported.name}`);
+          continue;
+        }
+
+        if (this.isSubmitting) break;
+
+        this.pendingAttachments = [
+          ...this.pendingAttachments,
+          {
+            id: `pending-${Date.now()}-${this.pendingAttachments.length}-${added}`,
+            name: imported.name,
+            sizeBytes: imported.sizeBytes,
+            mimeType: imported.mimeType,
+            route,
+            spec,
+            path: imported.path,
+            relativePath: imported.relativePath ?? null,
+            dataUrl: imported.dataUrl,
+            content: imported.content,
+            truncated: imported.truncated,
+            lastModified: null,
+            status: "ok",
+            errorDetail: null
+          }
+        ];
+        added += 1;
+      } catch (error) {
+        errors.push(String(error));
       }
     }
 

@@ -88,6 +88,62 @@ pub fn import_attachment_bytes(
     })
 }
 
+/// 零拷贝路径导入（Desktop 拖拽）：校验源路径为常规文件且 `0 < size <= max_bytes`，
+/// 净化文件名后直接 `std::fs::copy` 到受控导入目录（避免经过 JS/base64 IPC）。
+pub fn import_attachment_from_path(
+    src_path: &Path,
+    workspace_root: &Path,
+    max_bytes: u64,
+) -> Result<ImportAttachmentResult, String> {
+    let metadata = std::fs::metadata(src_path)
+        .map_err(|error| format!("[import_attachment_failed] 无法读取源文件：{error}"))?;
+    if !metadata.is_file() {
+        return Err("[import_attachment_failed] 源路径不是常规文件".into());
+    }
+    let size = metadata.len();
+    if size == 0 {
+        return Err("[import_attachment_failed] 附件内容为空".into());
+    }
+    if size > max_bytes {
+        return Err(format!(
+            "[import_attachment_too_large] 附件超过大小上限（{size} > {max_bytes}）"
+        ));
+    }
+
+    let raw_name = src_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "[import_attachment_invalid_name] 无法解析源文件名".to_string())?;
+    let name = raw_name.trim();
+    validate_attachment_name(name)?;
+
+    let import_dir = resolve_import_dir(workspace_root)?;
+    let target = import_dir.join(name);
+    if !target.starts_with(&import_dir) {
+        return Err("[import_attachment_failed] 目标路径逃逸导入目录".into());
+    }
+
+    // 同路径防自截断：若源文件已在导入目录中且与目标同一文件，直接复用。
+    let same_file = match (std::fs::canonicalize(src_path), std::fs::canonicalize(&target)) {
+        (Ok(src_canon), Ok(dst_canon)) => src_canon == dst_canon,
+        _ => false,
+    };
+    if !same_file {
+        std::fs::copy(src_path, &target)
+            .map_err(|error| format!("[import_attachment_failed] 复制附件失败：{error}"))?;
+    }
+
+    let relative_path = if import_dir.starts_with(workspace_root) {
+        Some(format!("{IMPORT_RELATIVE_DIR}/{name}"))
+    } else {
+        None
+    };
+    Ok(ImportAttachmentResult {
+        path: target,
+        relative_path,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +224,72 @@ mod tests {
 
         let _ = std::fs::remove_file(&blocked);
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join(FALLBACK_TEMP_SUBDIR));
+    }
+
+    #[test]
+    fn import_from_path_copies_regular_file_into_workspace_import_dir() {
+        let root = unique_root("path-copy");
+        let src_dir = unique_root("path-src");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src_dir);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let src = src_dir.join("notes.txt");
+        std::fs::write(&src, b"zero-copy").unwrap();
+
+        let result = import_attachment_from_path(&src, &root, 1024).unwrap();
+        assert!(result.path.starts_with(root.join(IMPORT_RELATIVE_DIR)));
+        assert_eq!(std::fs::read_to_string(&result.path).unwrap(), "zero-copy");
+        assert_eq!(
+            result.relative_path,
+            Some(format!("{IMPORT_RELATIVE_DIR}/notes.txt"))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn import_from_path_rejects_missing_dir_empty_and_oversized() {
+        let root = unique_root("path-errors");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let missing = root.join("missing.txt");
+        assert!(import_attachment_from_path(&missing, &root, 1024).is_err());
+        assert!(import_attachment_from_path(&root, &root, 1024).is_err());
+
+        let empty = root.join("empty.txt");
+        std::fs::write(&empty, b"").unwrap();
+        let err = import_attachment_from_path(&empty, &root, 1024).unwrap_err();
+        assert!(err.contains("import_attachment_failed"));
+
+        let large = root.join("large.txt");
+        std::fs::write(&large, b"12345").unwrap();
+        let err = import_attachment_from_path(&large, &root, 4).unwrap_err();
+        assert!(err.contains("import_attachment_too_large"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_from_path_handles_same_source_and_target_without_truncation() {
+        let root = unique_root("path-same");
+        let _ = std::fs::remove_dir_all(&root);
+        let import_dir = root.join(IMPORT_RELATIVE_DIR);
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let existing = import_dir.join("same.txt");
+        std::fs::write(&existing, b"keep-me").unwrap();
+
+        let result = import_attachment_from_path(&existing, &root, 1024).unwrap();
+        assert_eq!(std::fs::read_to_string(&result.path).unwrap(), "keep-me");
+        assert_eq!(
+            result.relative_path,
+            Some(format!("{IMPORT_RELATIVE_DIR}/same.txt"))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

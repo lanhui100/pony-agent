@@ -12,6 +12,20 @@ pub(crate) struct ImportAttachmentResultView {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ImportedPathAttachmentView {
+    path: String,
+    relative_path: Option<String>,
+    name: String,
+    size_bytes: u64,
+    mime_type: String,
+    route: String,
+    data_url: Option<String>,
+    content: Option<String>,
+    truncated: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceRecordView {
     id: String,
     name: String,
@@ -50,6 +64,31 @@ pub(crate) fn import_attachment(
         .map(|result| ImportAttachmentResultView {
             path: result.path.display().to_string(),
             relative_path: result.relative_path,
+        })
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command 参数反序列化与 State 注入要求按值传入"
+)]
+#[tauri::command]
+pub(crate) fn import_attachment_from_path(
+    control_plane: State<'_, HostControlPlane>,
+    src_path: String,
+    workspace_id: Option<String>,
+) -> Result<ImportedPathAttachmentView, String> {
+    control_plane
+        .import_attachment_from_path(&src_path, workspace_id.as_deref())
+        .map(|result| ImportedPathAttachmentView {
+            path: result.path.display().to_string(),
+            relative_path: result.relative_path,
+            name: result.name,
+            size_bytes: result.size_bytes,
+            mime_type: result.mime_type,
+            route: result.route,
+            data_url: result.data_url,
+            content: result.content,
+            truncated: result.truncated,
         })
 }
 

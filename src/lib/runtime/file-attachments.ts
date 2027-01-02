@@ -226,20 +226,14 @@ export function truncateTextByBytes(text: string, maxBytes: number): { text: str
   return { text: text.slice(0, low), truncated: true };
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
+/** subarray 防御：只编码 view 实际覆盖的区间（I-12）。 */
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunkSize = 0x8000;
   for (let index = 0; index < bytes.length; index += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
   }
   return btoa(binary);
-}
-
-/** subarray 防御：只编码 view 实际覆盖的区间（I-12）。 */
-function bytesToBase64(bytes: Uint8Array): string {
-  const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return arrayBufferToBase64(view.buffer as ArrayBuffer);
 }
 
 /** 读取 File 为 ArrayBuffer。 */
@@ -327,6 +321,161 @@ export function attachmentDedupKey(
   attachment: Pick<PendingAttachment, "name" | "sizeBytes" | "lastModified">
 ): string {
   return `${attachment.name}:${attachment.sizeBytes}:${attachment.lastModified ?? ""}`;
+}
+
+export type ImportedPathAttachment = {
+  path: string;
+  relativePath: string | null;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  route: AttachmentRoute;
+  dataUrl: string | null;
+  content: string | null;
+  truncated: boolean;
+};
+
+/** 桌面端零拷贝路径导入；浏览器模式返回 null。 */
+export async function importAttachmentFromPath(
+  srcPath: string,
+  options?: ImportAttachmentOptions
+): Promise<ImportedPathAttachment | null> {
+  if (!isTauriAvailable()) {
+    return null;
+  }
+
+  try {
+    const result = await safeInvoke<ImportedPathAttachment>("import_attachment_from_path", {
+      srcPath,
+      workspaceId: options?.workspaceId ?? null
+    });
+    return result ?? null;
+  } catch (error) {
+    const message = String(error);
+    const structured = message.includes("code") ? message : `导入失败：${message}`;
+    throw new Error(structured);
+  }
+}
+
+function formatPasteTimestamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return (
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  );
+}
+
+function extensionForImageMime(mimeType: string): string {
+  const normalized = mimeType.trim().toLowerCase();
+  if (normalized === "image/jpeg") return "jpg";
+  if (normalized === "image/webp") return "webp";
+  if (normalized === "image/gif") return "gif";
+  return "png";
+}
+
+function isGenericPastedImageName(name: string): boolean {
+  const trimmed = name.trim().toLowerCase();
+  return (
+    trimmed === "" ||
+    trimmed === "blob" ||
+    trimmed === "image.png" ||
+    trimmed === "image.jpeg" ||
+    trimmed === "image.jpg"
+  );
+}
+
+/**
+ * 从剪贴板 DataTransfer 提取图片文件：
+ * - 优先遍历 `items`（`kind === "file"` 且 `type.startsWith("image/")`）；
+ * - 若为空则回退 `files`（过滤 `image/*`）；
+ * - 按 `(type, size, name)` 去重；
+ * - 匿名/通用名（`""`、`blob`、`image.png`、`image.jpeg`）重命名为 `pasted-image-YYYYMMDD-HHmmss.<ext>`（同秒多张加 `-1`、`-2`）。
+ */
+export function extractFilesFromClipboardData(
+  clipboardData: DataTransfer | null | undefined,
+  now: Date = new Date()
+): File[] {
+  if (!clipboardData) {
+    return [];
+  }
+
+  const rawImages: File[] = [];
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          rawImages.push(file);
+        }
+      }
+    }
+  }
+
+  if (rawImages.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (const file of Array.from(clipboardData.files)) {
+      if (file.type.startsWith("image/")) {
+        rawImages.push(file);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const deduped: File[] = [];
+  for (const file of rawImages) {
+    const key = `${file.type}:${file.size}:${file.name}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(file);
+  }
+
+  const stamp = formatPasteTimestamp(now);
+  const usedNames = new Set<string>();
+  return deduped.map((file) => {
+    if (!isGenericPastedImageName(file.name)) {
+      usedNames.add(file.name);
+      return file;
+    }
+    const ext = extensionForImageMime(file.type || mimeFromExtension(file.name));
+    const baseName = `pasted-image-${stamp}`;
+    let candidate = `${baseName}.${ext}`;
+    let suffix = 1;
+    while (usedNames.has(candidate)) {
+      candidate = `${baseName}-${suffix}.${ext}`;
+      suffix += 1;
+    }
+    usedNames.add(candidate);
+    return new File([file], candidate, {
+      type: file.type || mimeFromExtension(candidate),
+      lastModified: file.lastModified || now.getTime()
+    });
+  });
+}
+
+/** 从 HTML5 拖拽 DataTransfer 提取文件列表。 */
+export function extractFilesFromDataTransfer(
+  dataTransfer: DataTransfer | null | undefined
+): File[] {
+  if (!dataTransfer) {
+    return [];
+  }
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    return Array.from(dataTransfer.files);
+  }
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    const files: File[] = [];
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file) {
+          files.push(file);
+        }
+      }
+    }
+    return files;
+  }
+  return [];
 }
 
 /** 附件相对 workspace root 的引用路径（Tauri 导入后固定位于 .tmp/imports/<name>）。 */
