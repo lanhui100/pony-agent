@@ -177,8 +177,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-[0.6rem] border border-stone-200/70 bg-white/62">
-    <ScrollArea class="min-h-0 flex-1" viewport-class="px-4 pt-10 pb-4">
+  <aside class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-tl-[0.65rem] border-t border-l border-stone-200/85 bg-[#fbf8f3]/88 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)]">
+    <ScrollArea class="min-h-0 flex-1" viewport-class="px-4 py-4">
       <div class="flex min-h-full flex-col gap-3">
         <!-- Wave-15 S1：状态栏「输入」= 当前上下文占用（最近一次模型调用）；S2 会话累计口径保留在 sessionInputTokensTotal。 -->
         <HomeStatusPanel
