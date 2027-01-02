@@ -139,6 +139,10 @@ pub struct AppSettings {
     /// `None` 缺省等价于 `true`（默认开启，零手动命令自动采集并异常落盘）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flight_recorder_enabled: Option<bool>,
+    /// 桌面端对话时间线是否显示思考过程（落盘键 `showReasoningContent`）。
+    /// `None` 缺省等价于 `false`（默认隐藏思考过程块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_reasoning_content: Option<bool>,
 }
 
 impl std::fmt::Debug for AppSettings {
@@ -169,6 +173,7 @@ impl std::fmt::Debug for AppSettings {
             .field("subagent_max_concurrent", &self.subagent_max_concurrent)
             .field("sandbox_allow_network", &self.sandbox_allow_network)
             .field("flight_recorder_enabled", &self.flight_recorder_enabled)
+            .field("show_reasoning_content", &self.show_reasoning_content)
             .finish()
     }
 }
@@ -237,6 +242,8 @@ struct AppSettingsStorage {
     sandbox_allow_network: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     flight_recorder_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_reasoning_content: Option<bool>,
 }
 
 impl From<AppSettingsStorage> for AppSettings {
@@ -258,6 +265,7 @@ impl From<AppSettingsStorage> for AppSettings {
             subagent_max_concurrent: value.subagent_max_concurrent,
             sandbox_allow_network: value.sandbox_allow_network,
             flight_recorder_enabled: value.flight_recorder_enabled,
+            show_reasoning_content: value.show_reasoning_content,
         }
     }
 }
@@ -281,6 +289,7 @@ impl From<AppSettings> for AppSettingsStorage {
             subagent_max_concurrent: value.subagent_max_concurrent,
             sandbox_allow_network: value.sandbox_allow_network,
             flight_recorder_enabled: value.flight_recorder_enabled,
+            show_reasoning_content: value.show_reasoning_content,
         }
     }
 }
@@ -867,6 +876,46 @@ mod tests {
         let raw_cleared = fs::read_to_string(&path).expect("read cleared settings.json");
         assert!(
             !raw_cleared.contains("flightRecorderEnabled"),
+            "None should omit key: {raw_cleared}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_reasoning_content_roundtrips_with_camel_case_key() {
+        let dir = temp_settings_dir("show-reasoning-content");
+        let path = dir.join("settings.json");
+        let store = AppSettingsStore::with_path(path.clone());
+
+        let default_view = store.load_view();
+        assert_eq!(default_view.show_reasoning_content, None);
+        assert!(!default_view.show_reasoning_content.unwrap_or(false));
+
+        let saved_true = store
+            .save_view(AppSettings {
+                show_reasoning_content: Some(true),
+                ..Default::default()
+            })
+            .expect("save true");
+        assert_eq!(saved_true.show_reasoning_content, Some(true));
+        let raw_true = fs::read_to_string(&path).expect("read settings.json");
+        assert!(
+            raw_true.contains(r#""showReasoningContent": true"#),
+            "missing camelCase key: {raw_true}"
+        );
+        assert_eq!(store.load_view().show_reasoning_content, Some(true));
+
+        let cleared = store
+            .save_view(AppSettings {
+                show_reasoning_content: None,
+                ..Default::default()
+            })
+            .expect("save None");
+        assert_eq!(cleared.show_reasoning_content, None);
+        let raw_cleared = fs::read_to_string(&path).expect("read cleared settings.json");
+        assert!(
+            !raw_cleared.contains("showReasoningContent"),
             "None should omit key: {raw_cleared}"
         );
 

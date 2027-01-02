@@ -39,4 +39,9 @@ export type AppSettings = {
    * 缺省 `null`/未设置等价于 `true`（默认开启，异常自动落盘）。
    */
   flightRecorderEnabled?: boolean | null;
+  /**
+   * 桌面端对话时间线是否显示思考过程（落盘键 `showReasoningContent`）。
+   * 缺省 `null`/未设置等价于 `false`（默认隐藏思考过程块）。
+   */
+  showReasoningContent?: boolean | null;
 };
