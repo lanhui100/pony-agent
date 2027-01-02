@@ -332,7 +332,7 @@ fn init_header_context(state: &mut TuiState) {
     state.refresh_git_branch();
 }
 
-#[expect(clippy::needless_pass_by_value, clippy::field_reassign_with_default, reason = "保持既有入口签名与状态初始化")]
+#[expect(clippy::needless_pass_by_value, reason = "保持既有入口签名与状态初始化")]
 pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
     unsafe {
@@ -534,7 +534,6 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     }
 }
 
-#[expect(clippy::field_reassign_with_default, reason = "保持既有演示入口状态初始化")]
 pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
     unsafe {
